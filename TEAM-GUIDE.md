@@ -51,7 +51,16 @@ python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 
 模型服务必须兼容 `/chat/completions`，且能按提示词返回 JSON。切回演示模式：`$env:MINDMAP_LLM_MODE = 'demo'`。
 
-数据默认存在 `backend/data/mindmaps.db`（SQLite，已排除在版本控制外）。
+数据存在 **PostgreSQL 16** 里，不再是 `backend/data/mindmaps.db` 那个文件。
+
+```powershell
+# 本机先起一个 PG（版本 16 即可），然后指定连接串；不设就用代码里的本机默认
+# postgresql:///mindmaps?host=/var/run/postgresql（Linux 上的 unix socket 形式，Windows 上要显式给）
+$env:MINDMAP_PG_DSN = 'postgresql://postgres@127.0.0.1:5432/mindmaps'
+python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+表结构会在启动时自动建（幂等 DDL + `schema_migrations` 记版本），不用手工跑迁移、也没有 Alembic。**第一次连不上库会直接报错，不会静默退回本地文件**——这是故意的：以前那种"悄悄落到另一个库"的行为，表现是"数据莫名其妙不见了"，比启动失败难查得多。跑测试另用 `MINDMAP_TEST_DSN`（缺省指向 `127.0.0.1:55433` 的 `mindmap_test` 库）。原 `MINDMAP_DB_PATH` 已废除；它同时参与 cookie 签名密钥的派生，所以从旧版本升级上来的机器上，**所有人（包括你自己）要重新登录一次**。详见 `docs/PG-MIGRATION-PLAN.md`。
 
 ---
 
@@ -106,7 +115,7 @@ backend/
     knowledge/         切块 / 混合检索 / rerank / 知识库（只读入口 + 生成时入库）/ 外部检索
     memory/            记忆模块（生成时注入相关记忆、会话结束总结）
     prefs/             用户偏好（读写 + 从历史推建议）
-    settings/          模型服务配置（页面内改地址/密钥/模型，落 SQLite 单行表，回落环境变量）
+    settings/          模型服务配置（页面内改地址/密钥/模型，落 model_settings 表，回落环境变量）
     auth/              账号与会话（scrypt 口令、sessions 表、HttpOnly cookie、身份中间件 + 门禁中间件）
     agent/             AI 代理（工具循环 / op 执行器 / SSE v2 / 运行台账，生成与编辑的唯一入口）
     export/            导出 puml / markdown / opml / json

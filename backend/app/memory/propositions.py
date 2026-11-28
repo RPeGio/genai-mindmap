@@ -111,11 +111,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import sqlite3
 from contextlib import closing
 from dataclasses import dataclass, replace as dc_replace
 from typing import Any, Sequence
 
+from app.db.errors import DatabaseError
+from app.db.conn import Conn, Row
 from app.generation.service import GenerationError, _config, chat_async
 from app.knowledge import vector_cache
 from app.memory import observations, store
@@ -172,7 +173,7 @@ _CONFIDENCE_RANGE = (1, 10)
 _DECAY_RANGE = (1, 10)
 
 #: 时间格式与 `mindmaps` / `runs` / `memory_items` / `edit_events` 完全一致。
-_NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
+_NOW = "nowstamp()"
 
 #: 模型输出里的引用编号。只认 `o1` / `p2` 这种形如"字母+数字"的短编号。
 _REF = re.compile(r"([op])\s*(\d+)", re.IGNORECASE)
@@ -340,12 +341,12 @@ def persistence(decay: int) -> float:
     return 0.5 + 0.5 * (value - low) / float(high - low)
 
 
-def _connect() -> sqlite3.Connection:
+def _connect() -> Conn:
     return repository.connect()
 
 
 #: 一次读命题要的列。**列名写全，不用 `p.*`**：两张表都有 `created_at`，而
-#: `sqlite3.Row` 按名字取同名列时返回的是**第一个**——`p.*` 在前就会拿到命题行的
+#: `Row` 按名字取同名列时返回的是**第一个**——`p.*` 在前就会拿到命题行的
 #: 写入时刻，而不是记忆条目的。两者通常只差几毫秒，所以这个 bug 不会报错，只会让
 #: "这条命题是什么时候写的"在某些地方悄悄换成另一个时间。
 _FIELDS = (
@@ -373,7 +374,7 @@ def _clean(value: object, limit: int) -> str:
     return text if len(text) <= limit else text[:limit]
 
 
-def _row(row: sqlite3.Row) -> Proposal:
+def _row(row: Row) -> Proposal:
     return Proposal(
         item_id=row["item_id"],
         text=row["text"],
@@ -392,7 +393,7 @@ def _row(row: sqlite3.Row) -> Proposal:
 
 # ---------------------------------------------------------------- 边（二部图）
 
-def _add_edges(conn: sqlite3.Connection, item_id: str, ids: Sequence[str]) -> int:
+def _add_edges(conn: Conn, item_id: str, ids: Sequence[str]) -> int:
     """把一批观测挂到这条命题上。返回新增边数。
 
     `PRIMARY KEY (item_id, observation_id)` 让这件事天然幂等：同一条观测被挂两次
@@ -420,17 +421,18 @@ def observation_ids(item_id: str) -> tuple[str, ...]:
             f"ORDER BY added_at, observation_id",
             (item_id,),
         ).fetchall()
-    return tuple(row[0] for row in rows)
+    return tuple(row["observation_id"] for row in rows)
 
 
 def edge_count() -> int:
     """边总数。**含孤儿边**：删掉的 `memory_items` 不会带走它的边（没有外键，理由
     见 `store._CREATE_EDGES`）。要清就调 `prune_orphans()`。"""
     with closing(_connect()) as conn:
-        return int(conn.execute(f"SELECT COUNT(*) FROM {EDGE_TABLE}").fetchone()[0])
+        row = conn.execute(f"SELECT COUNT(*) AS total FROM {EDGE_TABLE}").fetchone()
+    return int(row["total"])
 
 
-def _edges_in(conn: sqlite3.Connection, item_ids: Sequence[str]) -> set[str]:
+def _edges_in(conn: Conn, item_ids: Sequence[str]) -> set[str]:
     """一次查出若干条命题的全部边（consolidation 继承用）。"""
     if not item_ids:
         return set()
@@ -438,7 +440,7 @@ def _edges_in(conn: sqlite3.Connection, item_ids: Sequence[str]) -> set[str]:
     rows = conn.execute(
         f"SELECT observation_id FROM {EDGE_TABLE} WHERE item_id IN ({marks})", list(item_ids),
     ).fetchall()
-    return {row[0] for row in rows}
+    return {row["observation_id"] for row in rows}
 
 
 def prune_orphans() -> int:
@@ -506,11 +508,13 @@ def count(*, status: str | None = STATUS_ACTIVE) -> int:
     with closing(_connect()) as conn:
         if status:
             return int(conn.execute(
-                f"SELECT COUNT(*) FROM {TABLE} WHERE status = ?", (status,)).fetchone()[0])
-        return int(conn.execute(f"SELECT COUNT(*) FROM {TABLE}").fetchone()[0])
+                f"SELECT COUNT(*) AS total FROM {TABLE} WHERE status = ?",
+                (status,)).fetchone()["total"])
+        return int(conn.execute(
+            f"SELECT COUNT(*) AS total FROM {TABLE}").fetchone()["total"])
 
 
-def _candidates(limit: int = store.MAX_SCAN) -> list[sqlite3.Row]:
+def _candidates(limit: int = store.MAX_SCAN) -> list[Row]:
     """参与语义路的命题行（含向量列）。"""
     with closing(_connect()) as conn:
         return conn.execute(
@@ -521,7 +525,7 @@ def _candidates(limit: int = store.MAX_SCAN) -> list[sqlite3.Row]:
         ).fetchall()
 
 
-def _cosine(row: sqlite3.Row, vector: list[float], model: str) -> float | None:
+def _cosine(row: Row, vector: list[float], model: str) -> float | None:
     """这一行与查询向量的余弦；跨模型/跨维度时返回 None。
 
     与 `store.recall` 同一条硬约束：换了 embedding 模型之后旧向量不在同一个空间里，
@@ -576,10 +580,10 @@ def search(
     return hits[:max(1, top_k)]
 
 
-def _neighbours(vector: list[float], k: int) -> list[tuple[sqlite3.Row, float]]:
+def _neighbours(vector: list[float], k: int) -> list[tuple[Row, float]]:
     """余弦最近的 k 条候选命题。"""
     model = embedding_model_name()
-    scored: list[tuple[sqlite3.Row, float]] = []
+    scored: list[tuple[Row, float]] = []
     for row in _candidates():
         cosine = _cosine(row, vector, model)
         if cosine is not None:
@@ -612,7 +616,7 @@ def user_text(items: Sequence[observations.Observation], known: Sequence[str]) -
 
 
 def revise_text(
-    draft: Draft, candidates: Sequence[tuple[sqlite3.Row, float]],
+    draft: Draft, candidates: Sequence[tuple[Row, float]],
     allowed_new: dict[str, str],
 ) -> str:
     """consolidation 的 user 消息。
@@ -755,7 +759,7 @@ def parse_replacements(
 
 # ---------------------------------------------------------------- 写
 
-def _item_by_hash(digest: str) -> sqlite3.Row | None:
+def _item_by_hash(digest: str) -> Row | None:
     with closing(_connect()) as conn:
         return conn.execute(
             f"SELECT * FROM {store.ITEM_TABLE} WHERE text_hash = ?", (digest,),
@@ -763,7 +767,7 @@ def _item_by_hash(digest: str) -> sqlite3.Row | None:
 
 
 def _prop_upsert(
-    conn: sqlite3.Connection, item_id: str, draft: Draft | Replacement, *,
+    conn: Conn, item_id: str, draft: Draft | Replacement, *,
     revision: str, run_id: str | None, session_id: str | None,
 ) -> None:
     """写/更新命题行。`revisions` 统计"这条被修订过几次"。
@@ -838,7 +842,7 @@ def _create(draft: Draft, *, run_id: str | None, session_id: str | None) -> Revi
             _prop_upsert(conn, added.item.id, draft, revision=REVISION_CREATED,
                          run_id=run_id, session_id=session_id)
             _add_edges(conn, added.item.id, draft.observation_ids)
-    except sqlite3.Error:
+    except DatabaseError:
         # `store.add` 已经提交了一条 `kind='proposition'` 的 item，而命题行没写进去：
         # 那会变成一条"没有依据的命题"。把刚建的那条撤掉（命中去重时 `created=False`，
         # 那种情况不走到这里），免得它污染检索与列表。
@@ -850,7 +854,7 @@ def _create(draft: Draft, *, run_id: str | None, session_id: str | None) -> Revi
 
 
 def _apply_consolidation(
-    replacements: Sequence[Replacement], *, candidates: Sequence[sqlite3.Row],
+    replacements: Sequence[Replacement], *, candidates: Sequence[Row],
     draft: Draft, run_id: str | None, session_id: str | None,
 ) -> Revision:
     """把一组替换后的命题落库：新行 + supersede 旧行 + 继承旧边。
@@ -900,7 +904,7 @@ def _apply_consolidation(
                     superseded=tuple(replaced), attached=len(inherited))
 
 
-async def _consolidate_async(draft: Draft, candidates: Sequence[tuple[sqlite3.Row, float]],
+async def _consolidate_async(draft: Draft, candidates: Sequence[tuple[Row, float]],
                              allowed_new: dict[str, str]) -> object:
     return await chat_async(
         REVISE_SYSTEM,
@@ -909,7 +913,7 @@ async def _consolidate_async(draft: Draft, candidates: Sequence[tuple[sqlite3.Ro
     )
 
 
-def _degrade(draft: Draft, candidates: Sequence[tuple[sqlite3.Row, float]], *,
+def _degrade(draft: Draft, candidates: Sequence[tuple[Row, float]], *,
              run_id: str | None, session_id: str | None) -> Revision:
     """SIMILAR 但 consolidation 没成功时：把观测挂到**最近的那个候选**上，正文不动。
 
@@ -929,7 +933,7 @@ def _degrade(draft: Draft, candidates: Sequence[tuple[sqlite3.Row, float]], *,
                     attached=attached.attached, degraded=True)
 
 
-def _consolidate(draft: Draft, candidates: Sequence[tuple[sqlite3.Row, float]],
+def _consolidate(draft: Draft, candidates: Sequence[tuple[Row, float]],
                  allowed_new: dict[str, str], *, run_id: str | None,
                  session_id: str | None) -> Revision:
     """SIMILAR：一次模型调用决定重写/合并/拆分。**任何一步失败都不丢证据**。
@@ -956,7 +960,7 @@ def _consolidate(draft: Draft, candidates: Sequence[tuple[sqlite3.Row, float]],
             replacements, candidates=[row for row, _ in candidates], draft=draft,
             run_id=run_id, session_id=session_id,
         )
-    except sqlite3.Error:
+    except DatabaseError:
         logger.warning("命题 consolidation 落库失败，退回挂到最近邻", exc_info=True)
         return _degrade(draft, candidates, run_id=run_id, session_id=session_id)
 

@@ -22,7 +22,7 @@
 
 1. **每个节点带原文引用，点得回去。** 引用不是装饰，是可核验的数据（`source_refs`：来源 + 引文 + 页码或字符区间）。实测**节点引用覆盖率 69.6%–86%**（薄批 78–80%、厚批 86%、同一薄批三次真生成 81.1/77.5/69.6%）；本机库里 731 条引用中带坐标的 729 条**逐字等于原文**（100%）。
 2. **结构在画布上改，不用改完文本重新生成。** 拖到左边当它的父、右边当它的子、上下排成兄弟（默认右朝向下的映射，换朝向后左右互换）；断关系、删节点、新增、`Tab`/`Enter`/`Delete` 建树都在画布上做，撤销栈 50 步。树 / 流程图 / 鱼骨图三种图型，换图型不换工具——都在同一块画布上编辑。
-3. **自托管，一台 2C2G 就跑得动。** 数据落本地 SQLite 单文件，线上实例就是 2C2G 无 GPU 的 ECS；Neo4j 只是可选件，不装就降级，不挡任何一条主链路。
+3. **自托管，一台 2C2G 就跑得动。** 数据落自建的 PostgreSQL 16（`app/db/` 是一层 psycopg 兼容层，连接串 `MINDMAP_PG_DSN`），线上实例就是 2C2G 无 GPU 的 ECS；Neo4j 只是可选件，不装就降级，不挡任何一条主链路。
 
 ### 现在能用吗
 
@@ -30,7 +30,7 @@
 
 ### 技术上怎么回事
 
-生成不是一次成型，是**骨架 → 结构 → 说明**三段：先只定一级分支，再一次写整棵树连同每个节点的引用坐标，最后并发送每个节点的说明——中间夹一次按支检索，合计 3–4 次模型调用。检索按材料长短分岔：**材料合计 ≤5 万字就整份塞进上下文**，超过才按支检索（`FULL_TEXT_MATERIAL_CHARS = 50_000`）。前端 Vue 3 + `@vue-flow/core`，后端 FastAPI + SQLite，图谱可选接 Neo4j；为什么这么选见 [ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+生成不是一次成型，是**骨架 → 结构 → 说明**三段：先只定一级分支，再一次写整棵树连同每个节点的引用坐标，最后并发送每个节点的说明——中间夹一次按支检索，合计 3–4 次模型调用。检索按材料长短分岔：**材料合计 ≤5 万字就整份塞进上下文**，超过才按支检索（`FULL_TEXT_MATERIAL_CHARS = 50_000`）。前端 Vue 3 + `@vue-flow/core`，后端 FastAPI + PostgreSQL 16，图谱可选接 Neo4j；为什么这么选见 [ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ---
 
@@ -92,7 +92,7 @@ Invoke-WebRequest -Uri 'http://localhost:5173/api/health' -UseBasicParsing | Sel
 # {"status":"ok","version":"dev"}   ← 走通了 Vite 的 /api → 127.0.0.1:8000 代理
 ```
 
-打开 <http://localhost:5173> 就是工作台；接口文档在 <http://127.0.0.1:8000/docs>。数据默认落 `backend/data/mindmaps.db`（SQLite，已被 `.gitignore` 排除）。
+打开 <http://localhost:5173> 就是工作台；接口文档在 <http://127.0.0.1:8000/docs>。数据落 PostgreSQL 16（连接串 `MINDMAP_PG_DSN`，缺省连本机 socket；本机开发先起一个 PG，见 [docs/DOCKER.md](docs/DOCKER.md) 与 `backend/scripts/start-dev.bat`）。迁移的理由与实测见 [docs/PG-MIGRATION-PLAN.md](docs/PG-MIGRATION-PLAN.md)。
 
 **默认不联网**：不设 `MINDMAP_LLM_MODE` 直接生成会报"缺模型配置"，而不是悄悄给你一张占位图。想先看界面动起来，就设 `$env:MINDMAP_LLM_MODE = 'demo'`——它返回固定结构、一次模型都不调。
 
@@ -108,7 +108,7 @@ Invoke-WebRequest -Uri 'http://localhost:5173/api/health' -UseBasicParsing | Sel
 | `MINDMAP_LLM_BASE_URL` / `MINDMAP_LLM_API_KEY` / `MINDMAP_LLM_MODEL` | 服务商地址 / 密钥 / 模型名 |
 | `MINDMAP_LLM_MODEL_DEEP` | 可选，"深度思考"开关用的那个模型 |
 
-也可以用页面内配置代替环境变量：顶栏齿轮 → 模型服务（落 SQLite 单行表、立即生效、密钥只回打码值，库里没值时逐字段回落环境变量）。
+也可以用页面内配置代替环境变量：顶栏齿轮 → 模型服务（落 `model_settings` 表、立即生效、密钥只回打码值，库里没值时逐字段回落环境变量）。
 
 **可选，按需**
 
@@ -206,7 +206,7 @@ backend/app/agent/  工具循环，工具按意图注册（_ALLOWED_BY_INTENT）
 frontend/src/  Pinia store → @vue-flow/core 画布（四种朝向）
    │  Ctrl+S / 保存（version 乐观锁，409 走三选弹层）
    ▼
-backend/app/mindmaps/  SQLite（data/mindmaps.db）+ edit_events 改动账本
+backend/app/mindmaps/  PostgreSQL 16（app/db/ 兼容层）+ edit_events 改动账本
 ```
 
 **为什么"按意图注册"这件事要单独记住**：生成侧有**两条实现、一条注册**——`mindmap_generate`（整树一次成型，`create` 唯一注册的那条）与 `mindmap_generate_deep`（分片，代码/规格/用例都在但**不注册到 `create`**，挂在非产品意图 `create_deep` 下，服务"一次响应写不下 200+ 节点"的大图）。两条共用材料准备（`_intake`）、骨架（`_skeleton_outline`）与按支检索（`_retrieve_branches`），**改这几处等于同时改两条路**。历史上有四次"只改了两三条路径"，单点测试全绿而链路是断的——这条警告原文在 [AGENTS.md](AGENTS.md) 第 49 行，被 `backend/tests/test_one_path.py` 钉着。
@@ -225,9 +225,10 @@ backend/app/
   importing/           外部文件 → 导图（xmind / freemind / opml / puml / markdown / json）
   export/              导出 puml / markdown / opml / json
   mindmaps/            保存 / 读取 / 版本冲突 / 改动日志（repository 层）
+  db/                  PostgreSQL 接入层：连接池、sqlite3 语义适配、幂等建表（DDL 唯一来源）
   prefs/               用户偏好（显式偏好 + 风格画像 + 从历史推建议）
   memory/              记忆模块（生成时注入、会话结束总结）
-  settings/            模型服务的页面内配置（SQLite 单行表，回落环境变量）
+  settings/            模型服务的页面内配置（`model_settings` 表，回落环境变量）
   auth/                账号与会话（scrypt 口令、sessions 表、HttpOnly cookie、门禁中间件）
   core/                进程级配置
   tests/               后端用例（规模现跑：`pytest --collect-only`）
@@ -257,8 +258,8 @@ frontend/src/
 | 网络 | 原生 `fetch` + 直接读 SSE 流 | 非 axios；错误统一 `ApiError` |
 | 校验 | 后端 Pydantic v2；前端 `openapi-typescript` 生成 + 编译期契约断言 | 不引运行期 schema 库（非 Zod） |
 | 后端 | FastAPI + Pydantic v2，单进程 | 端点数与路径数以 `backend/openapi.json` 为准（CI ⑥ 用 `git diff` 钉着） |
-| 存储 | SQLite 单文件 + 版本号乐观锁 | 不用 PG；`repository.py` 直连 |
-| 检索 | 本机 SQLite 缓存向量 + numpy 余弦矩阵乘（1024 维 `text-embedding-v3`，BM25 混合、RRF 融合） | **不引独立向量库**：同规模实测 Milvus Lite 单次 179 ms、常驻内存 +119 MB、官方不支持 Windows，而本机方案全库 3652 节点单次约 15 ms；复评门槛是历史节点达 50 万条（[OPTIMIZATION-CROSS-MAP.md](docs/OPTIMIZATION-CROSS-MAP.md)） |
+| 存储 | PostgreSQL 16 + 版本号乐观锁 | `app/db/` 是 psycopg 兼容层（连接串 `MINDMAP_PG_DSN`），向量与向量索引仍是 `bytea` + 纯 Python；不引 pgvector |
+| 检索 | 库内 \chunk_vectors\ 表缓存向量 + numpy 余弦矩阵乘（1024 维 `text-embedding-v3`，BM25 混合、RRF 融合） | **不引独立向量库**：同规模实测 Milvus Lite 单次 179 ms、常驻内存 +119 MB、官方不支持 Windows，而本机方案全库 3652 节点单次约 15 ms；复评门槛是历史节点达 50 万条（[OPTIMIZATION-CROSS-MAP.md](docs/OPTIMIZATION-CROSS-MAP.md)） |
 | 图谱 | Neo4j（可选） | 开关默认 0，实测零收益（F14） |
 | 部署 | 单机 systemd + nginx 同源反代（ECS 2C2G / 无 GPU） | 同源所以不需要 CORS，鉴权在应用层；`docker compose` 写了但**从未在真机上完成一次完整构建与运行验证**（[DOCKER.md](docs/DOCKER.md) 第 9 节的待确认清单） |
 | 模型 | 任意 OpenAI 兼容 `/chat/completions`；线上 `z-ai/glm-5.3-flash` | `demo` 模式不联网 |

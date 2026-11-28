@@ -377,13 +377,31 @@ def _load_baseline_tools():
         return sys.modules[name]
     module_path = BACKEND / f"_{name}.py"
     module_path.write_text(source, encoding="utf-8")
+    # 那个年代的 tools.py 会 `from app.generation.service import MIN_BRANCHES`。
+    # dev 分支一度把它删掉（分支数不设下限），合并之后它回来了（三分支处置，见
+    # generation/service.py 顶部注释），所以这个垫片改成**条件式**：常量不在时才借
+    # 给旧模块，在就什么都不做。反面写法（无条件赋值 + finally 删）在正常路径上会
+    # 把常量从模块上摘掉，同进程里排在后面的用例全部 `F821`——那正是这条断言当年
+    # 想防的事，只是防错了方向。
+    import app.generation.service as _service
+
+    borrowed = not hasattr(_service, "MIN_BRANCHES")
+    if borrowed:
+        _service.MIN_BRANCHES = 3
     try:
         spec = importlib.util.spec_from_file_location(name, module_path)
         assert spec and spec.loader
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
         spec.loader.exec_module(module)
+    except BaseException:
+        # 载入失败时把半初始化的模块摘掉，否则下一个用例会拿到一个缺属性
+        # 的残骸，报出的 AttributeError 与真因（载入失败）隔着两层。
+        sys.modules.pop(name, None)
+        raise
     finally:
+        if borrowed:
+            del _service.MIN_BRANCHES
         module_path.unlink(missing_ok=True)
     return module
 

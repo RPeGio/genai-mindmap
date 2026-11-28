@@ -66,12 +66,12 @@ from __future__ import annotations
 
 import json
 import logging
-import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
 from typing import Any, Iterable, Sequence
 from uuid import uuid4
 
+from app.db.conn import Conn, Row
 from app.memory import store
 from app.mindmaps import repository
 
@@ -84,7 +84,7 @@ OBSERVATION_RUN = "run"
 OBSERVATION_EDIT = "edit"
 KINDS: tuple[str, ...] = (OBSERVATION_RUN, OBSERVATION_EDIT)
 
-_NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
+_NOW = "nowstamp()"
 
 #: 一次抽取从最新往回看多少行 / 多少个批次。
 #:
@@ -188,7 +188,7 @@ def _loads(raw: object) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _row(row: sqlite3.Row) -> Observation:
+def _row(row: Row) -> Observation:
     return Observation(
         id=row["id"],
         kind=row["kind"],
@@ -211,18 +211,18 @@ def clip(text: object, limit: int = MAX_TEXT) -> str:
     return value if len(value) <= limit else value[:limit] + "…"
 
 
-def _connect() -> sqlite3.Connection:
+def _connect() -> Conn:
     return repository.connect()
 
 
 # ---------------------------------------------------------------- 抽取
 
-def _request(row: sqlite3.Row) -> dict[str, Any]:
+def _request(row: Row) -> dict[str, Any]:
     value = _loads(row["request"])
     return value if value else {}
 
 
-def _run_observation(row: sqlite3.Row) -> tuple[str, str, dict[str, Any], dict[str, Any]]:
+def _run_observation(row: Row) -> tuple[str, str, dict[str, Any], dict[str, Any]]:
     """一行 `runs` → (source_key, summary, payload, refs)。
 
     summary 只写**事实**：意图、目标原文（截断）、终态、有没有被保存。不写"他要
@@ -261,7 +261,7 @@ def _run_observation(row: sqlite3.Row) -> tuple[str, str, dict[str, Any], dict[s
     return f"run:{row['run_id']}", summary, payload, {"run_ids": [row["run_id"]]}
 
 
-def _fold(rows: Sequence[sqlite3.Row]) -> list[dict[str, Any]]:
+def _fold(rows: Sequence[Row]) -> list[dict[str, Any]]:
     """把一批改动折叠成"哪几类、各几处"，按首次出现排序。
 
     与 `summarize._collapse_events` 的区别：那里只折叠**连续**相同的（`A,B,A` 是
@@ -289,7 +289,7 @@ def _fold(rows: Sequence[sqlite3.Row]) -> list[dict[str, Any]]:
 
 
 def _edit_observation(
-    map_id: str, at: str, rows: Sequence[sqlite3.Row],
+    map_id: str, at: str, rows: Sequence[Row],
     *, recorded_at: str | None = None,
 ) -> tuple[str, str, dict[str, Any], dict[str, Any]]:
     """一批改动 → (source_key, summary, payload, refs)。"""
@@ -327,7 +327,7 @@ def _edit_observation(
     return f"edit:{map_id}:{at}", summary, payload, refs
 
 
-def _insert(conn: sqlite3.Connection, kind: str, source_key: str, at: str, summary: str,
+def _insert(conn: Conn, kind: str, source_key: str, at: str, summary: str,
             payload: dict[str, Any], refs: dict[str, Any], *, map_id: str | None = None,
             run_id: str | None = None, stat: int = 1) -> bool:
     """写一条观测。已存在（`source_key` 命中）时返回 False，不覆盖。
@@ -395,7 +395,7 @@ def capture(*, runs: int = CAPTURE_RUNS, batches: int = CAPTURE_BATCHES) -> Capt
 
 def count() -> int:
     with closing(_connect()) as conn:
-        return int(conn.execute(f"SELECT COUNT(*) FROM {TABLE}").fetchone()[0])
+        return int(conn.execute(f"SELECT COUNT(*) AS total FROM {TABLE}").fetchone()["total"])
 
 
 def recent(limit: int = 8) -> list[Observation]:

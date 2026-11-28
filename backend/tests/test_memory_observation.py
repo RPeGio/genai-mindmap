@@ -73,8 +73,9 @@ def test_three_tables_are_created_with_the_others():
     开始抽一次观测），多一个"发现表不存在 → 建表"的分支没有好处。
     """
     with closing(repository.connect()) as conn:
-        names = {row[0] for row in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        names = {row["table_name"] for row in conn.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = current_schema()")}
     assert {store.OBSERVATION_TABLE, store.PROPOSITION_TABLE, store.EDGE_TABLE} <= names
 
 
@@ -275,9 +276,9 @@ def test_refs_point_at_real_rows():
 
     with closing(repository.connect()) as conn:
         found = conn.execute(
-            f"SELECT COUNT(*) FROM edit_events WHERE id IN "
+            f"SELECT COUNT(*) AS total FROM edit_events WHERE id IN "
             f"({','.join('?' * len(refs['event_ids']))})", refs["event_ids"],
-        ).fetchone()[0]
+        ).fetchone()["total"]
     assert found == 2
 
 
@@ -337,17 +338,17 @@ def test_capture_on_an_empty_database_is_free():
 
 
 def test_nothing_is_written_to_the_real_database():
-    """隔离自检：`conftest` 把库放系统临时目录，这里顺手把它钉住。
+    """隔离自检：`conftest` 把库指到一个测试实例，这里顺手把它钉住。
 
     这条不是重复保险——它是"这套东西不会在跑测试时污染开发库"的唯一证据，而那条库
-    里躺着 93 次真实运行。不写 `"tmp" in path` 是因为 Windows 的临时目录叫
-    `AppData/Local/Temp`，那个断言会以"看起来有道理"的方式失败。
+    里躺着真实运行记录。**SQLite 时代钉的是"文件在临时目录里"，迁到 PostgreSQL 之后
+    同一个事实换成"库名以 `_test` 结尾"**：`conftest.fresh_db` 每个用例都
+    `DELETE FROM` 全表，指到开发库上就是数据丢失，所以这条判据仍然是必要的
+    （`MINDMAP_TEST_DSN` 可自定义，所以判的是后缀而不是写死 `mindmap_test`）。
     """
-    import pathlib
-    import tempfile
-
     put_run("run-1")
     observations.capture()
     assert observations.count() == 1
-    root = pathlib.Path(tempfile.gettempdir()).resolve()
-    assert root in repository.db_path().resolve().parents
+    dsn = repository.db_path()
+    dbname = dsn.rsplit("/", 1)[-1].split("?")[0]
+    assert dbname.endswith("_test"), f"这次连的不是测试库：{dbname}"

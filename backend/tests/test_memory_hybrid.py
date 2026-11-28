@@ -17,7 +17,7 @@ from app.knowledge import service as knowledge
 from app.memory import observations, propositions, recall, store
 from app.mindmaps import repository
 
-NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
+NOW = "nowstamp()"
 
 
 # ---------------------------------------------------------------- 夹具

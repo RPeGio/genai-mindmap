@@ -18,7 +18,7 @@ import pytest
 from app.memory import observations, propositions, store, summarize
 from app.mindmaps import repository
 
-NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
+NOW = "nowstamp()"
 
 
 # ---------------------------------------------------------------- 夹具
@@ -587,11 +587,11 @@ def test_every_proposition_traces_back_to_real_events(monkeypatch):
     assert refs["run_ids"] == ["run-x"]
     with closing(repository.connect()) as conn:
         events = conn.execute(
-            f"SELECT COUNT(*) FROM edit_events WHERE id IN "
-            f"({','.join('?' * len(refs['event_ids']))})", refs["event_ids"]).fetchone()[0]
+            f"SELECT COUNT(*) AS total FROM edit_events WHERE id IN "
+            f"({','.join('?' * len(refs['event_ids']))})", refs["event_ids"]).fetchone()["total"]
         runs = conn.execute(
-            f"SELECT COUNT(*) FROM runs WHERE run_id IN "
-            f"({','.join('?' * len(refs['run_ids']))})", refs["run_ids"]).fetchone()[0]
+            f"SELECT COUNT(*) AS total FROM runs WHERE run_id IN "
+            f"({','.join('?' * len(refs['run_ids']))})", refs["run_ids"]).fetchone()["total"]
     assert events == 1
     assert runs == 1
 

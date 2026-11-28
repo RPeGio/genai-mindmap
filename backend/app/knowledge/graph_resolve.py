@@ -132,7 +132,6 @@
 from __future__ import annotations
 
 import logging
-import sqlite3
 import time
 from collections import deque
 from collections.abc import Callable
@@ -140,6 +139,7 @@ from contextlib import closing
 from dataclasses import dataclass, replace
 from math import sumprod as _dot
 
+from app.db.errors import DatabaseError
 from app.knowledge import graph_store, vector_cache
 from app.knowledge.embedding import EmbeddingError, EmbeddingNotConfigured
 from app.knowledge.embedding import MAX_BATCH as EMBEDDING_BATCH
@@ -711,15 +711,21 @@ def _with_notices(
 
 
 def _preview_cached_vectors(names: list[str]) -> dict[str, list[float]]:
-    """预览通过 SQLite 只读连接复用已有缓存，不执行建表或写入。"""
-    path = repository.db_path().resolve()
-    if not path.is_file():
-        return {}
+    """预览复用已有缓存，不建表、不写入。
+
+    **改法是"改用 `repository.connect()`"，不是"删掉只读理由"**：这条路径原本开一个
+    `sqlite3` 只读连接，为的是不触发 `repository.connect()` 里那套建表与迁移。迁到
+    PostgreSQL 之后建表只发生在 `init_schema()`（进程启动时一次），`connect()` 只是
+    从池里取一条连接，一次 DDL 都不发——所以原来的理由消失了，而 `db_path()` 现在
+    返回的是 DSN 而不是文件路径（`Path.resolve()` 在这里会 AttributeError）。
+    """
     hashes = {vector_cache.text_hash(name): name for name in names}
+    if not hashes:
+        return {}
     found: dict[str, list[float]] = {}
     model = embedding_model()
     try:
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+        with closing(repository.connect()) as conn:
             keys = list(hashes)
             for start in range(0, len(keys), vector_cache._QUERY_BATCH):
                 window = keys[start:start + vector_cache._QUERY_BATCH]
@@ -729,11 +735,11 @@ def _preview_cached_vectors(names: list[str]) -> dict[str, list[float]]:
                     f"WHERE model = ? AND text_hash IN ({marks})",
                     (model, *window),
                 )
-                for hash_value, dim, blob in rows:
-                    vector = vector_cache.unpack(blob, dim)
+                for row in rows:
+                    vector = vector_cache.unpack(row["vector"], row["dim"])
                     if vector:
-                        found[hashes[hash_value]] = vector
-    except (sqlite3.Error, OSError, TypeError, ValueError) as exc:
+                        found[hashes[row["text_hash"]]] = vector
+    except (DatabaseError, OSError, TypeError, ValueError) as exc:
         logger.info("预览向量缓存不可读，将重新计算：%s", type(exc).__name__)
         return {}
     return found

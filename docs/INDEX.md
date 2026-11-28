@@ -116,6 +116,7 @@
 | reference | `docs/IMPORT.md` | 导入：把别人的导图变成我们的三种图型之一 | — |
 | entry | `docs/INDEX.md` | 文档索引：人读前两节，机器读第三节 | — |
 | reference | `docs/INPUT-EXTRACT.md` | 输入先读成「意图 + 主题」：那一段话不该直接进 主题： 那一行 | — |
+| reference | `docs/JOURNEY-SPEC.md` | journey.spec：第一道问「能不能用」的闸 | — |
 | reference | `docs/LABEL-CLIP-VERDICT.md` | label 的 16 字硬切：三处判定摆在一起之后 | — |
 | reference | `docs/LABEL-JOIN-ADMISSION.md` | 压链拼标题的准入条件：「放得下」不是「读得懂」 | — |
 | reference | `docs/LATENCY-BREAKDOWN.md` | 一次生成到底慢在哪：分段实测与开关建议 | — |
@@ -138,6 +139,7 @@
 | reference | `docs/OPTIMIZATION-REPAIR.md` | 自动修复：只做"修法唯一"的那三条 | — |
 | reference | `docs/OPTIONAL-DEPS.md` | 可选依赖：哪个脚本缺什么就跑不起来 | — |
 | reference | `docs/PDF-PARSER-SELECTION.md` | PDF 解析方案选型报告 | — |
+| reference | `docs/PG-MIGRATION-PLAN.md` | SQLite → PostgreSQL 迁移：智能体分工与改动界限 | — |
 | reference | `docs/PLAN-REWORDING.md` | 计划书纠错：可直接贴进申报书的替换句 | — |
 | reference | `docs/PLAN-VS-IMPLEMENTATION.md` | 计划书与实现的逐项核对 | — |
 | reference | `docs/PLAN.md` | 项目执行计划 v1.4 | — |

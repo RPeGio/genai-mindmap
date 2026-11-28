@@ -5,7 +5,7 @@
 ## 当前可运行范围
 
 - 前端 Vue 3 + TypeScript：文本 / 文档 / 图片 / 录音多来源输入 → agent 工具循环生成 → `@vue-flow/core` 画布（平移、缩放、点选节点看全文，支持向右 / 向左 / 向下 / 双向四种布局）→ 双击改文字 / Tab 加子节点 / Enter 加兄弟 / Delete 删子树 / 撤销重做 / Ctrl+S 保存（`version` 乐观锁，409 时三选弹层）→ 打开已保存导图 → 导入（JSON / Markdown / OPML / XMind / FreeMind / PlantUML）→ PUML / Markdown / OPML / JSON 四种导出 → 顶栏「知识库」（库里的材料列表、被几张导图引用、点开看正文）与「我的偏好」→ Agent 面板（工具循环的结果直接落画布、标成未保存，没有「应用」这一步；旧 React 骨架已打 tag `v0.1.0-react-scaffold` 存档）。生成与编辑现在只有 `POST /api/agent/runs/stream` 一条通道。
-- 后端 FastAPI：agent 工具循环（`/api/agent/runs/stream`，工具**按意图注册**：`create` 只有 `mindmap_generate`；`expand` 给 `node_expand` + `audit_tree`；`edit` 给八个——六条细粒度（`add_node` / `update_node` / `remove_node` / `move_node` / `add_edge` / `remove_edge`）+ 批量 `mindmap_edit` + 只补说明的 `mindmap_fill_details`；产物是 op 批次或整树、`done` 时直接落画布）、结构校验、SQLite 保存和读取、版本冲突检测、改动日志（`edit_events`：谁改了什么、删的是零散还是整支）、用户偏好（`user_prefs`）、多来源输入（文本 / 文档 / 图片 / 语音，随生成请求一起交给 agent）、文档上传（PDF 逐页视觉识别、Docling 结构化格式、LibreOffice 转旧格式、`xlrd` 读 `.xls`、百炼 Qwen-Audio-ASR 转写 WAV）、节点级来源引用与三层校验、导入与四种格式导出、统一错误体、基础结构提示。旧的同步生成接口 `POST /api/generations`、流式 `POST /api/generations/stream` 与多来源流水线 `POST /api/pipeline/generate` 已删除。
+- 后端 FastAPI：agent 工具循环（`/api/agent/runs/stream`，工具**按意图注册**：`create` 只有 `mindmap_generate`；`expand` 给 `node_expand` + `audit_tree`；`edit` 给八个——六条细粒度（`add_node` / `update_node` / `remove_node` / `move_node` / `add_edge` / `remove_edge`）+ 批量 `mindmap_edit` + 只补说明的 `mindmap_fill_details`；产物是 op 批次或整树、`done` 时直接落画布）、结构校验、PostgreSQL 16 保存和读取、版本冲突检测、改动日志（`edit_events`：谁改了什么、删的是零散还是整支）、用户偏好（`user_prefs`）、多来源输入（文本 / 文档 / 图片 / 语音，随生成请求一起交给 agent）、文档上传（PDF 逐页视觉识别、Docling 结构化格式、LibreOffice 转旧格式、`xlrd` 读 `.xls`、百炼 Qwen-Audio-ASR 转写 WAV）、节点级来源引用与三层校验、导入与四种格式导出、统一错误体、基础结构提示。旧的同步生成接口 `POST /api/generations`、流式 `POST /api/generations/stream` 与多来源流水线 `POST /api/pipeline/generate` 已删除。
 
   **生成侧是"两条实现、一条注册"**（`backend/app/agent/tools.py::_ALLOWED_BY_INTENT`）：
   `create` 只注册整树一次成型的 **`mindmap_generate`**（内部四步：骨架 → 每支检索 → 结构 → 只写说明，节点多时拆两半并发，实测见 `docs/ONE-CALL.md`）；
@@ -78,7 +78,7 @@ python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 | `DASHSCOPE_API_KEY` | 语音转写（百炼 Qwen-Audio-ASR），没配时 `.wav` 上传返回 422 |
 | `MINDMAP_SOFFICE_CMD` | 指到 LibreOffice 的 `soffice` 路径，处理 `.doc`/`.ppt`/`.xls` 之外的老格式；不配则从 `PATH` 里找 |
 | `MINDMAP_AGENT_ENABLED` | 设为 `0` 关闭 `/api/agent/runs/stream` |
-| `MINDMAP_DB_PATH` | SQLite 文件位置，默认 `backend/data/mindmaps.db` |
+| `MINDMAP_PG_DSN` | PostgreSQL 连接串（不设时用代码里的本机默认）；原 `MINDMAP_DB_PATH`（SQLite 文件位置）已废除——改名会让 cookie 签名密钥变化，升级后需重新登录一次 |
 | `MINDMAP_NLI_ENABLED`、`MINDMAP_NLI_MODEL_DIR`、`MINDMAP_NLI_MIN_FREE_MB` | 可选的引用语义校验（ONNX 模型），不配时只做机械核验 |
 
 PDF 视觉识别复用上面的 `MINDMAP_LLM_*`，并要求 `MINDMAP_LLM_MODE=model`；`demo` 模式下 PDF 只回落到文本层，扫描件会返回 422。

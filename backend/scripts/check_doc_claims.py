@@ -1935,6 +1935,16 @@ DRIFT_CANDIDATES: tuple[tuple[str, str, int, str, str], ...] = (
     ("docs/PLAN.md", "40 个用例", 1, "accepted", "版本行（v1.33 附近）：那一版加的参数化用例数"),
     ("docs/PLAN.md", "1 组路由", 1, "accepted", "版本行（v1.33 附近）：当天新增的路由组数"),
     ("docs/PLAN.md", "65 个文件", 1, "accepted", "版本行（v1.39 附近）：当天的测试文件数"),
+    # ---- PR#33（PG 迁移）那一批的条件式读数：写的是方案定稿那天的量
+    ("docs/PLAN.md", "2775 条用例", 1, "accepted",
+     "版本行（v1.46 附近）：PG 迁移当天的用例数，是那一版验收口径的账，不是现状"),
+    ("docs/PG-MIGRATION-PLAN.md", "15 个文件", 1, "accepted",
+     "迁移方案里「动 15 个文件」的清单口径：写的是方案定稿时的改动面（M0–M6 的枚举），"
+     "后续再并进任何一次改动都会变，属版本留档"),
+    ("docs/PG-MIGRATION-PLAN.md", "2775 条用例", 1, "accepted",
+     "方案里算清场代价那一句（2775 × 17.4ms ≈ 48 秒）：按定稿当天的用例数算的一次性账"),
+    ("docs/PG-MIGRATION-PLAN.md", "13 条用例", 1, "accepted",
+     "方案里「方案定稿时按 13 张表算出的 0.140ms」那句：定稿那一刻的表数，不是现状"),
     ("docs/archive/NEXT-PLAN.md", "19 个端点", 1, "accepted",
      "已归档快照的「同步说明（2026-11-07）」：那时是 8 组路由 19 个端点"),
     ("docs/archive/NEXT-PLAN.md", "8 组路由", 1, "accepted", "同上那句同步说明"),

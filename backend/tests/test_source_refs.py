@@ -1,8 +1,6 @@
 """节点引用的三层校验与 API 闭环；所有模型调用均为 mock。"""
 from copy import deepcopy
 import json
-from pathlib import Path
-from uuid import uuid4
 
 from pydantic import ValidationError
 import pytest
@@ -48,10 +46,9 @@ def sources():
 
 @pytest.fixture
 def tree(sources):
-    # 一级分支必须是 3 条：这些树最后都交给 `validate_generated_content`，
-    # 它默认要求 `MIN_BRANCHES = 3`。新增的 c 与其它分支一样带一条能逐字
-    # 对上原文的引用，这样它既不会引入新诊断，也让"某条诊断只出现在某个
-    # 节点"的断言保持原意。
+    # 一级分支没有下限（`MIN_BRANCHES` 已删），三条只是这批用例顺手的规模。
+    # 新增的 c 与其它分支一样带一条能逐字对上原文的引用，这样它既不会引入新
+    # 诊断，也让"某条诊断只出现在某个节点"的断言保持原意。
     return {
         "title": "材料摘要",
         "root": {"id": "r", "label": "材料摘要", "source_refs": [
@@ -77,17 +74,11 @@ def tree(sources):
 
 @pytest.fixture
 def client(monkeypatch):
-    # 使用唯一的临时数据库文件，既不触碰开发库，也不依赖临时目录的 ACL。
-    data = Path(__file__).resolve().parents[1] / "data"
-    data.mkdir(exist_ok=True)
-    db_file = data / f"source-refs-{uuid4().hex}.db"
-    monkeypatch.setenv("MINDMAP_DB_PATH", str(db_file))
+    # 库的隔离由 `conftest.fresh_db` 负责（每用例清表）：不再建临时库文件。
+    # `MINDMAP_DB_PATH` 已废除，写它既不起作用、又会让人以为隔离还靠文件。
     monkeypatch.setenv("MINDMAP_LLM_MODE", "model")
-    try:
-        with guest_client() as api:
-            yield api
-    finally:
-        db_file.unlink(missing_ok=True)
+    with guest_client() as api:
+        yield api
 
 
 @pytest.mark.parametrize("fields", [

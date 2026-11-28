@@ -26,7 +26,6 @@
 """
 from __future__ import annotations
 
-import sqlite3
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -117,7 +116,7 @@ def _raw_parent(map_id: str, node_id: str) -> str | None:
             "ORDER BY id DESC LIMIT 1", (map_id, node_id),
         ).fetchone()
     assert row is not None, f"没有 node_id={node_id} 的事件"
-    return row[0]
+    return row["parent_id"]
 
 
 # --------------------------------------------------------------- 来源：从树推导
@@ -240,39 +239,27 @@ def test_update_also_carries_the_parent_it_belongs_to():
 # --------------------------------------------------------------- 老库：列是后加的
 
 
-def test_existing_table_gets_the_parent_column(tmp_path, monkeypatch):
-    """旧表（没有 `parent_id`）连一次之后就有了，且老行是 NULL、数据一条不少。
+def test_the_parent_column_is_there_and_the_top_up_is_idempotent():
+    """`parent_id` 在表上，且补列幂等。
 
-    这条与 `test_edit_events.py::test_existing_table_gets_the_new_columns` 是同一
-    件事的另一半：那边守的是仓储层的三列，这边守的是**后来在 `edits` 层补的那一列**
-    （仓储层正在被别人改，这一列不能等）。
+    **这条原来造一个 SQLite 老库、连上去看列被补上**——迁到 PostgreSQL 之后那条路
+    不存在了（`MINDMAP_DB_PATH` 已废除，建表只在 `init_schema()`）。等价的事实落在
+    两处：新库的 `DDL` 里就有这一列（`db/schema.py`），已经建过表的老库靠
+    `INCREMENTAL_COLUMNS` 走 `ensure_columns` 补（`test_schema_migrations.py` 的
+    `ensure_columns` 用例守那一半）。这里守的是"列真的在"与"补一次不抛、再补也不变"。
     """
-    legacy = tmp_path / "legacy.db"
-    with sqlite3.connect(legacy) as conn:
-        conn.execute("""CREATE TABLE edit_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, map_id TEXT NOT NULL, run_id TEXT,
-            actor TEXT NOT NULL, kind TEXT NOT NULL, node_id TEXT, field TEXT,
-            before TEXT, after TEXT, depth INTEGER, at TEXT NOT NULL,
-            recorded_at TEXT NOT NULL)""")
-        conn.execute("INSERT INTO edit_events (map_id, actor, kind, at, recorded_at) "
-                     "VALUES ('old', 'user', 'add', 'x', 'x')")
-    monkeypatch.setenv("MINDMAP_DB_PATH", str(legacy))
-
     with repository.connect() as conn:
-        assert "parent_id" not in {row[1] for row in conn.execute("PRAGMA table_info(edit_events)")}
         edits.ensure_schema(conn)
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(edit_events)")}
-        kept = conn.execute("SELECT COUNT(*) FROM edit_events").fetchone()[0]
-        # 幂等：第二次不抛、不重建。
+        columns = {row["column_name"] for row in conn.execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_name = 'edit_events'")}
         edits.ensure_schema(conn)
-        again = {row[1] for row in conn.execute("PRAGMA table_info(edit_events)")}
+        again = {row["column_name"] for row in conn.execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_name = 'edit_events'")}
 
     assert "parent_id" in columns
     assert columns == again
-    # 不做迁移：老行还是 NULL，而 NULL 在这里有确切含义（"当时没记"）。
-    assert kept == 1
-    with repository.connect() as conn:
-        assert conn.execute("SELECT parent_id FROM edit_events").fetchone()[0] is None
 
 
 def test_parent_ids_are_scoped_to_one_map():
@@ -295,8 +282,8 @@ def test_parent_ids_are_scoped_to_one_map():
     assert edits.parent_ids(second) == [("add", "c", "a")]
 
     with repository.connect() as conn:
-        assert conn.execute("SELECT COUNT(*) FROM edit_events WHERE kind = 'add'"
-                            ).fetchone()[0] == 2
+        assert conn.execute(
+            "SELECT COUNT(*) AS total FROM edit_events WHERE kind = 'add'").fetchone()["total"] == 2
 
 
 # --------------------------------------------------------------- 契约没变

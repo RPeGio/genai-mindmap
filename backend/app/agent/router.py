@@ -44,7 +44,7 @@ from app.auth import owner as owner_module
 from app.contracts.source import SourceIdentity
 from app.core.errors import AppError
 from app.generation import quota
-from app.generation.service import GenerationError, ModelNotConfigured
+from app.generation.service import FreeQuotaExhausted, GenerationError, ModelNotConfigured
 from app.knowledge.remember import remember_sources
 from app.memory import summarize as memory_summarize
 from app.settings import store as settings_store
@@ -242,9 +242,10 @@ async def _frames(
         captured["ctx"] = candidate
 
     async def on_checkpoint(content: Any) -> None:
-        # 中途那次落库。**异步**：工具是 async 的、跑在事件循环上，同步写 SQLite
-        # 会把整个循环拿去等写锁——同一个进程里别的 SSE 流会跟着一帧都发不出来。
-        # 交给线程池，阻塞关在那个 worker 里，这一轮生成照常推进。
+        # 中途那次落库。**异步**：工具是 async 的、跑在事件循环上，一次同步的写库
+        # （等池里的连接 + 一次 UPDATE 往返）会把整个循环堵住——同一个进程里别的 SSE
+        # 流会跟着一帧都发不出来。SQLite 时代堵的是写锁，迁到 PG 之后堵的是池与往返，
+        # 结论一样。交给线程池，阻塞关在那个 worker 里，这一轮生成照常推进。
         #
         # 写失败**不抛**：检查点是"跑不完时少丢一点"的补丁，它自己出错不该让一轮
         # 本来能成功的生成失败。真正常态收尾时 `finish()` 会再写一次并清掉这个标记。
@@ -311,6 +312,16 @@ async def _frames(
         failure = {"code": "model_not_configured", "message": str(exc)}
         yield encode_event(ErrorEvent(
             seq=seq + 1, code="model_not_configured", message=str(exc)))
+        finished = True
+    except FreeQuotaExhausted as exc:
+        # 免费档的每日桶用完了。**它也必须排在 `except GenerationError` 之前**
+        # （父子类），理由与下一条相同：这条错误的下一步不是"再试一次"，换模型
+        # 也是同一个桶；界面要显示成"明天再来 / 填自己的密钥"。
+        resolved = runs.STATUS_FAILED
+        failure = {"code": "free_quota_exhausted", "message": str(exc)}
+        yield encode_event(ErrorEvent(
+            seq=seq + 1, code="free_quota_exhausted", message=str(exc),
+            retry_after=exc.retry_after))
         finished = True
     except GenerationError as exc:
         resolved = runs.STATUS_FAILED

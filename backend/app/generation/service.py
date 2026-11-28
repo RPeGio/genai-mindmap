@@ -7,6 +7,7 @@ import math
 import os
 import re
 from collections.abc import Awaitable, Callable, Sequence
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
@@ -184,7 +185,10 @@ def apply_free_tier_ceiling(cap: int) -> int:
     `_nodes_per_call`）：免费档实际只发 16000，按 65536 反解出来的节点数
     是真实容量的四倍多，照着它规划批次必然被 `finish_reason=length` 截断。
     """
-    if _settings_store.resolve().reasoning_effort is None:
+    # 判"是不是免费档"用 `free_tier`（`model_source == SOURCE_FREE`），**不是
+    # `reasoning_effort is not None`**——有的免费模型（目录里没给档位的）不发
+    # 那个键，但 token 照样要夹。
+    if not _settings_store.resolve().free_tier:
         return cap
     return min(cap, FREE_MAX_OUTPUT_TOKENS)
 
@@ -256,9 +260,8 @@ CONTENT_FREEDOM_CONTRACT = (
 #
 # 输入有两种形态，必须分开说：早先只写了「整理」和「不要捏造」，模型对
 # 一句话的主题（如「机器学习」）就严格照做——那四个字里确实没有可整理的
-# 分支，于是只回一个光杆根节点，被 MIN_BRANCHES 拦下。而这个产品本来的
-# 用法就是「说一个主题，给一张图」，所以要把「围绕主题展开框架」和
-# 「带材料的整理」区分开。
+# 分支，于是只回一个光杆根节点。而这个产品本来的用法就是「说一个主题，
+# 给一张图」，所以要把「围绕主题展开框架」和「带材料的整理」区分开。
 #
 # 两种形态在**深度与覆盖**上的规则现在是同一条（能拆就拆、材料没覆盖的按知识
 # 补全）。这一份是**纯主题**那条路（不带材料、或材料太短被降级）的树规则：有材料
@@ -365,12 +368,12 @@ DETAIL_PROMPT = (
     "材料没覆盖的方面按你的知识补全，不要留「材料中没有相关内容」这种空节点。"
     "每个可分解的分支至少 2 个要点，具体几个由内容决定；"
     "不要为了凑数把同一件事拆成两条。\n"
-    "2) 简短的主题或目标（如「机器学习」「帮我规划毕业论文」）：围绕它展开成 "
-    "3-6 个一级分支，每个分支再按上面那条「还能不能再拆」继续往下拆。"
+    "2) 简短的主题或目标（如「机器学习」「帮我规划毕业论文」）：围绕它展开一级分支，"
+    "分支数量按主题的实际需要决定——不设最少条数，也不要凑满某个数字；"
+    "每个分支再按上面那条「还能不能再拆」继续往下拆。"
     "这是框架展开；做法、步骤、判断标准按你的知识写，"
     "但不要编造看起来可核查的出处（书名、论文编号、链接）。\n"
-    "两种情况下所有一级分支加起来不少于 3 条，根节点都必须有子节点，"
-    "只有根节点的结果不合格。"
+    "两种情况下根节点都必须有子节点，只有根节点的结果不合格。"
     # 正反例沿用手写示例的写法（下面 quote 那段也是 ❌/✅）：只说「更具体」时
     # 模型每次都按自己的尺度解释，给一组形态对照它才有稳定的判据。
     # 例子刻意不写任何领域内容——无来源时会被当成可抄的事实，有来源时又不在
@@ -554,6 +557,15 @@ def thinking_options() -> list[dict[str, str]]:
 # 旧图和用户手工删到一条分支的图照常能存能开；demo 是固定占位结构（本来就只有
 # 一个子节点），也显式跳过。同步接口、流式接口共用这一个值，改一处就全改 ——
 # 否则同一个模型结果会被一个入口判成功、另一个判失败。
+#
+# **它已经不再是一条"判死"判据。** 另一支（PR#33 的 dev）曾整个删掉它，理由是
+# 线上实测里"骨架不足就 `too_few_branches`"是整轮失败的头号来源：免费模型两次把
+# 骨架给成 2 条，两次失败就把整轮判成 `too_many_failures`，白烧两个十分钟级的长
+# 调用。合并后的处置是三分支（见 `agent/tools.py::_generate_deep` 对 `plan.flat`
+# 的判据）：① 纯主题（无材料）仍判失败——那是模型确实没话说；② 有材料、第一次
+# 不足：**换输入重问一次**（`_retry_few_branches`）；③ 重问仍不足：**按实际条数
+# 交付**并给一条 `BRANCHES_BELOW_MIN` warn。这个常量现在只剩"重问门槛"与
+# "交付时的最低质量口径"两个用途。
 MIN_BRANCHES = 3
 
 
@@ -580,6 +592,55 @@ class _ModelUnavailable(GenerationError):
     继承 `GenerationError` 是必需的：这两个发请求的出口最终都会被更外层按基类
     捕获，一旦它逃到外面，用户看到的就是"未预期异常"而不是一条可读的失败文案。
     """
+
+
+class FreeQuotaExhausted(GenerationError):
+    """免费平台的**每日额度**用完了。
+
+    与 `_ModelUnavailable` 必须是两个类型：候选循环只捕后者——它换下一个免费模型
+    重试；而免费额度是**账号级的**（OpenCode 实测：免费档是部署方那把 key 共享
+    一个每日桶，正文写 `FreeUsageLimitError`、限额头 `retry-after` 是到明天的
+    秒数），换十个模型也是同一个桶，再发一次请求就是白花一次等待。
+
+    继承 `GenerationError` 是必需的，理由同上：逃出去就是"未预期异常"。
+    """
+
+    def __init__(self, message: str, retry_after: int | None = None) -> None:
+        super().__init__(message)
+        #: 距离免费额度恢复的秒数；响应头没带就是 None。
+        self.retry_after = retry_after
+
+
+def _quota_exhausted_error(response: Any) -> FreeQuotaExhausted | None:
+    """把这个响应判成"免费平台的每日额度用完了"，不是就返回 None。
+
+    判据是**响应正文里的类型名**，不是状态码：OpenCode 免费档用完回
+    `429`（正文 `{"error": {"type": "FreeUsageLimitError", ...}}`，限额头
+    `retry-after` 是到明天的秒数），而 Command Code 的偶发 429（"Upstream
+    model provider is temporarily unavailable"）是"换一个模型往往就通"——同一个
+    状态码，两种性质，正文是唯一能区分的东西。
+
+    供两条发请求的出口在 `_UNAVAILABLE_STATUSES` 判定**之前**调：先查额度再查
+    可用性，顺序反了部署方的额度就会在十来个候选上各白挨一次 429。
+
+    `retry-after` 从响应头取（`FreeUsageLimitError` 实测 68612 秒 ≈ 19.1 小时，
+    正是"到明天窗口重置"的量级）；缺省 None。文案**不复述**上游那串推广链接，
+    用户在界面上需要的是"什么时候能再试"，不是"去哪里订阅"。
+    """
+    try:
+        body = response.text or ""
+    except Exception:  # noqa: BLE001 — 拿不到正文就当"没有额度信息"
+        body = ""
+    if "FreeUsageLimitError" not in body:
+        return None
+    retry_after: int | None = None
+    header = response.headers.get("retry-after") if response.headers else None
+    if header:
+        try:
+            retry_after = int(float(header))
+        except ValueError:
+            retry_after = None
+    return FreeQuotaExhausted("今日免费体验额度已用完，明天再来，或配置自己的模型继续。", retry_after)
 
 
 class ModelNotConfigured(GenerationError):
@@ -1027,29 +1088,105 @@ def _model_for(base: str, model: str, deep_thinking: bool) -> str:
     return model
 
 
-def _stream_frame(data: str) -> tuple[str, str | None] | None:
-    """一帧 `data:` 里的 `(delta.content, finish_reason)`；形状不对返回 None。
+def _stream_chunk(data: str) -> dict[str, Any] | None:
+    """一帧 `data:` 的全部可用字段，形状不对返回 None。
 
-    `content` 与 `finish_reason` 都可能只出现在其中一部分帧里（首帧常见
-    `role`、末帧才带 `finish_reason`），所以两者各自缺省，调用方不该指望
-    "一帧里同时拿到正文和结束原因"。
+    键始终齐全（缺的就是空值）：`text` / `thought` / `reason` / `tool_calls` /
+    `model` / `usage`。几路字段都可能只出现在一部分帧里（首帧常见 `role`、
+    末帧才带 `finish_reason`、`usage` 只会出现在带 `stream_options` 的末帧），
+    所以各自缺省，调用方不该指望"一帧里同时拿到正文、思考与结束原因"。
+
+    `reasoning` 是模型的思考增量。**字段名是 `reasoning` 而不是
+    `reasoning_content`**：Command Code 的免费模型（`recursive/flint-v1.0:free`
+    / `stealth/glyph-cluster:free`）实测逐帧发的是 `delta.reasoning`，探针统计
+    到 `{'role': 9, 'reasoning': 41, 'content': 56}`。DeepSeek 的推理模型用
+    `reasoning_content`，所以两个都认、先认 `reasoning`——多认一个名字的成本是
+    一行，认错的成本是"推理模型的思考过程永远显示不出来"。
+
+    **两个出口共用这一份解析**：`chat_async` 那条只取正文与思考，工具选择轮
+    （`agent.provider._attempt`）还要拼 `delta.tool_calls` 分片。字段名与"两个
+    都认"的规则只该有一份实现——两份实现漂移之后，一个出口能显示思考、另一个
+    不能，而这种差别在代码里看不出来。
     """
     try:
-        choice = json.loads(data)["choices"][0] or {}
+        payload = json.loads(data)
+        choice = payload["choices"][0] or {}
         delta = choice.get("delta") or {}
         text = delta.get("content")
+        thought = delta.get("reasoning")
+        if not isinstance(thought, str) or not thought:
+            thought = delta.get("reasoning_content")
         reason = choice.get("finish_reason")
+        pieces = delta.get("tool_calls")
+        model = payload.get("model")
+        usage = payload.get("usage")
     except (json.JSONDecodeError, KeyError, IndexError, TypeError, AttributeError):
         return None
-    return (text if isinstance(text, str) else "",
-            reason if isinstance(reason, str) else None)
+    return {
+        "text": text if isinstance(text, str) else "",
+        "thought": thought if isinstance(thought, str) else "",
+        "reason": reason if isinstance(reason, str) else None,
+        "tool_calls": [piece for piece in pieces if isinstance(piece, dict)] if isinstance(pieces, list) else [],
+        "model": model if isinstance(model, str) else None,
+        "usage": usage if isinstance(usage, dict) else {},
+    }
+
+
+def _stream_frame(data: str) -> tuple[str, str, str | None] | None:
+    """一帧 `data:` 里的 `(delta.content, delta.reasoning, finish_reason)`。
+
+    与 `_stream_chunk` 同一份解析，只是给"只要正文与思考"的调用方一个三元组。
+    思考与正文分开返回、不拼在一起：正文要拼进 `content` 去解析 JSON，思考只
+    用来告诉页面"它在动"，拼进去会把 JSON 解析搞坏。
+    """
+    chunk = _stream_chunk(data)
+    if chunk is None:
+        return None
+    return (chunk["text"], chunk["thought"], chunk["reason"])
+
+
+# 思考增量的去处。**用 ContextVar 而不是给 `chat_async` 加参数**，两个理由：
+#
+#   1. `chat_async` 的调用方是 `tools._chat`，而测试里有四十来个按脚本回放的假
+#      出口（`chat(system, user, *, max_tokens=None, on_delta=None)`）。加一个
+#      关键字参数会让它们全部 `TypeError`，而它们与"思考过程"这件事毫无关系。
+#   2. 真正的调用点有六个（骨架 / 结构 / 说明的两半 / 分片展开 / node_expand）。
+#      逐个手传参数这种事在这条链上出过一次——`deep_thinking` 当初就是逐个传的，
+#      结果六个点里一个都没传，开关白勾了一整轮（见 `tools._chat` 的注释）。
+#      ContextVar 只有一个设置点（`agent.service._run_tool`），六个点自动都在。
+#
+# 默认 None 同样是硬要求：单测与直接调工具的代码没有消费者，这条路上不能多发一帧，
+# 也不能因为拿不到 sink 就跳过流式请求。
+_thinking_sink: ContextVar[Callable[[str], Awaitable[None]] | None] = ContextVar(
+    "generation_thinking_sink", default=None)
+
+
+def set_thinking_sink(sink: Callable[[str], Awaitable[None]] | None) -> Any:
+    """挂上"思考增量往哪送"。返回的 token 交给 `reset_thinking_sink` 复位。"""
+    return _thinking_sink.set(sink)
+
+
+def current_thinking_sink() -> Callable[[str], Awaitable[None]] | None:
+    """现在有没有人在看思考增量。
+
+    `agent.provider` 用它决定**要不要为了思考走流式**：那条出口默认收整包，
+    只有在有人看的时候才切成 SSE。直接读 `_thinking_sink` 也行，但那样
+    provider 就依赖了一个下划线名字，后续想换通道（比如改成队列）时改不动。
+    """
+    return _thinking_sink.get()
+
+
+def reset_thinking_sink(token: Any) -> None:
+    """恢复上一个 sink。**必须与 `set_thinking_sink` 成对**：不复位会让下一次
+    运行把思考帧发进上一个已经没人读的队列（`_run_tool` 用 `finally` 保证）。"""
+    _thinking_sink.reset(token)
 
 
 async def _chat_streamed(
     base: str,
     request_body: dict[str, Any],
     headers: dict[str, str],
-    on_delta: Callable[[str], Awaitable[None]],
+    on_delta: Callable[[str], Awaitable[None]] | None,
 ) -> dict[str, Any] | None:
     """试一次 `stream: true` 请求：成功返回与一次性路径同形的解析结果。
 
@@ -1061,11 +1198,18 @@ async def _chat_streamed(
     其余一切（服务端不认 `stream` 直接回整包 JSON、流里一段正文都没有、流中途
     断掉、拼起来的正文解析不出对象、网络层报错）都退回 None：预览少几帧可以，
     整次生成不能因为预览机制而失败。
+
+    `on_delta` 可以为 None：写说明那条链没有预览解析器，但它有思考 sink，也要
+    走流式（实测写说明要 232.8 秒，是整条链最长的静默段）。
     """
     content = ""
     finish_reason: str | None = None
     ended = False          # 见到 `[DONE]` 或 finish_reason 才算这次流完整结束
     callback: Callable[[str], Awaitable[None]] | None = on_delta
+    # 思考增量走 ContextVar 那条通道，与 `on_delta`（正文增量）分开：正文的消费者
+    # 是预览解析器（`_GenerateGrowStream`），思考的消费者是"让页面看见它在动"，
+    # 两者出错时该各自降级。`sink` 为 None 时这些帧一个字节都不产生。
+    sink = _thinking_sink.get()
     body = dict(request_body, stream=True)
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS,
@@ -1073,12 +1217,21 @@ async def _chat_streamed(
             async with client.stream("POST", base + "/chat/completions",
                                      content=json.dumps(body, ensure_ascii=False).encode("utf-8"),
                                      headers=headers) as response:
-                # 与 `_chat_once` / `provider._attempt` 同一判据：这些码的意思是
-                # "这个模型此刻不可用"，该立刻交给候选循环换一个。放进下面那条
-                # `except Exception` 就会被吃成"退回一次性请求"，于是同一个 524
-                # 要再等一整个往返（免费档实测单次能跑到 180 秒以上）才得到相同的
-                # 结论——而 524 恰恰是免费档最常撞到的码。
                 if response.status_code in UNAVAILABLE_STATUSES:
+                    # **先把错误体读进来，再判"是不是免费额度用完"**：流式响应在
+                    # 读之前 `.text` 会抛 `ResponseNotRead`（`_quota_exhausted_error`
+                    # 会把它吞成"没有正文"，判据就永远落空）。OpenCode 免费档用完
+                    # 回的就是 429，先按"不可用"处理会让部署方那把 key 在十来个
+                    # 候选上各白挨一次。`_chat_once` / `provider._read_*` 同一处置。
+                    await response.aread()
+                    exhausted = _quota_exhausted_error(response)
+                    if exhausted is not None:
+                        raise exhausted
+                    # 与 `_chat_once` / `provider._attempt` 同一判据：这些码的意思是
+                    # "这个模型此刻不可用"，该立刻交给候选循环换一个。放进下面那条
+                    # `except Exception` 就会被吃成"退回一次性请求"，于是同一个 524
+                    # 要再等一整个往返（免费档实测单次能跑到 180 秒以上）才得到相同的
+                    # 结论——而 524 恰恰是免费档最常撞到的码。
                     raise _ModelUnavailable(
                         f"模型服务返回 HTTP {response.status_code}")
                 response.raise_for_status()
@@ -1093,10 +1246,18 @@ async def _chat_streamed(
                     frame = _stream_frame(data)
                     if frame is None:
                         continue
-                    text, reason = frame
+                    text, thought, reason = frame
                     if reason is not None:
                         finish_reason = reason
                         ended = True
+                    # 思考先上报：它通常排在正文之前（模型先想、后写），而且模型
+                    # 只思考不落笔的那段最需要"它在动"的证据。回调自己坏了就
+                    # 关掉它，不能让"显示思考"这件事连累这次生成。
+                    if thought and sink is not None:
+                        try:
+                            await sink(thought)
+                        except Exception:  # noqa: BLE001 — 纯展示，出错就不显示
+                            sink = None
                     if not text:
                         continue
                     content += text
@@ -1179,6 +1340,12 @@ async def _chat_once(
         return _parse_choice(body, request_body)
     except httpx.HTTPStatusError as exc:
         code = exc.response.status_code
+        # **先查免费额度再查可用性**：OpenCode 免费档用完回的就是 429（正文
+        # `FreeUsageLimitError`），先按"不可用"换候选会把同一个桶再撞十来次。
+        # `_chat_streamed` / `provider._read_*` 同一顺序。
+        exhausted = _quota_exhausted_error(exc.response)
+        if exhausted is not None:
+            raise exhausted from exc
         if code in UNAVAILABLE_STATUSES:
             # 免费档据此换下一个模型；自配端点没有候选，外层会把它变回一条
             # 普通失败（`chat_async` 的候选序列只有一个元素时直接抛它）。
@@ -1340,7 +1507,10 @@ async def chat_async(
     # **免费档不走它**：深度思考那一档会换成 `deep_override()` 或
     # `DEEP_MODEL_FALLBACK` 的名字，而那个模型不在免费名单里——照它发出去就是用
     # 部署方的钱生成，与"免费额度"这个承诺相反。`provider.complete_tools` 同一判据。
-    if resolved.reasoning_effort is None:
+    # 判"是不是免费档"用 `resolved.free_tier`（`model_source == SOURCE_FREE`），
+    # **别用 `reasoning_effort is not None`**——有的免费模型（目录里没给档位的）
+    # 档位就是 None，那是合法值。
+    if not resolved.free_tier:
         model = _model_for(base, model, deep_thinking)
     # 输入侧的物理边界，与调用方是谁无关：装不装得进模型窗口由这里统一守，
     # 否则每个出口各守一个数，迟早分叉。
@@ -1349,7 +1519,7 @@ async def chat_async(
     # 较小者（见它的 docstring）。放在这里而不是调用方，是因为工具、agent 轮次、
     # 一次性接口都从这里出去——一处夹住，三条出口同值。
     requested = max_tokens or MAX_OUTPUT_TOKENS
-    if resolved.reasoning_effort is not None:
+    if resolved.free_tier:
         # 免费档的实测代价：`max_tokens=1400` 时两个免费模型都会把 1400 全花在
         # reasoning 上（`completion_tokens=1400`、`reasoning_tokens=1311`），正文
         # 一个字都没写就 `finish_reason=length`，56.9 秒白等。所以走免费档时给一个
@@ -1361,6 +1531,10 @@ async def chat_async(
         #
         # 两个都夹完再走 `max_tokens_cap()`：cap 是服务端真实的上限，它的约束
         # 优先级更高——不能为了凑够 4000 发出一个一定会 400 的值。
+        #
+        # 夹不夹看的是 free_tier，**不是有没有 effort**：目录里没给档位的免费模型
+        #（effort=None，请求里没有那个键）同样会把 token 烧在思考上——夹住的是
+        # "给思考的预算"，键只是"告诉它按哪档想"。
         requested = max(requested, FREE_MIN_OUTPUT_TOKENS)
         requested = min(requested, FREE_MAX_OUTPUT_TOKENS)
     request_body: dict[str, Any] = {
@@ -1372,26 +1546,35 @@ async def chat_async(
         "temperature": 0.2,
         "max_tokens": min(requested, max_tokens_cap()),
     }
-    if resolved.reasoning_effort:
-        # 只在免费档加这个键：**None 时请求体与加这个字段之前逐字节相同**，
-        # 部署方自己配的端点收不到一个它可能不认识的参数。
-        request_body["reasoning_effort"] = resolved.reasoning_effort
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
     # 免费档的候选序列：上游偶发 429（实测同一时刻连发三次也可能全 200），换一个
     # 免费模型往往就通了。与 `agent/provider.py` 同一策略，只是这条出口没有跨轮的
     # provider 实例可挂状态，就把"这一次已经试过谁"放在这个函数里。
-    if resolved.reasoning_effort is None:
-        order = [model]
+    #
+    # 候选带**各自的档位**（`(id, effort)`）：目录说这个模型能 `none` 就发 `none`，
+    # 没给档位就不发这个键。首发那个的档位已经在 `Resolved.reasoning_effort` 里
+    #（`resolve()` 从同一条记录取的），候选序列里的后续模型则从记录现取——resolved
+    # 只有一个模型名，也只有一个档位。
+    if resolved.free_tier:
+        order: list[tuple[str, str | None]] = [(model, resolved.reasoning_effort)]
+        order += [(record.id, record.effort)
+                  for record in free_models.candidates(base, tried={model})]
     else:
-        order = [model] + free_models.candidates(base, tried={model})
+        order = [(model, None)]
     failure: GenerationError | None = None
-    for index, candidate in enumerate(order):
+    for index, (candidate, effort) in enumerate(order):
         if index:
-            logger.warning("免费模型 %s 暂时不可用，换下一个候选：%s", order[index - 1], failure)
-        # 首个候选复用已经拼好的请求体；后续候选只换模型名，其余字节不动。
-        attempt_body = request_body if candidate == model else dict(request_body, model=candidate)
+            logger.warning("免费模型 %s 暂时不可用，换下一个候选：%s", order[index - 1][0], failure)
+        # 首个候选也走 dict 复制：把档位从"改公共体"变成"每个候选自己的体"，
+        # 逐字节结果与之前一致（首个体本来就不含 effort 键）。
+        attempt_body = dict(request_body, model=candidate)
+        if effort:
+            attempt_body["reasoning_effort"] = effort
         try:
-            if on_delta is not None:
+            # 走不走流式看"有没有人要增量"，两条通道各算一条：写说明那条链没有
+            # 预览解析器（`on_delta is None`），但它是最长的一段（实测 232.8 秒），
+            # 恰恰最需要"它在动"。只按 `on_delta` 判断会让它全程静默。
+            if on_delta is not None or _thinking_sink.get() is not None:
                 streamed = await _chat_streamed(base, attempt_body, headers, on_delta)
                 if streamed is not None:
                     return streamed
@@ -1402,7 +1585,7 @@ async def chat_async(
     if failure is not None:
         # 自配端点没有别的候选，这条错误要与加免费档之前逐字一致（"请检查服务
         # 配置"那句是给部署方的下一步，免费档里的失败则不是配置问题）。
-        if resolved.reasoning_effort is None:
+        if not resolved.free_tier:
             raise GenerationError(f"{failure}，请检查服务配置") from failure
         raise GenerationError(str(failure)) from failure
     raise GenerationError("这个模型地址上没有可用的免费模型")
@@ -1489,20 +1672,6 @@ def _demo_content(text: str, diagram_type: str = "tree") -> DiagramContent:
         children=[Node(id=str(uuid4()), label=DEMO_EDIT_LABEL)]))
 
 
-def _branch_shortfall(count: int) -> GenerationError:
-    """一级分支不足时的错误文案：说清现状、下限与下一步怎么做。
-
-    只说「不合格」用户没法行动；这里给出两条出路——换个说法重问，或者补充材料，
-    因为这两种情况正是模型给不出分支的两大原因（主题太窄、材料太少）。
-    """
-    if count == 0:
-        return GenerationError(
-            "模型只返回了一个根节点，没有任何分支，请换一种说法或补充材料后重试")
-    return GenerationError(
-        f"模型只给了 {count} 条一级分支，少于要求的 {MIN_BRANCHES} 条；"
-        "请换一种说法，或补充更多材料后重试")
-
-
 def _usage_entry(source: Source) -> dict[str, Any]:
     """一份来源 → `source_usage` 的一项。
 
@@ -1524,6 +1693,20 @@ def _usage_entry(source: Source) -> dict[str, Any]:
     return entry
 
 
+def _branch_shortfall(count: int) -> GenerationError:
+    """一级分支不足时的错误文案：说清现状、下限与下一步怎么做。
+
+    只说「不合格」用户没法行动；这里给出两条出路——换个说法重问，或者补充材料，
+    因为这两种情况正是模型给不出分支的两大原因（主题太窄、材料太少）。
+    """
+    if count == 0:
+        return GenerationError(
+            "模型只返回了一个根节点，没有任何分支，请换一种说法或补充材料后重试")
+    return GenerationError(
+        f"模型只给了 {count} 条一级分支，少于要求的 {MIN_BRANCHES} 条；"
+        "请换一种说法，或补充更多材料后重试")
+
+
 def validate_generated_content(
     result: Any, *, sources: list[Source] | None = None,
     enforce_min_branches: bool = True,
@@ -1534,14 +1717,17 @@ def validate_generated_content(
     这是"整棵树一次成型"那条路的出口，**那个出口已经删掉了**（`mindmap_generate`
     随 `MINDMAP_SOURCE_MODE=full` 一起删除，见 `docs/ONE-PATH.md`）：现在唯一的
     生成路（分片）自己建 `MindMapContent`、自己重算 `source_usage`、自己跑
-    `verify_source_refs`，不经过这里。留下来的是它承载的三件**与形态无关**的事：
-    按真实输入重建来源摘要、把模型编造的 `source_refs` 剔掉、按 `MIN_BRANCHES`
-    做质量门槛——用例（`tests/test_source_refs.py`、`tests/test_citation_contract.py`、
-    `tests/test_generation.py`）钉着这三件事，任何将来的整树出口也该复用同一份实现，
-    而不是各写一遍。
+    `verify_source_refs`，不经过这里。留下来的是它承载的两件**与形态无关**的事：
+    按真实输入重建来源摘要、把模型编造的 `source_refs` 剔掉——用例
+    （`tests/test_source_refs.py`、`tests/test_citation_contract.py`）钉着这两件事，
+    任何将来的整树出口也该复用同一份实现，而不是各写一遍。
 
-    `enforce_min_branches` 是**质量**门槛而不是契约门槛：模型整图生成要求一级
-    分支不少于 `MIN_BRANCHES` 条，demo 占位结构与用户已保存的旧图不走这道关。
+    一级分支的下限由 `enforce_min_branches` 控制（缺省 `True`）。**它不是判死判据**：
+    另一支曾整个删掉它（理由是线上"骨架不足即失败"造成整轮 `too_many_failures`），
+    合并后的处置是三分支——纯主题仍判失败、有材料先重问一次、重问仍不足则按实际
+    条数交付并给 `BRANCHES_BELOW_MIN` warn。`agent/tools.py` 在走③那条路时显式传
+    `enforce_min_branches=False`，所以"已经降级过的树"不会在这里被第二次判死。
+    demo 占位结构与用户已保存的旧图本来也不走这道关。
 
     `evidence` 是本次运行累积的命中区间（`RunContext.evidence`）：它回答的是
     "这条引用落在本次可见的那几段原文里吗"，而不是"逐字在不在原文里"。不给

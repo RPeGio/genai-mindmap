@@ -20,37 +20,72 @@
     "reset_graph_notices": {
       "status": "accepted",
       "reason": "测试隔离专用（docstring 明写）：清掉上一个用例留下的图提示。",
-      "evidence": ["backend/tests/conftest.py", "backend/tests/test_graph_skip_notice.py"]
+      "evidence": [
+        "backend/tests/conftest.py",
+        "backend/tests/test_graph_skip_notice.py"
+      ]
     },
     "reset_learned_max_tokens": {
       "status": "accepted",
       "reason": "测试隔离专用（docstring 明写『只给测试用』）：清掉 max_tokens 的学习值。",
-      "evidence": ["backend/tests/test_budget.py", "backend/tests/test_free_models.py"]
+      "evidence": [
+        "backend/tests/test_budget.py",
+        "backend/tests/test_free_models.py"
+      ]
     },
     "is_detail_only_prompt": {
       "status": "accepted",
       "reason": "用例与度量脚本用它判『这是哪一轮』（说明阶段 vs 骨架阶段），产品代码不需要问这个问题。",
-      "evidence": ["backend/tests/test_detail_length.py", "backend/tests/test_detail_sentences.py"]
+      "evidence": [
+        "backend/tests/test_detail_length.py",
+        "backend/tests/test_detail_sentences.py"
+      ]
     },
     "quote_in": {
       "status": "accepted",
       "reason": "内部工具，只被 verify 的用例直接调；产品路径走 verify_source_refs。可以私有化或删，不是接线缺口。",
-      "evidence": ["backend/tests/test_verify_states.py"]
+      "evidence": [
+        "backend/tests/test_verify_states.py"
+      ]
     },
     "prime_history": {
       "status": "accepted",
       "reason": "只在度量脚本 scripts/measure_cross_map.py 里被调用：给一次消融准备历史图。产品路径按需现查。",
-      "evidence": ["backend/scripts/measure_cross_map.py"]
+      "evidence": [
+        "backend/scripts/measure_cross_map.py"
+      ]
     },
     "close_driver": {
       "status": "accepted",
       "reason": "测试隔离专用：驱动是模块级单例，产品里没有任何调用者，而且不该有——它随进程消失，uvicorn 不为它调钩子。原来 docstring 与模块 docstring 都写着『进程退出也调它』，那两处半句已经删掉（docs/WIRING-GAPS.md §12.4 判『删半句，不接退出钩子』）。",
-      "evidence": ["backend/tests/conftest.py", "backend/tests/test_graph_neo4j.py"]
+      "evidence": [
+        "backend/tests/conftest.py",
+        "backend/tests/test_graph_neo4j.py"
+      ]
     },
     "add_edge": {
       "status": "accepted",
       "reason": "产品代码一次都不调它：抽取层按块攒边，落库走 add_edges_bulk（见 graph_ingest）。处置是把它改成 add_edges_bulk([EdgeInput(...)]) 的薄封装，并删掉那条独立的 CYPHER_ADD_EDGE——于是『单条 / 批量』只剩一份校验与一份 MERGE 语义，留着它不再意味着两份实现。§12.4 判『判完大概率删』，判完的结论是留（单条语义被用例钉了 33 处）。",
-      "evidence": ["backend/tests/test_graph_rag.py", "backend/tests/test_graph_resolve.py"]
+      "evidence": [
+        "backend/tests/test_graph_rag.py",
+        "backend/tests/test_graph_resolve.py"
+      ]
+    },
+    "clear_all": {
+      "status": "accepted",
+      "reason": "只给测试用：`tests/conftest.py::fresh_db` 每个用例按反序 `DELETE FROM` 全表并重置序列（见 `app/db/schema.clear_all` 的 docstring）。生产路径刻意没有这个能力——一个能清空业务的公开函数不该出现在 app 的调用图里，所以『只有用例一个调用者』正是它的设计。",
+      "evidence": [
+        "backend/tests/conftest.py",
+        "backend/app/db/schema.py"
+      ]
+    },
+    "drop_columns": {
+      "status": "accepted",
+      "reason": "`ensure_columns` 的对称件，当前零调用。留着是因为部署侧还有一条一次性路径要用它：从 SQLite 迁过来之后把迁移前多出来的历史列删掉（`docs/PG-MIGRATION-PLAN.md` 的M6 一节）。它同时也是『补列』那条路的对照实现，删掉之后下次要删列得重写一遍`information_schema` 查询与 IF EXISTS 判据。",
+      "evidence": [
+        "backend/app/db/schema.py",
+        "docs/PG-MIGRATION-PLAN.md"
+      ]
     }
   }
 }

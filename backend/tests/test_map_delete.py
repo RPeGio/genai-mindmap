@@ -57,9 +57,9 @@ def _create(client: TestClient, title: str = "要删的图", *, with_event: bool
 
 def _count_events(map_id: str) -> int:
     with closing(repository.connect()) as conn, conn:
-        row = conn.execute("SELECT COUNT(*) FROM edit_events WHERE map_id = ?",
+        row = conn.execute("SELECT COUNT(*) AS total FROM edit_events WHERE map_id = ?",
                            (map_id,)).fetchone()
-    return int(row[0])
+    return int(row["total"])
 
 
 def _exists(map_id: str) -> bool:

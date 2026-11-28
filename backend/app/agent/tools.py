@@ -8372,6 +8372,12 @@ GRAPH_SKELETON_TRUTHY = frozenset({"1", "on", "true", "yes"})
 GRAPH_ENTITY_LIMIT = 60
 GRAPH_LINK_LIMIT = 120
 
+# 图谱骨架的启动门槛：少于这个数的"带连接实体"撑不起一个像样的骨架，两段式
+# 不如退回章节骨架。这是**路径选择**的阈值，不是产出的质量门槛——一级分支
+# 本身没有下限（`MIN_BRANCHES` 已删，见 `generation/service.py`），两三个分支
+# 的图照常交付。数字按"至少能摆开一组有关联的实体"取 3。
+GRAPH_ENTITY_FLOOR = 3
+
 # 拿几个实体名去检索。`DEEP_BRANCH_TOP_K = 3` 是每支的条数，这里是**支数**：12 个实体
 # × 3 条 = 36 段原文，与三段式 20 支的检索量同量级，但 query 是材料里的真词。
 GRAPH_QUERY_LIMIT = 12
@@ -10592,7 +10598,7 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
         graph_entities, graph_links = graph_store.subgraph(
             entities=GRAPH_ENTITY_LIMIT, links=GRAPH_LINK_LIMIT,
             scope=[source.id for source in sources] or None)
-        if len(graph_entities) < MIN_BRANCHES:
+        if len(graph_entities) < GRAPH_ENTITY_FLOOR:
             # 这是**真降级**，必须说出来：开关开着、图却没建（或建了但全是孤立实体）
             # 时，用户拿到的是一张"骨架照旧"的图。不说的话他以为两段式生效了，而
             # 覆盖率数字会莫名其妙地退回三段式的水平。
@@ -10601,7 +10607,7 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
                 level=DiagnosticLevel.warn, code="GRAPH_SKELETON_UNAVAILABLE",
                 message=(
                     f"图谱里只有 {len(graph_entities)} 个带连接的实体"
-                    f"（少于 {MIN_BRANCHES} 个），这一次退回章节骨架那条路；"
+                    f"（少于 {GRAPH_ENTITY_FLOOR} 个），这一次退回章节骨架那条路；"
                     "把材料重新入图（`scripts/ingest_graph_corpus.py`）之后再试两段式"
                 ),
             ))
@@ -12534,12 +12540,10 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
     # 会变成一个没有内容却要展开的节点（正好是这次改动要避免的浪费）。真要把两级
     # 搬到这里，正确做法是"分组只是树的形状、完全不进 `skeleton` 那张表"，
     # 而那需要另一轮实测，不在这条路上顺手做。
-    if len(branches) < MIN_BRANCHES:
-        return _fail(
-            "too_few_branches",
-            f"模型只给了 {len(branches)} 条一级分支，少于 {MIN_BRANCHES} 条，无法成图。",
-            branches=len(branches),
-        )
+    #
+    # 一级分支**没有下限**（`MIN_BRANCHES` 已删，理由见 `_generate` 里同一段注释
+    # 与 `generation/service.py`）：给几条就用几条继续，条数差得多时由
+    # `SKELETON_SIZE_OFF` 诊断说明。
     # 一级分支的条数上限与参数模型同一个常量：模型偶尔会无视"最多 N 条"，
     # 这时最多留 20 条，再多的既不在一级分支的可读区间里，也挤占下层预算。
     branches = branches[:min(MAX_CHILDREN, DEEP_MAX_BRANCHES)]

@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import logging
-import sqlite3
 from contextlib import closing
 from typing import Mapping, Sequence
 
@@ -22,13 +21,14 @@ from app.contracts.edits import (
     LabelShrunk,
 )
 from app.contracts.mindmap import DiagramContent
+from app.db.conn import Conn
 from app.mindmaps import repository
 
 logger = logging.getLogger(__name__)
 
 #: 时间格式与 `mindmaps` / `runs` / `user_prefs` / `library_*` 完全一致。
 #: 三处格式不同会有人"谁更准"上错一次——这是仓库里写过的教训（`agent/runs.py:_NOW`）。
-_NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
+_NOW = "nowstamp()"
 
 #: `recent()` 的默认条数与上限。上限存在的理由与别处一样：这是给人读的一屏，
 #: 不是导出通道（要导出该另开一条，而不是把 `limit` 放到一万）。
@@ -56,7 +56,7 @@ FIELD_KINDS = ("update", "style")
 CHANGE_KINDS = ("update", "remove", "add", "move", "style", "repair")
 
 
-def ensure_schema(conn: sqlite3.Connection) -> None:
+def ensure_schema(conn: Conn) -> None:
     """补上 `edit_events` 后来才加的 `parent_id` 列。幂等。
 
     **为什么补列写在这里，而不是 `mindmaps/repository.py` 的 DDL 区**：那张表从
@@ -69,27 +69,16 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     差别只在**它们建自己的表，这里补已有的表**——因为 `edit_events` 的建表语句在
     禁改的仓储层里，而这一列不能等。
 
-    判据与 `repository._ensure_columns` 逐条一致（照抄，不重复发明）：
-
-      - **只吞"列已经存在"**。`ALTER` 还可能因为表名拼错、声明非法而失败，那些
-        必须继续抛——否则迁移出问题时会被静默跳过，而缺列的后果是"事件静默丢失"
-        （INSERT 抛 "no such column" 被 `record` 自己吞掉，`total` 恒为 0，看着
-        和"没人改过"一模一样）。
-      - **不做数据回填**。老行上是 NULL，而 NULL 在这里有确切含义（"当时没记"），
-        比编出来的空串诚实。
-
-    SQLite 没有 `ADD COLUMN IF NOT EXISTS`，"先查再补"不是原子的，两个连接同时
-    第一次打开时会各发一条 `ALTER`，后到的抛 `duplicate column name`。本地单线程
-    撞不到，但"保存"这条路上并发量本来就是常态。
+    **迁到 PostgreSQL 之后这里不再自己查 `PRAGMA`**：`PRAGMA table_info` 在 PG 上
+    不存在（`Conn.execute` 会直接抛 `NotImplementedError`，而 `record()` 的
+    `except Exception` 会把它吞成一条 warning——**编辑事件全部静默丢失**，现象只是
+    "改动统计一直是 0"）。改成调 `db/schema.ensure_columns`：它走
+    `information_schema` + `ADD COLUMN IF NOT EXISTS`，幂等、原子，也不必再自己
+    吞 "duplicate column name" 那个竞态。
     """
-    existing = {row[1] for row in conn.execute("PRAGMA table_info(edit_events)")}
-    if PARENT_COLUMN in existing:
-        return
-    try:
-        conn.execute(f"ALTER TABLE edit_events ADD COLUMN {PARENT_COLUMN} TEXT")
-    except sqlite3.OperationalError as exc:
-        if "duplicate column name" not in str(exc).lower():
-            raise
+    from app.db.schema import ensure_columns
+
+    ensure_columns(conn, "edit_events", {PARENT_COLUMN: "TEXT"})
 
 
 def parents_of(content: DiagramContent) -> dict[str, str | None]:
@@ -200,16 +189,17 @@ def _count_by(conn, column: str, map_id: str,
 
     `kinds` 是"只看这几种 kind 的行"。只有 `by_field` 传它（见 `FIELD_KINDS`）。
     """
-    sql = (f"SELECT {column}, COUNT(*) FROM edit_events WHERE map_id = ? "
+    sql = (f"SELECT {column} AS label, COUNT(*) AS total FROM edit_events WHERE map_id = ? "
            f"GROUP BY {column} ORDER BY COUNT(*) DESC, {column}")
     params: tuple = (map_id,)
     if kinds:
         marks = ",".join("?" for _ in kinds)
-        sql = (f"SELECT {column}, COUNT(*) FROM edit_events "
+        sql = (f"SELECT {column} AS label, COUNT(*) AS total FROM edit_events "
                f"WHERE map_id = ? AND kind IN ({marks}) "
                f"GROUP BY {column} ORDER BY COUNT(*) DESC, {column}")
         params = (map_id, *kinds)
-    return {row[0]: row[1] for row in conn.execute(sql, params) if row[0] is not None}
+    return {row["label"]: row["total"] for row in conn.execute(sql, params)
+            if row["label"] is not None}
 
 
 def summary(map_id: str) -> EditSummary:
@@ -238,10 +228,14 @@ def summary(map_id: str) -> EditSummary:
     它们只说"发生了什么"，不说"为什么"——局限见 `docs/EDIT-LOG.md`。
     """
     with closing(repository.connect()) as conn:
+        # 行工厂是 `dict_row`，原来的 `fetchone()[0]` / `[1]` 一律改按列名取
+        # （见 `app/db/conn.py` 的 `Row`）。这里给聚合列起名字，是因为"第二列是
+        # MAX(recorded_at)"这种位置约定在改名之后会静默错位。
         totals = conn.execute(
-            "SELECT COUNT(*), MAX(recorded_at) FROM edit_events WHERE map_id = ?",
+            "SELECT COUNT(*) AS total, MAX(recorded_at) AS last_event_at "
+            "FROM edit_events WHERE map_id = ?",
             (map_id,)).fetchone()
-        total, last_event_at = totals[0], totals[1]
+        total, last_event_at = totals["total"], totals["last_event_at"]
         by_actor = _count_by(conn, "actor", map_id)
         by_kind = _count_by(conn, "kind", map_id)
         by_field = _count_by(conn, "field", map_id, kinds=FIELD_KINDS)
@@ -250,7 +244,8 @@ def summary(map_id: str) -> EditSummary:
         # `node_count`（加列之前的老行）时，`SUM` 是 NULL 而不是 0，直接进 JSON
         # 会变成一个 `null` 分母。
         generated = conn.execute(
-            """SELECT COUNT(*), COALESCE(SUM(node_count), 0) FROM edit_events
+            """SELECT COUNT(*) AS total, COALESCE(SUM(node_count), 0) AS nodes
+               FROM edit_events
                WHERE map_id = ? AND kind = 'generate'""",
             (map_id,),
         ).fetchone()
@@ -259,10 +254,10 @@ def summary(map_id: str) -> EditSummary:
         # 算成节点改动，比例就再也读不出"每个节点被改了几次"）。
         changed_marks = ",".join("?" for _ in CHANGE_KINDS)
         changed_events = conn.execute(
-            f"""SELECT COUNT(*) FROM edit_events
+            f"""SELECT COUNT(*) AS total FROM edit_events
                 WHERE map_id = ? AND kind IN ({changed_marks})""",
             (map_id, *CHANGE_KINDS),
-        ).fetchone()[0]
+        ).fetchone()["total"]
 
         # 零改动次数。**与分子的 kind 集合是同一个常量**（见 `CHANGE_KINDS`：只要
         # 一边多认一种，就会出现"既不算改动事件、也不算一字未改"的黑洞，而那正是
@@ -271,7 +266,7 @@ def summary(map_id: str) -> EditSummary:
         # （NULL = NULL 在 SQL 里不成立，会被 `NOT EXISTS` 判成"没有改动事件"），
         # 那条数不是"一字未改"，是"当时没记"。
         untouched = conn.execute(
-            f"""SELECT COUNT(*) FROM edit_events AS g
+            f"""SELECT COUNT(*) AS total FROM edit_events AS g
                 WHERE g.map_id = ? AND g.kind = 'generate' AND g.run_id IS NOT NULL
                   AND NOT EXISTS (
                     SELECT 1 FROM edit_events AS e
@@ -279,7 +274,7 @@ def summary(map_id: str) -> EditSummary:
                        AND e.kind IN ({changed_marks})
                   )""",
             (map_id, *CHANGE_KINDS),
-        ).fetchone()[0]
+        ).fetchone()["total"]
 
         # `length()` 对 TEXT 在 UTF-8 下按**字符**算，与前端 `charLength`（码点）
         # 同一口径。三处过滤各管一件事：
@@ -293,7 +288,8 @@ def summary(map_id: str) -> EditSummary:
         #    的唯一用途正是给生成侧定"标题该多长"，拿规则自己造成的缩短去论证它，
         #    是循环论证。
         shrunk = conn.execute(
-            """SELECT COUNT(*), AVG(length(before)), AVG(length(after))
+            """SELECT COUNT(*) AS total, AVG(length(before)) AS before_len,
+                      AVG(length(after)) AS after_len
                FROM edit_events
                WHERE map_id = ? AND field = 'label' AND actor = 'user'
                  AND kind != 'repair'
@@ -312,7 +308,7 @@ def summary(map_id: str) -> EditSummary:
         # 代价：修复删了多少节点**没有专门口径**，只能到 `GET /edits` 的明细里按
         # `kind='repair'` + `subtree_size` 数（见 `docs/EDIT-LOG.md` 的局限那一段）。
         depths = conn.execute(
-            """SELECT depth, COUNT(*) FROM edit_events
+            """SELECT depth AS depth, COUNT(*) AS total FROM edit_events
                WHERE map_id = ? AND kind = 'remove' AND depth IS NOT NULL
                  AND subtree_size = 1
                GROUP BY depth ORDER BY depth""",
@@ -320,7 +316,7 @@ def summary(map_id: str) -> EditSummary:
         ).fetchall()
 
         sizes = conn.execute(
-            """SELECT subtree_size, COUNT(*) FROM edit_events
+            """SELECT subtree_size AS subtree_size, COUNT(*) AS total FROM edit_events
                WHERE map_id = ? AND kind = 'remove'
                GROUP BY subtree_size""",
             (map_id,),
@@ -333,28 +329,35 @@ def summary(map_id: str) -> EditSummary:
         by_kind=by_kind,
         by_field=by_field,
         label_shrunk=LabelShrunk(
-            count=shrunk[0] or 0,
-            avg_before=round(shrunk[1], 1) if shrunk[1] is not None else None,
-            avg_after=round(shrunk[2], 1) if shrunk[2] is not None else None,
+            count=shrunk["total"] or 0,
+            avg_before=round(shrunk["before_len"], 1) if shrunk["before_len"] is not None else None,
+            avg_after=round(shrunk["after_len"], 1) if shrunk["after_len"] is not None else None,
         ),
-        removed_depth={row[0]: row[1] for row in depths},
+        removed_depth={row["depth"]: row["total"] for row in depths},
         removed_subtree=_subtree_histogram(sizes),
-        generated_runs=generated[0] or 0,
-        generated_nodes=generated[1] or 0,
+        generated_runs=generated["total"] or 0,
+        generated_nodes=generated["nodes"] or 0,
         changed_events=changed_events,
         untouched_runs=untouched,
     )
 
 
-def _subtree_histogram(rows: Sequence[tuple[int | None, int]]) -> dict[str, int]:
-    """`[(subtree_size, 次数)]` → `{"size_1": 5, "size_12": 1, "size_unknown": 2}`。
+def _subtree_histogram(rows: Sequence[dict]) -> dict[str, int]:
+    """`[{"subtree_size": n, "total": m}]` → `{"size_1": 5, "size_12": 1, "size_unknown": 2}`。
 
     排序固定（规模升序、`size_unknown` 最后）：同样的数据永远同样的输出，两次调用
-    之间不会因为 SQLite 的扫描顺序而抖动——抖动的统计没法对比"这周和上周"。
+    之间不会因为数据库的扫描顺序而抖动——抖动的统计没法对比"这周和上周"。
+
+    入参是 `dict_row` 的行（原先是 `sqlite3.Row`，当时按 `row[0]` / `row[1]` 取）。
+    改成按列名取之后，这里**必须**给聚合列起名（SQL 里是 `AS subtree_size` /
+    `AS total`），否则 `row["subtree_size"]` 会 KeyError。
     """
-    ordered = sorted(rows, key=lambda row: (1, 0) if row[0] is None else (0, row[0]))
+    ordered = sorted(
+        rows,
+        key=lambda row: (1, 0) if row["subtree_size"] is None else (0, row["subtree_size"]))
     return {
-        "size_unknown" if row[0] is None else f"size_{row[0]}": row[1]
+        "size_unknown" if row["subtree_size"] is None else f"size_{row['subtree_size']}":
+            row["total"]
         for row in ordered
     }
 
@@ -375,16 +378,24 @@ def health() -> EditHealth:
     图不在昨天的窗里。下界只会让报警更难触发（漏报），不会凭空报警。
     """
     with closing(repository.connect()) as conn:
-        window_start, window_end = conn.execute(
-            "SELECT date('now','-1 day') || 'T00:00:00.000Z', "
-            "       date('now') || 'T00:00:00.000Z'").fetchone()
+        # 原来这里是 `date('now','-1 day') || 'T00:00:00.000Z'`（SQLite 的日期函数）。
+        # PG 上的等价写法：取 UTC 今天的日期、减一天，`to_char` 成与仓库里其他时间戳
+        # 同形的定宽文本（`recorded_at` / `updated_at` 都是这种文本，比较靠字典序）。
+        # 用 `AT TIME ZONE 'utc'` 而不是裸 `now()::date`：后者的"日"取决于会话时区，
+        # 服务器时区一变，这个判据的窗口就跟着漂。
+        window = conn.execute(
+            "SELECT to_char(((now() AT TIME ZONE 'utc')::date - 1), 'YYYY-MM-DD') "
+            "         || 'T00:00:00.000Z' AS window_start, "
+            "       to_char((now() AT TIME ZONE 'utc')::date, 'YYYY-MM-DD') "
+            "         || 'T00:00:00.000Z' AS window_end").fetchone()
+        window_start, window_end = window["window_start"], window["window_end"]
         edited = conn.execute(
-            """SELECT COUNT(DISTINCT map_id) FROM edit_events
+            """SELECT COUNT(DISTINCT map_id) AS total FROM edit_events
                WHERE recorded_at >= ? AND recorded_at < ?""",
-            (window_start, window_end)).fetchone()[0]
+            (window_start, window_end)).fetchone()["total"]
         saved = conn.execute(
-            "SELECT COUNT(*) FROM mindmaps WHERE updated_at >= ? AND updated_at < ?",
-            (window_start, window_end)).fetchone()[0]
+            'SELECT COUNT(*) AS total FROM mindmaps WHERE updated_at >= ? AND updated_at < ?',
+            (window_start, window_end)).fetchone()["total"]
 
     suspect = saved > 0 and edited == 0
     if suspect:
@@ -496,7 +507,7 @@ def parent_ids(
                 ORDER BY at DESC, id ASC LIMIT ?""",
             (map_id, *kinds, size),
         ).fetchall()
-    return [(row[0], row[1], row[2]) for row in rows]
+    return [(row["kind"], row["node_id"], row[PARENT_COLUMN]) for row in rows]
 
 
 def clear(map_id: str | None = None) -> int:

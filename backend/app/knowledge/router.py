@@ -16,7 +16,6 @@ GET 是知识库的**只读入口**：列出库里有哪些材料、每份被几
 """
 import asyncio
 import logging
-import sqlite3
 import threading
 import time
 from contextlib import closing
@@ -388,14 +387,16 @@ def _preview_evidence(
         quote = block[left:right].strip()
         return (quote, left, right) if name in quote else None
 
-    # SQLite 只读连接不会执行 repository.connect() 的建表和迁移；只取块而非整篇。
-    uri = repository.db_path().resolve().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True)) as conn:
+    # 「只读、不触发建表」这个理由在 PG 上由 `repository.connect()` 本身满足：建表只在
+    # `init_schema()` 里跑一次，connect() 只是从池里取一条连接。原来的 `sqlite3` 只读
+    # 连接不能留——`db_path()` 现在返回 DSN，`Path.resolve()` 会 AttributeError。
+    with closing(repository.connect()) as conn:
         @lru_cache(maxsize=32)
         def load_block(source_id: str, start: int, end: int):
             return conn.execute(
-                f"SELECT filename, length(text), substr(text, ?, ?) FROM {library.SOURCES_TABLE} "
-                "WHERE id = ?", (start + 1, end - start, source_id),
+                f"SELECT filename, length(text) AS total, substr(text, ?, ?) AS body "
+                f"FROM {library.SOURCES_TABLE} WHERE id = ?",
+                (start + 1, end - start, source_id),
             ).fetchone()
 
         for name in names:
@@ -403,14 +404,15 @@ def _preview_evidence(
                 if not (0 <= start < end and end - start <= 50000):
                     continue
                 row = load_block(source_id, start, end)
-                if row is None or row[1] is None or end > row[1] or row[2] is None:
+                if (row is None or row["total"] is None or end > row["total"]
+                        or row["body"] is None):
                     continue
-                found = excerpt(str(row[2]), name)
+                found = excerpt(str(row["body"]), name)
                 if found is None:
                     continue
                 # 坐标指向整个原始证据块；quote 是其中逐字摘录的短句。
                 result.setdefault(name, []).append(AliasEvidence(
-                    source_id=source_id, filename=row[0] or "未命名材料",
+                    source_id=source_id, filename=row["filename"] or "未命名材料",
                     start=start, end=end, quote=found[0], kind="graph_edge",
                 ))
                 if len(result[name]) >= 2:
@@ -420,10 +422,12 @@ def _preview_evidence(
             # 孤立实体没有 REL 坐标。最多扫描最近 100 篇的前 5 万字，逐字命中才展示；
             # 这只能说明材料中出现过名字，不声称这篇就是图谱抽取它的来源。
             rows = conn.execute(
-                f"SELECT id, filename, substr(text, 1, 50000) FROM {library.SOURCES_TABLE} "
+                f"SELECT id AS source_id, filename, substr(text, 1, 50000) AS body "
+                f"FROM {library.SOURCES_TABLE} "
                 "ORDER BY last_used_at DESC, id LIMIT 100"
             )
-            for source_id, filename, block in rows:
+            for row in rows:
+                source_id, filename, block = row["source_id"], row["filename"], row["body"]
                 if not block:
                     continue
                 for name in sorted(missing):

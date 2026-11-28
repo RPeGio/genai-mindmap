@@ -3,6 +3,11 @@
 > 起于 m16558：免费额度不能写死模型名。Command Code 的 coding plan 里标 `:free`
 > 的那些模型在活动期间不收费，但**名单不是常驻的**——平台会新上架免费模型，也会把
 > 已有的下架，下架之后再用那个名字只会 400。所以选谁是运行时现问的。
+>
+> 2026-11-28 起供应商换到 **OpenCode**（用户拍板）：它的目录自带
+> `capabilities.reasoning`（思考档位），免费聊天模型有 10 个，而且**能把思考关掉**
+> （`none` 档或 `toggle`），这是 Command Code 给不了的。Command Code 的判定路径
+> 保留（同一个"GET {base}/models"模式认得出两种形状），部署方把地址换回去它照样工作。
 
 代码只有两个文件：`backend/app/generation/free_models.py`（发现与排序）与
 `backend/app/settings/store.py` 里那段免费档替换（决定"这一次用不用免费档"）。
@@ -18,7 +23,9 @@
   `max_tokens` 也不会被抬高）；
 - 打开之后，只影响**借用部署方配置的人**（自己没填密钥的那些）。
 
-## 2. API 事实（2026-11-23 实测）
+## 2. API 事实（2026-11-23 Command Code 实测；2026-11-28 换 OpenCode 后实测）
+
+### Command Code（原供应商，判定路径保留）
 
 | 事实 | 值 |
 | --- | --- |
@@ -37,6 +44,33 @@
 `supported_endpoints` 里必须带 `/chat/completions` 才算可用：105 个模型里有 12 个只
 支持 `/messages`（Anthropic 格式）。如果哪天某个免费模型只挂在那条路上，选它出来会
 让每次调用都 400，而报错文案（"模型服务返回 HTTP 400"）完全看不出该换模型。
+
+### OpenCode（现供应商，2026-11-28 实测）
+
+| 事实 | 值 |
+| --- | --- |
+| 模型列表 | `GET https://opencode.ai/inference/openai/v1/models`，**带 key 才 200**（80 个模型）；目录原型 `https://opencode.ai/zen/v1/models` 无需鉴权（110 个），形状一致 |
+| 推理端点 | `https://opencode.ai/inference/openai/v1`（OpenAI 兼容）；`compatibility.reasoning_field: "reasoning_content"`——我们的 `_stream_frame` 两个名字都认，不用改 |
+| 免费判据 | `type == "chat"` 且 `cost.text.input/output.price` 都是 **0**（`big-pickle` 连 `-free` 后缀都没有，照样免费）；`recommended_api`（有就认）必须是 `chat-completions` |
+| 实测免费聊天模型 | 10 个：`seaglass-alpha-free` / `nemotron-3.5-super-vl-free` / `hy4-flash-free` / `beam-free` / `nemotron-3.5-lightning-free` / `iceman-free` / `flint-40b-free` / `mimo-v2.6-flash-free` / `deepseek-v4.1-flash-free` / `big-pickle` |
+| 思考档位 | `capabilities.reasoning.effort` 列表 + `toggle`；**"关思考"的形式是 `none`**（effort 列表直接含，或 `toggle:true` 加出来）——字面 `off` 任何模型都没有；实测 `none` 档下发 `reasoning_effort: "none"` |
+| 能关思考的 | `nemotron-3.5-super-vl-free` / `hy4-flash-free`（列表直接含 `none`）、`deepseek-v4.1-flash-free`（`toggle:true`）；`beam-free` / `flint-40b-free` / `seaglass-alpha-free` 有档位但无 `none`；`big-pickle` / `iceman` / `lightning` / `mimo` **没有档位信息**（发一个它没声明的档位才是真的 400） |
+| 限额 | **没有固定次数**——免费模型用完当天额度时 429 `FreeUsageLimitError`，`retry-after` 实测 68612~68615 秒 ≈ 19.1 小时（每日窗口）；正文原话 "Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going" |
+| key 的形状 | Console/workspace key（`oc_` 开头）**可以直接调 API**（429 是额度不是鉴权——"免费模型只认 opencode 客户端"这个担心被实测排除）；付费模型访问默认关闭（403 `permission_error`，去 console 的 Model access 里开） |
+| 客户端镜像提醒 | `open-code.ai` 是**第三方镜像**（github.com/lym0932/open-code.ai），真站是 `opencode.ai` |
+
+**两类 429 不能混**：OpenCode 的每日桶 429（正文带 `FreeUsageLimitError`）是**账号级**的
+——换任何一个免费模型都还是它，所以这一档**不换候选**，直接抛
+`FreeQuotaExhausted`（文案"今日免费体验额度已用完，明天再来，或配置自己的模型继续"，
+`retry_after` 透传）；上游偶发的模型级 429 仍然走"换下一个候选"。判据是**正文里的
+类型名**，不是状态码——Command Code 偶发的模型级 429 与它同码不同性。
+
+`retry_after` 透到哪了：`FreeQuotaExhausted` → `ErrorEvent.retry_after`（**SSE 的
+`error` 帧**，前端据此写"约 19 小时后恢复"）→ 前端 `failures.ts` 的
+`free_quota_exhausted` 卡片。它是 `GenerationError` 的**子类**，所以三个出口
+（`backend/app/agent/service.py` 的 except 链、工具内异常那条、`backend/app/agent/router.py`
+的兜底）都必须把它排在 `except GenerationError` **之前**——顺序反了它会被吞成可重试的
+`generation_failed`，卡片永远不出现。
 
 ## 3. 三条实测约束 → 三个设计决定
 
@@ -99,20 +133,35 @@ TTL 取 1 小时：上下架不是分钟级事件，而每次刷新要占上游 
 只接一条会得到"agent 那轮换了、写内容那次没换"——AGENTS.md 那条"改一个能力的入口
 要检查所有会走到它的路径"讲的就是这个。
 
-## 4. `reasoning_effort`：不给就会白等
+## 4. `reasoning_effort`：档位跟着模型走，不给就会白等
 
-两个免费模型**不支持 `off`**（400：`does not support reasoning_effort "off"`），但支持
-`low`。不传这个参数时它们的思考会吃掉整个输出预算：
+**2026-11-28 改版**：档位不再是写死的一个 `"low"`，而是**每模型各自**的，来源三档：
 
-| 配置 | 结果 |
-| --- | --- |
-| 不传 `reasoning_effort`，`max_tokens=1400` | **56.9 秒**、`completion_tokens=1400`、其中 `reasoning_tokens=1311`、**正文空串**、`finish_reason=length` |
-| `reasoning_effort="low"`，带 tools | 8.9 秒、`comp=385 reasoning=316`、`finish=tool_calls` |
-| 不传 `reasoning_effort`，`max_tokens=4000` | 正常，`comp=67 reasoning=14 finish=stop` |
+1. **OpenCode 目录**：`capabilities.reasoning.effort` 列表里有 `none` 就发 `none`；
+   没有 `none` 但有列表就取**最省**的一档（`_EFFORT_RANK` 全序，`none` < `minimal` <
+   `low` < … < `max`）；`toggle:true` 视同有 `none`（实测 deepseek-v4.1-flash-free
+   就是这么声明的）；**没有档位信息就不发这个键**——发一个目录没声明的档位是实测
+   会 400 的形状（那四个无档位模型）。目录顺序完整保留在 `FreeModel.effort_options`
+   里，设置面板的"思考强度"下拉按它渲染（登录用户可以自己挑，挑哪档发哪档；
+   免费档的自动档只显示、不让他们改）。
+2. **Command Code 兜底 `FALLBACK_EFFORT = "low"`**：它的目录不带 capabilities，
+   档位未知。它那两个免费模型实测**不支持 `off`**（400：`does not support
+   reasoning_effort "off"`），但支持 `low`；不传时思考会吃掉整个输出预算：
 
-所以走免费档时两件事一起做：发 `reasoning_effort: "low"`，并且给 `max_tokens` 一个
-**下限** `FREE_MIN_OUTPUT_TOKENS = 4000`（调用方要得更少也抬到 4000）。抬完之后仍要
-过 `max_tokens_cap()`——那是服务端真实上限，不能为了凑够 4000 发一个一定会 400 的值。
+   | 配置 | 结果 |
+   | --- | --- |
+   | 不传 `reasoning_effort`，`max_tokens=1400` | **56.9 秒**、`completion_tokens=1400`、其中 `reasoning_tokens=1311`、**正文空串**、`finish_reason=length` |
+   | `reasoning_effort="low"`，带 tools | 8.9 秒、`comp=385 reasoning=316`、`finish=tool_calls` |
+   | 不传 `reasoning_effort`，`max_tokens=4000` | 正常，`comp=67 reasoning=14 finish=stop` |
+
+3. **候选序列里后续模型的档位**：由两个模型出口（`chat_async` 与 `agent/provider`）
+   从候选记录里**现取**——`resolve()` 只回答"首选那个模型发什么"，它不知道运行中
+   会换到谁。
+
+与档位配套的是 `max_tokens` 的**下限** `FREE_MIN_OUTPUT_TOKENS = 4000`（调用方要得更少
+也抬到 4000）。抬完之后仍要过 `max_tokens_cap()`——那是服务端真实上限，不能为了凑够
+4000 发一个一定会 400 的值。夹不夹看 `Resolved.free_tier`（"这次走的是免费档"），
+不看"有没有档位"——目录里没给档位的免费模型照样要夹（夹的是"给思考的预算"）。
 
 注意这也是"为什么免费档慢"的一半原因：24.6 tok/s 的吞吐加上每个节点都要写说明，
 一张四十节点的图要几分钟。部署方想快就用自己那行填密钥，那样根本不进这一档。
@@ -151,12 +200,33 @@ TTL 取 1 小时：上下架不是分钟级事件，而每次刷新要占上游 
 这个数只对"结构那一次"验算过。**补说明那一次不需要 16000**：它按节点数切两半、
 每半最多 40 个节点，而一次写说明的输出成本是 `per_node_tokens(detail_chars=150,
 refs=0) ≈ 151` tok/节点（说明不带引用，只有正文），40 个约 6000 tok，16000 有充足
-余量。写说明是 `chat_async` 那条出口、不传 `on_delta`，所以它走的是一次性请求，
-撞上限的表现是 `_fill_details_half` 收到 `GenerationError` → 那一半全丢（`salvage`
-回收不了半截 JSON 里的说明），实测离上限还有一倍以上余量。
+余量。写说明是 `chat_async` 那条出口、**不传 `on_delta`**（没有预览解析器），但自
+`thinking` 帧之后它仍走流式——思考通道是另一条上下文变量，`_chat_streamed` 的
+`on_delta` 因此可以是 `None`。撞上限的表现是 `_fill_details_half` 收到
+`GenerationError` → 那一半全丢（`salvage` 回收不了半截 JSON 里的说明），实测离上限
+还有一倍以上余量。
 
 两条模型出口（`chat_async` 与 `provider._attempt`）都要夹，`FREE_MAX_OUTPUT_TOKENS`
 和 `FREE_MIN_OUTPUT_TOKENS` 一样只在 `resolve()` 标了 `reasoning_effort` 时生效。
+
+## 4.6 生成预算 `max_seconds` 按免费档的实测调到了 1800
+
+夹住 `max_tokens` 之后整条链路仍要 **5–10 分钟**，而 `RunBudget.max_seconds` 的
+默认值原先照着付费档（103.5 秒）拍的 600 秒——免费档实测 **567.6 秒**（33 节点：
+结构段 311.7s + 写说明段 232.8s + 收尾 12.7s），另有一次 600.1 秒被掐断。也就是说
+600 秒对免费档不是"余量偏薄"，是**刚好卡在正常生成的耗时上**：同样一张图，节点多
+几个就会在收尾前被 `budget_exhausted` 打断。
+
+所以默认值改成 **1800 秒**（`backend/app/agent/contracts.py` 的 `RunBudget`），
+取三倍余量。上限仍是 3600——那是"卡住不动"的物理边界，不为了免费档放宽。
+
+两个配套事实：
+
+- **前端根本不发 `budget`**，所以改默认值就是改实际生效值，不需要动前端。
+- **systemd 的 `TimeoutStopSec` 故意留在 90 秒**，没有跟着调大到 30 分钟：发版是
+  需要立刻生效的运维动作，不能因为有人在等免费档生成而挂 30 分钟。被打断的那次
+  有检查点兜着（见 `docs/AGENT_STREAM_PROTOCOL.md` 的「检查点」一节），用户能在
+  "上次的结果"里点「补齐说明」接着做完。
 
 **上限还要进"按上限反推容量"的地方**：`agent.tools._max_tokens()` 与它下游的
 `_nodes_per_call()` 不发请求，却用这个数算"这次装得下几个节点"。少这一道时免费档

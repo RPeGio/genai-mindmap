@@ -997,6 +997,20 @@ export type AgentEvent =
    * 超时会掐断连接。它不带业务进度：真实进度看 `stage` / `tool_start` / `node_grow`。
    */
   | { type: 'heartbeat'; seq: number; waited_ms: number }
+  /**
+   * 模型正在思考的滚动片段。
+   *
+   * 用途**只有一个**：让用户知道模型还在动。界面上固定只显示一行、滚动更新，
+   * 不展开、不折叠、不进事件列表——那些内容既不是结论也不是证据，读它不会
+   * 让用户更快拿到图。
+   *
+   * 为什么需要它：实测免费档一次生成 567.6 秒（结构段 311.7s、写说明段
+   * 232.8s），这五分钟里事件流上只有每 10 秒一次的 `heartbeat`，从页面看是
+   * **彻底静默**——用户分不清"在跑"与"卡死了"，而这两件事该做的操作完全相反。
+   *
+   * `text` 是增量片段（服务端已截到尾部 200 字符），不是完整思考过程。
+   */
+  | { type: 'thinking'; seq: number; text: string }
   | {
       type: 'done';
       seq: number;
@@ -1059,7 +1073,7 @@ export type AgentEvent =
        */
       partial_reason?: string | null;
     }
-  | { type: 'error'; seq: number; code: string; message: string; limit?: string };
+  | { type: 'error'; seq: number; code: string; message: string; limit?: string; retry_after?: number };
 
 // ---- 用户偏好 ----
 
@@ -1141,6 +1155,19 @@ export interface ModelSettings {
   deep_model_effective: string;
   /** `MINDMAP_LLM_MODE` 的原值。`demo` 表示"配好了也不会调模型"，**只读**。 */
   llm_mode: string;
+  /**
+   * 这次生成会发出去的思考档位；`null` = 不发这个键（走服务商默认）。
+   *
+   * 免费档时它来自模型目录（每模型各自），用户自己挑的走自己那行——两个来源
+   * 面板都只是**显示**，改它要走保存请求。
+   */
+  reasoning_effort?: string | null;
+  /**
+   * 档位下拉的选项。**用户自己管的那份**：存过自定义列表就用它，否则是内置默认
+   * 五档（`off/low/medium/high/max`）——面板永远有得选，不再问供应商要。
+   * 例外是免费档（`model_source === 'free'`）：那时它来自模型目录，且**只读**。
+   */
+  reasoning_effort_options: string[];
   /** 地址 / 密钥 / 模型名三项齐了没有。判据与后端 `_config()` 一致。 */
   configured: boolean;
   /**
@@ -1193,6 +1220,18 @@ export interface SaveModelSettingsRequest {
   /** 省略 = 不改；空串 = 清掉覆盖、回落环境变量。 */
   model?: string | null;
   deep_model?: string | null;
+  /**
+   * 思考档位。`null` = 不改；`""` = 清掉（请求里不发这个键，走服务商默认）；
+   * 其余值必须在自己那行的档位列表里——不在列表里的值后端 400
+   * `settings_effort_invalid`。
+   */
+  reasoning_effort?: string | null;
+  /**
+   * 思考档位列表本身（编辑态「保存」提交的就是它）。`null` = 不改；给了就**整表
+   * 替换**（去重保序、空白项丢弃、"清空即删"；全清空 = 恢复内置默认五档）。
+   * 与 `reasoning_effort` 同一次提交时，档位按**改完之后的列表**校验。
+   */
+  effort_options?: string[] | null;
   /** 显式清除已保存的密钥。与同时提交 `api_key` 冲突（400 `settings_clear_conflict`）。 */
   clear_api_key: boolean;
   /**

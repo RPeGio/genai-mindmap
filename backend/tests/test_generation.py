@@ -9,7 +9,6 @@ from app.contracts.mindmap import MAX_TREE_DEPTH, MAX_TREE_NODES, MindMapContent
 from app.generation.service import (
     CONTEXT_TOKEN_LIMIT,
     DETAIL_PROMPT,
-    MIN_BRANCHES,
     THINKING_MODELS,
     GenerationError,
     _demo_content,
@@ -36,8 +35,8 @@ def _oversized(ratio: float = 1.6) -> str:
 def _tree(branches: int) -> dict:
     """造一棵有 `branches` 条一级分支的树。
 
-    一级分支下限是 3，所以「合法模型结果」的最小形态是三条空分支 —— 老用例里
-    只写一条分支的 fixture 现在会被挡下，凡是断言生成成功的用例都得用这个函数。
+    一级分支**没有下限**（`MIN_BRANCHES` 已删）：几条分支都是"合法模型结果"，
+    这个函数只是让各用例方便造任意大小的树。
     """
     return {"title": "测试", "root": {"id": "1", "label": "测试", "children": [
         {"id": f"b{index}", "label": f"分支{index}", "children": []}
@@ -278,53 +277,49 @@ class ParseModelJsonTest(unittest.TestCase):
 
 
 class BranchFloorTest(unittest.TestCase):
-    """一级分支下限（`MIN_BRANCHES = 3`）：只作用于模型整图生成这条路径。
+    """一级分支的下限：合并之后是**三段处置**，不是一条"判死"。
 
-    下限是**质量**要求而不是合法性要求：`MindMapContent.validate_tree()` 不加这道
-    门槛，旧图和用户手工删到一条分支的图照常能存能开；demo 也显式跳过。
+    两条线并行解过同一个线上问题（免费模型两次把骨架给成 2 条一级分支，每次判
+    `too_few_branches`，两次失败把整轮判成 `too_many_failures`，白烧两个十分钟级
+    的长调用）：dev 分支的办法是**整个删掉下限**（`ge=3` → `ge=1`，代码不再卡）；
+    本仓 main 的办法是**分三种情形**（见 `agent/tools.py::_generate_deep`）：
+    ① 纯主题（无材料）仍判失败——那是模型确实没话说；② 有材料、第一次不足：换
+    输入重问一次（`_retry_few_branches`）；③ 重问仍不足：**按实际条数交付**并给
+    一条 `BRANCHES_BELOW_MIN` warn。
 
-    门槛住在 `validate_generated_content()` 里，agent 的 `mindmap_generate` 收尾
-    走的就是它，所以这里直接对那个函数断言——经由一条已经删掉的同步出口去测，
-    测到的只会是那条出口有没有接上它，而不是门槛本身。
+    合并取的是后者（有材料时不再整轮判死，前者的诉求已经被③覆盖），所以这组用例
+    钉的是"三段处置各自成立"，而不是"删得干净"。
     """
 
-    def test_single_branch_is_rejected(self):
-        """一条分支就是一条链，不是层次结构。
+    def test_the_floor_still_rejects_a_bare_skeleton_by_default(self):
+        """缺省 `enforce_min_branches=True`：1–2 条的树仍判失败。
 
-        文案必须可操作：说清模型给了几条、要求几条，并给出「换一种说法」或
-        「补充材料」这两条出路，而不是干巴巴一句「不合格」。
+        **这不是把 dev 那个决定撤掉**：它只作用在"整树一次成型"这条出口上，而产品
+        路径（`_generate_deep`）在骨架那一步已经做过三分支处置——走到这里时会显式
+        传 `enforce_min_branches=False`（见 `tools.py` 的 `branches_degraded`）。直接
+        调用这个函数的旧入口仍然保留质量门槛。
         """
-        with self.assertRaises(GenerationError) as raised:
-            validate_generated_content(_tree(1))
-        message = str(raised.exception)
-        self.assertIn("分支", message)
-        self.assertIn("1 条", message)
-        self.assertIn("换一种说法", message)
-        self.assertIn("补充更多材料", message)
+        for branches in (1, 2):
+            with self.subTest(branches=branches), self.assertRaises(GenerationError):
+                validate_generated_content(_tree(branches))
 
-    def test_two_branches_are_rejected(self):
-        with self.assertRaises(GenerationError) as raised:
-            validate_generated_content(_tree(2))
-        self.assertIn("2 条", str(raised.exception))
-
-    def test_root_only_tree_is_rejected(self):
-        """光杆根节点与「分支不够」是两种文案：前者连层次都没有。"""
-        tree = {"title": "测试", "root": {"id": "1", "label": "测试", "children": []}}
-        with self.assertRaises(GenerationError) as raised:
-            validate_generated_content(tree)
-        self.assertIn("没有任何分支", str(raised.exception))
-
-    def test_three_branches_pass(self):
-        content, diagnostics = validate_generated_content(_tree(3))
-        self.assertEqual(len(content.root.children), 3)
+    def test_the_degraded_path_passes_with_the_flag_off(self):
+        """降级过的那棵树（`branches_degraded=True`）到这里不再被第二次判死。"""
+        content, diagnostics = validate_generated_content(
+            _tree(2), enforce_min_branches=False)
+        self.assertEqual(len(content.root.children), 2)
         # 密度诊断不在这条出口里：它只是提示，由调用方（agent 的生成收尾）决定要不要带。
         self.assertEqual(diagnostics, [])
 
-    def test_demo_single_child_placeholder_still_passes(self):
-        """demo 是固定占位结构，本来就只有一个子节点，不该被模型质量门槛打回。
+    def test_prompt_still_asks_for_children_on_the_root(self):
+        """条数的硬门槛退到三段处置里了，提示词里的引导还在：根节点必须有子节点——
+        光杆根节点不是"条数不够"，是"没有内容"，这句必须留。"""
+        self.assertIn("根节点都必须有子节点", DETAIL_PROMPT)
+        self.assertIn("按主题的实际需要决定", DETAIL_PROMPT)
+        self.assertNotIn("不少于 3 条", DETAIL_PROMPT)
 
-        demo 出口（agent 的 run）从不经过这道校验，仍是显式关掉它更接近真实调用。
-        """
+    def test_demo_single_child_placeholder_still_passes(self):
+        """demo 是固定占位结构，本来就只有一个子节点——生成侧显式跳过这道关。"""
         content, _ = validate_generated_content(
             _demo_content("测试").model_dump(), enforce_min_branches=False)
         self.assertEqual(len(content.root.children), 1)
@@ -333,9 +328,6 @@ class BranchFloorTest(unittest.TestCase):
         """契约校验不设分支下限：旧图与手工编辑后的图必须照常能存能开。"""
         content = MindMapContent.model_validate(_tree(1))
         self.assertEqual(len(content.root.children), 1)
-
-    def test_min_branch_constant(self):
-        self.assertEqual(MIN_BRANCHES, 3)
 
 
 class PromptQualityTest(unittest.TestCase):
@@ -348,9 +340,12 @@ class PromptQualityTest(unittest.TestCase):
     （见 `tests/test_citation_contract.py`）。
     """
 
-    def test_prompt_states_the_point_and_branch_floor(self):
+    def test_prompt_states_the_point_floor_and_no_branch_floor(self):
+        """每个可分解分支至少 2 个要点是**结构**要求；一级分支条数则明确"按需"——
+        写死的"不少于 3 条"会跟删掉 `MIN_BRANCHES` 的决定打架。"""
         self.assertIn("至少 2 个要点", DETAIL_PROMPT)
-        self.assertIn("不少于 3 条", DETAIL_PROMPT)
+        self.assertIn("按主题的实际需要决定", DETAIL_PROMPT)
+        self.assertNotIn("不少于 3 条", DETAIL_PROMPT)
 
     def test_material_branch_allows_expanding_beyond_the_material(self):
         """**内容可以展开**，但出处必须标：这是这一轮改掉的旧要求。

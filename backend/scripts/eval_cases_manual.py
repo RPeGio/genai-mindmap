@@ -111,8 +111,8 @@ class ManualCase:
 MANUAL_SOURCE_HASHES: dict[str, str] = {
     "docs/AGENT_PLAN.md": "95c19a06c4deb5fc616d05723590f2edf8f8e257723f705b1b017083bd21435a",
     "docs/RAG-DECISIONS.md": "d7721ea30d186e833297a85925431c4e5c55921fb8da1b86a480d7782a536489",
-    "docs/PLAN.md": "b5291b5bfacb0ba36eb197e8254e514f5d1d4ac61bda70e97f98939181cd7bd3",
-    "docs/ARCHITECTURE.md": "ea124d464f168cd35df73ed26dd15fe69fd897c8f2186e5500493e2732fc3618",
+    "docs/PLAN.md": "b7e2d264d2c1878189648c3038f8e5a37764c1a807747a967612f6690e7aafc2",
+    "docs/ARCHITECTURE.md": "8bae72a72f7d865657cefca100dabeadd5adb860fa32bb0d6128db3412fa7b7f",
 }
 """这四份材料**已标注章节正文**的 `sha256`；对不上就是标注覆盖的正文变了，整套要复核。
 
