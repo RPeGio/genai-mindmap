@@ -46,13 +46,18 @@ from __future__ import annotations
 
 import logging
 import os
-import sqlite3
 import time
 from contextlib import closing
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from app.core.errors import AppError
+from app.db.conn import Connection, Row
+from app.db.errors import DatabaseError
+
+if TYPE_CHECKING:  # 仅注解：运行时这层 import 会与 generation.free_models 成环
+    from app.generation import free_models
 
 logger = logging.getLogger(__name__)
 
@@ -63,10 +68,6 @@ logger = logging.getLogger(__name__)
 #: 一行的去处**（迁移就是把 `id = 1` 那一行搬成 `owner = ''`，不搬成任何一个 URI）。
 TABLE = "model_settings"
 INSTANCE_OWNER = ""
-
-#: 迁移时老表临时叫这个名字。带版本号是为了让"迁移到一半被杀掉"这件事可以被识别：
-#: 下次启动看到 `_legacy` 表还在、新表也在，就知道要补一次搬运而不是从头重来。
-_LEGACY_TABLE = f"{TABLE}_legacy_v1"
 
 #: 环境变量名。与 `generation/service.py` 里的读法保持同一组名字——回落就是
 #: "库里没有才发现它在这里"，名字一旦对不上，回落会静默变成"未配置"。
@@ -118,13 +119,17 @@ SOURCE_PUBLIC = "public"
 MAX_URL_CHARS = 200
 MAX_MODEL_CHARS = 200
 MAX_KEY_CHARS = 500
+#: 档位词与档位条数的上限。一个档位就是一个会原样发给供应商的 API 参数值，
+#: 16 个字符放得下 `none`/`medium`/`xhigh` 这类词；16 条放得下任何一家供应商的
+#: 全集。超限更可能是没清干净的草稿而不是真需求。
+MAX_EFFORT_CHARS = 16
+MAX_EFFORT_ITEMS = 16
 
-#: 走免费档时固定发这个思考档位。理由见 `Resolved.reasoning_effort`：不发它，
-#: 免费模型会把整个 `max_tokens` 烧在 reasoning 上、正文一个字都不写、
-#: `finish_reason` 变成 `length`，而那条路是直接判失败的。
-#:
-#: `"low"` 是实测出来的下限：两个免费模型都拒绝 `"off"`（400）。
-FREE_REASONING_EFFORT = "low"
+#: 用户自定义档位列表的**默认集**。哪一行都没存过 `effort_options` 时下拉就是这
+#: 五个：`off` 是"关思考"在兼容端点里最常见的字面值（DeepSeek/Command Code 都
+#: 用它），`none` 反而不是——所以默认集给 `off` 而不给 `none`。用户随时可以在
+#: 编辑态里把任何一档改成自己模型的真档位；改过之后这份默认集就再不参与。
+DEFAULT_EFFORT_OPTIONS = ("off", "low", "medium", "high", "max")
 
 #: 生成侧与 probe 拼请求时一律用 `base + "/chat/completions"`，所以库里存的必须是
 #: **前缀**。用户粘完整端点时由 `_check_base_url` 剥掉这一段。
@@ -135,25 +140,21 @@ _ENDPOINT_SUFFIX = "/chat/completions"
 SETTINGS_LOCK_TIMEOUT = 2.0
 
 #: 时间格式与 `mindmaps` / `runs` / `user_prefs` 完全一致。三处格式不同会在
-#: "谁更晚"上错一天（`app/agent/runs.py:_NOW` 写过这条教训）。
-_NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
+#: "谁更晚"上错一天（`app/agent/runs.py:_NOW` 写过这条教训）。`nowstamp()` 由
+#: `app/db/schema.py` 在 PG 上建，产出与 SQLite 那条 strftime 逐字节同形。
+_NOW = "nowstamp()"
 
 _CREATE = f"""CREATE TABLE IF NOT EXISTS {TABLE} (
-    owner        TEXT PRIMARY KEY,
-    base_url     TEXT NOT NULL DEFAULT '',
-    api_key      TEXT NOT NULL DEFAULT '',
-    model        TEXT NOT NULL DEFAULT '',
-    deep_model   TEXT NOT NULL DEFAULT '',
-    updated_at   TEXT,
-    api_key_host TEXT NOT NULL DEFAULT ''
+    owner            TEXT PRIMARY KEY,
+    base_url         TEXT NOT NULL DEFAULT '',
+    api_key          TEXT NOT NULL DEFAULT '',
+    model            TEXT NOT NULL DEFAULT '',
+    deep_model       TEXT NOT NULL DEFAULT '',
+    updated_at       TEXT,
+    api_key_host     TEXT NOT NULL DEFAULT '',
+    reasoning_effort TEXT NOT NULL DEFAULT '',
+    effort_options   TEXT NOT NULL DEFAULT ''
 )"""
-
-#: 老表（单行，`id INTEGER PRIMARY KEY CHECK (id = 1)`）的形状标记。
-#:
-#: 判据用"有没有 `id` 列"而不是"有没有 `owner` 列"：两者互补，但 `id` 是**老表独有**
-#: 的列，而 `owner` 在新表里也一定存在——用 `owner` 判会在"迁移到一半"时把半成品
-#: 当成已完成。
-_LEGACY_MARKER_COLUMN = "id"
 
 #: 降级只告警一次。库坏了（文件被删、权限变了、盘满）时每一次模型调用都会走到
 #: 这里，逐次 `warning` 会把日志刷满，反而看不出"从哪一刻开始坏的"。
@@ -169,18 +170,22 @@ _DEGRADED_WARNED = False
 #   - 分片生成（`mindmap_generate_deep`，4 支 × 3 点展开 = 25 次工具内调用，加
 #     外层 2 轮）= **27 次**。
 #
-# 每次都要 `repository.connect()`，而那个函数开头有十条 `CREATE TABLE IF NOT
-# EXISTS`——代价不在那条 `SELECT` 上，在这十条 DDL 上。27 次乘以十条 DDL 是每次
-# 大图生成白付的开销，而这份配置在一次生成期间根本不会变。
+# 每次都要 `repository.connect()`，而 SQLite 时代那个函数开头有十条 `CREATE TABLE
+# IF NOT EXISTS`——代价不在那条 `SELECT` 上，在那十条 DDL 上。27 次乘以十条 DDL 是
+# 每次大图生成白付的开销，而这份配置在一次生成期间根本不会变。（迁到 PG 之后那十条
+# DDL 已经从 `repository.connect()` 里拿掉了，建表只在 `init_schema()` 跑一次；这个
+# 缓存仍然留着——它省下的是 27 次池借还 + 27 次真实往返。）
 #
 # **为什么不是纯 TTL**：`save()` 之后必须立刻生效（这是这个功能的整个卖点）。所以
 # 写入侧（`save` / `clear`）会 `_invalidate()`，**同进程内保存 → 下一次读到新值**。
 # TTL（1 秒）只兜住另一种情况：多 worker 部署时另一个进程改了库，本进程看不到那次
-# `_invalidate`。本仓的目标形态是单机单 worker，1 秒是给"以后有人加了 worker"留的
-# 上限，不是给正常路径延迟的。
+# `_invalidate`。本仓的目标形态是单机单 worker（理由见 `docs/DOCKER.md` 的
+# `--workers` 一节：换成 PG 之后不再是写者冲突，而是内存），1 秒是给"以后有人加了
+# worker"留的上限，不是给正常路径延迟的。
 #
-# 键里带 `db_path()`：测试每个用例换一个 `MINDMAP_DB_PATH`，不带路径的缓存会让
-# 前一个用例的行漏到后一个用例里——那种"随机绿"最难查。
+# 键里带库身份（`repository.db_path()`，现在是 DSN 的别名）：同一进程连过两个库时
+# 不能串味。测试用的是一条固定 `MINDMAP_TEST_DSN`，每个用例靠 `conftest.fresh_db`
+# 显式 `_CACHE.clear()` 隔离，不再靠"每条用例换一个库"。
 _CACHE_TTL_SECONDS = 1.0
 _CACHE: dict[str, tuple[float, "Ready"]] = {}
 #: 写入计数器。`save()` / `clear()` 加一，缓存项随之作废。用它而不是清空字典，
@@ -192,175 +197,43 @@ class SettingsError(AppError):
     """设置写入被拒。带着业务 code 出去，界面才有话可说。"""
 
 
-def _columns(conn: sqlite3.Connection) -> set[str]:
-    return _columns_of(conn, TABLE)
+def ensure_schema(conn: Connection) -> None:
+    """建表并补列。幂等。
 
+    **生产路径上不跑**：`repository.connect()` 不再调用任何模块的 `ensure_schema`，
+    表由 `init_schema()` 一次建到终态。这里保留是因为 `test_auth.py` 直接 import 过
+    几个模块的 `ensure_schema`，删掉会连带改测试口径（那是 M4 的范围）——但它**不是
+    空壳**：`_CREATE` 与 `ensure_columns` 都是完整的建表/补列语句。新代码别照抄，
+    加表加列请改 `app/db/schema.py` 的 `DDL`。
 
-def _columns_of(conn: sqlite3.Connection, table: str) -> set[str]:
-    """这张表现在的列名；表不存在时是空集。
+    历史：它原来做三件事——把老的单行表迁成"一 owner 一行"、建表、给已存在的表补列。
+    前两件的前提（老库是 SQLite、`CREATE TABLE IF NOT EXISTS` 不给已有表补列）在
+    PostgreSQL 上都不成立了：建出来的就是终态表，老数据由一次性导入脚本搬进终态形状。
+    第三件换成 PG 的 `ADD COLUMN IF NOT EXISTS`。
 
-    迁移要按**老表实际有什么列**来搬（见 `_copy_legacy_rows`），所以不能只有
-    "当前表"这一份。
+    `_migrate_legacy` 那段被删掉的是**运行期的就地迁移**，包括它那句最贵的注释：
+    SQLite 的 DDL 自动提交而 DML 不自动提交，所以"改名 → 建表 → 搬行 → 删表"这四步
+    里 `INSERT ... SELECT` 会停在未提交事务里，一 `close()` 就整段回滚，留下"新表空
+    的 + 老表还在"，判据下次仍然成立 → 反复搬空表、老数据再也读不到。**那个坑在 PG
+    上换了个形状**：PG 的 DDL 是事务性的，所以整段要么全成要么全不成，反而更安全。
     """
-    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    from app.db.schema import ensure_columns
 
-
-def _has_table(conn: sqlite3.Connection, name: str) -> bool:
-    row = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone()
-    return row is not None
-
-
-def _not_null_columns(conn: sqlite3.Connection, table: str = TABLE) -> set[str]:
-    """这张表里所有带 `NOT NULL` 的列。
-
-    搬行时要对它们补默认值：`INSERT OR IGNORE` 会把违反约束的整行丢掉，而老表
-    可能允许 NULL（main 的 `deep_model TEXT` 就没有 `NOT NULL`）。用 `PRAGMA
-    table_info` 的 `notnull` 那一位判断，不手抄列名——手抄的清单改表时不会跟着变。
-    """
-    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})") if row[3]}
-
-
-def _copy_legacy_rows(conn: sqlite3.Connection) -> None:
-    """把老表那一行搬进新表，**只搬两张表都有的列**。
-
-    列名不能写死。`api_key_host` 是 PR#27 才加到新表上的，而 main 时代的老表里
-    根本没有这一列——写死成 `SELECT ..., COALESCE(api_key_host, '') FROM 老表`
-    会在 `SELECT` 阶段抛 `no such column`，而这里是 `connect()` 的中段，抛出去
-    就是**整个服务起不来**（不是 `saved()` 那个降级分支能兜住的）。
-
-    实测过：拿 main 的老库跑一遍，`repository.connect()` 直接
-    `sqlite3.OperationalError: no such column: api_key_host`。
-
-    老表没有的列按"新表那次补列的语义"给默认值：`api_key_host` 缺就是空串
-    （= 没绑定过，`resolve()` 按"绑定校验不生效"处理，不会在升级后把已存配置
-    打成未配置）。老表有而新表没有的列（已废弃的）自然不搬。
-    """
-    source = _columns_of(conn, _LEGACY_TABLE)
-    target = _columns(conn)
-    if not source or not target:
-        return
-    #: 老表里没有时补什么。目前只有 `api_key_host` 是"新增列"，它的缺省语义是空串。
-    defaults: dict[str, object] = {"api_key_host": ""}
-    overrides: dict[str, object] = {"owner": INSTANCE_OWNER}
-    carried = [name for name in sorted(target)
-               if name not in overrides and name in source]
-    missing = [name for name in sorted(target)
-               if name not in overrides and name not in source and name in defaults]
-    names = [*overrides, *carried, *missing]
-    #: 新表里 `NOT NULL` 的那些列。老表可能宽容地允许 NULL（main 的
-    #: `deep_model TEXT` 就没有 `NOT NULL`，而新表是 `TEXT NOT NULL DEFAULT ''`），
-    #: 搬过来时要在 `SELECT` 里就地补默认值。
-    required = _not_null_columns(conn)
-    select_parts = ["?"] * len(overrides)
-    values: list[object] = [*overrides.values()]
-    for name in carried:
-        if name in required:
-            select_parts.append(f'COALESCE("{name}", ?)')
-            values.append(defaults.get(name, ""))
-        else:
-            select_parts.append(f'"{name}"')
-    select_parts.extend(["?"] * len(missing))
-    values.extend(defaults[name] for name in missing)
-    # `OR IGNORE` 而不是 `OR REPLACE`：能走到"老表还在、新表也有行"的时候，说明上一次
-    # 迁移在"搬完 / 删老表"之间断了，而那一瞬间之后可能已经有人在新表上保存过配置。
-    # 老表里那份是**更旧的**，拿它盖掉新行等于把用户刚改的设置回退。已经搬过去的那
-    # 一份本来就一样，IGNORE 不丢东西。
-    #
-    # **`IGNORE` 的代价**：它连 `NOT NULL` 违规也一起吞掉（`OR REPLACE` 会换成列
-    # 默认值）。实测过：main 的老库里 `deep_model` 是 NULL，直接搬会让整行被静默
-    # 丢掉、`rowcount = 0`，用户看到"升级完密钥没了"。所以上面逐个 `COALESCE`。
-    conn.execute(
-        f"""INSERT OR IGNORE INTO {TABLE} ({", ".join(f'"{name}"' for name in names)})
-            SELECT {", ".join(select_parts)} FROM {_LEGACY_TABLE}""", tuple(values))
-
-
-def _migrate_legacy(conn: sqlite3.Connection) -> None:
-    """把老的单行表搬成"一行一个 owner"。幂等，且**两段都能续上**。
-
-    老表是 `id INTEGER PRIMARY KEY CHECK (id = 1)`——它把"部署方那一份配置"钉死在
-    唯一一行上。新表的主键换成 `owner`，老那一行搬成 `owner = ''`（`INSTANCE_OWNER`）。
-
-    **为什么不用 `ALTER TABLE ADD COLUMN owner` 再补主键**：SQLite 不支持给已有表
-    加主键，也不支持改主键。要么重建表，要么放弃主键约束——而放弃约束之后"同一个
-    owner 两行"就成了一种可能的状态，那时 `SELECT` 得靠 `ORDER BY` 猜哪行生效，
-    正是老设计用 `CHECK (id = 1)` 想避免的那件事。
-
-    **两段式，每段都可续**：
-
-      1. `RENAME` 老表 → `_LEGACY_TABLE`，再建新表，再 `INSERT ... SELECT` 搬那一行。
-      2. 删掉 `_LEGACY_TABLE`。
-
-    进程在任何一处被杀掉，下一次 `connect()` 看到的都是可识别的中间态：新表已建、
-    老表还在 → 再搬一次（`INSERT OR IGNORE` 幂等）；老表已删、新表在 → 什么都不做。
-    这是刻意的：迁移跑在一个每个请求都会调的函数里，它不能有"只许成功一次"的假设。
-
-    **每段末尾都要 `commit()`**——这一版最贵的教训。`sqlite3` 在默认
-    `isolation_level` 下只对 DML 开事务，DDL（`ALTER` / `CREATE` / `DROP`）走自动
-    提交。所以"改名 → 建表 → 搬行 → 删表"这四步里，一、二、四步立刻落盘，而
-    `INSERT ... SELECT` 停在一个没人提交的事务里，`connect()` 的调用方一 `close()`
-    就整段回滚。磁盘上留下的是"新表空的 + 老表还在"，而判据（老表在 = 还没搬完）
-    下次仍然成立，于是**又搬一次空表、老数据再也没被读过**——用户在页面上看到的是
-    "我配的密钥没了"。第一次读之所以还能读到，是因为同一条连接里事务还没回滚。
-
-    开发库上真踩到过：
-
-        tables: [... 'model_settings_legacy_v1' ... 'model_settings']
-        model_settings rows: []
-
-    **只在真的看到老表时才动**（判据是 `id` 列且没有 `owner` 列）。老表独有的 `id`
-    而不是新表也有的 `owner`：迁移到一半时新表已经有了 `owner`，用 `owner` 判会把
-    半成品当成已完成。
-    """
-    columns = _columns(conn)
-    legacy_renamed = _has_table(conn, _LEGACY_TABLE)
-    if _LEGACY_MARKER_COLUMN in columns and "owner" not in columns:
-        # 第 1 段。老表名还在，先改名腾出表名（`IF NOT EXISTS` 的 `_CREATE` 才能建新表）。
-        conn.execute(f"ALTER TABLE {TABLE} RENAME TO {_LEGACY_TABLE}")
-        legacy_renamed = True
-    if legacy_renamed:
-        # 新表必须在这里就建出来，不能留给 `ensure_schema()` 后面的那句 `_CREATE`：
-        # 改名之后 `PRAGMA table_info({TABLE})` 是**空集**（表名已经挪走了），下面
-        # 那段"看到 `owner` 列才算搬"的判据会永远为假，于是搬运与删表都不发生——
-        # 结果是库里同时躺着一张空的新表和一张没搬的老表，老配置看起来"不见了"。
-        conn.execute(_CREATE)
-    if legacy_renamed and _has_table(conn, _LEGACY_TABLE):
-        # 第 2 段。搬那一行（如果它真的有行：老库可能是空表）。
-        _copy_legacy_rows(conn)
-        conn.commit()
-        conn.execute(f"DROP TABLE {_LEGACY_TABLE}")
-    conn.commit()
-
-
-def ensure_schema(conn: sqlite3.Connection) -> None:
-    """建表。由 `repository.connect()` 在同一个连接上调用，幂等。
-
-    与 `user_prefs` / `memory_items` / `library_sources` 建在同一时刻的理由一样：
-    读它的路径（**每一次模型调用**，见 `generation.service._config`）在热路径上，
-    多一个"发现表不存在 → 建表"的分支只会在最不该出错的地方多一条可能出错的路径。
-
-    **先迁移、再建表**：顺序反了的话，老库上 `CREATE TABLE IF NOT EXISTS` 会因为
-    同名表已存在而静默什么都不做，`_ensure_columns` 随后补上 `deep_model` 之类的列，
-    于是"迁移"看起来成功了——而表还是单行的那张，`SELECT ... WHERE owner = ?` 会抛
-    `no such column: owner`，被 `saved()` 的降级分支吞成"未配置"。用户看到的是
-    "我配的密钥不见了"，而不是"迁移没跑"。
-
-    `_ensure_columns` 那一步在新表上是空操作（建表语句里已经有全部列），留着是为了
-    下一个人往这张表加列时不必记得"`CREATE TABLE IF NOT EXISTS` 不会给**已经存在**
-    的表补列"——线上那张表一旦有行，加列就再也进不去了，而缺列的表现是
-    `SELECT` 抛 `no such column`，被下面的降级分支吞成"未配置"，看起来像"用户没设过"。
-    """
-    _migrate_legacy(conn)
     conn.execute(_CREATE)
-    from app.mindmaps.repository import _ensure_columns
-
-    _ensure_columns(conn, TABLE, {
+    ensure_columns(conn, TABLE, {
         "deep_model": "TEXT",
         "updated_at": "TEXT",
         # 密钥绑定在哪台主机上。老库补这一列时全部是空串 = "没绑定过"，
         # 那种行按"绑定校验不生效"处理（见 `resolve()`），不会在升级后
         # 突然把所有已存配置打成未配置。
         "api_key_host": "TEXT NOT NULL DEFAULT ''",
+        # 这个人给自己那把模型挑的思考档位。老库补列时全部是空串 = "没挑过，
+        # 请求里不发这个键"——与"加这个字段之前"的行为逐字节相同。
+        "reasoning_effort": "TEXT NOT NULL DEFAULT ''",
+        # 这个人自己管的思考档位列表（JSON 数组字符串）。空串 = 没自定义，下拉用
+        # `DEFAULT_EFFORT_OPTIONS`；解析失败也当没自定义（坏 JSON 不值得让面板
+        # 整个空一栏，那是"库写坏了"的形态，得靠修数据而不是靠 500）。
+        "effort_options": "TEXT NOT NULL DEFAULT ''",
     })
 
 
@@ -376,6 +249,14 @@ class Ready:
     #: 这把密钥当初是在哪台主机上填进去的。空串 = 没有记录（老行，或从没换过地址）。
     #: 它是"密钥不出门"那条防线的锚点：地址一变，锚点对不上就不交密钥。
     api_key_host: str = ""
+    #: 这个人给自己那把模型挑的思考档位。空串 = 没挑过（请求里不发这个键，
+    #: 走服务商默认）。值域是这一行的 `effort_options`（没自定义则是
+    #: `DEFAULT_EFFORT_OPTIONS`），写入时按它校验。
+    reasoning_effort: str = ""
+    #: 这个人自己管的档位列表。**空元组 = 没自定义**（下拉用 `DEFAULT_EFFORT_OPTIONS`）。
+    #: 刻意用元组而不是 `None`：`Ready` 是比较/缓存的对象，"没自定义"与"自定义了
+    #: 空列表"在语义上是同一件事（空列表保存即恢复默认，见 `save()`）。
+    effort_options: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -396,19 +277,34 @@ class Resolved:
     api_key_source: str = SOURCE_UNSET
     model_source: str = SOURCE_UNSET
     deep_model_source: str = SOURCE_UNSET
-    #: 走免费档时要一起发出去的思考档位；其余情况是 None（= 不传这个字段，
-    #: 请求体与加这个字段之前逐字节相同）。
+    #: 走免费档时**首选那个模型**要一起发出去的思考档位；其余情况是 None
+    #:（= 不传这个字段，请求体与加这个字段之前逐字节相同）。
     #:
-    #: 免费模型实测**会把 max_tokens 全部烧在 reasoning 上**：`max_tokens=1400`
-    #: 的一次调用用了 56.9 秒、`completion_tokens=1400` 其中 `reasoning_tokens=1311`、
-    #: 正文是空串、`finish_reason=length`——而 provider 对 length 是直接判失败。
-    #: 发 `reasoning_effort="low"` 之后同一次调用 8.9 秒、正文正常、还调了工具。
+    #: **它是每模型各自的，不是全局配置**：OpenCode 的目录里每个模型自带
+    #: `capabilities.reasoning`（`effort` 档位列表 / `toggle`），`none` 能不能发
+    #: 由目录说了算（`generation/free_models.py::FreeModel.effort`）。Command
+    #: Code 那侧的目录不带这个信息，按 `FALLBACK_EFFORT="low"` 兜底——那是实测
+    #: 出来的下限（不发它，免费模型把 max_tokens 全部烧在 reasoning 上：
+    #: `max_tokens=1400` 的一次调用 56.9 秒、`reasoning_tokens=1311`、正文空串、
+    #: `finish_reason=length`，而 provider 对 length 直接判失败；发 `low` 之后
+    #: 同一次调用 8.9 秒、正文正常、还调了工具）。
     #:
-    #: 不能发 `"off"`：两个免费模型都明确拒绝（400，只接受 low/medium/high/xhigh/max）。
+    #: 候选序列里**后续模型**的档位由调用方从候选记录里现取（两个出口都这么做），
+    #: 这里只负责首选那个——`Resolved` 只有一个模型名，也只有一个档位。
     reasoning_effort: str | None = None
 
+    @property
+    def free_tier(self) -> bool:
+        """这次是不是走"不收费"的那一档。
 
-def _connect(*, timeout: float | None = None) -> sqlite3.Connection:
+        **别用 `reasoning_effort is not None` 来判断它**：档位是每模型各自的，
+        有的免费模型（目录里没给档位的那几个）根本不发这个键，`None` 在免费档里
+        是合法值。判"这一档"的唯一口径是 `model_source == SOURCE_FREE`。
+        """
+        return self.model_source == SOURCE_FREE
+
+
+def _connect(*, timeout: float | None = None) -> Connection:
     # 函数内 import：`repository.connect()` 里要用本模块的 `ensure_schema`，模块顶层
     # 反向 import 回去就成环。与 `app/prefs/style.py` / `app/memory/store.py` 同一手法。
     from app.mindmaps import repository
@@ -451,9 +347,10 @@ def _host_of(base_url: str) -> str:
 
 
 def _cache_key(owner: str) -> str:
-    """缓存键：库路径 + 写入计数 + 是谁那一行。
+    """缓存键：库身份 + 写入计数 + 是谁那一行。
 
-    带路径的理由见 `_CACHE` 的注释（测试每个用例换一个库）。带写入计数的理由：
+    带库身份（`repository.db_path()`，现在是 DSN 的别名）的理由见 `_CACHE` 的注释：
+    同一进程连过两个库时不能串味。带写入计数的理由：
     `save()` 之后即使 TTL 还没到也必须作废，所以键里直接含"写过几次"——写一次，
     键就变了，旧项自然不再命中，不需要额外的失效逻辑去和并发读抢。
 
@@ -536,9 +433,10 @@ def saved(owner: str | None = None) -> Ready:
     try:
         with closing(_connect()) as conn:
             row = conn.execute(
-                f"SELECT base_url, api_key, model, deep_model, updated_at, api_key_host "
+                f"SELECT base_url, api_key, model, deep_model, updated_at, api_key_host, "
+                f"reasoning_effort, effort_options "
                 f"FROM {TABLE} WHERE owner = ?", (owner,)).fetchone()
-    except sqlite3.Error as exc:
+    except DatabaseError as exc:
         if not _DEGRADED_WARNED:
             _DEGRADED_WARNED = True
             logger.warning(
@@ -552,20 +450,47 @@ def saved(owner: str | None = None) -> Ready:
         deep_model=row["deep_model"] or "",
         updated_at=row["updated_at"],
         api_key_host=_row_host(row),
+        reasoning_effort=row["reasoning_effort"] or "",
+        effort_options=_row_options(row),
     )
     _CACHE[key] = (time.monotonic(), ready)
     return ready
 
 
-def _row_host(row: sqlite3.Row) -> str:
-    """兼容"还没补上 `api_key_host` 列"的库。
+def _row_host(row: Row) -> str:
+    """读出这一行绑定的主机名，没有这一列就当"没有绑定记录"。
 
-    `_ensure_columns` 会让新库与新连接都带上这一列，但降级路径（`saved()` 读失败
-    返回 `Ready()`）与"读到一半被别的进程改成老结构"这类边角不值得一次 500：
-    缺列就当"没有绑定记录"，走的是与老行相同的"不校验"分支。用 `row.keys()`
-    判而不是 try/except，是为了让 `IndexError` 真的冒出来——那是真 bug。
+    列由 `db.schema.init_schema()` 一次建到终态，正常路径上一定在。走 `.get()` 而不是
+    `row[...]` 是因为降级路径（`saved()` 读失败返回 `Ready()`）与"读到一半被别的进程
+    改结构"这类边角不值得一次 500：缺列时走的是与老行相同的"不校验"分支。
+
+    SQLite 时代这里判的是 `"api_key_host" in row.keys()`——那是给 `sqlite3.Row`
+    抛 `IndexError` 准备的；行现在是 `dict`（`pool.py` 的 `row_factory=dict_row`），
+    那个判断恒真、等于死分支。
     """
-    return (row["api_key_host"] or "") if "api_key_host" in row.keys() else ""
+    return row.get("api_key_host") or ""
+
+
+def _row_options(row: Row) -> tuple[str, ...]:
+    """兼容"还没补上 `effort_options` 列"的库，理由与 `_row_host` 相同。
+
+    列在、值是空串 = 没自定义（返回空元组，调用方回落 `DEFAULT_EFFORT_OPTIONS`）；
+    值是坏 JSON 也当没自定义——那是"库被写坏了"的形态，面板不该因此整栏空白，
+    更不该 500。宽松解析的代价是"写坏了看不出来"，但这一栏只喂下拉选项，
+    坏了的后果是"回到默认五档"，可接受。
+    """
+    raw = (row.get("effort_options") or "").strip()
+    if not raw:
+        return ()
+    import json
+
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return ()
+    if not isinstance(parsed, list):
+        return ()
+    return tuple(word for word in parsed if isinstance(word, str))
 
 
 def _read_strict(owner: str, *, timeout: float | None = None) -> Ready | None:
@@ -584,7 +509,8 @@ def _read_strict(owner: str, *, timeout: float | None = None) -> Ready | None:
     """
     with closing(_connect(timeout=timeout)) as conn:
         row = conn.execute(
-            f"SELECT base_url, api_key, model, deep_model, updated_at, api_key_host "
+            f"SELECT base_url, api_key, model, deep_model, updated_at, api_key_host, "
+            f"reasoning_effort, effort_options "
             f"FROM {TABLE} WHERE owner = ?", (owner,)).fetchone()
     if row is None:
         return None
@@ -595,6 +521,8 @@ def _read_strict(owner: str, *, timeout: float | None = None) -> Ready | None:
         deep_model=row["deep_model"] or "",
         updated_at=row["updated_at"],
         api_key_host=_row_host(row),
+        reasoning_effort=row["reasoning_effort"] or "",
+        effort_options=_row_options(row),
     )
 
 
@@ -659,17 +587,22 @@ def _binding_of(stored: Ready, api_key_source: str) -> str:
     return ""
 
 
-def _free_model(base_url: str) -> str:
-    """当前首选的免费模型名；`MINDMAP_FREE_TIER` 没开或一个都没有时返回空串。
+def _free_model(base_url: str) -> free_models.FreeModel | None:
+    """当前首选的免费模型（含它自己的思考档位）；没开或一个都没有时返回 None。
 
-    这层薄封装的唯一作用是**把 import 放在函数里**：`generation.free_models` 要
-    回来读本模块（`free_tier_endpoint()`），模块顶层互相 import 就成环。
+    返回**整条记录**而不是裸 id：思考档位是每模型各自的（OpenCode 目录里
+    `capabilities.reasoning` 说的是"这一个模型"能不能关思考），`resolve()` 要把它
+    填进 `Resolved.reasoning_effort`，后续候选的档位则由两个模型出口从记录里现取。
+
+    这层薄封装的唯一作用是**把运行时 import 放在函数里**：`generation.free_models`
+    要回来读本模块（`free_tier_endpoint()`），运行时顶层互相 import 就成环；
+    注解里的名字走的是下面的 `TYPE_CHECKING` import，那不参与运行时。
     """
     from app.generation import free_models
 
     if not free_models.enabled():
-        return ""
-    return free_models.current(base_url) or ""
+        return None
+    return free_models.current(base_url)
 
 
 def host_of(base_url: str) -> str:
@@ -811,7 +744,7 @@ def resolve() -> Resolved:
     #
     # 判据是 `api_key_source` 落在 `instance` / `env` / `public` 上，而不是"没有密钥"：
     # 免费模型也一样要 key（实测无 key 401 `UNAUTHORIZED`），只是那次调用不收费。所以
-    # 这一档的语义是"用部署方那把 Command Code 的钥匙、但走它不收费的模型"。
+    # 这一档的语义是"用部署方那把钥匙、但走它不收费的模型"。
     #
     # 什么时候不换：
     #   - `saved`：用户填了自己的密钥，按用户的意思走，免费档与他的钱无关；
@@ -820,13 +753,37 @@ def resolve() -> Resolved:
     #
     # **免费档是慢的**（实测吞吐约 24.6 tok/s，一张四十节点的图要几分钟），所以
     # 打开它是一次明确的行为选择：部署方用自己的行填密钥就能退出这一档。
+    #
+    # **档位跟着模型走**（`FreeModel.effort`）：`Resolved.reasoning_effort` 只回答
+    # "首选那个模型该发什么"，候选序列里后续模型的档位由两个模型出口（`chat_async`
+    # 与 `agent/provider`）从候选记录里现取。判"这次是不是免费档"用
+    # `Resolved.free_tier`（`model_source == SOURCE_FREE`），**别用
+    # `reasoning_effort is not None`**——目录里没给档位的免费模型它就是 None。
     reasoning_effort: str | None = None
     if api_key and api_key_source in (SOURCE_INSTANCE, SOURCE_ENV, SOURCE_PUBLIC):
-        free_model = _free_model(base_url)
-        if free_model:
-            model, model_source = free_model, SOURCE_FREE
-            reasoning_effort = FREE_REASONING_EFFORT
+        free_record = _free_model(base_url)
+        if free_record is not None:
+            model, model_source = free_record.id, SOURCE_FREE
+            reasoning_effort = free_record.effort
             deep_model, deep_model_source = "", SOURCE_FREE
+
+    # 自己（或部署方那行）挑过的思考档位。档位是**对生效的那个模型**发的，所以
+    # 它跟"这次用谁的配置"走，而不跟"模型名写在哪一行"走：面板的下拉是按生效
+    # 模型的目录选项渲染的，用户挑了就期望它生效——哪怕模型名是环境变量给的。
+    # 免费档例外：它把模型整个换成了目录里的免费模型，档位由那一条目录记录决定
+    #（上面那段已经赋值），用户挑过的档位是给"他自己的模型"挑的，此刻并不在用。
+    #
+    # 没有自己行的人（游客/匿名）借用部署方那行时，部署方挑过的档位跟着借走：
+    # 那是他给"这份共享配置"挑的。空串 = 没挑过，None = 请求里不发这个键。
+    #
+    # **免费档不参与这段回落**：上面那段已经把档位定成"目录为那个模型声明的值"，
+    # 目录没声明就是 None（那四个无档位模型），此时必须**不发键**——发一个目录
+    # 没声明的档位实测 400。用户自己存的档位是给他自己的模型挑的，此刻不在用，
+    # 回落进来会得到一个"看起来有档位、实际一调就 400"的配置。
+    if reasoning_effort is None and model_source != SOURCE_FREE:
+        reasoning_effort = _norm_text(stored.reasoning_effort) or None
+        if reasoning_effort is None and model_source == SOURCE_INSTANCE:
+            reasoning_effort = _norm_text(instance.reasoning_effort) or None
 
     return Resolved(
         base_url=base_url,
@@ -954,7 +911,7 @@ def _read_strict_for_save(owner: str) -> Ready:
     """
     try:
         row = _read_strict(owner, timeout=SETTINGS_LOCK_TIMEOUT)
-    except sqlite3.Error as exc:
+    except DatabaseError as exc:
         # 宁可这次保存失败，也不能把"读不到"当成"是空的"：那会把用户已存的
         # base_url 与密钥一起写成空串，还回 200「保存成功」。
         raise SettingsError(
@@ -964,12 +921,53 @@ def _read_strict_for_save(owner: str) -> Ready:
     return Ready() if row is None else row
 
 
+def _options_json(options: tuple[str, ...]) -> str:
+    """档位列表 → 库里那格字符串。空元组存空串（= 没自定义，读侧回落默认集）。"""
+    import json
+
+    return json.dumps(list(options), ensure_ascii=False) if options else ""
+
+
+def _normalize_effort_options(values: list[str]) -> tuple[str, ...]:
+    """把编辑态提交的一把档位值收成**去重保序**的元组，越界当场 400。
+
+    判据逐条说清：
+
+    - **空白项直接丢**（"清空即删"的语义就落在这里）：界面上输入框清空的意思是
+      "这个档位不要了"，不是"存一个空档位"——空档位发出去会在供应商那边 400。
+    - 单条超长 / 条数超限都要 400：一个档位就是一次会原样发出去的 API 参数值，
+      超长的更可能是没清干净的草稿；条数超限是编辑态丢了起点之后的失控。
+    - **去重保序**：同一档位出现两次，下拉里就会有两行长得一样但语义只有一个，
+      第二次选中谁也不记得——保序是为了让用户自己排的顺序（low 在前、off 在后）
+      原样出现在下拉里。
+    """
+    seen: list[str] = []
+    for value in values:
+        word = _norm_text(value)
+        if not word:
+            continue
+        if len(word) > MAX_EFFORT_CHARS:
+            raise SettingsError(
+                "settings_effort_invalid",
+                f"档位「{word}」最多 {MAX_EFFORT_CHARS} 个字符。",
+                status=400)
+        if word not in seen:
+            seen.append(word)
+    if len(seen) > MAX_EFFORT_ITEMS:
+        raise SettingsError(
+            "settings_effort_invalid",
+            f"档位最多 {MAX_EFFORT_ITEMS} 个。", status=400)
+    return tuple(seen)
+
+
 def save(
     *,
     base_url: str | None = None,
     api_key: str | None = None,
     model: str | None = None,
     deep_model: str | None = None,
+    reasoning_effort: str | None = None,
+    effort_options: list[str] | None = None,
     clear_api_key: bool = False,
     scope: str = "user",
 ) -> tuple[Resolved, bool]:
@@ -988,6 +986,20 @@ def save(
         值，回落到环境变量**。这三个不是密钥，界面上显示的是生效值本身，空的输入
         框就是"我不要这个覆盖了"；而"回到环境变量那套配置"是真实需求（换部署、
         回滚、临时排查）。
+
+    `reasoning_effort` 的语义与上面三个一致（`None` = 不改，`""` = 清掉、请求里
+    不发这个键），但合法值域收得紧：必须是**这一行自己的档位列表**（`effort_options`；
+    没自定义则是 `DEFAULT_EFFORT_OPTIONS`）里的一个。发一个供应商不认识的档位是
+    实测会 400 的形状，让它在保存时就被拦下，比在第一次生成时才炸出来要好——
+    那时用户只会看到"生成失败"。列表本身是用户自定义的：默认五档
+    (`off/low/medium/high/max`) 只是起点，用户可以把自己的真档位（比如
+    `"thinking=off"`）填进列表里再挑它。
+
+    `effort_options` 是档位列表本身：`None` = 不改；给了就**整表替换**
+    （`_normalize_effort_options` 去重保序、清空项丢弃、越界 400；全清空 = 恢复
+    内置默认）。**先算它、再校验 `reasoning_effort`**——这次提交如果同时改了
+    列表与档位，档位必须按**改完之后的列表**校验，否则"加一个新档位并选中它"
+    这个最自然的动作会被旧列表拒掉。
 
     `changed=False` 时**不刷 `updated_at`**：同值重复保存把时间戳刷成"刚刚"，
     界面上就会出现一条看起来刚改过、其实一直没变的记录——与 `user_prefs.set`
@@ -1037,6 +1049,23 @@ def save(
                   else _check_text(model, label="模型名", limit=MAX_MODEL_CHARS))
     next_deep = (current.deep_model if deep_model is None
                  else _check_text(deep_model, label="深度思考模型名", limit=MAX_MODEL_CHARS))
+    # 先定档位列表，再按它校验档位——见 docstring 里"先算它、再校验"那段。
+    next_options = (current.effort_options if effort_options is None
+                    else _normalize_effort_options(effort_options))
+    allowed_efforts = next_options or DEFAULT_EFFORT_OPTIONS
+    if reasoning_effort is None:
+        next_effort = current.reasoning_effort
+    else:
+        next_effort = _norm_text(reasoning_effort)
+    # 校验对**两种来源**都生效：这次提交的档位，和没提交、跟着留存的旧档位。
+    # 只查前者会漏掉"把正在选中的档位从列表里删掉"——列表改了、档位悬空，
+    # 之后每次 resolve() 都拿到一个不在列表里的值，界面上它从下拉里消失。
+    if next_effort and next_effort not in allowed_efforts:
+        raise SettingsError(
+            "settings_effort_invalid",
+            "这个思考强度不在档位列表里；把列表改成包含它，"
+            "或从下拉的选项里挑一个。",
+            status=400)
 
     # 密钥的锚点。三种情形，对应三件不同的事，与上面 `next_key` 那三段一一对应：
     #
@@ -1064,8 +1093,10 @@ def save(
     else:
         next_host = old_host
 
-    changed = (next_base, next_key, next_model, next_deep, next_host) != (
+    changed = (next_base, next_key, next_model, next_deep, next_effort,
+               _options_json(next_options), next_host) != (
         current.base_url, current.api_key, current.model, current.deep_model,
+        current.reasoning_effort, _options_json(current.effort_options),
         _norm_text(current.api_key_host).lower())
     if changed:
         try:
@@ -1073,18 +1104,21 @@ def save(
                 conn.execute(
                     f"""INSERT INTO {TABLE}
                             (owner, base_url, api_key, model, deep_model, updated_at,
-                             api_key_host)
-                        VALUES (?, ?, ?, ?, ?, {_NOW}, ?)
+                             api_key_host, reasoning_effort, effort_options)
+                        VALUES (?, ?, ?, ?, ?, {_NOW}, ?, ?, ?)
                         ON CONFLICT(owner) DO UPDATE SET
-                            base_url     = excluded.base_url,
-                            api_key      = excluded.api_key,
-                            model        = excluded.model,
-                            deep_model   = excluded.deep_model,
-                            updated_at   = excluded.updated_at,
-                            api_key_host = excluded.api_key_host""",
-                    (owner, next_base, next_key, next_model, next_deep, next_host),
+                            base_url         = excluded.base_url,
+                            api_key          = excluded.api_key,
+                            model            = excluded.model,
+                            deep_model       = excluded.deep_model,
+                            updated_at       = excluded.updated_at,
+                            api_key_host     = excluded.api_key_host,
+                            reasoning_effort = excluded.reasoning_effort,
+                            effort_options   = excluded.effort_options""",
+                    (owner, next_base, next_key, next_model, next_deep, next_host,
+                     next_effort, _options_json(next_options)),
                 )
-        except sqlite3.Error as exc:
+        except DatabaseError as exc:
             # 与 `_read_strict_for_save` 同一条规矩：写不进去也要给出能读的 code。
             # 裸 `OperationalError` 冒到 FastAPI 会变 500 + 一段 traceback，面板
             # 只能显示一句通用错误——而这条路上最可能发生的事恰恰是"过几秒就好了"。
@@ -1119,8 +1153,8 @@ def clear(owner: str | None = None) -> int:
 __all__ = [
     "API_KEY_ENV",
     "BASE_URL_ENV",
+    "DEFAULT_EFFORT_OPTIONS",
     "DEEP_MODEL_ENV",
-    "FREE_REASONING_EFFORT",
     "INSTANCE_OWNER",
     "LLM_MODE_ENV",
     "MODEL_ENV",
