@@ -28,7 +28,7 @@ import json
 import pytest
 from conftest import guest_client
 
-from app.contracts.mindmap import MindMapContent
+from app.contracts.mindmap import FishboneContent, FlowContent, MindMapContent
 from app.contracts.source import Source, SourceKind
 from app.db.errors import DatabaseError
 from app.knowledge import library, shelf
@@ -409,3 +409,124 @@ def test_listing_survives_a_broken_mindmap_table(client, monkeypatch):
     body = response.json()
     assert body["total"] == 1
     assert body["items"][0]["cited_by"] == 0
+
+
+# ------------------------------------------------- 2c 三种图型都要能数引用
+
+
+def _save_fishbone(*, usage: list[str]) -> str:
+    """存一张鱼骨图：它的节点在 `bones[i].root` 下面，**没有 `content.root`**。
+
+    `source_refs` 只指向 `source_usage` 里已有的来源（契约硬性要求：节点引用必须
+    指回摘要），所以这里把第一个来源挂在骨下节点的引用上——要验的正是"遍历能不能
+    走到 `bones[i].root` 底下"，而走不到的表现是属性错误、不是数字差一。
+    """
+    refs = usage[:1]
+    content = FishboneContent.model_validate(
+        {
+            "title": "报销慢的原因分析",
+            "diagram_type": "fishbone",
+            "problem": "为什么报销要 11 天",
+            "bones": [
+                {
+                    "category": "人",
+                    "root": {
+                        "id": "b1",
+                        "label": "人",
+                        "children": [
+                            {
+                                "id": "c1",
+                                "label": "审批的人不在",
+                                "source_refs": [
+                                    {"source_id": source_id} for source_id in refs
+                                ],
+                            }
+                        ],
+                    },
+                },
+                {"category": "机", "root": {"id": "b2", "label": "机", "children": []}},
+            ],
+            "source_usage": [
+                {"source_id": source_id, "kind": "text", "char_count": 10}
+                for source_id in usage
+            ],
+        }
+    )
+    return repository.create_map(content).id
+
+
+def _save_flow(*, usage: list[str]) -> str:
+    """存一张流程图：节点在 `stages[i].root` 下面，同样没有 `content.root`。"""
+    refs = usage[:1]
+    content = FlowContent.model_validate(
+        {
+            "title": "报销流程",
+            "diagram_type": "flowchart",
+            "stages": [
+                {
+                    "id": "s_1",
+                    "root": {
+                        "id": "n1",
+                        "label": "提交申请",
+                        "children": [
+                            {
+                                "id": "n11",
+                                "label": "填单",
+                                "source_refs": [
+                                    {"source_id": source_id} for source_id in refs
+                                ],
+                            }
+                        ],
+                    },
+                },
+                {"id": "s_2", "root": {"id": "n2", "label": "付款", "children": []}},
+            ],
+            "source_usage": [
+                {"source_id": source_id, "kind": "text", "char_count": 10}
+                for source_id in usage
+            ],
+        }
+    )
+    return repository.create_map(content).id
+
+
+def test_fishbone_map_citations_are_counted(client):
+    """鱼骨图没有 `content.root`：写死它会让列表整体 500（线上真实发生过）。
+
+    库里一旦有鱼骨/流程形状的导图，`GET /api/knowledge/library` 曾经直接
+    `AttributeError: 'FishboneContent' object has no attribute 'root'`——而那条路
+    只是算"被几张图引用"的旁路统计，不该因为它打挂整个列表入口。
+    """
+    cited = _ingest(_material(1))
+    _save_fishbone(usage=[cited])
+
+    response = client.get("/api/knowledge/library")
+
+    assert response.status_code == 200
+    items = {item["source_id"]: item for item in response.json()["items"]}
+    assert items[cited]["cited_by"] == 1
+
+
+def test_flow_map_citations_are_counted(client):
+    """流程图同理：节点在 `stages[i].root` 下面。"""
+    cited = _ingest(_material(1))
+    _save_flow(usage=[cited])
+
+    response = client.get("/api/knowledge/library")
+
+    assert response.status_code == 200
+    items = {item["source_id"]: item for item in response.json()["items"]}
+    assert items[cited]["cited_by"] == 1
+
+
+def test_all_three_shapes_counted_in_the_same_pass(client):
+    """三种形状混在一张库里：计数互不干扰，谁也没被跳过。"""
+    cited = _ingest(_material(1))
+    _save_map(usage=[cited], title="树")
+    _save_fishbone(usage=[cited])
+    _save_flow(usage=[cited])
+
+    items = {item["source_id"]: item for item in client.get("/api/knowledge/library").json()["items"]}
+
+    assert items[cited]["cited_by"] == 3
+

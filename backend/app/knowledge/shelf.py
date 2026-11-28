@@ -22,7 +22,12 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.contracts.mindmap import MindMapContent
+from app.contracts.mindmap import (
+    DiagramContent,
+    FishboneContent,
+    FlowContent,
+    Node,
+)
 from app.contracts.source import SourceKind
 from app.db.errors import DatabaseError
 from app.knowledge import library as knowledge_library
@@ -121,6 +126,28 @@ def _cited_counts(*, refresh: bool = False) -> dict[str, int]:
     return counts
 
 
+def _roots(content: DiagramContent) -> list[Node]:
+    """这份内容的各子树根，按画布阅读顺序。
+
+    **不能写死 `content.root`**：只有 `MindMapContent` 有这个字段，鱼骨图是六根骨
+    （`bones[i].root`）、流程图是若干阶段（`stages[i].root`）。写死会让库里一旦存在
+    非树形状的导图，`GET /api/knowledge/library` 就整体 500——而那条路只是算"被几张
+    图引用"的旁路统计，不该因为它打挂列表入口（线上真实发生过：
+    `AttributeError: 'FishboneContent' object has no attribute 'root'`）。
+
+    形状分派只看 `isinstance` 不看 `diagram_type` 字段：库里存在"标着 fishbone、
+    形状是树"的历史记录（阶段 2 之前生成侧就这么产出的），按自述字段分派会让那些
+    图走进不存在的分支。这与 `agent.shapes.roots()` / `export.service` 的分派同一口径；
+    这里自己写一份而不 import `agent.shapes`，是因为那条依赖方向是倒的（agent 依赖
+    knowledge），且 `shapes.py` 还带着写操作，列表页不需要那半边的能力。
+    """
+    if isinstance(content, FishboneContent):
+        return [bone.root for bone in content.bones]
+    if isinstance(content, FlowContent):
+        return [stage.root for stage in content.stages]
+    return [content.root]
+
+
 def _scan_cited_counts() -> dict[str, int]:
     """全量扫一遍导图表，算出每个来源被几张图引用。
 
@@ -141,9 +168,9 @@ def _scan_cited_counts() -> dict[str, int]:
         return counts
 
     for record in maps:
-        content: MindMapContent = record.content
+        content: DiagramContent = record.content
         used = {usage.source_id for usage in content.source_usage}
-        stack = [content.root]
+        stack = list(_roots(content))
         while stack:
             node = stack.pop()
             for ref in node.source_refs or ():
