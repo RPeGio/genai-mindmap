@@ -65,16 +65,19 @@ set "BACKEND_PORT=8000"
 if defined MINDMAP_DEV_PORT set "BACKEND_PORT=%MINDMAP_DEV_PORT%"
 REM 前端端口只是 vite 的默认值。被占用时 vite 会自己换一个，末尾会提示看窗口。
 set "FRONTEND_PORT=5173"
-REM 等后端就绪的秒数。**这个数只能由"最冷的那一次"决定，不能按稳态写。**
-REM 实测沿革（都是 `cold-start.spec` 在一份 clone 出来的新 venv 上量的，同一台机器）：
-REM   · 90 秒  → 不够（第一次跑，超时后脚本仍 exit 0）
-REM   · 240 秒 → 仍不够（第二次、第三次）
-REM   · 稳态      → 2–3 秒（同样那份 venv，起来过一次之后）
-REM 差别在"第一次 import"：`.venv` 解压后约 1.2 GB、里面是 torch 与 docling 的 DLL，
-REM 首次加载叠着杀毒软件对新解压文件的扫描。所以这里按**分钟**给，而不是按秒。
-REM 代价：真的坏了的人要多等一会儿。补偿是下面那个进度行——每 30 秒说一句还在等，
-REM 人看得到"它在走"，不会以为卡死然后自己去敲第二遍（那会撞端口占用）。
-set "HEALTH_WAIT_SECONDS=600"
+REM 等后端就绪的秒数。
+REM 稳态实测 **2–3 秒**（工作区）、冷 venv 首次 **2.2 秒**（前台量到），所以这个数不是
+REM 给"启动慢"留的，是给"真起不来"留一个不会误判的窗口。
+REM
+REM ★ 这里记一个我差点固化进去的错误解释：`cold-start.spec` 前五轮一直 90/240/600 秒
+REM   超时，后端日志却写着 `Application startup complete.`。当时的推断是"首次 import
+REM   torch 要几分钟"。真因是别的：下面那次 `curl` **会读 `HTTP_PROXY` / `HTTPS_PROXY` /
+REM   `ALL_PROXY`**，在开了全局代理的机器上它跑去问代理，代理对 `127.0.0.1:8000` 回一个
+REM   错误（实测退出码 22），`-f` 于是判失败——**后端一直是好的，是检查器自己走错了路**。
+REM   实测三种：无代理 0、有代理 22、有代理 + `--noproxy "*"` 0。
+REM   教训写在这里而不是只写进提交：读数的解释比读数本身更容易错，而错误的解释一旦
+REM   变成"等待上限调到 600"，下一个人会照着它继续往上调，方向反了。
+set "HEALTH_WAIT_SECONDS=240"
 
 REM ---- 本地开发约定（唯一一处把口令写进仓库的地方）----------------
 REM 口令 postgres/postgres 是 PostgreSQL 官方安装包与官方镜像的默认口令，
@@ -284,22 +287,29 @@ start "genai-mindmap · backend" /D "%BACKEND_DIR%" cmd /k ""%PY%" -m uvicorn ap
 REM ---- 等后端健康 -----------------------------------------------
 REM 用 curl 而不是 netstat：端口 LISTENING 只说明进程起来了，不代表能处理请求
 REM （建表、加载模型都可能还在第一步）。/api/health 是公开路径，不需要登录态。
+REM
+REM **`--noproxy "*"` 不是防御性写法，是 bug 修复**：libcurl 会读环境里的
+REM `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`，而开发机上开全局代理是常态（本仓
+REM `.env.example` 就建议照抄 `MINDMAP_EXTERNAL_PROXY=http://127.0.0.1:7897`）。
+REM 于是"探本机 8000"这件事被送去了代理，代理对回环地址回一个错误 → `-f` 判失败 →
+REM 表现为"后端没响应"，而后端日志里明明写着 `Application startup complete.`。
+REM 本机实测：无代理 0 / 有代理 22 / 有代理 + `--noproxy "*"` 0。
 where curl.exe >nul 2>&1
 if errorlevel 1 (
     echo [提示] 没有 curl.exe，跳过就绪检测，直接起前端。
     goto :backend_done
 )
 echo       等待后端就绪（最多 %HEALTH_WAIT_SECONDS% 秒）……
-REM 每 30 秒说一句还在等。第一次启动要加载 1 GB 级的依赖，几分钟是正常的；
-REM 没有这句话的话，人会在第 40 秒自己去敲第二遍，撞上"端口被占用"。
+REM 每 30 秒说一句还在等。没有这句话的话，人会在第 40 秒自己去敲第二遍，
+REM 然后撞上"端口被占用"——那才是他真正的报障，而且方向完全是错的。
 set /a WAITED=0
 :wait_health
 set /a WAITED+=1
-curl.exe -s -f --max-time 2 -o nul "http://127.0.0.1:%BACKEND_PORT%/api/health" >nul 2>&1
+curl.exe -s -f --noproxy "*" --max-time 2 -o nul "http://127.0.0.1:%BACKEND_PORT%/api/health" >nul 2>&1
 if not errorlevel 1 goto :backend_ready
 if %WAITED% geq %HEALTH_WAIT_SECONDS% goto :backend_timeout
 set /a NOD=%WAITED% %% 30
-if %NOD%==0 echo       …还在等（已 %WAITED% 秒）。第一次启动要 import 全部依赖，几分钟正常，不是卡死。
+if %NOD%==0 echo       …还在等（已 %WAITED% 秒）。第一次启动要 import 全部依赖，几十秒正常，不是卡死。
 timeout /t 1 /nobreak >nul 2>&1
 if errorlevel 1 ping -n 2 127.0.0.1 >nul 2>&1
 goto :wait_health
