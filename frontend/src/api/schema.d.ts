@@ -131,7 +131,21 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Maps */
+        /**
+         * List Maps
+         * @description **我的历史**：只列当前这个人**能读**的导图。
+         *
+         *     "能读"的判据不在这里，在 `repository._access_verdict(need="read")`：创建者、任意档
+         *     的被授权者（`read` / `write` / `manage`）、以及无主历史行上的部署方。所以"B 被加进
+         *     A 的图之后，B 的列表里出现 A 那张"是判据的必然结果，不是这个端点另写的规则。
+         *
+         *     这一行在 2026-11 之前是 `repository.list_maps()`——**列全部**。单人部署下那无所谓，
+         *     一旦有登录页，"我的历史"里出现别人的图就是明文的数据问题（真库实测：29 张图里有
+         *     24 张无主 + 5 张别人的游客图，一个游客打开抽屉能看到全部）。
+         *
+         *     单图读（`GET /mindmaps/{id}`）**没有跟着收紧**：列表是"陈列"，寻址是"我知道这个
+         *     id"。疏开陈列不等于断开寻址——那是 unlisted 而不是 private，拿到链接的人照样看得见。
+         */
         get: operations["list_maps_api_mindmaps_get"];
         put?: never;
         /** Create Map */
