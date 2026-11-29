@@ -264,9 +264,16 @@ if not "%MINDMAP_LLM_MODE%"=="demo" if "%MINDMAP_LLM_API_KEY%"=="" (
 )
 
 REM ---- 7. 起后端 ------------------------------------------------
+REM `--reload-dir app` 不是可选项，是本机实测逼出来的：
+REM   uvicorn 的 `--reload` 默认 watch **当前目录**，而这里的当前目录是 backend\，
+REM   第 2 步装完之后 `.venv` 就在里面（解压后约 1.2 GB、几万个文件）。watchfiles
+REM   要先把这棵树走一遍才开始监听——`cold-start.spec` 在一份 clone 出来的新 venv 上
+REM   量到：默认写法 **240 秒还没就绪**，加上这一个参数之后 **2.2 秒**。
+REM   开发时要重载的只有 `app\`（改了它才需要重启），`.venv` 里没有任何东西值得被 watch。
+REM   不加这个参数的症状特别像"后端坏了"：窗口里没有报错、CPU 几乎不动、端口一直不监听。
 echo.
 echo [1/2] 后端  http://127.0.0.1:%BACKEND_PORT%
-start "genai-mindmap · backend" /D "%BACKEND_DIR%" cmd /k ""%PY%" -m uvicorn app.main:app --reload --host 127.0.0.1 --port %BACKEND_PORT%"
+start "genai-mindmap · backend" /D "%BACKEND_DIR%" cmd /k ""%PY%" -m uvicorn app.main:app --reload --reload-dir app --host 127.0.0.1 --port %BACKEND_PORT%"
 
 REM ---- 等后端健康 -----------------------------------------------
 REM 用 curl 而不是 netstat：端口 LISTENING 只说明进程起来了，不代表能处理请求
