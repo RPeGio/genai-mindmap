@@ -331,7 +331,7 @@ def _read(name: str):
 
 ## CI 的每一道闸 × 它依赖什么 × 干净 checkout 里有吗
 
-上面那六档是**一道**闸。整个 CI 的两个 job 并行，判定步骤见下表（现数：后端 job 12 步
+上面那六档是**一道**闸。整个 CI 的两个 job 并行，判定步骤见下表（现数：后端 job 13 步
 判定 + `Install`，前端 job 6 步判定 + `Install` / 缓存 / `Build`）。五连红期间后端 job
 红在第 3 步「探针脚本卫生」，它**后面的六步一次
 都没执行过**——所以那六步的 CI 结论当时根本不存在，"本地绿"被当成了它们的证明，
@@ -351,6 +351,7 @@ def _read(name: str):
 | 诊断码两侧覆盖 | `app/**/*.py` 的 `Diagnostic(...)` / `_Verdict(...)` 构造（AST，关键字与位置参数都认）+ `DIAGNOSTIC-TWO-SIDES.md`；可选跑 `data/acc_trees*` 真树 | 静态有；**真树没有** | 都通过，但**输出不同**：本地跑运行期那半，CI 打印"运行期未测量" | 已诚实降级，但 **CI 少测一半**。要补就把运行期那半固化成 golden JSON 入库，CI 比对 |
 | 每条闸都有 rejects 用例 | `scripts/check_*.py` / `acc3/*.py` 的非零退出路径 + `tests/` 里"断言它会红"的用例 | 有 | 本机与干净 checkout 同结论（它只读文本与 AST） | 新增（第三轮）。它自己也有 rejects 用例，否则它在违自己的规矩 |
 | DDL 与补列表一致 | `app/**/*.py` 的语法树 + SQL 字符串文本（f-string 的表名由模块级常量解析） | 有 | 本机与干净 checkout 同结论（不 import `app`、不连库） | 新增（本轮）。21 张表 / 161 列 / 补列 3 个 / 16 张表被建两遍；4 条 rejects + 2 条正例 |
+| 注释里的符号 | `app/**` `scripts/**` `tests/**` 的注释、docstring 与语法树；`frontend/src`、`deploy`、`.env.example` 的 token；运行期取的标准库名表 | 有（前端与 deploy 都在 git 里；标准库名来自解释器，CI 是 3.12） | 本机与干净 checkout 同结论（只读文本与 AST） | 新增（本轮）。四档进闸 48 处 / 基线 44 条，每条带 reason；4 条 rejects + 2 条正例 |
 | Test（pytest 全量） | 见下三行 | 大部分有 | **3470 passed / 37 skipped / 29 subtests，两侧逐条相同** | 无。`conftest.py` 清 23 个环境变量、库落 `tmp_path`、网络闸拦真请求 |
 | 零引用函数棘轮 | `app/`、`tests/`、`scripts/` 文本 + 基线 JSON | 有 | 都 8 条在基线内 | 无 |
 | OpenAPI 快照 | `app/**`、`openapi.json` | 有 | 两侧 `export_openapi.py` 后 `git diff` 都是空 | 无（生成的 schema 不随 `.env` 的取值变） |
@@ -646,3 +647,133 @@ app.x import y` 里的 `y` 必须还在）。对**注释里提到的符号**没�
 一份名表 + 一次全仓扫（本脚本已经在做前半段），代价是假阳——所以第一版只能当
 `--report`（只打印），读数稳定后再决定要不要 `--gate`，这与 `check_no_secrets.py` 的
 棘轮路子一致：**先量，再判**。
+
+## 「注释里反引号写到的符号必须存在」：上一轮那句建议，这一轮做成了闸
+
+上一节最后留了一句：**扫分叉扫不出来，扫声明扫得出来**，而最便宜的那道声明闸是
+"注释里反引号写到的符号必须存在"。这一轮把它做成了 `scripts/check_comment_symbols.py`
+（`--gate` 进 CI），并把当时"先量再判"的那半段也补上了。
+
+### 先说量（`python scripts/check_comment_symbols.py` 现算，别抄这里的数）
+
+| 量 | 现值 |
+|---|---|
+| 注释 / docstring 里的反引号片段 | 25423 |
+| 其中形状是符号（含开关 182） | 15682 |
+| 在载体里找到 | 14822 |
+| 缺失 | 273 |
+| 认不出（**不判**） | 10328：非符号 9559 / 对象成员 764 / 未知开关 5 |
+| 四档进闸 | 48（`cross` 11 / `case` 11 / `renamed` 25 / `declared` 1） |
+| 基线 | 44 条（去重后），每条一个 reason |
+
+"形如符号的有一万五千处、缺失两百七十三处"这个比例是本轮最重要的一条读数：它说明
+**这道闸不能全判**。全判就是两百七十多条基线，没人会读；而一份没人读的基线，与没有
+闸的区别只是多了一个文件。
+
+### 判据四步
+
+1. **取片段**：`.py` 的注释与 docstring 里的反引号。切法不重写——直接用
+   `scan_sync_comments._comments()` / `_BACKTICK` / `PATTERNS`（上一轮为同一件事写的
+   那一份）。**复制一份正则就会有两份定义**，那正是本节通篇在说的事。
+2. **分形状**：符号 / 开关 / 路径 / 提交号 / 散文。规则只在 `_is_symbol` 一处：
+   含空格或中文、含 markdown 强调符、纯小写短词、语言与 SQL 关键字、文件名、主机名、
+   提交号、编号（`ops.3`）、占位符（`_xxx`）、以 `_` 结尾的前缀说明（`probe_`），
+   一律进散文档。**判据只有一个方向：宁可漏，不可乱红。**
+3. **解析**：问"它在本仓的**载体**里存在吗"。载体是现算的名表，不是全仓 grep
+   （后者会把"注释里自己写了一遍"也算成存在——这个仓库的注释密度足以让一张 grep 表
+   全绿）。五类载体：AST 定义名（`def`/`class`/模块级赋值/类体成员）、模块表（点分名
+   与短名 → 唯一那个 `.py`）、代码词汇（`Name`/`Attribute.attr`/`import` 别名/形参/
+   非 docstring 字符串里的 token）、标准库与内建名（运行期取 `builtins` + `typing` +
+   `sys.stdlib_module_names`）、邻树词汇（`frontend/src`、`deploy`、`.env.example`
+   的 token——后端注释确实会指向前端符号与部署项）。
+4. **归档**：`missing` 不是一个筐。四档进闸、两档不进：
+
+   | 档 | 判据 | 为什么进/不进 |
+   |---|---|---|
+   | `cross` | 含点且首段**解析到了**本仓某模块/类，而 symbol 不在里头 | 进：这里有唯一正确答案 |
+   | `case` | `test_*` 形状，而全仓没有同名 `def test_*` | 进：用例名是最常被改的东西，"这条用例钉着"是最常见的指向方式 |
+   | `renamed` | 名字不存在，而定义名里有一个近似名（只差前导下划线 / 单复数 / 一处替换 / **旧名+后缀**） | 进：改名残留，失败信息直接给候选 |
+   | `declared` | 不存在，且出现在"必须同时 / 同源 / 保持一致"那句附近（句式取自 `PATTERNS`） | 进：那些句子的全部价值就是指向另一处 |
+   | `unjudged` | 其余 | **不进**：判不了就说判不了 |
+   | 未达符号档 | 散文 / 路径 / 提交号 / 编号 / 关键字 | 不进：本来就不是符号 |
+
+### 收窄：上一轮建议的"只判声明句附近"，被数据否掉了
+
+上一轮的建议是"只管『同源/必须同时』那句话附近的反引号符号"。实测：**那 178 处声明句
+附近进闸的只有 1 条**（还是散文词），而 44 条真问题里 43 条的注释**不在任何声明句旁边**。
+`app/db/errors.py:10` 那句"旧代码里 `_ensure_columns` 靠……"不在任何"必须同时"句附近，
+而它恰恰是这一轮要抓的样本。
+
+所以收窄的判据不是"句子在哪"，而是"**这个引用的形状判不判得了**"：`cross` / `case` /
+`renamed` 三档都给出了唯一答案，`declared` 只是顺带接住"句子旁边那种"。**上一轮那条
+建议的收窄方式与它的目的（抓住腐烂）不同向**——这一条要记下来，别再提第二次。
+
+### 两处判据脆性（都是这一轮撞出来的，都写成了代码里的注释）
+
+**① 判据自己的源码替被检查的名字发免死牌。** 第一次变异验：把 `ensure_columns` 全仓
+改名成 `ensure_columns_v2`（只改 `NAME` token，注释不动），闸**还是绿的**。原因：
+`check_schema_columns.py` 里写着 `_callee(node.func) == "ensure_columns"`，另一处失败
+提示写着"④ `ensure_columns` 表名解析不出"——这些字符串进了载体词汇表，于是那个名字
+永远"存在"。修法三条：docstring 不算载体（它是注释的载体，算进来就是循环）、
+`re.compile(...)` 一族与比较式里的字符串不算、**`scripts/` 的字符串整体不算**（那里的
+字符串是判据的输入/输出文本，不是名字的定义）。结构名（`def`/赋值/类成员/属性）仍算。
+
+**② "加后缀"的改名第一版看不见。** `_near_defined` 原来只有三条规则（前导下划线 /
+单复数 / 等长一处替换），对 `_stamp_origin` → `_stamp_origin_x` 这种**加后缀**的改名
+完全无效——而那正是最常见的改法。变异验逼出规则 4（单向、原名 ≥ 6 字符、原名不全大写；
+后两条挡掉 `INNER` ↔ `INNER_LAYER`、`_ENTRY` ↔ `_ENTRY_HEAD` 这种"短词 + 后缀恰好撞上"
+的假阳——第一版没收紧时一天造出 60 条假阳）。
+
+### 变异验（把真符号改名，看引用它的注释红不红）
+
+样本是**今天真发生过**的那次改名：`_ensure_columns` → `ensure_columns`。做法是把
+`ensure_columns` 全仓改成 `ensure_columns_v2`（`tokenize` 只替换 `NAME` token，注释与
+字符串不动，19 处），再跑 `--gate`：
+
+    [fail] 注释指向的符号不存在（8）
+      app/mindmaps/edits.py:76      `db/schema.ensure_columns`（cross）
+      app/settings/store.py:206     `ensure_columns`（renamed；近似名 `ensure_columns_v2`）
+      tests/test_edit_events.py:687 `ensure_columns`（renamed；近似名 …）
+      tests/test_edit_parent.py:248 `ensure_columns`（renamed；近似名 …）
+      scripts/check_schema_columns.py:388 `ensure_columns`（renamed；近似名 …）
+      scripts/check_comment_symbols.py:13 / :455 / :557（这道闸自己的 docstring 在讲这个名字）
+
+八条覆盖 `app/` `scripts/` `tests/` 三棵树，失败信息里直接写着"近似名
+`ensure_columns_v2`"——读的人不需要自己去找。`git checkout` 恢复后 `--gate` 回绿，
+工作区与变异前逐字节相同（`git status` 只有本轮的三个新文件）。
+
+**历史那次改名本身也已经抓到了**：`_ensure_columns`（9 处）、`_drop_columns`、
+`source_ref`（4 处）、`source_refs._evidence_problem`（4 处）、
+`test_one_path.test_external_switch_off_says_it_was_switched_off`（4 处）、
+`repository.record_edit_event`、`tools._apply_ops_at`、11 条不存在的用例名——这些就是
+基线那 44 条的绝大部分。
+
+### 它不判什么（这一节是这道闸的边界，别当天花板读）
+
+- **`unjudged` 225 条没有判。** 里面必然还埋着真问题。这一版的选择是"把判得了的判死、
+  判不了的明确列出来"，`--report` 会把它们全列出来供每轮读一遍。
+- **不判"全大写常量名"**（实测否掉）。`MINDMAP_SECRET` / `MINDMAP_ADMIN` /
+  `GRAPH_STALE_EVIDENCE` / `_FALSY` 在注释里的出现**全部是"我们故意不给这个名字"的
+  叙述**（"为什么不给一个 `MINDMAP_SECRET`：多一个环境变量就多一种忘了设"）。判红它们，
+  闸第一天就会对着正确的段落红十次。
+- **不判对象成员**：`store.add(...)` 里的 `store` 是调用处的形参，`function.name` 是
+  上游 JSON 的字段。静态取不到"这个对象有什么成员"，猜一个比不判更糟。
+- **不判"那句话说的对不对"**。`ensure_columns` 存在，而"必须同时写"那件事仍然可能没人
+  检查——那是 `check_schema_columns.py` 那一族的事。两道闸叠起来才覆盖"名字还在 +
+  语义一致"，单独任何一道都不是。
+- **跨语言只做了后端 → 前端/部署一个方向**，且只取 token 不做类型。
+
+### 一条规则（本轮真正可复用的东西）
+
+> **判据的可靠度只有两个证据：载体与反例。载体 = 我读的是语法里的事实，还是它被写成的
+> 样子；反例 = 有一个我没参与构造的输入能让它红。缺一个，它就是在打印 `[ok]`。**
+
+"载体"这一条是本轮的新说法，对着 `docs/` 那张"用写法代理存在"的 13 行清单：
+`code="X"` 只认关键字写法、`def name(` 只认这一种定义形式、`router.` 只认这一种前缀——
+它们读的都是"它被写成了什么样子"。换法只有一个方向：**从语法里取事实**（AST 定义名、
+类字段顺序、模块表），取不到就诚实写边界。
+
+"反例"这一条是 `check_gate_rejects.py` 那一轮的说法，本轮又加了一半：**反例的输入最好
+不是你构造的**。这条闸的反例里有 4 条是造出来的（`_stamp_origin` 那种），但真正让它
+可信的是那个真样本（`_ensure_columns` 那次改名）——以及**变异验**：改坏源码，看它红不红。
+构造的反例只能证明"闸会红"，真样本与变异才证明"它在那件事上会红"。

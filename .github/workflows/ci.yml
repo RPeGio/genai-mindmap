@@ -255,8 +255,36 @@ jobs:
       - name: DDL 与补列表一致
         run: python scripts/check_schema_columns.py --gate
 
-      # env 里的 DSN 必须显式给：conftest 的默认值指向开发机的
-      # postgresql://postgres@127.0.0.1:55433/mindmap_test（那是本机自定义端口，
+      # 「注释里反引号写到的符号还在不在」这一类。本仓对 `import` 目标早有这道闸
+      # （上面「探针脚本卫生」的 `imports` 档：`from app.x import y` 里的 `y` 必须
+      # 还在）。对**注释里提到的符号**没有——于是 `schema.py` 那句"对照旧的那个补列
+      # 函数"在函数改名之后仍然读得通：语法没坏、逻辑没坏，只是路标指向上一版地图。
+      #
+      # 判据四步（机制与取舍在 `scripts/check_comment_symbols.py` 的 docstring 里）：
+      # 取注释与 docstring 里的反引号片段 → 分形状（符号/开关/路径/散文/提交号）→
+      # 按**载体**解析（AST 定义名 + 模块表 + 代码词汇 + 标准库名 + 邻树词汇）→
+      # 归档到四档进闸（cross 跨载体指错 / case 用例名不存在 / renamed 改名残留 /
+      # declared 声明句旁），其余归 unjudged **不判**。
+      #
+      # 「符号不存在」与「我这个扫描器认不出」是两件事，分开打印：unjudged 那一档
+      # 只出现在 `--report` 的读数里。判不了就说判不了，不许静默。
+      #
+      # 它是**棘轮**（与 `acc3/find_unwired.py --gate` 同一套语义）：基线
+      # （`scripts/comment_symbols_baseline.json`）逐条写着"这条为什么可以不存在"
+      # （散文词 / 历史遗留 / 别处定义但扫描器认不出），新增即红、基线失效也红、
+      # 缺 reason 红、evidence 丢了红。
+      #
+      # 为什么它在这里是确定性的：判据是 `app/**` `scripts/**` `tests/**` 的**注释、
+      # docstring 与语法树**，加上 `frontend/src`、`deploy`、`.env.example` 的文本
+      # token 与运行期取到的标准库名表；不 import `app`、不连库、不发请求、不读 git
+      # 状态，路径一律以 `__file__` 为锚。所以干净 checkout 上与本地读数一致。
+      #
+      # 放在「DDL 与补列表一致」之后：那一步保证这道新闸自带反例用例
+      # （`tests/test_rejects_comment_symbols.py` 四条 reject + 两条正例）。
+      - name: 注释里的符号
+        run: python scripts/check_comment_symbols.py --gate
+
+      # env 里的 DSN 必须显式给：conftest 的默认值指向开发机的      # postgresql://postgres@127.0.0.1:55433/mindmap_test（那是本机自定义端口，
       # 为了不跟系统装的 PG 抢 5432），CI 的 service 映射在标准 5432 上、且要求
       # 口令。漏了这一行不会被 skip，而是每条用例都在 fixture 里连接失败。
       - name: Test
