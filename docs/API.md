@@ -68,6 +68,9 @@
 | `GET /api/mindmaps/{map_id}/edits/summary` | 无 | 改动分布：`total` / `last_event_at` / `by_actor` / `by_kind` / `by_field` / `label_shrunk` / `removed_depth` / `removed_subtree`（见下） | 不存在 404（不返回全零报告——"这张图没人改过"是另一件事） |
 | `GET /api/mindmaps/edits/health` | 无 | 跨图死表探测器：`window_start` / `window_end` / `edited_maps` / `saved_maps` / `chain_suspect` / `detail` | — |
 | `GET /api/mindmaps/{map_id}/edits` | 查询参数 `limit`（1–500，默认 50） | 改动明细，新的在前：`id` / `map_id` / `run_id` / `actor` / `kind` / `node_id` / `field` / `before` / `after` / `depth` / `subtree_size` / `change_count` / `at` / `recorded_at` | 不存在 404 |
+| `GET /api/mindmaps/{map_id}/events` | 无 | **SSE 流**（`text/event-stream`，不结束）。帧：`data: {"map_id":…,"version":N,"kind":"hello" / "saved" / "deleted"}`，夹 `: ping` 心跳 | 不存在 404；这张图的订阅数超限（64）429 `live_too_many`；匿名 401（门禁） |
+
+**常驻通道（第 ⑤ 环）只说"有事发生"，不说"发生了什么"**：帧里只有一个版本号，客户端收到就 `GET` 一次最新内容。首帧是 `hello`（带订阅那一刻的版本），它就是断线恢复的全部机制——重连后拿它与自己手上那份比，落后就拉一次，所以不需要 `?since=`，也不需要 `Last-Event-ID`。`deleted` 帧的 `version` 恒为 `0`（图不存在，没有版本可言），服务端发完它就结束这条流。广播是**进程内**的，`--workers 1` 是前提（`backend/tests/test_live_channel.py` 有一条用例读部署文件断言它）。
 
 **改动日志（"用户最常改什么"）只记录、不总结。** 表是 `edit_events`（在 `repository.connect()` 里与其余表同一时刻建好）。写入口只有一个：`POST`/`PUT /api/mindmaps` 的 `events` 字段——**并进保存，不另开端点**，因为第一次保存前没有 `map_id`，一个 `POST /mindmaps/{id}/edits` 要么发不出去，要么必须 create 之后补发，那就会多出"内容存了、事件没存"的半截状态，而统计从此只看见部分改动。所以：内容与事件同一次请求、同一次成败；409 冲突时两者一起拒。
 

@@ -226,10 +226,36 @@ read_t = int(m.group(1)) if m else 0
 hb = re.search(r"^HEARTBEAT_INTERVAL_SECONDS\s*=\s*([0-9.]+)", read("backend/app/agent/service.py"), re.M)
 hb_t = float(hb.group(1)) if hb else 0.0
 check("backend: 读得出 HEARTBEAT_INTERVAL_SECONDS", hb_t > 0, "%ss" % hb_t)
+
+# 第二条 SSE 链路：协作通道（`GET /api/mindmaps/{id}/events`，第 ⑤ 环）。它走的是**同一个
+# `location /api/`**，所以上面那条不变式要按**两条链路里较大的那个心跳**来判——两条心跳
+# 现在同值（10s），但同值不是前提，判据必须自己兜住"哪天有人把其中一条调大"。
+hb_live = re.search(r"^HEARTBEAT_SECONDS\s*=\s*([0-9.]+)", read("backend/app/mindmaps/channel.py"), re.M)
+hb_live_t = float(hb_live.group(1)) if hb_live else 0.0
+check("backend: 读得出通道心跳 HEARTBEAT_SECONDS", hb_live_t > 0, "%ss" % hb_live_t)
+hb_max = max(hb_t, hb_live_t)
 check(
-    "nginx: proxy_read_timeout > 6 × 心跳间隔（按帧间隔计，不按预算计）",
-    read_t > hb_t * 6,
-    "%ss vs %ss" % (read_t, hb_t * 6),
+    "nginx: proxy_read_timeout > 6 × 心跳间隔（两条 SSE 链路取最大值）",
+    read_t > hb_max * 6,
+    "%ss vs %ss（生成 %ss / 通道 %ss）" % (read_t, hb_max * 6, hb_t, hb_live_t),
+)
+
+# 进程内广播的前提：**一个 worker**。
+#
+# `app/mindmaps/channel.py` 的 `_rooms` 是进程内注册表。两个 uvicorn worker 时，A 的保存
+# 在 worker 1 里 `publish`、B 的订阅挂在 worker 2 上 → 那一帧谁都投递不到，而"投递不到"
+# 与"没人改"在客户端看起来完全一样（画布不动、无报错、日志干净）。这是静默失效里最难
+# 查的一种，所以它必须是一条断言而不是一句注释。
+#
+# 同一条判据在 `backend/tests/test_live_channel.py` 里也有一份，那份进 CI；这一份管的是
+# "这台机器上的部署文件对不对"。要改 workers 的人只有两条路：改回 1，或者把广播换成跨
+# 进程的（PG 的 `LISTEN` / `NOTIFY`——库已经在，是本仓唯一一处跨进程共享状态）。
+workers = re.search(r"--workers\s+(\d+)", read("deploy/genai-mindmap.service"))
+check("deploy: 读得出 --workers", workers is not None, workers.group(1) if workers else "未匹配")
+check(
+    "deploy: --workers == 1（进程内广播的前提）",
+    workers is not None and int(workers.group(1)) == 1,
+    "%s（多 worker 时另一个人的画布不会更新，且没有任何报错）" % (workers.group(1) if workers else "?"),
 )
 
 # 预算本身也要读得出来：它被文档与部署单元引用（`docker-compose.yml` 的注释、
