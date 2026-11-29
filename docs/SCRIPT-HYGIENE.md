@@ -331,8 +331,9 @@ def _read(name: str):
 
 ## CI 的每一道闸 × 它依赖什么 × 干净 checkout 里有吗
 
-上面那六档是**一道**闸。整个 CI 有十六步（后端 job 八步判定、前端 job 八步判定，
-两个 job 并行）。五连红期间后端 job 红在第 3 步「探针脚本卫生」，它**后面的六步一次
+上面那六档是**一道**闸。整个 CI 的两个 job 并行，判定步骤见下表（现数：后端 job 12 步
+判定 + `Install`，前端 job 6 步判定 + `Install` / 缓存 / `Build`）。五连红期间后端 job
+红在第 3 步「探针脚本卫生」，它**后面的六步一次
 都没执行过**——所以那六步的 CI 结论当时根本不存在，"本地绿"被当成了它们的证明，
 而那不是证明（前端 job 不受影响，一直在跑）。下面是逐道闸问同一个问题：
 
@@ -349,6 +350,7 @@ def _read(name: str):
 | 文档分级 | `docs/`、`README.md`、`INDEX.md`、`git ls-files '*.md'`；`git log` 只打印归档日期 | 有（**需 `fetch-depth: 0`**） | 份数按 `git ls-files '*.md'` 现数，两侧同数、通过 | 已配 `fetch-depth: 0`。日期不参与判据，否则每次重跑都要改文档 |
 | 诊断码两侧覆盖 | `app/**/*.py` 的 `Diagnostic(...)` / `_Verdict(...)` 构造（AST，关键字与位置参数都认）+ `DIAGNOSTIC-TWO-SIDES.md`；可选跑 `data/acc_trees*` 真树 | 静态有；**真树没有** | 都通过，但**输出不同**：本地跑运行期那半，CI 打印"运行期未测量" | 已诚实降级，但 **CI 少测一半**。要补就把运行期那半固化成 golden JSON 入库，CI 比对 |
 | 每条闸都有 rejects 用例 | `scripts/check_*.py` / `acc3/*.py` 的非零退出路径 + `tests/` 里"断言它会红"的用例 | 有 | 本机与干净 checkout 同结论（它只读文本与 AST） | 新增（第三轮）。它自己也有 rejects 用例，否则它在违自己的规矩 |
+| DDL 与补列表一致 | `app/**/*.py` 的语法树 + SQL 字符串文本（f-string 的表名由模块级常量解析） | 有 | 本机与干净 checkout 同结论（不 import `app`、不连库） | 新增（本轮）。21 张表 / 161 列 / 补列 3 个 / 16 张表被建两遍；4 条 rejects + 2 条正例 |
 | Test（pytest 全量） | 见下三行 | 大部分有 | **3470 passed / 37 skipped / 29 subtests，两侧逐条相同** | 无。`conftest.py` 清 23 个环境变量、库落 `tmp_path`、网络闸拦真请求 |
 | 零引用函数棘轮 | `app/`、`tests/`、`scripts/` 文本 + 基线 JSON | 有 | 都 8 条在基线内 | 无 |
 | OpenAPI 快照 | `app/**`、`openapi.json` | 有 | 两侧 `export_openapi.py` 后 `git diff` 都是空 | 无（生成的 schema 不随 `.env` 的取值变） |
@@ -407,3 +409,240 @@ def _read(name: str):
     python scripts/check_gate_rejects.py --gate         # CI 用：缺一条非零退出
 
     python -m ruff check .                             # lint（CI 里钉 0.9.10）
+
+    python scripts/check_schema_columns.py              # DDL 与补列表的列集合一致性
+    python scripts/check_schema_columns.py --gate       # CI 用：不一致就非零
+    python scripts/scan_sync_comments.py --missing      # "注释说两处必须一起做"里没有判据的那组
+## 「改了这里那里也要改」：一句注释与它背后缺的那个判据
+
+### 起因：那句话守了好几天，然后在合并那天没被读到
+
+2026-11-28 合并 PG 那一版：对方那份 `app/db/schema.py` 是从四天前的 base 抄的，没有
+本仓新增的 `edit_events.parent_id`。而 `edits.record()` 的 INSERT 带着这一列，于是每条
+INSERT 抛 `no such column`，被 `record()` 自己的 `except Exception` 吞成一条 warning：
+**编辑事件静默丢失**，现象只是"改动统计一直是 0"。当时只有"读代码 + 对照旧
+`_ensure_columns`"才找得到。
+
+而 `schema.py` 里早就写着一句："DDL 管新库、这张表管老库，**两处必须同时写**"。
+它不是没人写，是**它只在人读到的那一刻生效**——而合并那天，读到它的那个人是抄 base
+的人，不是写它的人。
+
+这一类句子（"两处必须一致 / 必须同时改 / 与 X 同源 / 不要分叉"）在本仓有多少？本节
+回答这个数，并给出"哪些能变成闸"的判据。
+
+### 扫法：`scripts/scan_sync_comments.py`（它是清单，**不是闸**）
+
+判据两步：
+
+1. **命中**：注释 / docstring 里出现 14 种句式之一（中文 10 种：必须同时 / 两处都 /
+   两处必须 / 不要分叉 / 必须同步 / 改了这里 / 同时改 / 同源 / 保持一致 / `与 `X` 一致`；
+   英文 4 种：must also / keep in sync / both must / same as）。
+2. **附近有没有判据**：按三档距离取最近的一档，**每一档都要求"点名"**——判据的代码里
+   必须出现这句提醒提到的那个名字：
+
+   | 档 | 判据 | 强度 |
+   |---|---|---|
+   | 同函数 | 同一个函数体里有 `assert` / `raise` / `is` 断言 / 引用 `check_*`，且点名 | 强 |
+   | 同文件 | 同一文件里有，且点名 | 中 |
+   | 同仓 | 某道闸 / 某条用例的文本提到这个文件的路径 | 间接（几乎不构成证据） |
+   | 无 | 都没有 | **这一组是产出** |
+   | 未点名 | 句子没说清是哪两处 | 人与机器都判不了 |
+
+**为什么必须"点名"**：不点名时"附近有 assert"会把 `tools.py` 一个文件里的 42 处命中
+全部算成"有判据"——那不是"有判据"，那是"这附近有代码"。
+
+**它为什么不是闸**：命中靠正则，而"保持一致"在中文里也用于"行为前后一致""两处渲染
+一致"，假阳率必然不为 0。把它做成 `--gate` 的结果是一份没人敢改的白名单，正是本文档
+第一节反对的那个死法。它该做的是**每轮跑一次、把"无"那一组读一遍、把机器可判的挑出来
+做成真闸**——下面就是这一轮读出来并做掉的两条。
+
+**边界**：只扫 `.py`。前端那侧的同源判据是 vitest 的 `expect(...)`，形状不同；前端注释
+里的"两处都"多半在说"两处渲染逻辑一致"，不是 schema 那种两处定义同一件事。
+
+### 读数（`python scripts/scan_sync_comments.py` 现算）
+
+| 档 | 处数 |
+|---|---|
+| 同函数（判据在同一函数里，且点名） | 10 |
+| 同文件（判据同文件，且点名） | 26 |
+| 同仓（某道闸/某条用例提到这个文件） | 45 |
+| **无（这一组是产出）** | **44** |
+| 未点名（句子没说是哪两处） | 53 |
+| 合计 | 178 |
+
+"有判据"的那三档合计 81 处，**其中只有 10 处是同函数**——也就是说，**绝大多数这类
+提醒，即使有判据，也不是它周围那句断言在守它**，而是"这个文件里恰好有别的断言"。
+
+### 那 44 处：逐条判成 a（能做成 D 档闸）还是 b（不能）
+
+判 a 的标准三条（这一节的全部判据）：**两处都机器可读**、**错了是静默失效而不是显式
+报错**、**成本可控**。
+
+| 文件:行 | 那句（缩） | 两处是什么 | 判 |
+|---|---|---|---|
+| `app/agent/ops.py:462` | 判据与 `shapes._split_edges` 必须同源 | 迁移分流 ↔ 边分层（两个纯函数） | **a**：同一批边喂两条判据对拍 |
+| `app/agent/provider.py:41` | 异常类型同源 | 异常类 ↔ `_UNAVAILABLE_STATUSES` | b：一个是类型、一个是状态码集合，没有可比的一对值 |
+| `app/generation/budget.py:362` | 算术与 `scaled_initial_nodes` 同源、方向相反 | 正推 ↔ 反推的同一个公式 | **a**：正推的输出喂回反推必须回到原值 |
+| `app/generation/service.py:1282` | 截断判定与一次性路径同源（`_parse_choice` 是唯一实现） | 两条路径共用一个函数 | b：**已经是单一实现**，`import` 就是判据 |
+| `app/importing/json_import.py:188` | 判据与契约 `DiagramContent` 的判别同源 | 顶层键判形状 ↔ 契约判别 | **a**：同一批 JSON 喂两条判据，结论必须一致 |
+| `app/importing/markdown.py:126` | 阶段标题分隔符与 `_flow_stage_heading` 同源 | 导入侧常量 ↔ 导出侧**字面量** | **a → 本轮已做成闸**（见下） |
+| `app/importing/normalize.py:148` | 角色必须与 `Node.role` 同源 | 归一化层 ↔ 契约字段 | **a**：枚举角色值喂归一化层，断言一个不丢 |
+| `app/knowledge/graph_extract.py:6` | 机会与 `entities` 逐字一致 | 提示词里的两处措辞 | b：文档语义 |
+| `app/knowledge/graph_ingest.py:41` | 失败粒度与 `failed` 的语义保持一致 | 语义 | b |
+| `app/knowledge/library.py:34` | `text` 与 `content_hash` 必须同步 | **同一行的两列** | **a**（值最高）：不同步 = 去重静默失效 |
+| `app/knowledge/library.py:220` | 落库的永远是与 `text` 一致的那个 | 同上一行 | b：归上一条闸管 |
+| `app/knowledge/library.py:468` | `chunk_vectors` 不删，与 `prune` 一致 | 两条淘汰策略 | b：策略对齐是语义 |
+| `app/knowledge/shelf.py:201` | 字段名与 `library.list_sources` 保持一致 | 两个 dict 的键 | **a**：键集合对拍 |
+| `app/mindmaps/router.py:79` | `/edits/health` 与 `/{map_id}/edits` 同源 | 两条路由的路径段 | **a**：路由表静态可查 |
+| `app/optimization/label_length.py:42` | `_structure_audit.py` 从这里 import 同一个数 | 探针 ↔ 产品常量 | b：已经 `import`，同源成立 |
+| `app/optimization/label_length.py:79` | 口径（`limit`）与渲染层同源 | 后端截断 ↔ 前端渲染 | b：跨语言；前端有自己的用例 |
+| `app/optimization/link.py:26`、`:40` | 它与哪条论证线同源 | 提示词文案 / JSON 示例里的说明 | b：**误命中**（说的是"指向哪条线"，不是要求同步） |
+| `app/settings/router.py:176` | 判据与 `_config()` 一致 | 两处判"配置齐了没有" | **a**：同一批设置喂两条判据 |
+| `scripts/faithfulness_of_sse.py:3` | 口径与 `measure_graph_outline::faithfulness` 同源 | 两个探针 | b：测量口径 |
+| `scripts/measure_branch_expansion.py:136` | 与 `_branches_message` 同源 | 探针复刻生产消息解析 | b：测量口径 |
+| `scripts/measure_detail_sentences.py:358` | 口径与 `measure_scale._text_budget` 一致 | 两个探针的同一个公式 | b：测量口径 |
+| `scripts/measure_external_rank_policy.py:259` | 与生产同源的分数地板 `external.SCORE_FLOOR` | 探针常量 ↔ 生产常量 | **a**：一行 `==` 断言，最便宜的一条 |
+| `scripts/measure_flow_data_roles.py:106` | system 与 `_generate` 逐字同源 | 探针复刻提示词 | b |
+| `scripts/measure_generation_strategy.py:277` | 与 `_count_refs` 同口径 | 探针 ↔ 生产判据 | b |
+| `scripts/measure_link_placement.py:37` | 环境变量必须与 `run-backend.bat` 一致 | 文档 ↔ **本机** `.bat` | b：那个文件在 `.gitignore` 里，CI 上根本没有 |
+| `scripts/measure_multimodal_mix.py:8` | 与这个节点自己的 `source_refs` 同源 | 语义 | b：误命中 |
+| `scripts/measure_title_length.py:13` | 两者词面同源 | 两句话的措辞 | b：误命中 |
+| `scripts/measure_two_arch.py:268` | 口径与 `measure_generation_strategy` 同源 | 两个探针 | b |
+| `scripts/probe_history_health.py:6` | 口径与运行时完全同源 | 探针 ↔ 生产判据 | b：要对拍得先造树，成本高于本轮 |
+| `scripts/scan_sync_comments.py:11`、`:37`、`:38` | —— | 这个脚本在描述那句话与它的边界 | b：误命中（自指） |
+| `tests/test_agent_loop.py:1052` | 文档与校验同源 | 同一个 Pydantic 模型生成 | b：这句本身就在用例里，已被它保证 |
+| `tests/test_agent_tools.py:590`、`:616` | 与 `GENERATED_LABEL_MAX_CHARS` 同源 | 用例 ↔ 常量 | b：已 `import` 常量 |
+| `tests/test_deep_slicing.py:120` | 与 `_generate_deep` 的消息格式同源 | 用例辅助函数 ↔ 生产格式 | b：改格式时用例会先红 |
+| `tests/test_external_selection.py:13` | 数字口径与 `docs/EXTERNAL-SELECTION.md` 一致 | 用例断言 ↔ 文档数字 | **a**：`check_doc_claims` 那套"事实 + 探针"能接 |
+| `tests/test_flow_edge_layers.py:11` | 判据与 `shapes._split_edges` 必须同源 | 与第 1 行**同一件事** | **a**：与第 1 行合并成一条闸 |
+| `tests/test_library_wiring.py:4` | 这条链有三处必须同时 | 三处接线 | b：哪三处要靠读上下文 |
+| `tests/test_settings_panel.py:551` | 与其余三个字段同源 | 面板字段 ↔ store 字段 | b：面板用例已覆盖该行为 |
+| `tests/test_shared_constants.py:334` | 两套键同源（`DiagramKind`） | 前端键 ↔ 后端 `Literal` | b：跨语言；已有 `test_shared_constants.py` |
+| `tests/test_skeleton_groups.py:265` | 判据与 `_cross_branch_duplicates` 同源 | 两个纯判据 | **a**：对拍 |
+| `tests/test_verify_states.py:75` | 造带引用的树时必须同时给 `source_usage` | 用例造数据 | b：这句就在用例里 |
+
+数的读法（44 处按"同一件事"合并成行，行数少于处数）：**13 条 a，其中 1 条本轮已做成
+（分隔符那条），剩 12 条待做；31 条 b**。a 里成本最低的三条是
+`measure_external_rank_policy.py:259`（一行 `==`）、`app/mindmaps/router.py:79`
+（路由表）、`app/knowledge/shelf.py:201`（键集合）；值最高的是
+`app/knowledge/library.py:34`（`text` 与 `content_hash` 不同步 = 去重静默失效）。
+b 里 **9 条是误命中或自指**（`link.py` 两处、`measure_multimodal_mix`、
+`measure_title_length`、本扫描器三处、`test_verify_states`、`graph_extract`），
+**9 条是"测量口径"**（探针复刻生产公式，只影响文档里的数，不影响产品）。
+
+### 本轮真做成闸的两条
+
+**第一条：`check_schema_columns.py`（新闸，进 CI）**
+
+把"DDL 管新库、补列表管老库，两处必须同时写"那句注释变成四条判据，纯静态、不连库：
+
+1. 补列表的表名 ∈ DDL 的 `CREATE TABLE` 表名集合
+2. 补列表的列名 ∈ 该表的列集合
+3. 方向单向：`INCREMENTAL ⊆ DDL`（反方向正常，不报）
+4. `ensure_columns(conn, 表, {"列": 声明})` 的**每处字面量调用点**，列也必须在 DDL 里
+
+第 4 条是这一轮新增的，理由是**那句话有三个副本而不是两个**：`INCREMENTAL_COLUMNS`
+一份、`edits.py` 自己调 `ensure_columns` 补 `parent_id` 一份、`memory/store.py` 补
+`owner` 一份。只按 1–3 判，`edits.py` 那份仍然是"没有任何东西提醒"的状态。
+
+**变异验证**：把 `edit_events.parent_id` 从 DDL 列集合里拿掉 → 立刻报 **3 条**
+（②列不在表里、③方向不成立、④`edits.py:82` 补的列不在 DDL 里）。三条一起报是设计：
+它们是同一件事的三个说法，读的人一眼能看出"新库缺这一列"。
+
+**解析可靠性（这一节最该被质疑的地方）**：判据的立足点是"把 SQL 字符串解析成表名 +
+列名"，解析器只认 `CREATE TABLE [IF NOT EXISTS] 名字 ( … )`，列 = **顶层逗号**切分后
+首个词，跳过 `UNIQUE` / `PRIMARY KEY` / `FOREIGN KEY` / `CHECK` / `CONSTRAINT` /
+`EXCLUDE`；列名两边的 `"` 剥掉（`library_chunks."end"`）。两处坑都踩过：
+
+- f-string 的每一段在语法树上也是独立节点，不排除它们会把 `"CREATE TABLE IF NOT EXISTS "`
+  这一段报成"有开头没形状"；
+- 表级约束里**有空格**（`UNIQUE(a, b)`），按 `split()[0]` 取词会得到一个叫
+  `UNIQUE(a,` 的假列——两边写法一旦不同（`UNIQUE(a,b)` vs `UNIQUE(a, b)`）就假红。
+  改成取**首个标识符**。
+
+**解析不出来一律红，不跳过**：跳过等于"这一条判不了，而判不了在终端上与'判过了'打印
+出来一模一样"。三种情形都报，并指出**具体哪一条、哪一行**：`DDL` 不是字符串元组 /
+某条建表括号不配平或切不出列 / 表名里留着 `{占位符}`。
+
+**读数**：21 张表 / 161 列；补列 2 张表 / 3 个；`ensure_columns` 字面量补列 8 列（核对
+过的）；全 `app/**` 37 处建表语句、**16 张表各被建两遍**。
+
+**第二条：同一个表名多处建表，列集合必须一致（并入同一道闸）**
+
+这是扫描结果里**唯一成体系的形态**：16 张表各被建两遍——`app/db/schema.py` 一份
+（真正在跑的那份，`init_schema()` 只读它），加上 `auth/store.py`、`memory/store.py`、
+`settings/store.py`、`prefs/style.py`、`prefs/profile.py`、`knowledge/library.py`、
+`knowledge/vector_cache.py`、`knowledge/external_cache.py`、`generation/quota.py`、
+`auth/throttle.py` 各自 `ensure_schema` 里一份（生产路径上没人调，但它们是**完整的
+建表 DDL**）。
+
+两处分叉时的症状：**因为另一份从来不执行，改它不会让任何用例变红**，而它看起来就是
+"那张表的建表语句"。这正是 `parent_id` 那次事故的形态。今日实测 16 对列集合全部相同
+（所以这道闸第一天是绿的），而它守的东西此前只由 `schema.py` 的一句注释守着。
+
+红了的两种处置：**两处一起改**，或者**删掉不跑的那份**（后者更好，`schema.py` 的
+docstring 里就写着"新代码不要照着抄"）。
+
+**第三条（顺带）：阶段标题分隔符的往返用例**
+
+`app/importing/markdown.py:126` 写着"阶段标题里'名字 ｜ 正文'的分隔符，与
+`export.service._flow_stage_heading` 同源"。实际形态是：导入侧按常量
+`_STAGE_BODY_SEP` 拆，导出侧在 f-string 里写**字面量** `｜`——两处唯一的联系就是那个
+字符。判据做成**往返**而不是"两个常量相等"（`tests/test_export.py::StageHeadingSeparatorTest`）：
+
+    导出 → 导入 → 再导出：阶段根的正文回到 `note`，两次导出逐字相同
+
+**变异验证**：把导出侧的 `｜` 改成半角 `|`，两条用例都红，而失败信息正是那种静默失效
+的样子——`label` 变成 `'提交|把单据拍照上传'`，产品侧不会抛任何异常。
+
+### 为什么这种句子会长期只以注释形式存在
+
+三种成因，逐个判（判清了才知道下一个该找哪种句子）：
+
+1. **写的时候两处确实一致，注释只是提醒。** 这是最常见的：`schema.py` 那句话写下的
+   那一刻，16 张表的列集合确实相同（本轮实测仍是）。这类句子的危险在于**它是对的**，
+   所以没有任何人因为"这句话错了"而去动它。
+2. **想加闸但当时判断"太麻烦"。** 判：**少**。分隔符那条的成本是"一条往返用例"
+   （本轮 30 行），`measure_external_rank_policy` 那条是一行 `==`。真正拦住它们的不是
+   成本，而是**"同源"这件事看起来像一句话，不像一个可测的性质**——没人想到它是可以
+   断言的。
+3. **加闸的人不在写那句话的上下文里。** 判：**这是主导成因，而且它的形态比"人不在场"
+   更具体**——`edits.py` 的注释自己写着："仓储层一个字节没动——它正在被别人改。"
+   两个副本的维护者在**不同的时间、不同的分支**上。`parent_id` 那次事故就是这一条的
+   直接产物：补列的人知道两处，抄 DDL 的人不在那个位置。
+
+所以闸的价值不在"提醒人"（提醒已经写在那里了，而且写得很清楚），而在**让不同时间、
+不同分支上的两处在一个判据上对齐**。
+
+### 更硬的一问：有没有一个统一形态，能不能一次扫出来
+
+**有统一形态，一句话是**：*同一份"口径"被写了两遍，靠一句"同源"记着。* 它有三种子形态：
+
+1. **同一张表 / 同一个常量被两处定义**（`schema.py` DDL ↔ 各模块 `ensure_schema`；
+   `INCREMENTAL_COLUMNS` ↔ `edits.ensure_schema`）→ **本轮已由这道闸覆盖**。这一形态
+   的判据是"取两次定义、比集合"，不需要懂语义。
+2. **同一份判据 / 口径被两处实现**（`shapes._split_edges` ↔ `ops` 的迁移分流；
+   `measure_*` 复刻生产公式；阶段标题分隔符）→ **机器可判，但判据必须是"对拍"而不是
+   "形状"**：同一批输入喂两条路径，断言输出一致。本仓现在**只有 1 道**这样的闸
+   （本轮那条往返），而 a 档里还有 11 条同类。
+3. **代码 ↔ 文档 / 提示词的语义承诺**（`Node.role` 与提示词措辞、文档里的数）→ 不可
+   静态判，只能走 `check_doc_claims.py` 那套"事实 + 探针"。
+
+**能不能一次扫出来？** 能扫出**句子**（`scan_sync_comments.py` 就是），**不能扫出
+分叉**——因为句子是人的自我声明，它与代码是否真的一致是另一件事。所以真正能"一次扫
+出来、不必每次靠人读"的那道闸不是"扫分叉"，而是**扫声明**：
+
+> **注释里反引号写到的符号，必须存在。**
+
+本仓对 `import` 目标已经有这道闸（`check_script_hygiene.py` 的 `imports` 档：`from
+app.x import y` 里的 `y` 必须还在）。对**注释里提到的符号**没有。两者抓的是同一类腐烂：
+改名 / 删除之后，那句"必须与 `X` 同源"里的 `X` 已经不在了，而**句子仍然读得通**——
+它是这个仓库里最便宜的一种假绿。
+
+**给判断：那道闸该是下一轮的第一条。** 判据形状：把 `app/**`、`scripts/**`、
+`tests/**` 的注释与 docstring 里所有反引号片段取出来，去掉明显不是符号的（含空格、
+中文、`*` 通配、以 `.md` 结尾的文档名），对每个形如 `模块.符号` / `函数名` / `常量名`
+的片段问"它在不在"（AST 名表 + 模块路径表 + 文档路径表三份现算）；不在就红。成本预计
+一份名表 + 一次全仓扫（本脚本已经在做前半段），代价是假阳——所以第一版只能当
+`--report`（只打印），读数稳定后再决定要不要 `--gate`，这与 `check_no_secrets.py` 的
+棘轮路子一致：**先量，再判**。

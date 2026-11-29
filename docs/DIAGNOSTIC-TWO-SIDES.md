@@ -359,7 +359,7 @@ exactly_one_implementation` 与 `test_the_overlong_judgement_has_exactly_one_imp
    它钉住的是"判据看得到问题"，不是"脚本会红"——中间那一步没人验过。**第一版那 4 条
    用例全是这个形态**，所以那道闸红了 12 个码却从没红过。
 
-跑出来的现状（**这七道**，`python scripts/check_gate_rejects.py` 现算）：
+跑出来的现状（**这八道**，`python scripts/check_gate_rejects.py` 现算）：
 
 | 闸 | 开关 | rejects 用例在哪 |
 |---|---|---|
@@ -367,6 +367,7 @@ exactly_one_implementation` 与 `test_the_overlong_judgement_has_exactly_one_imp
 | `check_doc_claims.py` | `--gate` | `tests/test_rejects_doc_claims.py`（反着写的开关默认值 / 探针失败） |
 | `check_doc_map.py` | `--gate` | `tests/test_rejects_doc_map.py`（删一行登记 / INDEX 不见了） |
 | `check_no_secrets.py` | `--gate` | `tests/test_no_secrets.py`（4 条，本来就有：新命中 / 基线失效 / 缺理由 / evidence 丢了） |
+| `check_schema_columns.py` | `--gate` | `tests/test_rejects_schema_columns.py`（4 条：表名不在 DDL / 列名不在表里 / 建表语句解析不出 / 同名表两处建表列集合不一致；另两条正例） |
 | `check_script_hygiene.py` | `--gate` | `tests/test_rejects_script_hygiene.py`（拿不到干净树 / 未知检查名） |
 | `acc3/find_unwired.py` | `--gate` | `tests/test_rejects_find_unwired.py`（新增零引用 / 证据文件没了） |
 | `check_gate_rejects.py` | `--gate` | `tests/test_rejects_gate_rejects.py`（它自己的那一条——否则它在违自己的规矩） |
