@@ -197,8 +197,7 @@ describe('译文状态：不碰 content、不缓存 stale、不重算布局', ()
     expect(store.flatNodes).toBe(flat);
   });
 
-  it('stale 原样透传后端：不按"原文与译文像不像"自己判', async () => {
-    const { store } = setupStore();
+  it('stale 原样透传后端：不按"原文与译文像不像"自己判', async () => {    const { store } = setupStore();
     await store.loadTranslations('en');
 
     // n1 看起来完全对不上，后端说没过期 → 就是没过期。
@@ -215,6 +214,28 @@ describe('译文状态：不碰 content、不缓存 stale、不重算布局', ()
       glossaryTerms: 3,
       langLabel: '英语',
     });
+  });
+
+  it('第四条：本地改了源文案之后，快照被标成"不是这一版"（不拿旧 stale 当现状）', async () => {
+    const { store } = setupStore();
+    await store.loadTranslations('en');
+    // 刚读出来的快照就是现在这一版，界面不该多说一句。
+    expect(store.translationSnapshotLag).toBeNull();
+
+    // 改一个节点的标题：**源文案变了**，而译文快照还是刚才那一版。
+    store.commitLabel('n2', '分支一（改过）');
+
+    expect(store.content?.root.children[0]?.label).toBe('分支一（改过）');
+    // 版本号没变（还没保存），只有 `dirty` 变了——这正是"只看 map_version 会漏"的
+    // 那条缝隙：本地改了源文案，而库里的那一版还是旧的，重新 GET 也读不到这次改动。
+    expect(store.dirty).toBe(true);
+    expect(store.translationSnapshotLag).toEqual({
+      mapVersion: 4,
+      currentVersion: 4,
+      unsaved: true,
+    });
+    // 译文原样留着（等重译），**没有**被写进 content。
+    expect(store.translations.get('n2')?.label).toBe('分支一');
   });
 });
 

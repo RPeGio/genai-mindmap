@@ -220,6 +220,27 @@ function checkLanguages(): void {
         </p>
 
         <!--
+          ★ 第四条（`translationSnapshotLag`）：`stale` 是**读时算的**，所以它只对
+          "读出来的那一刻那一版内容"成立。快照对不上现在这一版时必须说出来——否则
+          用户改完标题，这块面板还在拿上一次 GET 的 `stale: 0` 说话，而那既不是前端
+          自己推导、也不是当前真相，却同样破了"只有一个真相"这条性质。
+        -->
+        <p
+          v-if="store.translationSnapshotLag"
+          data-test="translate-lag"
+          class="rounded border border-amber-200 bg-amber-50/60 px-2 py-1 leading-relaxed text-[11px] text-amber-800"
+        >
+          这份译文是照着版本 {{ store.translationSnapshotLag.mapVersion }} 的内容读出来的，
+          现在这一版是 {{ store.translationSnapshotLag.currentVersion }}<span
+            v-if="store.translationSnapshotLag.unsaved"
+          >，而且本地有未保存的改动</span>。下面的「原文已改」是那一刻的结论——
+          <span v-if="store.translationSnapshotLag.unsaved">
+            未保存的改动不在后端的判定里，先保存再点「重新读一次」
+          </span>
+          <span v-else>点「重新读一次」按现在的内容重算</span>。
+        </p>
+
+        <!--
           ★ 用户预期纠正：默认预期是"改了原文，译文跟着变"，而后端是**标出来而不是
           自动更新**。这句话必须写在译文旁边，否则那枚“原文已改”角标会被读成 bug。
         -->
@@ -304,6 +325,16 @@ function checkLanguages(): void {
             @click="forceTranslate"
           >
             全部重译
+          </button>
+          <button
+            type="button"
+            data-test="translate-reload"
+            class="rounded border border-slate-200 px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+            :disabled="store.translateBusy"
+            title="按后端现在的内容重新算一次 stale（读时算，所以只有重读才知道现在是什么样）"
+            @click="store.loadTranslations(lang)"
+          >
+            重新读一次
           </button>
           <button
             type="button"

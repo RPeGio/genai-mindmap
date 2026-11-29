@@ -1249,6 +1249,34 @@ export const useMindMapStore = defineStore('mindmap', () => {
   });
 
   /**
+   * 手上的译文快照**还对应哪一版源文案**。`null` = 对得上，可以直接用。
+   *
+   * 这是"不缓存 stale"那条约束的**第四条**，也是最容易漏的一条：前面三条说的是
+   * "别自己算"（不写进 content / 不推导 / 不动布局），这一条说的是"**别拿一份过了
+   * 时的快照当现状**"。`TranslationView.map_version` 就是为这件事存在的（契约原话：
+   * "这份译文是照着哪一版内容读出来的"）——不读它，用户改完标题之后，面板会继续拿
+   * 上一次 GET 算出来的 `stale: 0` 说话，而那既不是前端自己推导、也不是当前真相，
+   * 却同样把"读时算"这条性质给破了。
+   *
+   * 两种失效都要算：
+   *
+   *  - `map_version !== version`：别人保存过、或自己保存成功了（版本涨了）；
+   *  - `dirty`：本地改了还没保存。**这时重读也没用**——后端 GET 读的是库里的内容，
+   *    未保存的改动不在它的判据里，所以界面该说的是"保存之后再读一次"，而不是
+   *    假装刷新一下就能对齐。
+   */
+  const translationSnapshotLag = computed<{ mapVersion: number; currentVersion: number; unsaved: boolean } | null>(() => {
+    const view = translationView.value;
+    if (!view) return null;
+    if (!dirty.value && view.map_version === version.value) return null;
+    return {
+      mapVersion: view.map_version,
+      currentVersion: version.value,
+      unsaved: dirty.value,
+    };
+  });
+
+  /**
    * 换图 / 新建时清空译文状态。
    *
    * 必须清：译文按 `map_id` 挂，上一张图的 80 条译文留在 Map 里，新图上按 node_id 大多
@@ -5867,6 +5895,8 @@ export const useMindMapStore = defineStore('mindmap', () => {
     translationLang,
     translations,
     translationSummary,
+    // 第四条：快照的**时点**。非空 = 这份 stale 读数对应的不是现在这一版内容。
+    translationSnapshotLag,
     languageGuesses,
     translateReport,
     translateBusy,
