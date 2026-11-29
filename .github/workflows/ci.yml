@@ -284,6 +284,29 @@ jobs:
       - name: 注释里的符号
         run: python scripts/check_comment_symbols.py --gate
 
+      # 「一个口径被写了两遍，靠一句'同源'记着」这一类里最硬的一种：**正文指纹**。
+      # 解析层（`app/ingestion/service.py` 的 `write_content_hash`）与检索层
+      # （`app/knowledge/library.py` 的 `content_hash`）各自写着同一行 sha256，
+      # 前者的 docstring 明说这是复制而不是复用（解析层不该反向依赖检索层）。
+      #
+      # 分叉是静默的：入库一律按正文重算，只记一条 warning——于是"每份材料都
+      # warning"与"真的有一份对不上"在日志里是同一个形状。而漂移方向现成：
+      # `vector_cache.text_hash` 就是同一个 sha256 取前 32 位（缓存键），
+      # "顺手统一"是一次改完所有用例仍绿的改动（现有用例断言的是 `== sha256(字面量)`，
+      # 两个实现同时漂时照样绿）。
+      #
+      # 判据三条（机制与三次变异验在 `scripts/check_source_hash_sync.py` 的 docstring
+      # 与 `docs/SCRIPT-HYGIENE.md`）：① 12 份正文喂两条实现、指纹逐字相等（空白那批
+      # 必须是 None）；② 两处判空都走 `strip()`；③ 写 `content_hash` 的位置只有一个。
+      #
+      # 为什么它是确定性的：判据是**两个纯函数**（不连库、不读 `data/`）加 `app/**`
+      # 的语法树；`MINDMAP_*` 环境变量不参与。所以干净 checkout 上与本地一致。
+      #
+      # 放在「注释里的符号」之后：那一步保证这道新闸自带反例用例
+      # （`tests/test_rejects_source_hash_sync.py` 五条 reject + 三条正例）。
+      - name: 正文指纹两份实现
+        run: python scripts/check_source_hash_sync.py --gate
+
       # env 里的 DSN 必须显式给：conftest 的默认值指向开发机的      # postgresql://postgres@127.0.0.1:55433/mindmap_test（那是本机自定义端口，
       # 为了不跟系统装的 PG 抢 5432），CI 的 service 映射在标准 5432 上、且要求
       # 口令。漏了这一行不会被 skip，而是每条用例都在 fixture 里连接失败。
