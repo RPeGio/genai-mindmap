@@ -290,23 +290,39 @@ def _read(name: str):
 | # | 判据在哪 | 用"写法"代理"存在" | 哪种写法会漏 | 漏了会 | 换得动吗 |
 |---|---|---|---|---|---|
 | 1 | ~~`check_diagnostic_sides.py` 的 `code="X"`~~ | 关键字参数 | 位置参数 / 三元 / 局部变量 / 常量引用 | 假绿（12 个码不在名单里） | **已换**：AST + 从类定义读 `code` 是第几参（§见 `DIAGNOSTIC-TWO-SIDES.md` §5.1） |
-| 2 | `acc3/find_unwired.py::_public_defs` 的 `("router.", "app.")` 装饰器前缀 | 装饰器写法 | `app.add_api_route(...)`、`r = APIRouter(); @r.get`、`@api_router.get` | 假红（真路由被算成零引用公开函数） | 半换得动：AST 能认 `add_api_route` / `include_router` 调用，认不出"这个变量是 APIRouter 实例"（要类型推断） |
+| 2 | ~~`acc3/find_unwired.py::_public_defs` 的 `("router.", "app.")` 装饰器前缀~~ | 装饰器写法 | `app.add_api_route(...)`、`r = APIRouter(); @r.get`、`@api_router.get` | 假红（真路由被算成零引用公开函数） | **已换**：全树扫 `X = APIRouter(...)` / `X = FastAPI(...)` 得到"哪个名字是路由容器"（纯语法，不做类型推断），再认 `add_api_route` / `add_route` 的 endpoint 参数。旧前缀**留作兜底**——跨模块导入的别名（`from app.x import router as r`）在本文件里没有那句赋值，认不出，兜底就是为它留的 |
 | 3 | `acc3/find_unwired.py` 的顶层 `def name(` | `def` 这一种定义形式 | `NAME = lambda …`、`__getattr__` 动态导出、模块级 `functools.partial` | 假绿（棘轮看不见它） | 换不动（"公开函数"的定义本身是约定，不是语法）—— C 档 |
 | 4 | `acc3/find_unwired.py` 的引用计数（AST `Name` 节点） | 名字出现在语法树里 | `getattr(mod, "name")`、字符串反射、`__all__` 之外的再导出 | 假红（真被用到的被算成 0 引用） | 半换得动：`getattr(常量)` 也认，动态拼名字仍认不出 |
-| 5 | `check_doc_claims.py` 的 `^\s*(?:async )?def (test_[A-Za-z0-9_]+)\s*\(` | `def test_*(` 这一种写法 | 动态注册的用例（`globals()["test_x"] = …`）、`pytest.mark.parametrize` 生成的 id、插件生成的用例 | 假红（"这条事实有运行时用例背书"被判缺失） | **换得动**：跑一次 `pytest --collect-only -q` 拿真名字，代价是几十秒；不换的代价是它永远只是"文本里有这个名字" |
+| 5 | ~~`check_doc_claims.py` 的 `^\s*(?:async )?def (test_[A-Za-z0-9_]+)\s*\(`~~ | `def test_*(` 这一种写法 | 动态注册的用例（`globals()["test_x"] = …`、`setattr(…, "test_x", …)`、`module.test_x = …`），以及反方向：类内缩进的 `def test_*`（不被收集却算成"存在"） | 假红（"这条事实有运行时用例背书"被判缺失）+ 假绿（一个不会被收集的用例被当成背书） | **已换**：AST 取**模块顶层** `def test_*` + 三种动态注册写法（`test_names_in`）。**没**换成 `pytest --collect-only`：那要 import 整个 app（连库 + 网络闸），成本几十秒 × 每条背书，而且它把"收集器失败"与"用例不存在"挤进同一个格子——一个新的假红来源。两套实现互相对表（D 档）的正确形状是**断言两者一致**，不是拿贵的那套替换便宜的那套 |
 | 6 | `check_doc_claims.py` 的 `export type Direction\s*=\s*([^;\n]+)` | 一行 TS 源码 | 多行联合、`type Direction =`（不带 `export`）、从别处 re-export | 假绿（"Direction 还是枚举"这个事实判不出来时会被当成成立/不成立各一半） | 半换得动：正则放到 DOTALL + 认 `type`；彻底要 TS 语法树 |
-| 7 | `check_doc_map.py` 的 `^\|\s*([a-z-]+)\s*\|\s*`([^`]+)`\s*\|` | 行的字面格式（档名全小写、路径带反引号） | 档名写成 `Reference`、路径不加反引号、单元格里多一个空格 | **假红**（"文件没登记"——而那行明明在） | **换得动**：宽一点（`[A-Za-z-]+`）并把反引号变可选；判据本来就不该依赖排版 |
+| 7 | ~~`check_doc_map.py` 的 `^\|\s*([a-z-]+)\s*\|\s*`([^`]+)`\s*\|`~~ | 行的字面格式（档名全小写、路径带反引号） | 档名写成 `Reference`、路径不加反引号、单元格里多一个空格 | **假红**（"有一行解析不了" + "那份文档没登记"——两条红，真因只是一次大小写笔误） | **已换**：`[A-Za-z][A-Za-z-]*` + 路径的反引号变可选。判据不会因此变松：档名写错**仍然红**，但红在 `check()` 的第 ③ 条 `[档位]`，那是它该报的那一条 |
 | 8 | `check_doc_map.py` 的 `\[[^\]]*\]\(([^)\s]+)\)` | markdown 内联链接语法 | 引用式链接 `[x][ref]`、`[x](url "title")`（会带出 title） | 假绿（死链查不出） | 半换得动：加一条引用式定义的正则；判据会变成"两种链接语法"的并集 |
-| 9 | `check_script_hygiene.py` 的 `^\s*([A-Z][A-Z0-9_]+)\s*=` | 模块级大写赋值 | `X: Final = …`、类内常量、`X = Y = "…"` | 假绿（常量没被认出 → 性格检查那一档看不见它） | **换得动**：AST 认 `AnnAssign` 与多 target |
+| 9 | ~~`check_script_hygiene.py` 的 `^\s*([A-Z][A-Z0-9_]+)\s*=`~~ | `.env.example` 里的一行声明 | `export NAME=1` | 假绿（声明的变量没被认出 → "代码里没人读它"那一档漏判） | **已换**：`^\s*(?:export\s+)?([A-Z][A-Z0-9_]+)\s*=`。**同时纠正这一格原来的描述**：它曾写成"模块级大写赋值 / `X: Final = …` 会漏 / 性格检查那一档看不见它"——三处都不成立。这条正则的匹配对象是 `backend/.env.example`，`Final` 在那里不存在；本仓库也**没有**"模块级常量"这个判据（全 `scripts/` 只有这一处 `[A-Z][A-Z0-9_]+` 正则） |
 | 10 | `check_script_hygiene.py` 的 `(?:backend/)?scripts/[...]+\.py` | 字面路径 | `python -m scripts.x`、只写 `x.py`、写在代码块的 `$` 提示符后面 | 假绿（"docs 引用了已删脚本"查不出） | 半换得动：补 `-m scripts.x` 一种；`x.py` 太宽，会误认 |
 | 11 | `check_no_secrets.py` 的 `environ\.get\(\s*["']NAME["']\s*,\s*["']默认值["']` | 这一种间接读写法 | `os.environ["K"] = v`、`environ.setdefault`、`getattr(os.environ, …)` | 假绿（一个硬编码的默认密钥不被当成命中） | 半换得动：三种写法各加一条正则；**这一条是 B 档**——只有反例输入能说清还漏什么 |
 | 12 | `check_script_hygiene.py` 的 `^#\s*requires-optional:\s*(.+)$` | 注释格式 | 写在 docstring 里、写成 `# requires_optional:` | 假绿（可选依赖没登记 → 那一档不查它） | 换不动（格式就是约定，登记表只能有一种写法）—— C 档，但**它自己有 rejects 用例**（塞一个坏脚本） |
 | 13 | `check_diagnostic_sides.py` 的 `[A-Z][A-Z0-9_]{2,}\*?`（判"这一列里哪个 token 是码"） | 全大写 ≥3 字符 | 码名带小写或数字前缀以外的字符（目前的设计里不存在） | 假红（把常量名当成码名——这正是它要防的） | 换不动：它已经在用"码全集"做交叉（`position_problems(text, codes)`），这就够了 |
 
-**排序结论**：第 1 条已经换掉（它是唯一造成过静默漏的一条）；第 5、7、9 条**换得动且
-值得换**（都是"假红/假绿"里最容易踩的那种，成本几行）；第 2、4、6、8、10、11 条换得动
-一半，剩下那一半是"语义"——归到 B 档（靠反例输入）；第 3、12、13 条换不动，归 C 档
-（人的动作，见 `DIAGNOSTIC-TWO-SIDES.md` §七的分数）。
+**排序结论**：第 1、2、5、7、9 条**已换**（第 1 条是上一轮那次——它换的是
+`check_diagnostic_sides` 的关键字判据，**不是** `find_unwired` 的装饰器前缀；后者这一轮才换）。
+第 4、6、8、10、11 条换得动一半，剩下那一半是"语义"——归到 B 档（靠反例输入）。
+第 3、12、13 条换不动，归 C 档（人的动作，见 `DIAGNOSTIC-TWO-SIDES.md` §七的分数）。
+
+**每条换法都带一条"换之前错、换之后对"的用例**，否则换法本身就是新的脆性。四处都在
+`backend/tests/` 里，且每一处都**把旧判据留在用例里当对照实现**（不是写在注释里说
+"以前会漏"，而是断言同一个输入喂给两套实现给出不同结论）：
+
+| 判据 | 用例 | 旧实现的读数 |
+|---|---|---|
+| 路由存在（第 2 条） | `test_rejects_find_unwired.py::test_a_router_bound_to_another_name_is_still_a_route`、`::test_a_function_registered_by_add_api_route_is_a_route` | 三个真路由只认得出 `router.` 那一个；`add_api_route` 完全看不见 |
+| 用例存在（第 5 条） | `test_rejects_doc_claims.py::test_a_dynamically_registered_case_counts_as_evidence`、`::test_evidence_pointing_at_a_nested_def_is_a_problem` | 三种动态注册全漏、类内那个反而算存在 |
+| 表格行（第 7 条） | `test_rejects_doc_map.py::test_a_row_that_only_differs_in_layout_still_parses`、`::test_a_tier_written_in_the_wrong_case_is_still_reported` | `_OLD_ROW` 在"档名大写"与"无反引号"两份输入上都是 `None` |
+| `.env` 声明（第 9 条） | `test_script_hygiene.py::test_env_check_reads_an_export_line_too` | `_OLD_ENV_DECL` 在 `export NAME=1` 上一无所获 |
+
+第三问也跟着这四条一起判了：**判据换不换得动，取决于"存在"能不能从语法上取到**。
+四条里有三条能（AST 里有路由器赋值、有模块顶层 def、有 `.env` 的行），一条只能靠
+反引号归属（第 9 条那种"注释里也长这样的行"）。取不到的那部分不是"换法不彻底"，
+是"这个仓库里这件事没有语法立足点"，所以写着边界、不装作解决了。
 
 ★ 这份清单本身也有同一种脆性：它是**人在某一轮读出来的**，不是脚本枚举的。所以它
 只能保证"今天读过"，不能保证"明天还在"。下一步该有的机器判据是：把"每个

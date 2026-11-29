@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -351,6 +352,43 @@ def test_env_check_is_quiet_when_the_file_is_missing(
     report = hygiene.Report()
     hygiene.check_env(report)
     assert report.of("env") == []
+
+
+#: **换之前**的声明判据。留作对照：`export NAME=1` 同样会让部署的人以为设上了，
+#: 但旧正则读不到它，于是"代码里没人读这个变量"这一档静默漏判（假绿）。
+_OLD_ENV_DECL = re.compile(r"^\s*([A-Z][A-Z0-9_]+)\s*=", re.M)
+
+
+def test_env_check_reads_an_export_line_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`export NAME=1` 也是声明：漏了它就是"照着设了、什么都不会发生"却没人报。"""
+    _fake_repo(tmp_path, monkeypatch)
+    (tmp_path / "backend" / "app").mkdir()
+    (tmp_path / "backend" / ".env.example").write_text(
+        "export MINDMAP_EXPORTED=1\nMINDMAP_GONE=0\n", encoding="utf-8")
+    monkeypatch.setattr(
+        hygiene, "_ENV_EXAMPLE", tmp_path / "backend" / ".env.example")
+
+    report = hygiene.Report()
+    hygiene.check_env(report)
+    reported = {item.where for item in report.of("env")}
+    assert any("MINDMAP_EXPORTED" in where for where in reported), reported
+    assert any("MINDMAP_GONE" in where for where in reported), reported
+
+    #: 换之前的读数：这一行它整条看不见。
+    assert _OLD_ENV_DECL.findall("export MINDMAP_EXPORTED=1\n") == []
+    #: 而 `NAME=1` 的两种正常写法它都读得到 —— 换法没有把原来能读的弄丢。
+    assert _OLD_ENV_DECL.findall("MINDMAP_GONE=0\n") == ["MINDMAP_GONE"]
+    assert hygiene._ENV_DECL.findall("MINDMAP_GONE=0\n") == ["MINDMAP_GONE"]
+    #: 变量名在代码里被读过的话，两种写法都同样静默（不是"顺手多报"）。
+    (tmp_path / "backend" / "app" / "settings.py").write_text(
+        'EXPORTED_ENV = "MINDMAP_EXPORTED"\n', encoding="utf-8")
+    report = hygiene.Report()
+    hygiene.check_env(report)
+    assert {item.where for item in report.of("env")} == {
+        item.where for item in report.of("env") if "MINDMAP_GONE" in item.where}
+
 
 
 # ------------------------------------------------ deps：这些 import 在 CI 上装得出来吗

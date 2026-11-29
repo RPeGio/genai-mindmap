@@ -1397,8 +1397,7 @@ def _anchor_candidates(text: str) -> list[tuple[str, bool]]:
         test = _TEST_ANCHOR.match(token)
         if test:
             path = REPO_DIR / test.group(1)
-            exists = path.exists() and test.group(2) in set(
-                _TEST_DEF.findall(_read(path)))
+            exists = path.exists() and test.group(2) in test_names_in(path)
             out.append((token, exists))
             continue
         script = _SCRIPT_ANCHOR.search(token)
@@ -2251,7 +2250,91 @@ def scan(facts: Facts, rules: list[Rule], files: list[Path]) -> list[Violation]:
 
 # ---------------------------------------------------------------- 证据
 
+#: 兜底判据：只在文件**解析不了**（`SyntaxError`）时用。
+#:
+#: 它原来就是主判据，而它代理的是"`def test_*` 这一种写法"：动态注册的用例
+#: （`globals()["test_x"] = handle`、`module.test_x = handle`、`setattr(module, "test_x", …)`）
+#: 一个都认不出 → "这条事实有运行时用例背书"被判缺失 → **假红**。
+#:
+#: 反方向它也错：`^\s*` + `MULTILINE` 会匹配到**类内/函数内**缩进的 `def test_*`，
+#: 而 pytest 不收集那些 → **假绿**（一个不存在的用例被当成背书）。
 _TEST_DEF = re.compile(r"^\s*(?:async )?def (test_[A-Za-z0-9_]+)\s*\(", re.MULTILINE)
+
+#: 动态注册用例的三种写法里，"名字出现的位置"分别长什么样。
+_SETATTR_NAMES = ("setattr", "globals")
+
+
+def _assigned_test_names(target: ast.expr) -> set[str]:
+    """赋值目标里那个"会变成用例名"的字符串。
+
+    三种写法：
+      - `test_x = handle`（`ast.Name`）
+      - `globals()["test_x"] = handle`（`ast.Subscript`，下标是常量字符串）
+      - `module.test_x = handle`（`ast.Attribute`）
+    下标是变量（`globals()[name] = …`）时判不了——那种情况下名字不在源码里，
+    静态判据本来就没有立足点，退回"看不见"是诚实的。
+    """
+    if isinstance(target, ast.Name):
+        return {target.id} if target.id.startswith("test") else set()
+    if isinstance(target, ast.Attribute):
+        return {target.attr} if target.attr.startswith("test") else set()
+    if isinstance(target, ast.Subscript):
+        index = target.slice
+        if isinstance(index, ast.Constant) and isinstance(index.value, str) \
+                and index.value.startswith("test"):
+            return {index.value}
+    return set()
+
+
+def _setattr_test_names(call: ast.Call) -> set[str]:
+    """`setattr(module, "test_x", handle)` 里的 `"test_x"`。"""
+    func = call.func
+    if not (isinstance(func, ast.Name) and func.id in _SETATTR_NAMES):
+        return set()
+    if func.id == "setattr":
+        candidates = call.args[1:2]
+    else:                       # `globals()["test_x"] = …` 走的是 `_assigned_test_names`
+        return set()
+    return {arg.value for arg in candidates
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+            and arg.value.startswith("test")}
+
+
+def test_names_in(path: Path) -> set[str]:
+    """一个测试文件里**真的会被 pytest 收集**的用例名集合。
+
+    两处差别，都是这条判据的换法（原来只用一条正则）：
+
+    1. **只认模块顶层的 `def`**。缩进在 `class` / 函数里的 `def test_*` 不被收集
+       （`unittest.TestCase` 的除外，但那类名字前面有类的限定，`file::name` 这种锚
+       本来就指不到它），旧正则把它们算成"存在"是假绿。
+    2. **认三种动态注册写法**。旧正则把它们算成"不存在"是假红。
+
+    为什么不换成跑 `pytest --collect-only`：那是另一套实现，能答"这个文件收集出什么"，
+    但要把整个 `app` import 一遍（conftest 会连库、装网络闸），成本几十秒 × 每条背书；
+    更要紧的是它把**收集器失败**与**用例不存在**挤进同一个格子——一个新的假红来源。
+    "两套实现互相对表"这件事本身有价值（D 档），但它的形状是**断言两者一致**，
+    不是拿贵的那一套替换便宜的那一套。所以这里用 AST，比的是"源码里写了什么"。
+    """
+    try:
+        tree = ast.parse(_read(path))
+    except SyntaxError:
+        return set(_TEST_DEF.findall(_read(path)))
+    names: set[str] = set()
+    for node in tree.body:                  # 顶层定义：这才是会被收集的那一层
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name.startswith("test"):
+                names.add(node.name)
+    for node in ast.walk(tree):             # 动态注册：常写在模块级 if / for 里
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                names |= _assigned_test_names(target)
+        elif isinstance(node, ast.AnnAssign):
+            names |= _assigned_test_names(node.target)
+        elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+            names |= _setattr_test_names(node.value)
+    return names
+
 
 
 def check_evidence(rules: list[Rule]) -> list[str]:
@@ -2273,7 +2356,7 @@ def check_evidence(rules: list[Rule]) -> list[str]:
         if rule.kind == "contract" and not test_name:
             problems.append(f"事实 `{rule.name}` 是 contract，但 evidence 没指明用例名")
             continue
-        if test_name and test_name not in set(_TEST_DEF.findall(_read(path))):
+        if test_name and test_name not in test_names_in(path):
             problems.append(f"事实 `{rule.name}` 的背书用例 `{test_name}` 在 {target} 里找不到")
     return problems
 
