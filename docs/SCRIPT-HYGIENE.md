@@ -270,6 +270,49 @@ def _read(name: str):
 成本还没付；C 里每一条都需要人读一遍才知道对不对——那种检查加进 CI 的结果，是
 半年后有一份没人敢改的豁免名单。
 
+## 一类贯穿全仓的判据脆性：用"写法"代理"存在"
+
+这一节是新的一类，与"判据确定/不确定"正交。它问的不是"判得准不准"，而是：
+
+> **这个判据是在看"东西存在"，还是在看"东西被写成了某种样子"？**
+
+第三轮修掉的那条是样板：`check_diagnostic_sides.py` 的静态那一半原来是
+`re.compile(r'code\s*=\s*"([A-Z][A-Z0-9_]*)"')`——它认的是**关键字写法**。而同一个
+语义在源码里有五种写法（关键字、位置参数、常量引用、三元、局部变量），另外四种
+**静默消失**，12 个诊断码从来没有进过普查名单，而闸一直是绿的。
+
+这类漏的共同形态是：**判据不红，名字不在名单里**。"不在名单里"与"判过了没问题"
+打印出来一模一样，所以它比"红"危险得多——红会有人去看，漏不会。
+
+下面是把 `scripts/check_*.py` 与 `scripts/acc3/*.py` 全扫一遍之后的清单。每条写
+三样：**代理了什么**、**哪种写法会漏**、**漏了会假绿还是假红**（假绿更要命）。
+
+| # | 判据在哪 | 用"写法"代理"存在" | 哪种写法会漏 | 漏了会 | 换得动吗 |
+|---|---|---|---|---|---|
+| 1 | ~~`check_diagnostic_sides.py` 的 `code="X"`~~ | 关键字参数 | 位置参数 / 三元 / 局部变量 / 常量引用 | 假绿（12 个码不在名单里） | **已换**：AST + 从类定义读 `code` 是第几参（§见 `DIAGNOSTIC-TWO-SIDES.md` §5.1） |
+| 2 | `acc3/find_unwired.py::_public_defs` 的 `("router.", "app.")` 装饰器前缀 | 装饰器写法 | `app.add_api_route(...)`、`r = APIRouter(); @r.get`、`@api_router.get` | 假红（真路由被算成零引用公开函数） | 半换得动：AST 能认 `add_api_route` / `include_router` 调用，认不出"这个变量是 APIRouter 实例"（要类型推断） |
+| 3 | `acc3/find_unwired.py` 的顶层 `def name(` | `def` 这一种定义形式 | `NAME = lambda …`、`__getattr__` 动态导出、模块级 `functools.partial` | 假绿（棘轮看不见它） | 换不动（"公开函数"的定义本身是约定，不是语法）—— C 档 |
+| 4 | `acc3/find_unwired.py` 的引用计数（AST `Name` 节点） | 名字出现在语法树里 | `getattr(mod, "name")`、字符串反射、`__all__` 之外的再导出 | 假红（真被用到的被算成 0 引用） | 半换得动：`getattr(常量)` 也认，动态拼名字仍认不出 |
+| 5 | `check_doc_claims.py` 的 `^\s*(?:async )?def (test_[A-Za-z0-9_]+)\s*\(` | `def test_*(` 这一种写法 | 动态注册的用例（`globals()["test_x"] = …`）、`pytest.mark.parametrize` 生成的 id、插件生成的用例 | 假红（"这条事实有运行时用例背书"被判缺失） | **换得动**：跑一次 `pytest --collect-only -q` 拿真名字，代价是几十秒；不换的代价是它永远只是"文本里有这个名字" |
+| 6 | `check_doc_claims.py` 的 `export type Direction\s*=\s*([^;\n]+)` | 一行 TS 源码 | 多行联合、`type Direction =`（不带 `export`）、从别处 re-export | 假绿（"Direction 还是枚举"这个事实判不出来时会被当成成立/不成立各一半） | 半换得动：正则放到 DOTALL + 认 `type`；彻底要 TS 语法树 |
+| 7 | `check_doc_map.py` 的 `^\|\s*([a-z-]+)\s*\|\s*`([^`]+)`\s*\|` | 行的字面格式（档名全小写、路径带反引号） | 档名写成 `Reference`、路径不加反引号、单元格里多一个空格 | **假红**（"文件没登记"——而那行明明在） | **换得动**：宽一点（`[A-Za-z-]+`）并把反引号变可选；判据本来就不该依赖排版 |
+| 8 | `check_doc_map.py` 的 `\[[^\]]*\]\(([^)\s]+)\)` | markdown 内联链接语法 | 引用式链接 `[x][ref]`、`[x](url "title")`（会带出 title） | 假绿（死链查不出） | 半换得动：加一条引用式定义的正则；判据会变成"两种链接语法"的并集 |
+| 9 | `check_script_hygiene.py` 的 `^\s*([A-Z][A-Z0-9_]+)\s*=` | 模块级大写赋值 | `X: Final = …`、类内常量、`X = Y = "…"` | 假绿（常量没被认出 → 性格检查那一档看不见它） | **换得动**：AST 认 `AnnAssign` 与多 target |
+| 10 | `check_script_hygiene.py` 的 `(?:backend/)?scripts/[...]+\.py` | 字面路径 | `python -m scripts.x`、只写 `x.py`、写在代码块的 `$` 提示符后面 | 假绿（"docs 引用了已删脚本"查不出） | 半换得动：补 `-m scripts.x` 一种；`x.py` 太宽，会误认 |
+| 11 | `check_no_secrets.py` 的 `environ\.get\(\s*["']NAME["']\s*,\s*["']默认值["']` | 这一种间接读写法 | `os.environ["K"] = v`、`environ.setdefault`、`getattr(os.environ, …)` | 假绿（一个硬编码的默认密钥不被当成命中） | 半换得动：三种写法各加一条正则；**这一条是 B 档**——只有反例输入能说清还漏什么 |
+| 12 | `check_script_hygiene.py` 的 `^#\s*requires-optional:\s*(.+)$` | 注释格式 | 写在 docstring 里、写成 `# requires_optional:` | 假绿（可选依赖没登记 → 那一档不查它） | 换不动（格式就是约定，登记表只能有一种写法）—— C 档，但**它自己有 rejects 用例**（塞一个坏脚本） |
+| 13 | `check_diagnostic_sides.py` 的 `[A-Z][A-Z0-9_]{2,}\*?`（判"这一列里哪个 token 是码"） | 全大写 ≥3 字符 | 码名带小写或数字前缀以外的字符（目前的设计里不存在） | 假红（把常量名当成码名——这正是它要防的） | 换不动：它已经在用"码全集"做交叉（`position_problems(text, codes)`），这就够了 |
+
+**排序结论**：第 1 条已经换掉（它是唯一造成过静默漏的一条）；第 5、7、9 条**换得动且
+值得换**（都是"假红/假绿"里最容易踩的那种，成本几行）；第 2、4、6、8、10、11 条换得动
+一半，剩下那一半是"语义"——归到 B 档（靠反例输入）；第 3、12、13 条换不动，归 C 档
+（人的动作，见 `DIAGNOSTIC-TWO-SIDES.md` §七的分数）。
+
+★ 这份清单本身也有同一种脆性：它是**人在某一轮读出来的**，不是脚本枚举的。所以它
+只能保证"今天读过"，不能保证"明天还在"。下一步该有的机器判据是：把"每个
+`re.compile` 的匹配对象是什么"写成注释约定 + 一条扫 `scripts/` 的名单核对——那件事
+现在**没做**，记在这里免得被当成已经做了。
+
 ## CI 的每一道闸 × 它依赖什么 × 干净 checkout 里有吗
 
 上面那六档是**一道**闸。整个 CI 有十六步（后端 job 八步判定、前端 job 八步判定，
@@ -288,7 +331,8 @@ def _read(name: str):
 | 探针脚本卫生 | `scripts/`、`docs/`、`.env.example`、git 索引 | 有 | 修前 0 条 vs **6 条**；修后都 0 条（六档） | **已修**：`load` 档物化干净树；新增 `deps` 档查"本机有、CI 没有" |
 | 文档断言与代码一致 | `app/**`、`conftest.py`、`openapi.json`、`deploy/`、`tidy.ts`、`git ls-files '*.md'` | 有 | 都 64 条判定，通过 | 无（它只读 git 里的文本） |
 | 文档分级 | `docs/`、`README.md`、`INDEX.md`、`git ls-files '*.md'`；`git log` 只打印归档日期 | 有（**需 `fetch-depth: 0`**） | 份数按 `git ls-files '*.md'` 现数，两侧同数、通过 | 已配 `fetch-depth: 0`。日期不参与判据，否则每次重跑都要改文档 |
-| 诊断码两侧覆盖 | `app/**/*.py` 字面量 + `DIAGNOSTIC-TWO-SIDES.md`；可选跑 `data/acc_trees*` 72 棵真树 | 静态有；**真树没有** | 都通过，但**输出不同**：本地跑运行期 5 码 / 12 判定，CI 打印"运行期未测量" | 已诚实降级，但 **CI 少测一半**。要补就把运行期那半固化成 golden JSON 入库，CI 比对 |
+| 诊断码两侧覆盖 | `app/**/*.py` 的 `Diagnostic(...)` / `_Verdict(...)` 构造（AST，关键字与位置参数都认）+ `DIAGNOSTIC-TWO-SIDES.md`；可选跑 `data/acc_trees*` 真树 | 静态有；**真树没有** | 都通过，但**输出不同**：本地跑运行期那半，CI 打印"运行期未测量" | 已诚实降级，但 **CI 少测一半**。要补就把运行期那半固化成 golden JSON 入库，CI 比对 |
+| 每条闸都有 rejects 用例 | `scripts/check_*.py` / `acc3/*.py` 的非零退出路径 + `tests/` 里"断言它会红"的用例 | 有 | 本机与干净 checkout 同结论（它只读文本与 AST） | 新增（第三轮）。它自己也有 rejects 用例，否则它在违自己的规矩 |
 | Test（pytest 全量） | 见下三行 | 大部分有 | **3470 passed / 37 skipped / 29 subtests，两侧逐条相同** | 无。`conftest.py` 清 23 个环境变量、库落 `tmp_path`、网络闸拦真请求 |
 | 零引用函数棘轮 | `app/`、`tests/`、`scripts/` 文本 + 基线 JSON | 有 | 都 8 条在基线内 | 无 |
 | OpenAPI 快照 | `app/**`、`openapi.json` | 有 | 两侧 `export_openapi.py` 后 `git diff` 都是空 | 无（生成的 schema 不随 `.env` 的取值变） |
@@ -342,5 +386,8 @@ def _read(name: str):
     python scripts/check_script_hygiene.py              # 全跑，打印
     python scripts/check_script_hygiene.py --gate       # 闩门：有违规退出码 1
     python scripts/check_script_hygiene.py --only env   # 只跑一档
+
+    python scripts/check_gate_rejects.py                # 每条闸有没有"喂反例必须红"的用例
+    python scripts/check_gate_rejects.py --gate         # CI 用：缺一条非零退出
 
     python -m ruff check .                             # lint（CI 里钉 0.9.10）
