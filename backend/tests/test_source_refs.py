@@ -294,8 +294,14 @@ def test_reference_save_load_update_list_and_conflict(client, tree, sources):
     assert updated.status_code == 200
     assert updated.json()["version"] == 2
     assert updated.json()["content"] == content
-    assert client.put(path, json={"version": 1, "content": content}).status_code == 409
-    assert client.get(path).json() == updated.json()
+    # 第 ③ 环之后，旧 `version` 不再被直接拒：它走三方合并（两棵树同形 → 结果就是这一份）。
+    merged = client.put(path, json={"version": 1, "content": content})
+    assert merged.status_code == 200
+    assert merged.json()["version"] == 3
+    # 真正会被拒的只剩"找不到你基于的那一版"。用一个从未存在过的版本号造出同一个形状：
+    # 那不是"合并失败"，是"没有共同的祖先，所以不猜"。
+    assert client.put(path, json={"version": 9, "content": content}).status_code == 409
+    assert client.get(path).json()["content"] == merged.json()["content"]
 
 
 def test_bad_save_and_update_do_not_write_dangling_references(client, tree):

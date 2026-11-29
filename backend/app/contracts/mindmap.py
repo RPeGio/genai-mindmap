@@ -40,6 +40,13 @@ MAX_NODE_CHILDREN = 50
 # 再多的画布也读不清——那时用户要的其实是子节点，不是连线。
 MAX_RELATIONS = 200
 
+# 来源摘要（`ContentBase.source_usage`）的条数上限。**给它一个名字是因为第 ③ 环的
+# 合并要读它**：合并对 `source_usage` 取并集而不是按字段覆盖（节点上的 `source_refs`
+# 必须能指回一份来源，否则整树校验会 422），而求并集时必须知道上界在哪——写死在
+# `Field(max_length=50)` 里的话，合并侧只能重复一个 50，两处迟早分叉。
+# 这与上面 `MAX_NODE_CHILDREN` 那条注释是同一条理由。
+MAX_SOURCE_USAGE = 50
+
 # 附加边（`MindMapContent.edges`）的条数上限。200 与 `MAX_RELATIONS` 同口径：
 # 一张 1000 节点的图里"跨父子节点的附加关系"超过 200 条时，画布已经读不清了——
 # 那时用户要的其实是节点，不是连线。
@@ -737,6 +744,15 @@ class Node(BaseModel):
     #
     # 它**不进 `UpdateOp`**：描述来源，不描述内容；能被 op 改就等于能被伪造溯源。
     origin: NodeOrigin = "unknown"
+    # 这一支**被用户收起**了吗。与"这一屏不画它"是两件事：预算铺满（`canvas/view-collapse.ts`
+    # 的 40 上限）与用户点收起看起来一样，但前者是**本机的视图态**——它写在 store 的
+    # `viewCollapsedNodes` 里，切图即清、不落库；后者才是用户意图。
+    #
+    # 于是它在合并里只有一个身份：**用户意图**（第 ③ 环，`mindmaps/merge.py` 把它当普通
+    # 字段做三态 LWW）。写入口目前只有两处——导入（FreeMind 的 `FOLDED`）与规则修复（置
+    # `false`）；前端对这个字段"只做透传保存"，一行都不写它。所以"因为超预算而折叠"被当成
+    # 用户意图广播出去这个故障在数据上不可能发生，而钉住"它确实参与合并"的是
+    # `tests/test_concurrent_edits.py` 的「标题 vs 收起」那一组。
     collapsed: bool = False
     # 视觉元素：语义色 + 图标。**两个都可选、缺省 None**，所以库里所有旧图
     # 不需要迁移脚本就能读进来（与 `note` / `detail` / `expandable` 同一条规矩：
@@ -1001,7 +1017,7 @@ class ContentBase(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     theme: Theme = Field(default_factory=Theme)
     relations: list[Relation] = Field(default_factory=list, max_length=MAX_RELATIONS)
-    source_usage: list[SourceUsage] = Field(default_factory=list, max_length=50)
+    source_usage: list[SourceUsage] = Field(default_factory=list, max_length=MAX_SOURCE_USAGE)
 
     @field_validator("title")
     @classmethod

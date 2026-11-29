@@ -177,7 +177,15 @@ export interface paths {
         };
         /** Get Map */
         get: operations["get_map_api_mindmaps__map_id__get"];
-        /** Update Map */
+        /**
+         * Update Map
+         * @description 保存。**三个人生还**：普通覆盖、自动合并、以及合并不了时的 409。
+         *
+         *     这一行在第 ③ 环之前是"版本不匹配就 409 让人三选"——那是**人肉合并**：两个人各改
+         *     一处，谁的第二下都会被顶回来，由用户自己判断"哪一处该留"。现在版本不匹配会走
+         *     三方合并（`repository.update_map` 的注释写了三条出口），回执上的 `merge` 说明这次
+         *     合了什么、丢了什么。
+         */
         put: operations["update_map_api_mindmaps__map_id__put"];
         post?: never;
         /**
@@ -2386,6 +2394,70 @@ export interface components {
             /** Model */
             model?: string | null;
         };
+        /**
+         * MergeConflict
+         * @description 一处**没能两全**的改动。三样东西缺一不可：哪儿、活了谁的、没了谁的。
+         */
+        MergeConflict: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "field" | "structure" | "order" | "move" | "removed" | "orphan" | "edge" | "relation" | "top";
+            /** Node Id */
+            node_id?: string | null;
+            /** Field */
+            field?: string | null;
+            /** Kept */
+            kept?: string | null;
+            /** Lost */
+            lost?: string | null;
+            /** Detail */
+            detail: string;
+        };
+        /**
+         * MergeReport
+         * @description 一次自动合并的读数。挂在保存回执上（`SaveReceipt.merge`），只在**真的合并过**
+         *     的那一次出现；版本没冲突的普通保存没有它。
+         *
+         *     ## 为什么要回给前端，而不是只写日志
+         *
+         *     合并是**服务端的判断**，用户手上那份内容与合并结果可能不同（他改的是自己看到的
+         *     旧树）。不回传的话，界面上就是"保存成功了，但画布上的东西和服务端的不一样"——
+         *     而那正是这一环要消灭的那种"两个人各改各的"。
+         */
+        MergeReport: {
+            /** Base Version */
+            base_version: number;
+            /** Server Version */
+            server_version: number;
+            /** Result Version */
+            result_version: number;
+            /**
+             * Changed
+             * @default 0
+             */
+            changed: number;
+            /**
+             * Applied
+             * @default 0
+             */
+            applied: number;
+            /**
+             * Dropped
+             * @default 0
+             */
+            dropped: number;
+            /** Conflicts */
+            conflicts?: components["schemas"]["MergeConflict"][];
+            /**
+             * Truncated
+             * @default 0
+             */
+            truncated: number;
+            /** Note */
+            note: string;
+        };
         /** MindMapContent */
         "MindMapContent-Input": {
             /**
@@ -3005,6 +3077,30 @@ export interface components {
             changed: boolean;
             /** Notice */
             notice?: string | null;
+        };
+        /**
+         * SaveReceipt
+         * @description `PUT /mindmaps/{id}` 的响应：一条落库的导图 + **这一次是不是合并出来的**。
+         *
+         *     `merge` 缺省 `None`，所以"没有冲突的普通保存"这条响应与加这一环之前**逐字段
+         *     相同**（前端老版本读到 `merge: null` 不会误判成冲突）。而 `GET /mindmaps/{id}`
+         *     仍然返回 `MapRecord`——读一次图不该带一份"上次保存怎么合的"。
+         *
+         *     为什么不是"新建一个 `POST /mindmaps/{id}/merge` 端点"：客户端**不知道自己
+         *     赶不赶得上**，它只有一个 `version` 与一棵树。判定在服务端，所以在原来的保存
+         *     路径上分叉，而不是让前端先猜一次该调哪个端点——它猜错的形态是"该合并的时候
+         *     走了覆盖，把对方改动抹了"。
+         */
+        SaveReceipt: {
+            /** Id */
+            id: string;
+            /** Version */
+            version: number;
+            /** Content */
+            content: components["schemas"]["MindMapContent-Output"] | components["schemas"]["FishboneContent-Output"] | components["schemas"]["FlowContent-Output"];
+            /** Updated At */
+            updated_at: string;
+            merge?: components["schemas"]["MergeReport"] | null;
         };
         /**
          * SaveRequest
@@ -3661,7 +3757,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MapRecord"];
+                    "application/json": components["schemas"]["SaveReceipt"];
                 };
             };
             /** @description Validation Error */

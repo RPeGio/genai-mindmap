@@ -27,15 +27,45 @@ from __future__ import annotations
 import json
 import logging
 from contextlib import closing
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import uuid4
 
-from app.contracts.mindmap import DiagramContent, MapRecord, migrate_content
+from pydantic import ValidationError
+
+from app.contracts.merge import MergeReport
+from app.contracts.mindmap import DiagramContent, MapRecord, MindMapContent, migrate_content
 from app.contracts.mindmaps import MEMBER_ROLES, MapMember, MapMembers
 from app.db import pool as pool_module
 from app.db.conn import Conn
+from app.mindmaps.merge import MergeFailed, merge_tree
 
 logger = logging.getLogger(__name__)
+
+#: 一张图最多留多少份版本快照（第 ③ 环的三方合并要的那个共同祖先）。
+#:
+#: 20 的判据是"一个人离线多久之后回来还能自动合并"：每次保存 +1 版，两个人在半小时里
+#: 各存十次就用到 20。更久之前的基线会被删掉，那时那次保存**退化成 409 人肉三选**
+#: ——兜底还在（界面上那三选一个字没改），只是不再自动。这条取舍写在这里，因为它
+#: 决定了"自动合并"的适用窗口；不留上限则这张表会随保存次数无界增长，而它存的是
+#: 整棵树（一份 content 就是几 KB 到几 MB）。
+KEEP_VERSIONS = 20
+
+#: 合并失败（撞上"另一个人刚好也在写"）时最多重试几次。
+#:
+#: 每一次重试都是一次完整的三方合并，所以不能是个大数。3 次的实测含义：两个客户端的
+#: 两次保存**同时**撞上来，第 2 次一定成功（那时对方的版本已经落库，我按它重算一遍）；
+#: 只有三个以上的写者咬在同一个版本上时才用得到第 3 次。
+MERGE_ATTEMPTS = 3
+
+#: `update_map` 的结论。`verdict` 与权限判据（`_access_verdict`）的字符串是**同一套
+#: 拼写**（`"missing"` / `"forbidden"`），路由层的 `_deny` 因此不用为两条路径各写一份
+#: 翻译——那正是 `router._deny` 那段注释在防的事。
+#:
+#: `"merged"` 与 `"updated"` 分开：前者带一份 `MergeReport`（回执上要念给用户看），
+#: 后者是普通覆盖，回执上没有 `merge` 字段（与加这一环之前逐字段相同）。
+class UpdateOutcome(NamedTuple):
+    verdict: str
+    report: MergeReport | None = None
 
 #: 连接串的环境变量名。**与 `app/db/pool.DSN_ENV` 同一个**，在这里再导出一次是为了
 #: 让"这个模块负责回答'库在哪'"这件事保持不变——历史上 48 个文件在字面上引用
@@ -364,6 +394,43 @@ def revoke_member(
     return "revoked"
 
 
+def _load_tree(raw: str) -> MindMapContent | None:
+    """库里那一行的 `content` 当**树**来读；读不出来或形状不是树时返回 `None`。
+
+    为什么用 `MindMapContent.model_validate` 而不是先走 `DiagramContent` 的联合再
+    `isinstance`：这里只关心一个问题——"它是不是树"。联合会把鱼骨与流程也解析成功，
+    然后再判一次类型，多一步且多一处能判错的地方。失败即"不是树"（鱼骨 / 流程 /
+    坏数据），与 `merge_tree` 的 `MergeFailed` 是同一个结论。
+
+    `migrate_content` 必须过一遍：库里可能还有 v1 记录（缺 `layout` / `relations`），
+    而合并要读这些字段。
+    """
+    try:
+        return MindMapContent.model_validate(migrate_content(json.loads(raw)))
+    except (ValueError, TypeError, ValidationError):
+        return None
+
+
+def _snapshot(conn: Conn, map_id: str, version: int, content: str, owner: str) -> None:
+    """把**当前这一版**的内容存进版本表，再按 `KEEP_VERSIONS` 删掉过老的。
+
+    存的是"即将被覆盖的那一版"，不是新写的这一版：合并要的 `base` 是**客户端所基于
+    的那一版**，而那正是被这次保存覆盖掉的东西。新版本自己会在它下一次被覆盖时存进
+    来——所以 `version = 1`（创建）不需要另外写一行：第一次保存时它就成了被覆盖的那
+    一版，那一行自然落在表里。
+
+    `ON CONFLICT DO NOTHING`：并发重试时同一个 version 会被要求存两次，而同一 version
+    的内容按定义是同一份（版本号只在写成功时才 +1），谁先写都一样。用 DO NOTHING
+    而不是 DO UPDATE，是为了让"某一版的快照被改写过"这件事在代码里不可能发生。
+    """
+    conn.execute(
+        "INSERT INTO mindmap_versions (map_id, version, content, saved_at, owner) "
+        "VALUES (?, ?, ?, nowstamp(), ?) ON CONFLICT (map_id, version) DO NOTHING",
+        (map_id, version, content, owner))
+    conn.execute("DELETE FROM mindmap_versions WHERE map_id = ? AND version <= ?",
+                 (map_id, version - KEEP_VERSIONS))
+
+
 def update_map(
     map_id: str,
     version: int,
@@ -371,28 +438,85 @@ def update_map(
     *,
     owner: str | None = None,
     allow_unowned: bool = False,
-) -> str:
-    """保存。返回值可能是 `"forbidden"`：这张图上你没有 `write` 档。
+) -> UpdateOutcome:
+    """保存。`verdict` 可能是 `"forbidden"`：这张图上你没有 `write` 档。
 
     归属判据在 `_access_verdict(need="write")`（与删除、成员管理共用同一个函数），版本
     比较在它之后：连"这张图现在是什么版本"都不该给一个没有写权限的人。
 
-    **这一环唯一的语义变化就在这一行**：`owner` 不再是"必须等于创建者"，而是"必须至少
-    有 `write` 档"——要么是创建者，要么被创建者（或 `manage` 成员）显式授权过。于是
-    "两个人各改一次"第一次发得出去（`docs/SCOPE.md` §3.1.5）。
-
     `allow_unowned` 只给部署方：`owner = ''` 是迁移前的老行（那时还没有账号这件事），
     把无主的历史内容交给这台机器上第一个注册的人，是唯一能自洽的归属答案。
+
+    ## 三条出口（这是第 ③ 环改的全部）
+
+      - `version` 等于库里当前版本 → **普通覆盖**（`"updated"`）。与加这一环之前逐字节
+        相同，只是顺手把被覆盖的那一版存成快照。
+      - `version` 更旧、而那一版的快照还在 → **自动合并**（`"merged"` + 回执）。
+        第 ② 环让两个人的保存都发得出去，这里让两次保存都不丢。
+      - 快照不在了（版本太老，或这张图是加表之前的老数据）、或者合并给不出合法的树
+        → **`"conflict"`**，路由层翻成 409，界面上那三选（覆盖 / 放弃 / 另存）原样还在。
+        **这条兜底必须留着**：自动合并的前提是"我拿得到你基于的那一版"，而拿不到时
+        唯一诚实的选择是不猜。
+
+    ## 为什么循环
+
+    `UPDATE ... WHERE version = ?` 是唯一的仲裁点：两个请求真的同时到，只有一个的
+    `rowcount` 是 1。另一个会读到新版本、拿新的 `base`（还是请求里那个旧版本）重算一次
+    合并——这就是"两个人同时按下保存"在数据库上的形状，不需要任何锁。
     """
     owner = _actor(owner)
-    with closing(connect()) as conn, conn:
-        verdict = _access_verdict(conn, map_id, owner, allow_unowned, need="write")
-        if verdict != "mine":
-            return verdict
-        result = conn.execute("""UPDATE mindmaps SET content = ?, version = version + 1,
-            updated_at = nowstamp()
-            WHERE id = ? AND version = ?""", (content.model_dump_json(), map_id, version))
-        return "updated" if result.rowcount else "conflict"
+    for _ in range(MERGE_ATTEMPTS):
+        with closing(connect()) as conn, conn:
+            verdict = _access_verdict(conn, map_id, owner, allow_unowned, need="write")
+            if verdict != "mine":
+                return UpdateOutcome(verdict)
+            row = conn.execute("SELECT version, content FROM mindmaps WHERE id = ?",
+                               (map_id,)).fetchone()
+            if row is None:
+                return UpdateOutcome("missing")
+            current = int(row["version"])
+            if current == version:
+                _snapshot(conn, map_id, current, row["content"], owner)
+                result = conn.execute("""UPDATE mindmaps SET content = ?, version = version + 1,
+                    updated_at = nowstamp()
+                    WHERE id = ? AND version = ?""",
+                    (content.model_dump_json(), map_id, version))
+                if result.rowcount:
+                    return UpdateOutcome("updated")
+                continue
+
+            base_row = conn.execute(
+                "SELECT content FROM mindmap_versions WHERE map_id = ? AND version = ?",
+                (map_id, version)).fetchone()
+            if base_row is None:
+                return UpdateOutcome("conflict")
+            base = _load_tree(base_row["content"])
+            server = _load_tree(row["content"])
+            if base is None or server is None or not isinstance(content, MindMapContent):
+                # 形状不是树（鱼骨 / 流程 / 坏数据）。**不做半套合并**：给出"合并成功"
+                # 的假象却丢掉一根骨，比留一条 409 让人肉选糟得多。
+                return UpdateOutcome("conflict")
+            try:
+                merged, report = merge_tree(base, content, server,
+                                            base_version=version,
+                                            server_version=current)
+            except MergeFailed:
+                return UpdateOutcome("conflict")
+            _snapshot(conn, map_id, current, row["content"], owner)
+            result = conn.execute("""UPDATE mindmaps SET content = ?, version = version + 1,
+                updated_at = nowstamp()
+                WHERE id = ? AND version = ?""",
+                (merged.model_dump_json(), map_id, current))
+            if result.rowcount:
+                logger.info(
+                    "自动合并导图：map_id=%s base=%s server=%s → %s（落地 %s 处 / 丢弃 %s 处"
+                    " / 冲突 %s 条）", map_id, version, current, current + 1,
+                    report.applied, report.dropped, len(report.conflicts))
+                return UpdateOutcome("merged", report)
+            # 又被人抢了一次：回到循环顶，用对方刚落库的那一版重新算。
+            continue
+    logger.warning("自动合并重试 %s 次仍未落地，退回 409：map_id=%s", MERGE_ATTEMPTS, map_id)
+    return UpdateOutcome("conflict")
 
 
 def delete_map(
@@ -437,12 +561,18 @@ def delete_map(
     需要留住的东西应该先"另存为"或导出（`POST /mindmaps/export`），而不是靠库里
     躺着一份用户以为已经删掉的副本。
 
-    ## 成员行一起删
+    ## 成员行与版本快照一起删
 
     与账本同一个方向（上一条的三段判据全都适用）：`map_members` 的每一行都是"这张图上
     某个人能做什么"，图没了它就指向一个不存在的 `map_id`。而剩下的成员行更糟——它们
     不是"读不到的数据"，是**看起来仍然有效的授权**：哪天同 id 的图被重新建出来（导入
     一份旧 JSON 就可能），那几个陌生人立刻拿回了写权限，而没有人做过这一次授权。
+
+    `mindmap_versions` 比成员行更危险，所以更要删：它是**合并的基**。哪一天同一个 `map_id`
+    被重新建出来（导入一份旧 JSON、或者从备份恢复），留着旧快照会让下一次保存拿一棵
+    **不属于这张图**的树当共同祖先去合并——合出来的东西既不是旧图也不是新图，而且它
+    通得过契约校验，看起来完全正常。删掉之后那次保存退回 409（找不到基线），人肉三选
+    是唯一不会造假的答案。
     """
     owner = _actor(owner)
     with closing(connect()) as conn, conn:
@@ -451,8 +581,9 @@ def delete_map(
             return verdict
         conn.execute("DELETE FROM edit_events WHERE map_id = ?", (map_id,))
         conn.execute("DELETE FROM map_members WHERE map_id = ?", (map_id,))
+        conn.execute("DELETE FROM mindmap_versions WHERE map_id = ?", (map_id,))
         conn.execute("DELETE FROM mindmaps WHERE id = ?", (map_id,))
-    # 先删账本、再删图：三条在同一个事务里（`with conn` 提交），顺序本身不影响结果，
+    # 先删账本、再删图：四条在同一个事务里（`with conn` 提交），顺序本身不影响结果，
     # 但反过来会让"图已删、账本还在"这个中间态在日志/断点里看起来像一次成功的删除。
-    logger.info("删除导图：id=%s（连带它的编辑账本与成员表）", map_id)
+    logger.info("删除导图：id=%s（连带它的编辑账本、成员表与版本快照）", map_id)
     return "deleted"

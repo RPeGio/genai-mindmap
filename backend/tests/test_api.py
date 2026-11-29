@@ -66,8 +66,18 @@ class ApiTest(unittest.TestCase):
         content["root"]["label"] = "已编辑"
         status, updated = self.call("/mindmaps/" + map_id, "PUT", {"version": 1, "content": content})
         self.assertEqual((status, updated["version"]), (200, 2))
+        # 第 ③ 环之后，**版本过期不再等于失败**：服务端拿"你基于的那一版"当 base 做
+        # 三方合并，两处改动都留下。这里两个值恰好一样（我改的就是库里已经有的），
+        # 所以是一次"结果一致"的合并——它要能自己说出来（回执上的 `merge`）。
+        status, merged = self.call("/mindmaps/" + map_id, "PUT",
+                                   {"version": 1, "content": content})
+        self.assertEqual((status, merged["version"]), (200, 3))
+        self.assertIsNotNone(merged["merge"], "版本过期却走了覆盖：合并没发生")
         # 冲突时错误信息要能看见（统一错误格式的 code / message）
-        status, conflict = self.call("/mindmaps/" + map_id, "PUT", {"version": 1, "content": content})
+        # 只剩一条路会 409：**你基于的那一版找不到**（版本太老、快照已被清理）。
+        # 这里用一个从未存在过的版本号造出同一个形状——不猜，仍然让人肉三选。
+        status, conflict = self.call("/mindmaps/" + map_id, "PUT",
+                                     {"version": 7, "content": content})
         self.assertEqual((status, conflict["code"]), (409, "version_conflict"))
         self.assertEqual(conflict["message"], "导图已被修改，请重新打开后再保存")
         self.assertEqual(self.call("/mindmaps/" + map_id)[1]["content"]["root"]["label"], "已编辑")

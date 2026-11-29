@@ -293,6 +293,7 @@
           "导图管理"
         ],
         "summary": "Update Map",
+        "description": "保存。**三个人生还**：普通覆盖、自动合并、以及合并不了时的 409。\n\n这一行在第 ③ 环之前是\"版本不匹配就 409 让人三选\"——那是**人肉合并**：两个人各改\n一处，谁的第二下都会被顶回来，由用户自己判断\"哪一处该留\"。现在版本不匹配会走\n三方合并（`repository.update_map` 的注释写了三条出口），回执上的 `merge` 说明这次\n合了什么、丢了什么。",
         "operationId": "update_map_api_mindmaps__map_id__put",
         "parameters": [
           {
@@ -321,7 +322,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MapRecord"
+                  "$ref": "#/components/schemas/SaveReceipt"
                 }
               }
             }
@@ -4879,6 +4880,140 @@
         "title": "MemoryItem",
         "description": "列表里的一条。**不带向量**：1024 个 float 对读者没有意义，它是机器用的。"
       },
+      "MergeConflict": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "field",
+              "structure",
+              "order",
+              "move",
+              "removed",
+              "orphan",
+              "edge",
+              "relation",
+              "top"
+            ],
+            "title": "Kind"
+          },
+          "node_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Node Id"
+          },
+          "field": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field"
+          },
+          "kept": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kept"
+          },
+          "lost": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lost"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "detail"
+        ],
+        "title": "MergeConflict",
+        "description": "一处**没能两全**的改动。三样东西缺一不可：哪儿、活了谁的、没了谁的。"
+      },
+      "MergeReport": {
+        "properties": {
+          "base_version": {
+            "type": "integer",
+            "title": "Base Version"
+          },
+          "server_version": {
+            "type": "integer",
+            "title": "Server Version"
+          },
+          "result_version": {
+            "type": "integer",
+            "title": "Result Version"
+          },
+          "changed": {
+            "type": "integer",
+            "title": "Changed",
+            "default": 0
+          },
+          "applied": {
+            "type": "integer",
+            "title": "Applied",
+            "default": 0
+          },
+          "dropped": {
+            "type": "integer",
+            "title": "Dropped",
+            "default": 0
+          },
+          "conflicts": {
+            "items": {
+              "$ref": "#/components/schemas/MergeConflict"
+            },
+            "type": "array",
+            "title": "Conflicts"
+          },
+          "truncated": {
+            "type": "integer",
+            "title": "Truncated",
+            "default": 0
+          },
+          "note": {
+            "type": "string",
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "base_version",
+          "server_version",
+          "result_version",
+          "note"
+        ],
+        "title": "MergeReport",
+        "description": "一次自动合并的读数。挂在保存回执上（`SaveReceipt.merge`），只在**真的合并过**\n的那一次出现；版本没冲突的普通保存没有它。\n\n## 为什么要回给前端，而不是只写日志\n\n合并是**服务端的判断**，用户手上那份内容与合并结果可能不同（他改的是自己看到的\n旧树）。不回传的话，界面上就是\"保存成功了，但画布上的东西和服务端的不一样\"——\n而那正是这一环要消灭的那种\"两个人各改各的\"。"
+      },
       "MindMapContent-Input": {
         "properties": {
           "schema_version": {
@@ -6242,6 +6377,55 @@
         ],
         "title": "SaveModelSettingsResponse",
         "description": "保存的结果：写入后的生效配置 + 这次有没有真的改变。\n\n`changed=False` 是\"这次提交没有改变任何东西\"（同值重复保存不刷 `updated_at`）。\n不返回这个布尔值，界面上就会出现\"我刚存过\"的假象。\n\n`notice` 是**改了地址之后要额外说的一句话**：地址一变，之前那次连接成功的结论\n就不再证明这个新地址通得过了。这里不强制先测通再落库（那会让\"我想先填好、等\n供应商开白名单\"这种正常操作变成不可能），但要让界面有机会提醒一句。"
+      },
+      "SaveReceipt": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "content": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MindMapContent-Output"
+              },
+              {
+                "$ref": "#/components/schemas/FishboneContent-Output"
+              },
+              {
+                "$ref": "#/components/schemas/FlowContent-Output"
+              }
+            ],
+            "title": "Content"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          },
+          "merge": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MergeReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "content",
+          "updated_at"
+        ],
+        "title": "SaveReceipt",
+        "description": "`PUT /mindmaps/{id}` 的响应：一条落库的导图 + **这一次是不是合并出来的**。\n\n`merge` 缺省 `None`，所以\"没有冲突的普通保存\"这条响应与加这一环之前**逐字段\n相同**（前端老版本读到 `merge: null` 不会误判成冲突）。而 `GET /mindmaps/{id}`\n仍然返回 `MapRecord`——读一次图不该带一份\"上次保存怎么合的\"。\n\n为什么不是\"新建一个 `POST /mindmaps/{id}/merge` 端点\"：客户端**不知道自己\n赶不赶得上**，它只有一个 `version` 与一棵树。判定在服务端，所以在原来的保存\n路径上分叉，而不是让前端先猜一次该调哪个端点——它猜错的形态是\"该合并的时候\n走了覆盖，把对方改动抹了\"。"
       },
       "SaveRequest": {
         "properties": {

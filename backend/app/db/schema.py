@@ -130,6 +130,29 @@ DDL: tuple[str, ...] = (
         created_at TEXT NOT NULL,
         PRIMARY KEY (map_id, owner_id)
     )""",
+    # 版本快照（协作五环的第 ③ 环）：**三方合并要的那个共同祖先**。
+    #
+    # 为什么必须有它：合并只需要一条判据——"这一处是谁改的"。而"我改的还是他改的"
+    # 这个问法在两棵树上没有答案（同一个字段两个值，谁先谁后、谁覆盖谁，读不出来），
+    # 必须有 `base` 才有判据。`base` 只能由服务端存：客户端说自己基于哪一版是自证，
+    # 而伪造/发错的后果是"把对方真实的改动静默抹掉"——这一环最不能出的错。
+    #
+    # 为什么是"每次保存都存一份旧内容"而不是"存 op 批次"：`edit_events` 里的 `before`
+    # / `after` 是**摘要**（`detail` 只存 `"1800字"`），拼不回那棵树；而存 op 批次要求
+    # 前端把每一次界面动作都变成 op，那是把 `agent/ops.py` 的语言推广到全部编辑路径，
+    # 属于另一次改动。存快照只花一次 JSON 落库，且三种图型一致（鱼骨与流程虽然不合并，
+    # 快照照样能存——将来它们要合并时不必再改表）。
+    #
+    # 保留条数由 `mindmaps/repository.py::KEEP_VERSIONS` 控制（超出按 version 升序删）。删掉的
+    # 老快照会让"基于很旧版本"的那一次保存退化成 409 人肉三选——那是兜底，不是丢失。
+    """CREATE TABLE IF NOT EXISTS mindmap_versions (
+        map_id   TEXT NOT NULL,
+        version  INTEGER NOT NULL,
+        content  TEXT NOT NULL,
+        saved_at TEXT NOT NULL,
+        owner    TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (map_id, version)
+    )""",
     """CREATE TABLE IF NOT EXISTS runs (
         run_id        TEXT PRIMARY KEY,
         status        TEXT NOT NULL,
@@ -406,6 +429,7 @@ TABLES_IN_CLEAR_ORDER: tuple[str, ...] = (
     "memory_sessions",
     "style_profile",
     "profile_vectors",
+    "mindmap_versions",
     "map_members",
     "edit_events",
     "runs",

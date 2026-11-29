@@ -23,6 +23,7 @@ from app.auth import identity as identity_module
 from app.auth import owner as owner_module
 from app.auth import store as auth_store
 from app.contracts.edits import EditEventRow, EditHealth, EditSummary
+from app.contracts.merge import SaveReceipt
 from app.contracts.mindmap import MapRecord, SaveRequest, UpdateRequest
 from app.contracts.mindmaps import MapMembers, MemberGrant
 from app.core.errors import AppError
@@ -124,21 +125,35 @@ def get_map(map_id: str):
     return result
 
 
-@router.put("/{map_id}", response_model=MapRecord)
+@router.put("/{map_id}", response_model=SaveReceipt)
 def update_map(map_id: str, body: UpdateRequest):
-    result = repository.update_map(map_id, body.version, body.content, allow_unowned=_deployer())
-    if result in ("missing", "forbidden"):
+    """保存。**三个人生还**：普通覆盖、自动合并、以及合并不了时的 409。
+
+    这一行在第 ③ 环之前是"版本不匹配就 409 让人三选"——那是**人肉合并**：两个人各改
+    一处，谁的第二下都会被顶回来，由用户自己判断"哪一处该留"。现在版本不匹配会走
+    三方合并（`repository.update_map` 的注释写了三条出口），回执上的 `merge` 说明这次
+    合了什么、丢了什么。
+    """
+    outcome = repository.update_map(map_id, body.version, body.content,
+                                    allow_unowned=_deployer())
+    if outcome.verdict in ("missing", "forbidden"):
         # 403 而不是 404：这张图你**看得见**（读是共享的），所以假装它不存在只会让人
         # 以为自己的图丢了。文案给出两条真实可行的下一步——**让有权的人加你**（第 ② 环
         # 之后这条第一次成立），或者另存为一份自己的。
-        _deny(result, message="这张导图你没有改的权限。可以让创建者（或有管理权限的人）在"
-                              "「成员」里把你加成「可写」，或者用「另存为」新建一份自己的。")
-    if result == "conflict":
+        _deny(outcome.verdict, message="这张导图你没有改的权限。可以让创建者（或有管理"
+                                       "权限的人）在「成员」里把你加成「可写」，或者用"
+                                       "「另存为」新建一份自己的。")
+    if outcome.verdict == "conflict":
         # 内容没落库，事件也就无处归属：一起拒。重试一次两者都补上，
         # 不会出现"事件已写、内容被拒"这种统计漂移。
+        #
+        # 走到这里只有一个原因：**这张图上找不到你基于的那一版**（版本太老，快照已被
+        # `KEEP_VERSIONS` 清掉；或者这张图是加快照表之前的老数据），或者合并给不出
+        # 合法的树。两种都不猜——界面上那三选（覆盖 / 放弃 / 另存）仍然是最后的答案。
         raise HTTPException(status_code=409, detail="导图已被修改，请重新打开后再保存")
     _record_edits(body, map_id)
-    return repository.get_map(map_id)
+    record = repository.get_map(map_id)
+    return SaveReceipt(**record.model_dump(), merge=outcome.report)
 
 
 @router.delete("/{map_id}", status_code=status.HTTP_204_NO_CONTENT)

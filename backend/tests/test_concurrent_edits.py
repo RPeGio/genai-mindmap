@@ -31,11 +31,20 @@
 把这条差异写成两张期望表，而不是调低全部断言，是为了让读数能分开报：
 「17 组两处都在」与「3 组冲突被记」是两句不同的话。
 
-## 现状基线（实现合并之前实测）
+## 两条读数（这一环的全部结论都在这两行里）
+
+实现合并之前（基线，`pytest --runxfail` 逐组跑出来的）：
 
     能合：0 / 20        第二个人 409：20 / 20        最终版本停在 base+1：20 / 20
 
-这条读数就是"③ 没做"的定义——它不是"没实现"，是**能测**。
+实现之后：
+
+    两边都落库：20 / 20     最终版本 = base + 2：20 / 20
+    其中"两处改动都在"：17 / 20
+    另 3 组（同 label 双改 / 同 note 双改 / 删支 + 往被删的支里加子）按 d 档语义做不到
+    两全，判据换成"不静默"：那一处必须出现在 `merge.conflicts` 的 `lost` 里。
+
+第一条读数就是"③ 没做"的定义——它不是"没实现"，是**能测**。
 """
 from __future__ import annotations
 
@@ -52,16 +61,6 @@ from fastapi.testclient import TestClient
 from app.main import app
 
 PASSWORD = "password123"
-
-#: 实现合并之前，这个文件里的每一条都以 `xfail(strict=True)` 跑。
-#:
-#: `strict=True` 是这条标记的全部价值：实现之后若忘了摘掉它，**通过**会变成失败，
-#: 而不是悄悄地把判据作废。基线那一次真正跑过（读数见模块 docstring），所以它不是
-#: "先写个红用例"——它是"先量出现状，再动手"。
-NOT_YET = pytest.mark.xfail(
-    strict=True,
-    reason="第 ③ 环未实现：第二个人保存拿到 409（人肉合并），两处改动不可能都在",
-)
 
 Edit = Callable[[dict[str, Any]], None]
 Check = tuple[Any, ...]
@@ -449,14 +448,12 @@ def _run(case: Case) -> dict[str, Any]:
 # ---------------------------------------------------------------- 用例
 
 
-@NOT_YET
 @pytest.mark.parametrize("case", CASES, ids=[case.name for case in CASES])
 def test_both_edits_survive_a_concurrent_save(case: Case):
     """20 组明细。每一组的期望写在 `CASES` 那张表里，不在这个函数里。"""
     _run(case)
 
 
-@NOT_YET
 def test_the_ledger_of_twenty_concurrent_edits():
     """**读数**：20 组里几组"两处改动都在"、几组第二个人拿到 409。
 
