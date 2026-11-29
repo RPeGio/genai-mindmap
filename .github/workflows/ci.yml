@@ -188,21 +188,47 @@ jobs:
 
       # 「这个诊断码有没有事后出口」这一类，机制与取舍在
       # `scripts/check_diagnostic_sides.py` 的 docstring 里。它把 `app/**/*.py` 里所有
-      # `Diagnostic(code=...)` 按文件分区，凡是**只在 `check()` 之外**产生的码（生成侧
+      # `Diagnostic(...)` / `_Verdict(...)` 构造中的码（AST；关键字与位置参数、三元、
+      # 函数内局部变量都认）按文件分区，凡是**只在 `check()` 之外**产生的码（生成侧
       # 写得出来、用户点「检查结构」时看不见），都必须在
       # `docs/DIAGNOSTIC-TWO-SIDES.md` 里有一份判定，否则红。
       #
       # 为什么这里**不需要额外依赖、也不 import `app`**：那一半是运行期的（把
-      # `backend/data/acc_trees*` 下 72 棵真树跑一遍 `check()`），而 `data/` 不进 git
+      # `backend/data/acc_trees*` 下真树跑一遍 `check()`），而 `data/` 不进 git
       # （`.gitignore` 里 `data/`），CI 的干净 checkout 上一个真树都没有。脚本因此
       # 先看有没有树、没有就**声明"运行期未测量"**而不是打印"产出 0 个码"，并且整段
-      # 不 import `app`——判据只剩 `app/**/*.py` 的字面量与 `docs/` 的文本，纯标准库。
+      # 不 import `app`——判据只剩 `app/**/*.py` 的语法树与 `docs/` 的文本，纯标准库。
       # 要跑运行期那一半在本机跑（有真树时它自己就会跑）。
       #
-      # 放在「文档断言」之后：两条都是静态文本/文档判据，也都是"关于代码的话"与代码
-      # 对不对得上；读数是本地与干净 checkout 逐行一致（72 条 other_only 两侧相同）。
+      # **读数不写在这条注释里**：几个码、几条 other_only 都是脚本现算的，本地与干净
+      # checkout 结论相同（它只读文本与 AST）。上一轮把"72"写在这里，而那一轮的判据
+      # 本身漏了 12 个码——手写数比没有数更容易骗人。
       - name: 诊断码两侧覆盖
         run: python scripts/check_diagnostic_sides.py --require-documented
+
+      # 「这道闸红过一次吗」这一类。上面每一条判据都有两种脆性：**形状型的**（"判定
+      # 必须写在 §二 那张表里"）能靠检查形状挡住；**语义型的**（"这一句文档和这份代码
+      # 说的是不是一件事""这个 locale 下 `is` 还成不成立""只查码名算不算查过"）没有
+      # 形状可查——它唯一能自证的方式是**反例**：把应当相反的输入喂进去，看它是不是
+      # 真的红。本仓已经有过三次"闸是绿的但它没在判"，三次都是人肉发现的；其中最贵的
+      # 一次是 `check_diagnostic_sides.py` 的 4 条用例全都断言"判据返回了问题列表"，
+      # 于是 12 个诊断码从名单里静默消失、闸一直绿。
+      #
+      # 判据三层都由 AST 现算，没有手写名单：谁是闸（`check_*` / `acc3/*` 里有非零
+      # 退出路径的，加上 `measure_*` 里带 `--gate` / `--require-*` 且 `store_true` 的）；
+      # 谁算了反例（`tests/` 里名字含 reject/red 且**断言入口非零退出**的用例）；
+      # 不接受什么（只断言内部函数返回问题列表的形态）。机制与取舍在
+      # `scripts/check_gate_rejects.py` 的 docstring 里，四档分类与自评在
+      # `docs/DIAGNOSTIC-TWO-SIDES.md` §七/§八。
+      #
+      # 为什么它自己在名单里：它也有 `--gate`，所以它也要有一条"断言它会红"的用例
+      # （`tests/test_rejects_gate_rejects.py`）——否则它在违自己的规矩。
+      #
+      # 为什么这里是确定性的：判据是 `scripts/` 与 `tests/` 的 AST，只 import 标准库
+      # （`ast` / `argparse` / `pathlib`），不读运行时、不读数据库、不发请求、不读 git
+      # 状态。所以干净 checkout 上与本地结论相同。
+      - name: 每条闸都有 rejects 用例
+        run: python scripts/check_gate_rejects.py --gate
 
       # env 里的 DSN 必须显式给：conftest 的默认值指向开发机的
       # postgresql://postgres@127.0.0.1:55433/mindmap_test（那是本机自定义端口，
