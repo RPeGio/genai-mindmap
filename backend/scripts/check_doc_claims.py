@@ -1975,6 +1975,11 @@ DRIFT_CANDIDATES: tuple[tuple[str, str, int, str, str], ...] = (
      "「本轮只对 top 慢用例所在的 12 个文件采了单跑读数」"),
     ("docs/W1_DAY1.md", "21 个文件", 1, "accepted", "引用块里的 2026-11-10 快照：352 个 vitest 用例（21 个文件）"),
     ("docs/WIRING-GAPS.md", "107 个文件", 1, "accepted", "那一轮的耗时读数：107 个文件 × 515 名字"),
+    # ---- 交接快照：整份文档的定位就是"写这份时的读数 + 自己现跑的命令"
+    ("docs/FRONTEND-REWRITE-HANDOFF.md", "93 个文件", 1, "accepted",
+     "交接快照：表头写着「本文件写下时的基线（会漂，现跑）」，同一张表的"
+     "「现跑」列给了 `(Get-ChildItem frontend/tests -Filter *.spec.ts).Count`。"
+     "重写开始后这个数必然变，变了也不该判这份文档错——它记录的是重写前的起点"),
     # ---- 真在漂的那两条已经从这张清单里毕业：
     # `docs/EXTERNAL-RELEVANCE.md`「29 条用例」与 `docs/SCRIPT-HYGIENE.md`「128 份」
     # 改成引用式后进了 `DRIFT_SCOPE`（8 → 10 份），从此由 D 族的红管，不再由这张理由表

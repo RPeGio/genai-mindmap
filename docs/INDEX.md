@@ -107,6 +107,7 @@
 | entry | `docs/FLOW.md` | 端到端流程 | — |
 | archive | `docs/FOLD-RETIRED.md` | 折叠退休：为什么"折而不裁"最后还是把内容拿走了 | [VIEW-COLLAPSE.md](VIEW-COLLAPSE.md) |
 | reference | `docs/FREE-MODELS.md` | 免费的模型档：为什么是动态的，以及实测到的东西 | — |
+| reference | `docs/FRONTEND-REWRITE-HANDOFF.md` | 前端全面重写的交接材料（2026-11-29） | — |
 | reference | `docs/FULL-CONTEXT.md` | 全塞还是按支检索：一次实测与一条被改掉的提示词 | — |
 | reference | `docs/GENERATE-REPAIR-SELFCHECK.md` | 生成收尾的两件便宜事：确定性修复 + 结构自检 | — |
 | reference | `docs/GENERATION-PIPELINE-NOTES.md` | 生成链路的边界与流式：一轮修复记录 | — |
