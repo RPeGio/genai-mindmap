@@ -54,8 +54,13 @@ def _deny(verdict: str, *, message: str) -> NoReturn:
     """把仓储层的判据结论翻成 HTTP。**这是全文件唯一一处翻 403 的地方。**
 
     `"missing"` → 404、`"forbidden"` → 403 `map_forbidden`。403 而不是 404 的那条理由
-    在五条路径上都一样：**读是共享的**，所以看见过这张图的人说"它不存在"是谎话，而谎话
-    会让他以为自己的图丢了。说清是权限问题，并给出唯一可行的下一步。
+    在五条路径上都一样：**单图读是共享的**（`GET /mindmaps/{id}` 不判归属），所以看见过
+    这张图的人说"它不存在"是谎话，而谎话会让他以为自己的图丢了。说清是权限问题，并给出
+    唯一可行的下一步。
+
+    "看见过"的来源在列表隔离之后只剩一种：**手里有那个 id**（链接、或者别人发给他的
+    导出）。列表不再陈列别人的图，所以 403 泄露的只是"这个 id 对应一张真图"——而 404
+    会让拿到链接的人以为图被删了，那是更糟的谎。
 
     写成一个抛函数的形状（而不是返回状态码）是因为它必须与 `raise` 绑在一起：返回一个
     状态码再由调用方判"要不要抛"，就给了"忘了抛"一个位置，而那一条会静默地继续往下
@@ -90,7 +95,20 @@ def _record_edits(body: SaveRequest, map_id: str) -> None:
 
 @router.get("", response_model=list[MapRecord])
 def list_maps():
-    return repository.list_maps()
+    """**我的历史**：只列当前这个人**能读**的导图。
+
+    "能读"的判据不在这里，在 `repository._access_verdict(need="read")`：创建者、任意档
+    的被授权者（`read` / `write` / `manage`）、以及无主历史行上的部署方。所以"B 被加进
+    A 的图之后，B 的列表里出现 A 那张"是判据的必然结果，不是这个端点另写的规则。
+
+    这一行在 2026-11 之前是 `repository.list_maps()`——**列全部**。单人部署下那无所谓，
+    一旦有登录页，"我的历史"里出现别人的图就是明文的数据问题（真库实测：29 张图里有
+    24 张无主 + 5 张别人的游客图，一个游客打开抽屉能看到全部）。
+
+    单图读（`GET /mindmaps/{id}`）**没有跟着收紧**：列表是"陈列"，寻址是"我知道这个
+    id"。疏开陈列不等于断开寻址——那是 unlisted 而不是 private，拿到链接的人照样看得见。
+    """
+    return repository.list_visible_maps(allow_unowned=_deployer())
 
 
 @router.post("", response_model=MapRecord, status_code=status.HTTP_201_CREATED)
@@ -182,15 +200,16 @@ def delete_map(map_id: str):
 # 三条端点回答同一句话"**谁能读 / 写 / 管这张图**"。判据在
 # `repository._access_verdict`，这里只挑档位：
 #
-#   GET    /{id}/members            → read   （= 这张图可见；本仓读是共享的）
+#   GET    /{id}/members            → 存在即可（名单与单图内容同一口径）
 #   POST   /{id}/members            → manage （加人 / 改角色，upsert）
 #   DELETE /{id}/members/{owner_id} → manage
 #
 # 为什么这一轮**要有端点**：没有它，成员表只能靠手工 SQL 改，那正是"做了但用户看不到"
 # 那一类。三个端点 + 一块最小界面是这一环能被用户感知的全部出口。
 #
-# `read` 一档在当期**不改变可达性**（读本来就共享），只有 `write` / `manage` 产生行为
-# 差异——这条判断写在 `contracts/mindmaps.py` 开头，不在这里重复。
+# `read` 一档**现在有行为差异了**：`GET /mindmaps` 按它过滤（`list_visible_maps`）。
+# 而"列成员"不走它——名单与内容同一口径，否则会出现"能打开整张图、看不到谁能改它"。
+# 这两条的取舍写在 `repository.list_members` 的 docstring 里，不在这里重复。
 
 
 @router.get("/{map_id}/members", response_model=MapMembers)

@@ -117,16 +117,12 @@ def _record(row: dict[str, Any]) -> MapRecord:
                      updated_at=row["updated_at"])
 
 
-def list_maps(*, tolerant: bool = False) -> list[MapRecord]:
-    """按更新时间倒序加载全部导图。
+def _read_rows(conn: Conn) -> list[dict[str, Any]]:
+    """全表的行，按更新时间倒序。两个列表入口共用，避免"顺序"在两处各写一遍。"""
+    return conn.execute("SELECT * FROM mindmaps ORDER BY updated_at DESC, id").fetchall()
 
-    `tolerant=True` 只给**旁路统计**用（如知识库的"被几张导图引用"）：单行坏数据
-    （坏 JSON、v1 之后又演进的字段）跳过并记 warning，不让一行脏数据把整个知识库
-    入口打成 500。列表页/导出必须用默认的 `False`——坏数据要暴露给排查的人，
-    而不是被静默跳过。
-    """
-    with closing(connect()) as conn, conn:
-        rows = conn.execute("SELECT * FROM mindmaps ORDER BY updated_at DESC, id").fetchall()
+
+def _records(rows: list[dict[str, Any]], *, tolerant: bool) -> list[MapRecord]:
     records: list[MapRecord] = []
     for row in rows:
         try:
@@ -136,6 +132,61 @@ def list_maps(*, tolerant: bool = False) -> list[MapRecord]:
                 raise
             logger.warning("跳过一张读不出来的导图：id=%s", row["id"], exc_info=True)
     return records
+
+
+def list_maps(*, tolerant: bool = False) -> list[MapRecord]:
+    """按更新时间倒序加载**全部**导图——**这是"给系统的"那一侧**。
+
+    它不过滤 owner，而且这是刻意的：四个调用点算的都是跨图的账（知识库的"这份材料
+    被几张导图引用"、跨图优化、链接候选池、离线度量脚本），**隔离会让那些数变小且
+    不可解释**。判据是"这个列表是给我的还是给系统的"：给系统的统计不该按租户切。
+
+    **"给我的"那一侧是 `list_visible_maps`**。两个函数分开而不是一个带开关的，是因为
+    开关的默认值一定会被写错一次——新加一个列表端点时谁会记得传 `owner`？函数名
+    让人看得见自己在选哪一侧。
+
+    `tolerant=True` 只给**旁路统计**用：单行坏数据（坏 JSON、v1 之后又演进的字段）
+    跳过并记 warning，不让一行脏数据把整个知识库入口打成 500。列表页/导出必须用
+    默认的 `False`——坏数据要暴露给排查的人，而不是被静默跳过。
+    """
+    with closing(connect()) as conn, conn:
+        rows = _read_rows(conn)
+    return _records(rows, tolerant=tolerant)
+
+
+def list_visible_maps(
+    *, owner: str | None = None, allow_unowned: bool = False, tolerant: bool = False,
+) -> list[MapRecord]:
+    """**给人看的**列表：只列 `owner`（缺省按当前身份）**能读**的那些，按更新时间倒序。
+
+    ## 为什么是逐张判，而不是一条带 `OR` 的 SQL
+
+    判据只有一处（`_access_verdict`）。把"创建者 OR 成员 OR 无主且允许"再写进 SQL，
+    就是第二份判据，而两份判据迟早分叉——今天分叉的表现是"列表里有它、点开 403"，
+    下周是"列表里没有它、直接打 URL 又打得开"。29 张图 × 每张两次单行查询在同一个
+    连接上是毫秒级（实测 3.1ms / 29 张），拿它换"判据只有一处"是划算的。真到十万张
+    再改成"SQL 粗筛 + 判据兜底"，那时要配一条等价性用例（同一批数据喂两种实现，
+    结论必须逐张一致），而不是现在先把风险引进来。
+
+    ## 可见 = 能读（`need="read"`）
+
+    `_access_verdict(need="read")` 的那一档在 2026-11 之前对任何人都返回 `"mine"`
+    （读共享），所以列表没过滤；现在它做实了，而这个函数就是它的第一个真实消费者。
+    成员表里任意一档（`read` / `write` / `manage`）都够 `read`，所以"B 被加进 A 的
+    图之后，B 的「我的历史」里出现 A 那张"是判据的必然结果，不是这里多写的一条。
+
+    `allow_unowned` 只给部署方（`mindmaps/router.py::_deployer`）：`owner = ''` 是
+    迁移前的老行，不是"公开数据"——把它当公共内容，那 24 张历史图会出现在每个游客的
+    「我的历史」里，而那正是这一环要消灭的现象。
+    """
+    me = _actor(owner)
+    with closing(connect()) as conn, conn:
+        rows = _read_rows(conn)
+        visible = [
+            row for row in rows
+            if _access_verdict(conn, row["id"], me, allow_unowned, need="read") == "mine"
+        ]
+    return _records(visible, tolerant=tolerant)
 
 
 def maps_fingerprint() -> tuple[str, int, str | None]:
@@ -222,6 +273,17 @@ def _member_role(conn: Conn, map_id: str, owner: str) -> str | None:
     return row["role"] if row else None
 
 
+def _holder(conn: Conn, map_id: str) -> str | None:
+    """这张图的创建者 owner 串；**图不存在时 `None`**。
+
+    "先看存在"这句话在两个地方被问到：`_access_verdict` 的第一步，与 `list_members`
+    的"这张图在不在"（它不判权限，只判存在）。抽出来是为了让"存在"只有一个实现——
+    与"权限判据只有一处"同一个理由。
+    """
+    row = conn.execute("SELECT owner FROM mindmaps WHERE id = ?", (map_id,)).fetchone()
+    return None if row is None else (row["owner"] or "")
+
+
 def _access_verdict(
     conn: Conn, map_id: str, owner: str, allow_unowned: bool, need: str = "write",
 ) -> str:
@@ -231,17 +293,18 @@ def _access_verdict(
 
     1. **先看存在**。反过来会出现"不是你的"与"这张图不存在"混在一起，而前者不该向
        非创建者透露"这个 id 存在"——那本身就是一条信息。
-    2. **`read` 档到此为止**：本仓的读是**共享**的（`GET /mindmaps` 对任何有身份的人
-       返回全部图，`GET /mindmaps/{id}` 也不判归属）。所以 `read` 档不额外拦人，
-       它记的是意图——见 `contracts/mindmaps.py` 开头那段"哪一档现在不产生行为差异"。
-       把读收紧成"只有成员能读"是另一件事，那会一次改掉列表页与 7 条既有用例，
-       而它不在这一环的判据里。
+    2. **三档走同一段代码，只换阈值**（`ROLE_RANK`）。`read` 不再是一句"到此为止"：
+       创建者、任意档的被授权者、以及无主行上的部署方都够 `read`，其余人是
+       `forbidden`。**这一档第一次产生行为差异是在 `list_visible_maps`**（"我的历史"
+       只列自己能读的），而不是在单图读上——`GET /mindmaps/{id}` 仍然不判归属，
+       见 `router.get_map` 那段：列表是"陈列"，寻址是"我知道这个 id"。疏开陈列不等于
+       断开寻址，那是 **unlisted 而不是 private**，拿到链接的人照样看得见。
     3. **创建者隐式 `manage`**，不入表。`holder == owner` 就是那一句，而 `holder` 是
        `mindmaps.owner`——"我的图"这个语义因此只有一个来源。
     4. **无主历史行**（`owner == ''`）：`allow_unowned` 时放行。这一档只给部署方
        （`mindmaps/router.py::_deployer`），把迁移前的老内容交给这台机器上第一个注册
        的人，是唯一能自洽的归属答案。
-    5. 其余查成员表，**档位比较**（`rank_of(granted) >= ROLE_RANK[need]`）。`write`
+    5. 其余查成员表，**档位比较**（`rank_of(granted) >= ROLE_RANK[need]`）。`writer`
        的人能写、**不能删也不能管成员**；`manage` 的人三样都能。
 
     ## `allow_unowned` 为什么不是第五档角色
@@ -251,12 +314,9 @@ def _access_verdict(
     """
     if need not in ROLE_RANK:
         raise ValueError(f"未知的权限档位：{need}")
-    row = conn.execute("SELECT owner FROM mindmaps WHERE id = ?", (map_id,)).fetchone()
-    if row is None:
+    holder = _holder(conn, map_id)
+    if holder is None:
         return "missing"
-    if need == "read":
-        return "mine"
-    holder = row["owner"] or ""
     if holder == owner:
         # 创建者（以及"两边都是空串"那条历史路径——门禁挡掉了匿名写，所以它在生产上
         # 不可达；留着它是因为改判据不该顺手改一条与本次无关的行为）。
@@ -289,14 +349,19 @@ def list_members(
 
     排序固定（先创建者，再按 `created_at`、`owner_id`）：同一个库两次调用给出同一份顺序，
     两次截图之间不会抖动。
+
+    ## 可见性：**存在即可**，不跟列表一起收紧
+
+    这里判的是"这张图在不在"，不是"你有没有 `read` 档"——`_holder` 那一步就是它的全部
+    判据。理由与 `router.get_map` 同一条：名单与内容同一口径（寻址即可读），否则会出现
+    "B 能打开 A 的整张图（200），却看不到谁能改它（403）"这种自相矛盾的答案。名单本身也
+    不含秘密——它说的是"这个人被授权了"，不是"这个人的口令"。
     """
     me = _actor(owner)
     with closing(connect()) as conn, conn:
-        verdict = _access_verdict(conn, map_id, me, allow_unowned, need="read")
-        if verdict != "mine":
-            return verdict, None
-        holder = conn.execute(
-            "SELECT owner FROM mindmaps WHERE id = ?", (map_id,)).fetchone()["owner"] or ""
+        holder = _holder(conn, map_id)
+        if holder is None:
+            return "missing", None
         rows = conn.execute(
             """SELECT m.owner_id AS owner_id, m.role AS role, m.created_at AS created_at,
                       u.username AS name
@@ -318,8 +383,8 @@ def list_members(
         MapMember(owner_id=row["owner_id"], role=row["role"], name=row["name"],
                   is_me=row["owner_id"] == me, is_owner=False, created_at=row["created_at"])
         for row in rows)
-    return verdict, MapMembers(map_id=map_id, owner=holder, owner_name=owner_name,
-                               members=entries)
+    return "mine", MapMembers(map_id=map_id, owner=holder, owner_name=owner_name,
+                              members=entries)
 
 
 def grant_member(
