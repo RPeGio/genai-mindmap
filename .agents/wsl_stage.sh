@@ -1,11 +1,20 @@
 #!/usr/bin/env bash
 # One harness, staged: import -> recognizer -> VAD -> 60s decode. Reports both
 # RSS (what the process actually holds) and cgroup memory.peak (what the kernel saw).
+#
+# 从 WSL 里跑（wsl -d Ubuntu -- bash .agents/wsl_stage.sh）。仓库路径以脚本自身为锚。
 set -uo pipefail
-DST=$HOME/asr_models
-MD=$DST/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17
+W=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+DST=${ASR_MODELS:-$HOME/asr_models}
+MD=$DST/${ASR_SENSEVOICE:-sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17}
+VAD=${ASR_VAD:-$DST/silero_vad.onnx}
+PY=${ASR_PY:-$HOME/asrvenv/bin/python}
+P=$HOME/probes
+WAV=${ASR_WAV:-$DST/long_8lines.wav}
 export PYTHONIOENCODING=utf-8
-cat > "$HOME/probes/stage_probe.py" <<'PY'
+mkdir -p "$P"
+[ -f "$WAV" ] || cp "$W/backend/scripts/asr_poc_sample/long_8lines.wav" "$WAV"
+cat > "$P/stage_probe.py" <<'PY'
 import json, sys, time
 import numpy as np
 def rss():
@@ -46,5 +55,4 @@ stages["decode_60s"] = (rss(), peak())
 print(json.dumps({k: {"rss_mb": v[0], "cgroup_peak_mb": v[1]} for k, v in stages.items()}))
 PY
 systemd-run --user --scope -p MemoryMax=2G -p MemorySwapMax=0 -p CPUQuota=200% --quiet \
-  "$HOME/asrvenv/bin/python" "$HOME/probes/stage_probe.py" "$MD" "$DST/silero_vad.onnx" \
-  "$DST/long_8lines.wav" 2>&1 | tail -1
+  "$PY" "$P/stage_probe.py" "$MD" "$VAD" "$WAV" 2>&1 | tail -1

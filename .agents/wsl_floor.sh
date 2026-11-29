@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 # Streaming vs PoC memory floor across durations. Probe is written here (WSL /tmp is not persistent).
+#
+# 从 WSL 里跑（wsl -d Ubuntu -- bash .agents/wsl_floor.sh）。仓库路径以脚本自身为锚，
+# 不写本机绝对路径；模型与 venv 用 $ASR_MODELS / $ASR_PY 覆盖，默认在 $HOME 下。
 set -uo pipefail
-W=/mnt/f/RPeGio/Python_Project/genai-mindmap/.agents/worktrees/asr-2c2g-feasibility
-DST=$HOME/asr_models
-PY=$HOME/asrvenv/bin/python
+W=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+PY=${ASR_PY:-$HOME/asrvenv/bin/python}
+DST=${ASR_MODELS:-$HOME/asr_models}
+MD=$DST/${ASR_SENSEVOICE:-sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17}
+VAD=${ASR_VAD:-$DST/silero_vad.onnx}
 export PYTHONIOENCODING=utf-8
 cp "$W/backend/scripts/asr_poc_sample/long_8lines.wav" "$DST/long_54s.wav" 2>/dev/null || true
 mkdir -p "$HOME/probes"
@@ -83,8 +88,7 @@ print(json.dumps({"mode": mode, "dur_s": round(audio_s), "segments": n_seg,
 PY
 
 run() { systemd-run --user --scope -p MemoryMax=2G -p MemorySwapMax=0 -p CPUQuota=200% --quiet \
-  "$PY" "$HOME/probes/stream_probe.py" "$DST/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17" \
-  "$DST/silero_vad.onnx" "$1" 2 "$2" "$3" 2>&1 | tail -1; }
+  "$PY" "$HOME/probes/stream_probe.py" "$MD" "$VAD" "$1" 2 "$2" "$3" 2>&1 | tail -1; }
 
 for f in long_54s.wav long_648s.wav long_1800s.wav long_3600s.wav; do
   run "$DST/$f" 0 stream
