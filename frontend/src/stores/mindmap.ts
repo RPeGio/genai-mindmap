@@ -960,6 +960,60 @@ function flatten(root: MindNode): FlatNode[] {
  */
 export const INITIAL_STATUS = '写一个主题后生成，节点会边生成边出现。';
 
+// ---- 常驻通道（协作五环的第 ⑤ 环）的**单例状态** ----
+//
+// ★ 为什么这些必须在 `defineStore` **外面**：一个页面只有一条通道，而 store 实例会被
+// 重新创建（换 pinia、HMR、测试里每个用例一个）。写在 setup 里就是**每个实例一份**，
+// 于是旧实例排下的退避定时器没有任何人能取消——它会在**下一段生命**里发一条
+// `/mindmaps/<旧图>/events`。
+//
+// 这不是推测：第一次写的时候它就写在 setup 里，CI 红在 `app.spec.ts` 那条"载入演示图
+// 不该发业务请求"——收到了上一段用例遗留的 `/api/mindmaps/m1/events`。诊断读数：定时器
+// 在 t=99ms 排出，而"新实例的 stopLive"清的是一个为 null 的另一份变量。
+// 现在 `docs/SCOPE.md` §3.1.8 与本文件顶部那条注释都记着这件事。
+const liveState = ref<'off' | 'connecting' | 'live'>('off');
+const liveSeen = ref(0);
+
+/** 当前订阅的是哪张图。`null` 表示没有连接。 */
+let liveMapId: string | null = null;
+let liveAbort: AbortController | null = null;
+let liveTimer: ReturnType<typeof setTimeout> | null = null;
+let liveAttempt = 0;
+let liveStopped = true;
+
+/** 重连退避的起点。第一次 1 秒，之后翻倍，封顶 15 秒。 */
+const LIVE_RETRY_BASE_MS = 1000;
+const LIVE_RETRY_MAX_MS = 15000;
+
+/**
+ * 退避时长（毫秒）。`attempt` 从 1 起：1s / 2s / 4s / 8s / 15s（封顶）。
+ *
+ * 导出成纯函数而不是内联在 `scheduleReconnect` 里：退避公式是**确定**的，能单测；
+ * 而"到点真的重连了"是时序，用用例去钉它只能钉出一个 flaky（这条也吃过了）。
+ *
+ * 封顶而不是无限翻倍：一条被打断的通道不值得在半小时后仍然每小时重试一次，而 15 秒
+ * 已经足够让"后端重启"这种最常见的中断自己恢复。
+ */
+export function liveRetryDelay(attempt: number): number {
+  return Math.min(LIVE_RETRY_BASE_MS * 2 ** Math.max(0, attempt - 1), LIVE_RETRY_MAX_MS);
+}
+
+/**
+ * 断开当前通道并清掉一切挂起状态。**幂等**，且刻意做成模块级函数（见上面那段注释）：
+ * 它要能被"下一个 store 实例"调用，才能清掉上一个实例留下的定时器与请求。
+ */
+function stopLiveChannel(): void {
+  liveStopped = true;
+  liveMapId = null;
+  if (liveTimer !== null) {
+    clearTimeout(liveTimer);
+    liveTimer = null;
+  }
+  liveAbort?.abort();
+  liveAbort = null;
+  liveState.value = 'off';
+}
+
 export const useMindMapStore = defineStore('mindmap', () => {
   // 只为了在收到 `sources` 帧时把来源 id 换成持久 id（见 runGeneration）。
   // 依赖方向是单向的：sources 不认识 mindmap，反过来才会。
@@ -4060,60 +4114,36 @@ export const useMindMapStore = defineStore('mindmap', () => {
   // 连接由 `App.vue` 在 mapId 变化时开关（`startLive` / `stopLive`），**不在
   // `loadMap` 里自动开**：那样每一个既有用例都会凭空多出一条流，而"多了一条流"
   // 会以"fetch 被多调了一次"的形式污染几十个断言。
+  //
+  // 机制状态（`liveMapId` / `liveTimer` / ...）在**模块级**，见 `defineStore` 之前
+  // 那一段：那是这条通道唯一一次"实例 vs 单例"的判断题，答案写在那边。
 
-  /** 通道状态，只给界面显示（"实时：已连接 / 重连中 / 未连接"）。 */
-  const liveState = ref<'off' | 'connecting' | 'live'>('off');
+  // 每个 store 实例代表"当前这一页"：上一个实例留下的通道与定时器在这里清掉。
+  // 少了这一句，被换掉的那一页会在这一页里复活一条 `/events`（CI 上红过，见上面）。
+  stopLiveChannel();
 
-  /** 最后一次通过通道看到的版本。界面用它回答"这条连接真的收到过东西吗"。 */
-  const liveSeen = ref(0);
-
-  /** 重连退避的起点。第一次 1 秒，之后翻倍，封顶 15 秒。 */
-  const LIVE_RETRY_BASE_MS = 1000;
-  const LIVE_RETRY_MAX_MS = 15000;
-
-  /** 当前订阅的是哪张图。`null` 表示没有连接。 */
-  let liveMap = null as string | null;
-  let liveAbort: AbortController | null = null;
-  let liveTimer: ReturnType<typeof setTimeout> | null = null;
-  let liveAttempt = 0;
-  let liveStopped = true;
-
-  /**
-   * 开始订阅当前打开的图。已经在订阅同一张图时是**空操作**。
-   *
-   * 幂等很重要：`App.vue` 里既有"打开导图"也有"载入上次结果"，两处都会让 `mapId`
-   * 变化；每次变化都重建一条连接的话，一次操作会留下两条流（旧的那条要等到它的
-   * 下一次心跳才发现自己没人要）。
-   */
+  /** 开始订阅当前打开的图。已经在订阅同一张图时是**空操作**。 */
   function startLive(): void {
     const id = mapId.value;
     if (!id) {
       stopLive();
       return;
     }
-    if (!liveStopped && liveMap === id) return;
+    if (!liveStopped && liveMapId === id) return;
     stopLive();
     liveStopped = false;
-    liveMap = id;
+    liveMapId = id;
     liveAttempt = 0;
     connectLive();
   }
 
   /** 断开订阅。换图、卸载、图被删之后都要调——收尾只有一个入口。 */
   function stopLive(): void {
-    liveStopped = true;
-    liveMap = null;
-    if (liveTimer !== null) {
-      clearTimeout(liveTimer);
-      liveTimer = null;
-    }
-    liveAbort?.abort();
-    liveAbort = null;
-    liveState.value = 'off';
+    stopLiveChannel();
   }
 
   function connectLive(): void {
-    const id = liveMap;
+    const id = liveMapId;
     if (liveStopped || !id) return;
     const controller = new AbortController();
     liveAbort = controller;
@@ -4133,16 +4163,19 @@ export const useMindMapStore = defineStore('mindmap', () => {
    *
    * 退避而不是立刻重连：后端重启、网络断开、或那张图被删，三种情况下"立刻重连"只会
    * 变成一个忙等的循环，而它烧的是服务端的线程与日志——一条通道最不值得的那笔账。
+   *
+   * 三条前置判断都不能少：`liveStopped`（有人明确关了）、`liveMapId`（还有图可订）、
+   * 以及 `liveMapId === mapId.value`（**这个实例还看着同一张图**）。少了最后一条，
+   * 一个已经被换掉的页面会重新连回它那一张图。
    */
   function scheduleReconnect(): void {
-    if (liveStopped || !liveMap || liveTimer !== null) return;
+    if (liveStopped || !liveMapId || liveMapId !== mapId.value || liveTimer !== null) return;
     liveAttempt += 1;
-    const delay = Math.min(LIVE_RETRY_BASE_MS * 2 ** (liveAttempt - 1), LIVE_RETRY_MAX_MS);
     liveState.value = 'connecting';
     liveTimer = setTimeout(() => {
       liveTimer = null;
       connectLive();
-    }, delay);
+    }, liveRetryDelay(liveAttempt));
   }
 
   /**
@@ -5699,6 +5732,8 @@ export const useMindMapStore = defineStore('mindmap', () => {
     liveSeen,
     startLive,
     stopLive,
+    /** 退避公式（纯函数，确定可测；`startLive` 的实际时序由界面决定）。 */
+    liveRetryDelay,
     saveAsNew,
     dismissConflict,
     openList,
