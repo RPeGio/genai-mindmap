@@ -8,6 +8,7 @@ import AliasResolver from './components/AliasResolver.vue';
 import ChatDock from './components/ChatDock.vue';
 import EditLedger from './components/EditLedger.vue';
 import HistoryDrawer from './components/HistoryDrawer.vue';
+import MapMembers from './components/MapMembers.vue';
 import MessageFab from './components/MessageFab.vue';
 import NodeToolbar from './components/NodeToolbar.vue';
 import SettingsPanel from './components/SettingsPanel.vue';
@@ -1506,6 +1507,19 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             App 与组件里各写一遍。
           -->
           <EditLedger />
+
+          <!--
+            成员：**现在谁能读 / 写 / 管这张图**（协作五环的第 ② 环）。
+
+            排在账本之后：账本是"它怎么变成现在这样"（来路，往往几十行），成员是"接下来
+            谁能动它"。两者都自己判可见性与空态（没保存过、读不到各有话说），这里不给
+            `v-if`，理由与上面两块相同。
+
+            这一块是第 ② 环**全部的界面**：判据、端点、表都在后端，界面上只做"看名单 /
+            授权 / 收回"三件事。没有它，成员表只能靠手工 SQL 改——那正是"做了但用户看不
+            到"那一类。
+          -->
+          <MapMembers />
 
           <template v-if="selected">
           <p class="text-xs text-slate-400">{{ pathText }}</p>

@@ -188,9 +188,54 @@ export interface paths {
          *     24 张图是"试几个主题"留下的。没有删除按钮的列表等于让用户攒垃圾数据，而他
          *     连自己攒了都不知道——列表里没有任何一处提示"这些删得掉"。
          *
-         *     账本（`edit_events`）跟着一起删，判据在 `repository.delete_map` 的注释里。
+         *     `write` 成员删不掉：删除要 `manage`。写内容与毁掉整张图是两档——第 ② 环加的是
+         *     "两个人能各改一次"，不是"其中一个人能把它删了"。
          */
         delete: operations["delete_map_api_mindmaps__map_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mindmaps/{map_id}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Members
+         * @description 这张图上谁能读 / 写 / 管。创建者是 `is_owner=true` 那一项（隐式 `manage`）。
+         */
+        get: operations["list_members_api_mindmaps__map_id__members_get"];
+        put?: never;
+        /**
+         * Grant Member
+         * @description 加一个成员，或改他的角色（upsert）。只有创建者与「可管理」成员能调。
+         */
+        post: operations["grant_member_api_mindmaps__map_id__members_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mindmaps/{map_id}/members/{member_owner}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke Member
+         * @description 收回一个人的授权，返回改完之后的成员表。创建者的授权收不掉（要换人请「转让」）。
+         */
+        delete: operations["revoke_member_api_mindmaps__map_id__members__member_owner__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2212,6 +2257,50 @@ export interface components {
             detail: string;
         };
         /**
+         * MapMember
+         * @description 这张图上的一个授权项。`is_owner=true` 的那一项是创建者（隐式 `manage`）。
+         */
+        MapMember: {
+            /** Owner Id */
+            owner_id: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "read" | "write" | "manage";
+            /** Name */
+            name?: string | null;
+            /**
+             * Is Me
+             * @default false
+             */
+            is_me: boolean;
+            /**
+             * Is Owner
+             * @default false
+             */
+            is_owner: boolean;
+            /** Created At */
+            created_at?: string | null;
+        };
+        /**
+         * MapMembers
+         * @description `GET /mindmaps/{id}/members` 的响应：创建者 + 显式授权，一次给全。
+         *
+         *     两样东西放一个列表（而不是两个字段），因为界面要回答的只有一句"**谁能读 / 写 / 管
+         *     这张图**"。拆开之后界面要自己合并，而"创建者也是 manage"这件事会在两处各写一遍。
+         */
+        MapMembers: {
+            /** Map Id */
+            map_id: string;
+            /** Owner */
+            owner: string;
+            /** Owner Name */
+            owner_name?: string | null;
+            /** Members */
+            members?: components["schemas"]["MapMember"][];
+        };
+        /**
          * MapRecord
          * @description 一条落库的导图。`content` 与 `SaveRequest.content` 是同一个联合类型——
          *     写进来的是什么形状，读出去就是什么形状（JSON 里 `diagram_type` 与形状都在）。
@@ -2225,6 +2314,27 @@ export interface components {
             content: components["schemas"]["MindMapContent-Output"] | components["schemas"]["FishboneContent-Output"] | components["schemas"]["FlowContent-Output"];
             /** Updated At */
             updated_at: string;
+        };
+        /**
+         * MemberGrant
+         * @description `POST /mindmaps/{id}/members` 的请求体：加一个人，或改他的角色（upsert）。
+         *
+         *     一个端点兼两件事，因为它们是同一个动作的两半：界面上点的是"把 B 设成可写"，而
+         *     "B 之前有没有被授权过"是实现细节。拆成 POST / PATCH，只会让调用方多一次"先查再决定
+         *     发哪个"的往返，而那个往返本身能与别人的改动交错。
+         *
+         *     **按 `username` 而不是 `owner_id` 授权**：`users.id` 不对外暴露（`/auth/me` 只回自己
+         *     那一个），所以按 owner 串授权等于"只有能连库的人才能用这个端点"——那就是"做了但用户
+         *     看不到"。用户名是用户互相知道的那个字符串，输入框里打得出来。
+         */
+        MemberGrant: {
+            /** Username */
+            username: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "read" | "write" | "manage";
         };
         /**
          * MemoryHit
@@ -3582,6 +3692,104 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_members_api_mindmaps__map_id__members_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                map_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MapMembers"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    grant_member_api_mindmaps__map_id__members_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                map_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemberGrant"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MapMembers"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_member_api_mindmaps__map_id__members__member_owner__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                map_id: string;
+                member_owner: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MapMembers"];
+                };
             };
             /** @description Validation Error */
             422: {

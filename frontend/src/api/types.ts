@@ -535,6 +535,53 @@ export interface MapRecord {
   updated_at: string;
 }
 
+// ---- 成员（`/api/mindmaps/{id}/members`，协作五环的第 ② 环）----
+
+/**
+ * 三档角色，**顺序即档位高低**（与后端 `contracts/mindmaps.py::MEMBER_ROLES` 一致）。
+ *
+ * `read` 这一档当期**不产生行为差异**：本仓的读本来就是共享的（列表对任何有身份的人
+ * 返回全部图）。它记的是意图，行为差异要等协作的第 ③ 环之后才有。所以界面**不要**
+ * 拿"有没有 read 授权"去决定"能不能看见这张图"——那个判断会是错的。
+ */
+export type MemberRole = 'read' | 'write' | 'manage';
+
+/**
+ * 这张图上的一个授权项。与后端 `contracts/mindmaps.py::MapMember` 一致。
+ *
+ * `is_owner=true` 的那一项是**创建者**：他是隐式 `manage`，**不是成员表里的一行**
+ * （`created_at` 因此是 `null`，也收不回来）。界面据此把"收回"按钮判掉，而不是靠
+ * "列表第一条就是创建者"这种位置约定。
+ */
+export interface MapMember {
+  /** **owner 串**（`user:<uuid>`），不是 `users.id`。收回成员时原样回传。 */
+  owner_id: string;
+  role: MemberRole;
+  /** 显示名；取不到（账号被删）时是 `null`。 */
+  name?: string | null;
+  /** 这一项是不是当前读者自己。**服务端算**，别在前端自己比。 */
+  is_me?: boolean;
+  /** 这一项是创建者（隐式 `manage`，不入表）。 */
+  is_owner?: boolean;
+  created_at?: string | null;
+}
+
+/** `GET /api/mindmaps/{id}/members` 的响应：创建者 + 显式授权，一个列表给全。 */
+export interface MapMembers {
+  map_id: string;
+  /** 创建者的 owner 串；无主历史行是空串。 */
+  owner: string;
+  owner_name?: string | null;
+  members: MapMember[];
+}
+
+/** `POST /api/mindmaps/{id}/members` 的请求体（upsert：加人 / 改角色）。 */
+export interface MemberGrant {
+  /** 按**用户名**授权：`users.id` 不对外暴露，按 owner 串授权等于只有能连库的人能用。 */
+  username: string;
+  role: MemberRole;
+}
+
 // ---- 导入（`POST /api/mindmaps/import`）----
 
 /**

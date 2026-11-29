@@ -1,4 +1,4 @@
-"""导图的 HTTP 面：保存 / 读取 / 版本，以及**改动日志的两条读路径**。
+"""导图的 HTTP 面：保存 / 读取 / 版本 / 成员，以及**改动日志的两条读路径**。
 
 改动日志的写入口不在这里单开一个端点——它并进 `POST` / `PUT` 的请求体（见
 `contracts.mindmap.SaveRequest` 的注释）。第一次保存之前没有 `map_id`，一个
@@ -7,8 +7,15 @@
 
 读有两条：`summary` 是这一版的交付物（分布），`edits` 是明细（那 42 条具体是什么）。
 没有明细，一个反常的平均值只能连数据库才查得下去。
+
+## 这里的 403 只有一种来源
+
+`repository` 的判据返回 `"missing"` / `"forbidden"`，路由层**只负责翻译**，不判。
+翻译也收在一个函数里（`_deny`）：五条路径各写一遍 `if ... 403` 的话，某天改一次文案
+就会漏掉一条，而漏掉的那条会变成 500 或者 200。
 """
 import logging
+from typing import NoReturn
 
 from fastapi import APIRouter, HTTPException, Query, status
 
@@ -17,6 +24,7 @@ from app.auth import owner as owner_module
 from app.auth import store as auth_store
 from app.contracts.edits import EditEventRow, EditHealth, EditSummary
 from app.contracts.mindmap import MapRecord, SaveRequest, UpdateRequest
+from app.contracts.mindmaps import MapMembers, MemberGrant
 from app.core.errors import AppError
 from app.mindmaps import edits, repository
 
@@ -39,6 +47,22 @@ def _deployer() -> bool:
         return False
     first = auth_store.first_user()
     return first is not None and first.id == user.id
+
+
+def _deny(verdict: str, *, message: str) -> NoReturn:
+    """把仓储层的判据结论翻成 HTTP。**这是全文件唯一一处翻 403 的地方。**
+
+    `"missing"` → 404、`"forbidden"` → 403 `map_forbidden`。403 而不是 404 的那条理由
+    在五条路径上都一样：**读是共享的**，所以看见过这张图的人说"它不存在"是谎话，而谎话
+    会让他以为自己的图丢了。说清是权限问题，并给出唯一可行的下一步。
+
+    写成一个抛函数的形状（而不是返回状态码）是因为它必须与 `raise` 绑在一起：返回一个
+    状态码再由调用方判"要不要抛"，就给了"忘了抛"一个位置，而那一条会静默地继续往下
+    执行——在删除那条路径上，那意味着删掉了不该删的图。
+    """
+    if verdict == "missing":
+        raise HTTPException(status_code=404, detail="导图不存在")
+    raise AppError(code="map_forbidden", message=message, status=403)
 
 
 def _record_edits(body: SaveRequest, map_id: str) -> None:
@@ -103,17 +127,12 @@ def get_map(map_id: str):
 @router.put("/{map_id}", response_model=MapRecord)
 def update_map(map_id: str, body: UpdateRequest):
     result = repository.update_map(map_id, body.version, body.content, allow_unowned=_deployer())
-    if result == "missing":
-        raise HTTPException(status_code=404, detail="导图不存在")
-    if result == "forbidden":
+    if result in ("missing", "forbidden"):
         # 403 而不是 404：这张图你**看得见**（读是共享的），所以假装它不存在只会让人
-        # 以为自己的图丢了。说清是权限问题，并给出唯一可行的下一步（另存为一份新的）。
-        raise AppError(
-            code="map_forbidden",
-            message="这张导图不是你创建的，只有创建者能改。想保留自己的版本，"
-                    "可以用「另存为」新建一份。",
-            status=403,
-        )
+        # 以为自己的图丢了。文案给出两条真实可行的下一步——**让有权的人加你**（第 ② 环
+        # 之后这条第一次成立），或者另存为一份自己的。
+        _deny(result, message="这张导图你没有改的权限。可以让创建者（或有管理权限的人）在"
+                              "「成员」里把你加成「可写」，或者用「另存为」新建一份自己的。")
     if result == "conflict":
         # 内容没落库，事件也就无处归属：一起拒。重试一次两者都补上，
         # 不会出现"事件已写、内容被拒"这种统计漂移。
@@ -130,22 +149,110 @@ def delete_map(map_id: str):
     24 张图是"试几个主题"留下的。没有删除按钮的列表等于让用户攒垃圾数据，而他
     连自己攒了都不知道——列表里没有任何一处提示"这些删得掉"。
 
-    账本（`edit_events`）跟着一起删，判据在 `repository.delete_map` 的注释里。
+    `write` 成员删不掉：删除要 `manage`。写内容与毁掉整张图是两档——第 ② 环加的是
+    "两个人能各改一次"，不是"其中一个人能把它删了"。
     """
     result = repository.delete_map(map_id, allow_unowned=_deployer())
-    if result == "missing":
-        raise HTTPException(status_code=404, detail="导图不存在")
-    if result == "forbidden":
+    if result in ("missing", "forbidden"):
         # 403 而不是 404，与 `update_map` 逐字同一条理由：这张图你**看得见**（读是
         # 共享的），所以"假装它不存在"只会让人以为自己的图丢了。
-        raise AppError(
-            code="map_forbidden",
-            message="这张导图不是你创建的，只有创建者能删。想留住它的内容，"
-                    "可以先「导出」或「另存为」一份再离开。",
-            status=403,
-        )
+        _deny(result, message="这张导图你没有删的权限。删除只有创建者与「可管理」成员能做；"
+                              "想留住它的内容，可以先「导出」或「另存为」一份再离开。")
     # 204 不写 body：删掉的东西没有可回报的形状，返回 `{"deleted": true}` 只会让
     # 前端多一种"成功但字段为假"的可能。
+
+
+# ---------------------------------------------------------------- 成员（第 ② 环）
+#
+# 三条端点回答同一句话"**谁能读 / 写 / 管这张图**"。判据在
+# `repository._access_verdict`，这里只挑档位：
+#
+#   GET    /{id}/members            → read   （= 这张图可见；本仓读是共享的）
+#   POST   /{id}/members            → manage （加人 / 改角色，upsert）
+#   DELETE /{id}/members/{owner_id} → manage
+#
+# 为什么这一轮**要有端点**：没有它，成员表只能靠手工 SQL 改，那正是"做了但用户看不到"
+# 那一类。三个端点 + 一块最小界面是这一环能被用户感知的全部出口。
+#
+# `read` 一档在当期**不改变可达性**（读本来就共享），只有 `write` / `manage` 产生行为
+# 差异——这条判断写在 `contracts/mindmaps.py` 开头，不在这里重复。
+
+
+@router.get("/{map_id}/members", response_model=MapMembers)
+def list_members(map_id: str):
+    """这张图上谁能读 / 写 / 管。创建者是 `is_owner=true` 那一项（隐式 `manage`）。"""
+    verdict, view = repository.list_members(map_id, allow_unowned=_deployer())
+    if view is None:
+        _deny(verdict, message="这张导图不存在。")
+    return view
+
+
+# `username` → `user:<id>` 的解析放在这里而不是库层：那是"注册过的账号"这件事，属认证
+# 层（`auth.store.find_user`）。库层只认 owner 串，于是它不需要知道用户名怎么归一，
+# 也就不会在某天长出第二套用户名规则。
+#
+# 三种拒绝分开，因为它们要的下一步完全不同：用户名不存在（改名字）、目标是创建者
+# （他本来就是 manage）、你不是 manage（找人给你开权限）。
+#
+# 响应一律是**改完之后的整份成员表**，不是 `{"granted": true}`：界面只有一块成员区，
+# 回来就重画；给布尔值会让它紧接着再发一次 GET，而那次 GET 可能读到别人的改动。
+@router.post("/{map_id}/members", response_model=MapMembers)
+def grant_member(map_id: str, body: MemberGrant):
+    """加一个成员，或改他的角色（upsert）。只有创建者与「可管理」成员能调。"""
+    user = auth_store.find_user(body.username)
+    if user is None:
+        raise AppError(code="member_unknown_user",
+                       message=f"没有叫「{body.username}」的账号。成员只能授权给已注册的"
+                               "用户；让他先注册，再回来加。",
+                       status=404)
+    result = repository.grant_member(map_id, f"user:{user.id}", body.role,
+                                     allow_unowned=_deployer())
+    if result == "is_owner":
+        # 400 而不是 409：这不是"状态冲突"，是这条请求本身没有意义（创建者是隐式
+        # manage，落一行进去会造出第二个真相）。
+        raise AppError(code="member_is_owner",
+                       message="创建者本来就是「可管理」，不需要再加一次。要换人管这张图，"
+                               "该做的是「转让」，那是另一件事。",
+                       status=400)
+    if result == "bad_role":
+        # 契约层的 `Literal` 已经挡了（422），这一支是给"绕过 HTTP 直接调库层"的调用方
+        # 留的自证——真走到这里说明有人绕过了契约。
+        raise AppError(code="member_bad_role", message="角色只能是 read / write / manage。",
+                       status=400)
+    if result != "granted":
+        _deny(result, message="这张导图你没有管成员的权限。成员只有创建者与「可管理」"
+                              "成员能改。")
+    verdict, view = repository.list_members(map_id, allow_unowned=_deployer())
+    if view is None:  # pragma: no cover - 刚判过 manage，图不可能在这一瞬间消失
+        _deny(verdict, message="这张导图不存在。")
+    return view
+
+
+# `member_owner` 是 owner 串（`user:<uuid>`），不是用户名：收回是**移除**一个已知的身份，
+# 而列表里已经把它给你了（`MapMember.owner_id`）。按用户名收回要多一次"用户名 → id"的
+# 解析，而那个解析在"这个人已经被删号"时给不出答案——那时你仍然应该能把那一行清掉。
+@router.delete("/{map_id}/members/{member_owner}", response_model=MapMembers)
+def revoke_member(map_id: str, member_owner: str):
+    """收回一个人的授权，返回改完之后的成员表。创建者的授权收不掉（要换人请「转让」）。"""
+    result = repository.revoke_member(map_id, member_owner, allow_unowned=_deployer())
+    if result == "is_owner":
+        raise AppError(code="member_is_owner",
+                       message="创建者的「可管理」来自这张图归谁，收不掉。要换人管这张图，"
+                               "该做的是「转让」。",
+                       status=400)
+    if result == "absent":
+        # 与 `delete_map` 第二次返回 404 同一个取向：重复撤回是调用方弄错了（界面没
+        # 刷新），报成成功会让"我撤了他怎么还能改"无从排查。
+        raise AppError(code="member_not_found",
+                       message="这个人本来就不在成员表里。",
+                       status=404)
+    if result != "revoked":
+        _deny(result, message="这张导图你没有管成员的权限。成员只有创建者与「可管理」"
+                              "成员能改。")
+    verdict, view = repository.list_members(map_id, allow_unowned=_deployer())
+    if view is None:  # pragma: no cover - 刚判过 manage
+        _deny(verdict, message="这张导图不存在。")
+    return view
 
 
 # `/{map_id}/edits/summary` 必须排在 `/{map_id}/edits` **之前**：两条路径段数不同，

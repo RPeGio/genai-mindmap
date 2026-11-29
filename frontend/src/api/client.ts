@@ -22,6 +22,8 @@ import type {
   LibraryList,
   LibrarySource,
   MapRecord,
+  MapMembers,
+  MemberGrant,
   MindMapContent,
   DiagramContent,
   ModelSettings,
@@ -215,6 +217,50 @@ export function updateMindMap(
     method: 'PUT',
     body: JSON.stringify({ ...saveBody(content, events, truncated), version }),
   });
+}
+
+// ---- 成员（协作五环的第 ② 环："两个人能各改一次"）----
+
+/**
+ * 这张图上谁能读 / 写 / 管。
+ *
+ * 创建者是 `is_owner=true` 那一项（隐式 `manage`，不是成员表里的一行，所以他收不
+ * 回来、`created_at` 是 `null`）。**注意 `read` 一档当期不产生行为差异**：读本来
+ * 就是共享的，别拿"有没有 read 授权"去决定"能不能看见这张图"。
+ */
+export function listMindMapMembers(id: string): Promise<MapMembers> {
+  return request<MapMembers>(`/mindmaps/${encodeURIComponent(id)}/members`);
+}
+
+/**
+ * 把 `username` 加成成员，或改他的角色（upsert）。只有创建者与 `manage` 成员能调。
+ *
+ * 响应是**改完之后的整份成员表**，不是 `{granted: true}`：界面只有一块成员区，回来
+ * 就重画。给一个布尔值会让它紧接着再发一次 GET，而那次 GET 可能读到别人的改动，
+ * 于是界面显示的名单与你刚做的操作对不上。
+ *
+ * 三种拒绝要分别接：`member_unknown_user`（404，用户名打错了）、`member_is_owner`
+ * （400，创建者本来就是 manage）、`map_forbidden`（403，你不是 manage）。
+ */
+export function grantMindMapMember(id: string, body: MemberGrant): Promise<MapMembers> {
+  return request<MapMembers>(`/mindmaps/${encodeURIComponent(id)}/members`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+/**
+ * 收回一个人的授权，返回改完之后的成员表。
+ *
+ * 传的是 **owner 串**（`MapMember.owner_id`，形如 `user:<uuid>`），不是用户名：收回是
+ * 移除一个已经摆在名单里的身份，不需要再解析一次用户名——而那个解析在"这个人已经被
+ * 删号"时给不出答案。
+ */
+export function revokeMindMapMember(id: string, ownerId: string): Promise<MapMembers> {
+  return request<MapMembers>(
+    `/mindmaps/${encodeURIComponent(id)}/members/${encodeURIComponent(ownerId)}`,
+    { method: 'DELETE' },
+  );
 }
 
 // ---- 编辑日志（"用户最常改什么"）----

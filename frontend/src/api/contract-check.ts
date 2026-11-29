@@ -51,7 +51,10 @@ import type {
   LibraryEntry,
   LibraryList,
   LibrarySource,
+  MapMember,
+  MapMembers,
   MapRecord,
+  MemberGrant,
   MindEdge,
   MindMapContent,
   MindMapTheme,
@@ -109,6 +112,16 @@ export const checks = {
   sourceSpanKeys: true satisfies SameKeys<SourceSpan, Schemas['SourceSpan']>,
   sourceUsageKeys: true satisfies SameKeys<SourceUsage, Schemas['SourceUsage']>,
   recordKeys: true satisfies SameKeys<MapRecord, Schemas['MapRecord']>,
+  // 成员（协作五环的第 ② 环）。`is_owner` 尤其不能漏：它是"这一项是创建者、收不
+  // 回来"的唯一自证，漏掉它界面就只能靠"列表第一条"猜，而那个位置约定在创建者为空
+  // （无主历史行）时就错。
+  memberKeys: true satisfies SameKeys<MapMember, Schemas['MapMember']>,
+  membersKeys: true satisfies SameKeys<MapMembers, Schemas['MapMembers']>,
+  memberGrantKeys: true satisfies SameKeys<MemberGrant, Schemas['MemberGrant']>,
+  // `MemberRole` 不是独立 schema（`Literal` 内联在字段上），所以判据只能落在字段上：
+  // 后端的 `Literal["read","write","manage"]` 一旦多一个值，这里描不上。
+  memberRoleShape: true satisfies
+    SameShape<MapMember['role'], Schemas['MapMember']['role']>,
   // 导入：`warnings` 里只有 code/message，多一个字段就要在这里红——那条契约是
   // "定位信息写进 message"，加字段等于换一种约定。
   importKeys: true satisfies SameKeys<ImportResult, Schemas['ImportResponse']>,
