@@ -320,3 +320,69 @@ describe('账本：这张图改过什么', () => {
   });
 });
 
+/**
+ * 谁改的（协作五环第 ① 环的读侧）。
+ *
+ * 数据在 `EditEventRow` 的 `owner` / `actor_name` / `actor_is_me` 三格上，
+ * 判据在 `stores/ledger.ts::whoOf`。这里钉的是**界面上到底念出哪个词**——
+ * 因为这一环做到"数据里有 id"而界面还念"你"，等于没做。
+ */
+describe('谁改的', () => {
+  const bob = { owner: 'user:bob-id', actor_name: 'bob', actor_is_me: false };
+
+  it('别人改的念他的名字，自己改的仍念"你"', async () => {
+    wire([
+      row({ id: 2, kind: 'update', field: 'label', before: '很长很长', after: '短',
+            ...bob, at: '2026-11-27T11:00:00.000Z' }),
+      row({ id: 1, kind: 'update', field: 'label', before: '另一个很长', after: '短',
+            at: '2026-11-27T10:00:00.000Z' }),
+    ]);
+    const { wrapper } = await openLedger();
+    const text = wrapper.text();
+
+    expect(text).toContain('bob改短了标题');
+    expect(text).toContain('你改短了标题');
+    // 两个人各一条：不许出现"两个人被念成同一句"。
+    expect(wrapper.findAll('[data-test="edit-ledger-row"]')).toHaveLength(2);
+  });
+
+  it('老数据（owner 为 null）念"未知用户"，不崩、不算成"我"', async () => {
+    wire([
+      row({ id: 1, kind: 'remove', before: '没记是谁删的', subtree_size: 1,
+            owner: null, actor_name: null, actor_is_me: false,
+            at: '2026-11-27T10:00:00.000Z' }),
+    ]);
+    const { wrapper } = await openLedger();
+    const text = wrapper.text();
+
+    expect(text).toContain('未知用户删掉「没记是谁删的」');
+    // 三个不该出现的词：这是"不知道"，不是"你"，也不是"错误"。
+    expect(text).not.toContain('你删掉');
+    expect(text).not.toContain('null');
+    expect(wrapper.find('[data-test="edit-ledger-error"]').exists()).toBe(false);
+  });
+
+  it('游客念"游客"：能区分人，但没有名字可编', async () => {
+    wire([
+      row({ id: 1, kind: 'add', after: '游客加的节点',
+            owner: 'guest:abc123', actor_name: null, actor_is_me: false,
+            at: '2026-11-27T10:00:00.000Z' }),
+    ]);
+    const { wrapper } = await openLedger();
+
+    expect(wrapper.text()).toContain('游客加了一个节点');
+    // uuid 不念给用户看，也不编"游客1"（两个不同游客会被念成同一人）。
+    expect(wrapper.text()).not.toContain('guest:');
+  });
+
+  it('模型那一档不看 owner：生成念"模型"，哪怕扳机是某个人按的', async () => {
+    wire([
+      row({ id: 1, kind: 'generate', actor: 'agent', node_id: undefined, node_count: 12,
+            ...bob, at: '2026-11-27T10:00:00.000Z' }),
+    ]);
+    const { wrapper } = await openLedger();
+
+    expect(wrapper.text()).toContain('模型生成 · 12 个节点');
+    expect(wrapper.text()).not.toContain('bob');
+  });
+});

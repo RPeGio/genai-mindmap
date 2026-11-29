@@ -47,7 +47,11 @@ export type LedgerTone = 'agent' | 'user' | 'rule';
 export interface LedgerLine {
   /** 这一行的事件时刻（同一条聚合行取批内第一条的 `at`）。 */
   at: string;
-  /** 完整的一句话，人称随 `actor` 变（"你" / "模型" / "规则"）。 */
+  /**
+   * 完整的一句话，人称随"谁做的"变：`你` / 用户名 / `游客` / `某位用户` /
+   * `未知用户` / `模型` / `规则`（判据在 `whoOf`，数据在 `EditEventRow` 的
+   * `owner` / `actor_name` / `actor_is_me`）。
+   */
   text: string;
   tone: LedgerTone;
   /** 这一行涉及的节点 id，供"只看选中节点"筛选与将来的跳转定位。 */
@@ -137,8 +141,32 @@ function updateWords(row: EditEventRow, who: string): string {
  * `subtree_size`。所以文案不能说"把某节点移到了 X 下面"——事件里没有那个节点的名字，
  * 硬写就只能从 `node_id` 猜，而 id 不是给人读的。
  */
+/**
+ * 一行的人称：**这是谁做的**。
+ *
+ * 五档，每一档都不是修辞，而是"数据里到底知道什么"的直译：
+ *
+ *   - `agent` → "模型"。`actor` 回答"谁有能动性"，模型的改动一律这么念——它的
+ *     `owner` 是"谁按的扳机"，不是"谁改的"（后端 `contracts/edits.py` 文件头）。
+ *   - `actor_is_me` → **"你"**。这一档是刻意的：单人场景（绝大多数图）下念用户名会
+ *     把界面的语气从"你看你改的"变成"你看张三改的"，而那个人就是正在看屏幕的人。
+ *     判据由服务端给（游客身份是 HttpOnly cookie 的 uuid，前端算不出来）。
+ *   - 有名字 → 用户名。"张三改短了标题"。
+ *   - `guest:<uuid>` → "游客"。能区分 A 和 B，但没有名字可念。**不编"游客1"**：
+ *     两个不同游客会被念成同一人。
+ *   - 其余（`owner` 为 `null`，即这条发生在记身份之前）→ "未知用户"。真库里
+ *     574 行有 565 行是这样——把不知道标成错误和标成别人，是两种不同的伤害。
+ */
+function whoOf(row: EditEventRow): string {
+  if (row.actor === 'agent') return '模型';
+  if (row.actor_is_me) return '你';
+  if (row.actor_name) return row.actor_name;
+  if (row.owner) return row.owner.startsWith('guest:') ? '游客' : '某位用户';
+  return '未知用户';
+}
+
 function singleWords(row: EditEventRow): string {
-  const who = row.actor === 'agent' ? '模型' : '你';
+  const who = whoOf(row);
   switch (row.kind) {
     case 'generate':
       return row.node_count
