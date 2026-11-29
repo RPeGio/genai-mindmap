@@ -366,8 +366,8 @@ def _node_ids(root) -> set[str]:
 # ---------------------------------------------------------------- 逐字节回归
 
 
-def _load_baseline_tools():
-    """把 `e3ba390` 的 `tools.py` 取出来当模块载入（不落盘到 app/ 下）。"""
+def _load_baseline_tools(tmp_path: Path):
+    """把 `e3ba390` 的 `tools.py` 取出来当模块载入（不落盘到仓库里）。"""
     source = subprocess.run(
         ["git", "show", f"{BASELINE_REV}:backend/app/agent/tools.py"],
         cwd=REPO, capture_output=True, text=True, encoding="utf-8", check=True,
@@ -375,7 +375,10 @@ def _load_baseline_tools():
     name = "baseline_tools_e3ba390"
     if name in sys.modules:
         return sys.modules[name]
-    module_path = BACKEND / f"_{name}.py"
+    #: 临时文件写在 `tmp_path` 里，不写在 `backend/` 下（同
+    #: `test_agent_diagram_type.py::_load_baseline_tools` 的理由）：`finally` 能删掉正常
+    #: 结束留下的东西，删不掉被硬杀留下的东西，而闸读的是工作区。
+    module_path = tmp_path / f"_{name}.py"
     module_path.write_text(source, encoding="utf-8")
     # 那个年代的 tools.py 会 `from app.generation.service import MIN_BRANCHES`。
     # dev 分支一度把它删掉（分支数不设下限），合并之后它回来了（三分支处置，见
@@ -446,7 +449,7 @@ def _origins_in(node: dict) -> list[str]:
 
 
 class TestTreeIsByteIdentical:
-    def test_tree_generation_matches_baseline(self):
+    def test_tree_generation_matches_baseline(self, tmp_path: Path):
         """`diagram_type="tree"`（默认值）跑出来的 content / data / 整棵树与
         `e3ba390` **逐字节一致**。
 
@@ -468,7 +471,7 @@ class TestTreeIsByteIdentical:
         """
         from app.agent.tools import EXTERNAL_DISABLED_NOTE
 
-        baseline = _load_baseline_tools()
+        baseline = _load_baseline_tools(tmp_path)
 
         _GENERATION_SNAPSHOT.seq = _uuid_sequence()
         old_content, old_data, old_tree = _generation_snapshot(baseline, diagram_args={})
@@ -515,7 +518,9 @@ class TestTreeIsByteIdentical:
         # 树上确实没有多出一"半"东西：edges 是空列表。
         assert new_tree["edges"] == []
 
-    def test_plan_prompt_is_unchanged_and_the_ask_only_changed_at_the_tail(self):
+    def test_plan_prompt_is_unchanged_and_the_ask_only_changed_at_the_tail(
+        self, tmp_path: Path,
+    ):
         """骨架 system 一字不差；user 只**收尾那一句**变了（配额 → 判据）。
 
         这条以前比的是"整条 user 与基线逐字节相等"。本次改动把"最多 N 条"那两句撤掉了
@@ -527,7 +532,7 @@ class TestTreeIsByteIdentical:
         图型一个字都不加；**收尾之前那段（主题 + 目录块）与基线逐字节相同**——本次改的
         只是收尾，前面一个字都不该动。
         """
-        baseline = _load_baseline_tools()
+        baseline = _load_baseline_tools(tmp_path)
         from app.agent import tools as new_tools
 
         assert new_tools.PLAN_PROMPT == baseline.PLAN_PROMPT
