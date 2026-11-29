@@ -18,6 +18,7 @@ import type {
   EditHealth,
   EditSummary,
   ImportResult,
+  LanguageGuess,
   LibraryDeletion,
   LibraryList,
   LibrarySource,
@@ -38,8 +39,11 @@ import type {
   SavedPref,
   Source,
   SuggestResponse,
+  TargetLang,
   TestModelSettingsRequest,
   TestModelSettingsResponse,
+  TranslateReport,
+  TranslationView,
   WhoAmI,
 } from './types';
 import type { EditEvent } from '../mindmap/edit-log';
@@ -1029,4 +1033,65 @@ export async function importMindMap(
     throw new ApiError(response.status, 'empty_import', '后端没有返回解析结果，请重试。');
   }
   return body;
+}
+
+// ---- 多语言翻译（`backend/app/translate/router.py`）----
+//
+// 三个端点分两档权限：两条读（图存在即可，单图读是共享的）与一条写（要 `write`，
+// 拒绝是 403 `map_forbidden` 而不是 404——图你看得见，装它不存在只会让人以为自己的
+// 图丢了）。403 那句话已经写了下一步（"让创建者把你加成可写"），调用方直接显示，
+// 不要再拼一层"翻译失败"把可执行的下一步盖成一句废话。
+
+/**
+ * 逐节点的语言检测。**不花钱、不落库**：纯码点统计，一千个节点是毫秒级。
+ *
+ * 存在的理由是"翻译之前先看一眼"：纯汉字的短标题在中文与日文之间分不开，而用户在点
+ * 翻译之前，应该能先看到"这条被当成了什么语言"（判据见 `backend/app/translate/detect.py`）。
+ */
+export function getMapLanguages(mapId: string): Promise<LanguageGuess[]> {
+  return request<LanguageGuess[]>(`/mindmaps/${encodeURIComponent(mapId)}/languages`);
+}
+
+/**
+ * 这张图在某条语向下的译文全貌。
+ *
+ * `stale` 与 `missing` 是**读时算的**（`stale` 由 `source_hash` 与当前源文案比一次），
+ * 所以界面每次都取这一份、用完就丢：一旦前端自己推导或缓存，"改动源文案之后这条译文
+ * 该不该标过期"就有了第二个判据，两份判据迟早给出两个答案——而用户看到的是自己的
+ * 译文莫名其妙地不更新。
+ */
+export function getMapTranslations(
+  mapId: string,
+  lang: TargetLang,
+): Promise<TranslationView> {
+  return request<TranslationView>(
+    `/mindmaps/${encodeURIComponent(mapId)}/translations?lang=${encodeURIComponent(lang)}`,
+  );
+}
+
+/**
+ * 译一次（**花钱的那条**）。幂等：没过期的译文不会被重译，`force` 才重来一遍。
+ *
+ * `node_ids` 只给一条时就是「重译这一条」——后端实测读数「译 1 / 跳 79 / 一次调用」，
+ * 比"整图重译"便宜两个数量级，这也是界面上必须给单条入口的原因。
+ *
+ * 空数组与"不给"**不是一回事**：后端 `node_ids=None` 才是"这张图的全部节点"，而 `[]`
+ * 是一个选空了子集（后端会 considered=0，什么都不做）。所以空数组按"不给"处理，
+ * 少一种会让人困惑的中间状态。
+ */
+export function translateMap(
+  mapId: string,
+  body: { lang: TargetLang; node_ids?: readonly string[]; force?: boolean },
+): Promise<TranslateReport> {
+  const payload: { lang: TargetLang; node_ids?: string[]; force: boolean } = {
+    lang: body.lang,
+    // `force` 显式发布尔而不是省略：省略也能工作，但"这一次要不要连没过期的也重来"
+    // 是一件必须由调用方表态的事，写出来的 false 比一个缺字段更容易在请求体里读。
+    force: body.force === true,
+  };
+  if (body.node_ids && body.node_ids.length > 0) payload.node_ids = [...body.node_ids];
+  return request<TranslateReport>(`/mindmaps/${encodeURIComponent(mapId)}/translations`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }

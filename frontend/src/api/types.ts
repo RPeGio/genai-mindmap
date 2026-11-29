@@ -1688,3 +1688,59 @@ export interface EditHealth {
   /** 一句话结论，界面直接显示。 */
   detail: string;
 }
+
+// ---- 多语言翻译（`backend/app/contracts/translate.py`）----
+//
+// 这五个类型**全部直接取生成类型**，与上面 `MergeReport` 那一段同一条理由：它们是
+// 后端的机械镜像，手写一份字段声明只会多一处能漂的地方，而 `contract-check.ts` 那套
+// "手写镜像 vs 生成类型"的断言本来就是为了防这件事。
+//
+// 这一段里唯一需要判断的是 `TargetLang`：取 `TranslateRequest.lang` 的联合，于是
+// 后端往 `contracts/translate.py::TargetLang` 加一种语言时，`schema.d.ts` 的联合变宽
+// → 这里跟着变 → `components/MapTranslate.vue` 的 `Record<TargetLang, string>` 少一个键
+// → `npm run type-check` 直接红。链子与 `DiagramType`（本文件上面那条）完全相同。
+
+/**
+ * 目标语言白名单。**八档，顺序即界面上的顺序**（中文、英文在前：实测语料里只有这两向
+ * 有真实材料）。
+ *
+ * 为什么是白名单而不是自由字符串，后端那个模块的 docstring 写得最清楚：`zh-CN` /
+ * `zh_CN` / `zh` 会在库里分裂成三行互不相认的译文，而术语表按 `(map_id, lang, ...)`
+ * 建键——语言键一散，术语表跟着散。
+ */
+export type TargetLang = components['schemas']['TranslateRequest']['lang'];
+
+/**
+ * 逐节点的语言检测（`GET /mindmaps/{id}/languages`）。
+ *
+ * **它是要显示给用户的**（契约原话）：短标题的语言检测本身不可靠，而它错的方式很
+ * 具体——把中文当日文，翻出来一片乱码，界面上却没有一处能说"这一条被当成了日文"。
+ * 所以 `lang` / `script` / `confidence` / `alternatives` 四个字段都要能摆出来。
+ */
+export type LanguageGuess = components['schemas']['LanguageGuess'];
+
+/**
+ * 一个节点在一种目标语言下的译文。
+ *
+ * `stale` 是**读时算出来的**（后端拿 `source_hash` 与当前源文案比一次），落库的只有
+ * `source_hash`。所以这个字段的读者只有"显示"——界面不许拿它去推导任何别的东西，
+ * 也不许存起来下次用（见 `stores/mindmap.ts` 里那段"不缓存 stale"）。
+ */
+export type NodeTranslation = components['schemas']['NodeTranslation'];
+
+/**
+ * 这张图在一条语向下的译文全貌（`GET /mindmaps/{id}/translations`）。
+ *
+ * `total` / `translated` / `stale` / `missing` 四个数在这里而不是让界面自己数：界面要
+ * 显示的恰恰是"还有几条没译、几条过期了"，而它手里那份 `nodes` 可能已经是旧的
+ * （翻译是长任务，回执与视图之间隔着一次保存）。
+ */
+export type TranslationView = components['schemas']['TranslationView'];
+
+/**
+ * 一次翻译的读数（`POST /mindmaps/{id}/translations`）。
+ *
+ * `translated` 与 `skipped` 分开报，因为跳过有两种（已经是目标语言 / 译文没过期）；
+ * 合成一个数会让"为什么这次一条都没动"读不出来。
+ */
+export type TranslateReport = components['schemas']['TranslateReport'];

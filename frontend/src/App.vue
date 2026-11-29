@@ -9,6 +9,7 @@ import ChatDock from './components/ChatDock.vue';
 import EditLedger from './components/EditLedger.vue';
 import HistoryDrawer from './components/HistoryDrawer.vue';
 import MapMembers from './components/MapMembers.vue';
+import MapTranslate from './components/MapTranslate.vue';
 import MergeNotice from './components/MergeNotice.vue';
 import MessageFab from './components/MessageFab.vue';
 import NodeToolbar from './components/NodeToolbar.vue';
@@ -1537,6 +1538,19 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             到"那一类。
           -->
           <MapMembers />
+
+          <!--
+            译文：**接口之后的最后一段**（`backend/app/translate/router.py` 三个端点）。
+
+            排在成员之后、节点详情之前：成员是"接下来谁能动它"（协作面），译文是
+            "这张图在另一种语言里长什么样"（阅读面）——后者是看一眼就走的事，不该顶在
+            节点详情（此刻正在编辑的那一处）前面。
+
+            **默认收起，收起时一个请求都不发**：抽屉里已经有三块自发请求的区块，再多
+            一块"一挂载就问后端"会让打开任何一张图都多一次往返，而译文对绝大多数会话
+            是零需求。展开 + 选语言才 GET（免费），点「翻译」才 POST（花钱，会调模型）。
+          -->
+          <MapTranslate />
 
           <template v-if="selected">
           <p class="text-xs text-slate-400">{{ pathText }}</p>

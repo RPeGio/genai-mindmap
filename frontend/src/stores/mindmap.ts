@@ -2,8 +2,8 @@ import type { Edge as FlowEdge, Node as FlowNode } from '@vue-flow/core';
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 
-import { ApiError, createMindMap, deleteMindMap, getMindMap, getRun, listMindMaps, listRuns, markRunSaved, runAgentStream, streamMindMapChanges, updateMindMap } from '../api/client';
-import type { AgentEvent, AgentRunRequest, DiagramContent, DiagramTypeChoice, EdgeKind, MapChange, MapRecord, MergeReport, MindEdge, MindMapContent, MindNode, MindRelation, NodeColor, OpBatch, RunSummary, SaveReceipt, Source, SourceRef } from '../api/types';
+import { ApiError, createMindMap, deleteMindMap, getMapLanguages, getMapTranslations, getMindMap, getRun, listMindMaps, listRuns, markRunSaved, runAgentStream, streamMindMapChanges, translateMap, updateMindMap } from '../api/client';
+import type { AgentEvent, AgentRunRequest, DiagramContent, DiagramTypeChoice, EdgeKind, LanguageGuess, MapChange, MapRecord, MergeReport, MindEdge, MindMapContent, MindNode, MindRelation, NodeColor, NodeTranslation, OpBatch, RunSummary, SaveReceipt, Source, SourceRef, TargetLang, TranslateReport, TranslationView } from '../api/types';
 import { directionOf, withDirection } from '../mindmap/direction';
 import {
   detachMessage,
@@ -1188,6 +1188,189 @@ export const useMindMapStore = defineStore('mindmap', () => {
   const version = ref(0);
   const savedAt = ref<string | null>(null);
   const dirty = ref(false);
+
+  // ---- 多语言翻译（一条**旁路**：译文不进 content）----
+  //
+  // 三条硬约束，全部来自后端设计（`backend/app/contracts/translate.py` 的模块
+  // docstring），这一段状态就是照着它摆的：
+  //
+  // ① **译文不进 `content`。** 后端把译文放在独立表而不是 `Node` 上，因为 `Node`
+  //    参与第 ③ 环的三方合并：译文一旦长在节点上，它就成了"可以合并的内容"，两个人
+  //    在两个语言上各改一次，后写者会把前一处整条覆盖。前端同理——`translations`
+  //    是一份 `content` 之外的 Map，节点对象上一个字段都不写。这条有**硬后果**而不是
+  //    洁癖：`snapshot()`（撤销栈）、`save()`（保存体）、`diffEdits`（改动账本）全都
+  //    直接序列化 `content`，译文混进去会同时污染这三处，而症状是"切一下语言，
+  //    撤销栈多一步、改动账本多一条、保存体大一圈"。
+  //
+  // ② **不缓存 stale。** 后端的 `stale` 是**读时算的**（拿 `source_hash` 与当前源文案
+  //    比一次），刻意不落库，理由正是"落库会多出'状态忘了改'这类没征兆的故障"。
+  //    所以这里只透传每次响应里的 `stale`：不推导、不持久化、不在保存时重算。
+  //    一旦前端自己算，这条性质就有了第二个判据——而两份判据的分歧表现为"我刚改完
+  //    原文，译文却说过期与否跟上次一样"。
+  //
+  // ③ **切换语言不触发重新布局。** 坐标是共享状态（协作第 ④ 环）：切换语言只换 label，
+  //    结构不变。代码里的实现就是"什么也不做"——`layout` / `nodes` / `flatNodes` 的
+  //    依赖里没有 `translations` / `translationLang`，所以 Vue 的 computed 缓存直接
+  //    命中，坐标一次都不重算（`tests/translate.spec.ts` 用引用相等钉着它）。
+  //
+  // 三个 ref 而不是一个对象：它们的**寿命不同**。`translationLang` 是"我现在在看哪条
+  // 语向"（切语言时换），`translations` 是那份快照（每次拉都整体替换），
+  // `translationView` 是回执上的四个数（界面只读不写）。合成一个对象会让"只换语言、
+  // 译文还没到"那一刻多出一种半截状态。
+  const translationLang = ref<TargetLang | null>(null);
+  const translations = ref<Map<string, NodeTranslation>>(new Map());
+  const translationView = ref<TranslationView | null>(null);
+  /** 逐节点语言检测（免费）。只在用户点「看一眼语言」时拉，不随页面自动发。 */
+  const languageGuesses = ref<LanguageGuess[]>([]);
+  /** 最近一次翻译的回执（读数：译了几条、跳了几条、调用几次）。 */
+  const translateReport = ref<TranslateReport | null>(null);
+  const translateBusy = ref(false);
+  /** 翻译那一路自己的错误。与 `status` 分开：它是旁路，不该盖掉画布的状态行。 */
+  const translateError = ref('');
+
+  /**
+   * 摘要的四个数**原样取自后端**，一个 `filter().length` 都不写。
+   *
+   * `stale` 要源文案指纹（前端不持有），`missing` 要"树里有而译文表里没有"的那一批
+   * （前端只拿到译文表这一半）。这两件事前端算不出来，硬算就是在造第二个判据。
+   */
+  const translationSummary = computed(() => {
+    const view = translationView.value;
+    if (!view) return null;
+    return {
+      total: view.total,
+      translated: view.translated,
+      stale: view.stale,
+      missing: view.missing,
+      glossaryTerms: view.glossary_terms,
+      langLabel: view.lang_label,
+      mapVersion: view.map_version,
+    };
+  });
+
+  /**
+   * 换图 / 新建时清空译文状态。
+   *
+   * 必须清：译文按 `map_id` 挂，上一张图的 80 条译文留在 Map 里，新图上按 node_id 大多
+   * 查不到（画不出来，看着像没事），但摘要会照旧显示"已译 80 条"——界面开始撒谎。
+   *
+   * **不发现请求、不碰 content、不动布局**：它只是把旁路状态归零。
+   */
+  function resetTranslation(): void {
+    translationLang.value = null;
+    translations.value = new Map();
+    translationView.value = null;
+    languageGuesses.value = [];
+    translateReport.value = null;
+    translateError.value = '';
+    translateBusy.value = false;
+  }
+
+  /**
+   * 拉一次译文快照。**「切换语言」的全部实现就是它**：只换译文状态。
+   *
+   * 它不改 `content`，也不碰任何布局输入（见上面 ③）。返回值只表示"这次拉到了没有"，
+   * 调用方据此决定要不要提示——失败已经把原因写进 `translateError`。
+   */
+  async function loadTranslations(lang: TargetLang): Promise<boolean> {
+    const id = mapId.value;
+    if (!id) {
+      translateError.value = '译文挂在已保存的导图上：先保存这张图，再切语言。';
+      return false;
+    }
+    const session = mapSession;
+    translateBusy.value = true;
+    translateError.value = '';
+    try {
+      const view = await getMapTranslations(id, lang);
+      // 等待期间用户可能切了图：这份快照属于上一张，装上去就是让摘要撒谎。
+      if (session !== mapSession) return false;
+      const next = new Map<string, NodeTranslation>();
+      for (const node of view.nodes ?? []) next.set(node.node_id, node);
+      // **整体替换**，不是按 id 合并：`stale` 是读时算的，缺席的那几条不是"没变"，
+      // 而是"这张图上已经没有了"。合并会让删掉的节点永远留在列表里。
+      translations.value = next;
+      translationView.value = view;
+      translationLang.value = view.lang;
+      status.value = `已切到${view.lang_label}：还有 ${view.missing} 条没译、${view.stale} 条原文已改。`;
+      return true;
+    } catch (error) {
+      translateError.value = error instanceof ApiError ? error.message : '读取译文失败。';
+      return false;
+    } finally {
+      if (session === mapSession) translateBusy.value = false;
+    }
+  }
+
+  /** 逐节点语言检测（`GET …/languages`）。免费、不落库，失败不打扰画布。 */
+  async function loadLanguages(): Promise<boolean> {
+    const id = mapId.value;
+    if (!id) {
+      translateError.value = '先保存这张图，再看逐节点的语言检测。';
+      return false;
+    }
+    const session = mapSession;
+    translateBusy.value = true;
+    translateError.value = '';
+    try {
+      const guesses = await getMapLanguages(id);
+      if (session !== mapSession) return false;
+      languageGuesses.value = Array.isArray(guesses) ? guesses : [];
+      return true;
+    } catch (error) {
+      translateError.value = error instanceof ApiError ? error.message : '读取语言检测失败。';
+      return false;
+    } finally {
+      if (session === mapSession) translateBusy.value = false;
+    }
+  }
+
+  /**
+   * 译一次。`nodeIds` 只给一条 = 「重译这一条」（后端实测：译 1 / 跳 79 / 一次调用）。
+   *
+   * 译完**立刻按同一语向重读一次快照**，而不是拿回执去改本地状态：回执说的是"这次做
+   * 了什么"（译了几条、跳了几条），快照说的是"现在是什么样"（还有几条 stale）——
+   * 后者是读时算的，只有后端答得出来。拿 `report.translated` 去减法推导，正好是
+   * ② 禁止的那件事。
+   */
+  async function translate(input: {
+    lang: TargetLang;
+    nodeIds?: readonly string[];
+    force?: boolean;
+  }): Promise<TranslateReport | null> {
+    const id = mapId.value;
+    if (!id) {
+      translateError.value = '先保存这张图，再翻译。';
+      return null;
+    }
+    const session = mapSession;
+    translateBusy.value = true;
+    translateError.value = '';
+    try {
+      const report = await translateMap(id, {
+        lang: input.lang,
+        ...(input.nodeIds ? { node_ids: input.nodeIds } : {}),
+        force: input.force === true,
+      });
+      if (session !== mapSession) return report;
+      translateReport.value = report;
+      // 单条重译时也一样重读：这一次可能刚好把最后一条 stale 清掉了，摘要要跟着变。
+      await loadTranslations(report.lang);
+      const scope = input.nodeIds && input.nodeIds.length === 1 ? '这一条' : '整张图';
+      status.value = report.translated > 0
+        ? `已译${scope}：译了 ${report.translated} 条、跳过 ${report.skipped} 条`
+          + `（${report.calls} 次模型调用）。`
+        : `这次没有可译的内容：${report.considered} 条里 ${report.skipped} 条已经是`
+          + `${report.lang_label}或还没过期。`;
+      return report;
+    } catch (error) {
+      // 403（没有写权限）那句话已经写了下一步，原样显示；其余兜一句人话。
+      translateError.value = error instanceof ApiError ? error.message : '翻译失败，请重试。';
+      return null;
+    } finally {
+      if (session === mapSession) translateBusy.value = false;
+    }
+  }
 
   /**
    * 撤销栈里的一步：快照原文 + **它自己的字节数**。
@@ -3865,6 +4048,9 @@ export const useMindMapStore = defineStore('mindmap', () => {
     conflictDraft.value = null;
     // 合并回执说的是"上一次保存怎么合的"，换了一张图它就没有对象了。
     mergeNotice.value = null;
+    // 译文是**这张图**的旁路数据：上一张图那 80 条留在 Map 里，新图上按 node_id 大多
+    // 查不到（画不出来，看着像没事），而摘要会照旧说"已译 80 条"——界面开始撒谎。
+    resetTranslation();
     saving.value = false;
     titleDraft.value = null;
     content.value = slot(next);
@@ -3904,6 +4090,9 @@ export const useMindMapStore = defineStore('mindmap', () => {
     savedAt.value = null;
     mode.value = null;
     dirty.value = false;
+    // 空画布没有译文可言（同 `loadMap`）：留着旧摘要，顶栏那块会对着空画布说
+    // "已译 80 条"。
+    resetTranslation();
     setPrimary(null);
     editingId.value = null;
     // 画布空了，锚点也就没有意义（同 `loadMap`）。
@@ -4697,6 +4886,8 @@ export const useMindMapStore = defineStore('mindmap', () => {
     // 清理 saving，这里必须自己复位，否则新图永远卡在"保存中"，点保存
     // 只会返回 busy。loadMap / newMap / generate 都是同一套处理。
     saving.value = false;
+    // 示例是另一棵（甚至不落库的）树，上一张图的译文与摘要在这里一并作废。
+    resetTranslation();
     content.value = slot(withDirection(next, dir));
     mode.value = 'demo';
     setPrimary(null);
@@ -4745,6 +4936,8 @@ export const useMindMapStore = defineStore('mindmap', () => {
     // 与 preview 同一条：上一张图在途的保存作废，saving 必须自己复位，否则新图
     // 永远卡在"保存中"。
     saving.value = false;
+    // 导入的是一棵新树（还没落库、没有 mapId），上一张图的译文与摘要到此为止。
+    resetTranslation();
     content.value = slot(next);
     mode.value = 'import';
     setPrimary(null);
@@ -5668,6 +5861,19 @@ export const useMindMapStore = defineStore('mindmap', () => {
     // 第 ③ 环：上一次保存被服务端自动合并时的回执（冲突明细在它里面）
     mergeNotice,
     dismissMergeNotice,
+    // 多语言翻译：**旁路**状态（译文不进 `content`，见这段状态顶上的三条约束）。
+    // `translationSummary` 的四个数原样取自后端——`stale` 与 `missing` 前端算不出来，
+    // 也不许算。
+    translationLang,
+    translations,
+    translationSummary,
+    languageGuesses,
+    translateReport,
+    translateBusy,
+    translateError,
+    loadTranslations,
+    loadLanguages,
+    translate,
     maps,
     listOpen,
     listBusy,
