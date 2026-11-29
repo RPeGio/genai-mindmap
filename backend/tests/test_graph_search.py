@@ -552,6 +552,130 @@ def test_fuse_keeps_distinct_parent_blocks_in_parent_mode():
     assert ("s", 60, 760) not in block_keys, "块坐标上的近重复筛被误删了"
 
 
+# ---------------------------------------------------------------- 5b 融合准入
+
+#: 准入模式的四条契约各一条用例：不动保底段 / 以重复换空缺 / 覆盖够了就不进 /
+#: 唯一席不换。四条合起来就是"图证据只在文本填不满的地方补"。判据全在**席位结构**上
+#: （哪份材料占了几席），不涉及任何阈值——所以用例里的材料 id 就是判据本身。
+
+
+def _graph_hit(source_id: str, start: int = 0, quote: str = "图块") -> EvidenceHit:
+    return EvidenceHit(source_id=source_id, start=start, end=start + 40,
+                       quote=quote, score=0.0, origin="graph")
+
+
+def test_admission_never_touches_the_reserved_seats():
+    """前 `ceil(top_k/2)` 席与纯文本路逐位相同——"没把前排弄坏"是结构保证。"""
+    text_hits = [_text_hit(index) for index in range(10)]
+    graph_hits = [_graph_hit("other", index * 100) for index in range(3)]
+
+    plain = fuse_hits(text_hits, [], 10)
+    fused = fuse_hits(text_hits, graph_hits, 10, admission=True)
+
+    assert len(fused) == 10
+    assert [(hit.source_id, hit.start) for hit in fused[:5]] == \
+        [(hit.source_id, hit.start) for hit in plain[:5]]
+
+
+def test_admission_trades_a_duplicate_seat_for_an_uncovered_material():
+    """文本 10 席全在一份材料上、图命中在另一份材料 → 换掉末位，两份材料都拿到。"""
+    text_hits = [_text_hit(index) for index in range(10)]
+    graph_hits = [_graph_hit("other", 0)]
+
+    fused = fuse_hits(text_hits, graph_hits, 10, admission=True)
+    ids = [hit.source_id for hit in fused]
+
+    assert "other" in ids, "未覆盖材料上的图证据没进来"
+    assert ids.count("other") == 1
+    assert ids.count("text") == 9, "换掉的应当是末尾那一席，不是整份材料"
+    assert fused[-1].source_id == "other", "换入的图证据不进前排"
+
+
+def test_admission_refuses_when_text_already_covers_that_material_twice():
+    """该材料已被文本占 2 席以上 → 缺口为 0，图证据不准入（读者请对照上一轮的负收益）。"""
+    text_hits = [_text_hit(index) for index in range(8)] + \
+        [_graph_hit("other", 0), _graph_hit("other", 100)]
+    graph_hits = [_graph_hit("other", 200)]
+
+    fused = fuse_hits(text_hits, graph_hits, 10, admission=True)
+    assert [(hit.source_id, hit.start) for hit in fused] == \
+        [(hit.source_id, hit.start) for hit in text_hits[:10]]
+
+
+def test_admission_refuses_to_evict_the_only_seat():
+    """没有"重复席"可换时宁可落榜：挤掉某份材料的唯一命中是上一轮那条负收益。"""
+    text_hits = [_graph_hit("a", 0), _graph_hit("b", 0)]
+    graph_hits = [_graph_hit("c", 0)]
+
+    fused = fuse_hits(text_hits, graph_hits, 2, admission=True)
+    assert [hit.source_id for hit in fused] == ["a", "b"]
+
+
+def test_admission_pads_when_text_is_short():
+    """文本路不足 top_k 条时图证据补足（"文本优先、图兜底"的兜底那一半）。"""
+    text_hits = [_text_hit(0), _text_hit(1)]
+    graph_hits = [_graph_hit("x", 0), _graph_hit("y", 0), _graph_hit("z", 0)]
+
+    fused = fuse_hits(text_hits, graph_hits, 5, admission=True)
+    assert len(fused) == 5
+    assert [hit.source_id for hit in fused[:2]] == ["text", "text"]
+    assert {hit.source_id for hit in fused[2:]} == {"x", "y", "z"}
+
+
+def test_admission_skips_cross_route_duplicates():
+    """两条路对同一段原文各捞了一次：图那条不占席位（判据与 legacy 同）。"""
+    text_hits = [EvidenceHit(source_id="a", start=0, end=50, quote="甲" * 50, score=1.0)]
+    graph_hits = [_graph_hit("a", 0), _graph_hit("b", 0)]
+
+    fused = fuse_hits(text_hits, graph_hits, 2, admission=True)
+    assert [(hit.source_id, hit.start, hit.end) for hit in fused] == \
+        [("a", 0, 50), ("b", 0, 40)]
+
+
+def test_admission_score_ranks_gaps_and_closes_at_two_seats():
+    """准入分：全缺 > 半缺 > 0（该材料已 2 席）。分数只排序、不设阈值。"""
+    full = graph_search._admission_score(0, 1)
+    half = graph_search._admission_score(1, 1)
+    closed = graph_search._admission_score(2, 1)
+    assert full > half > 0
+    assert closed == 0
+    # 图内名次越靠前分越高（`_evidence_blocks` 已按跳数优先排过）
+    assert graph_search._admission_score(0, 1) > graph_search._admission_score(0, 4)
+
+
+def test_fusion_mode_defaults_to_legacy(monkeypatch):
+    """不设 / 乱填 → `legacy`：生产行为由默认值守住，新口径只能显式打开。"""
+    monkeypatch.delenv(graph_search.FUSION_ENV, raising=False)
+    assert graph_search._fusion_mode() == "legacy"
+    assert graph_search.fusion_admission() is False
+    monkeypatch.setenv(graph_search.FUSION_ENV, "whatever")
+    assert graph_search.fusion_admission() is False
+    monkeypatch.setenv(graph_search.FUSION_ENV, "admission")
+    assert graph_search.fusion_admission() is True
+
+
+def test_admission_mode_reaches_service_wiring(monkeypatch):
+    """`service._with_graph` 把口径往下传：开到 admission 时图证据真的进得来。"""
+    other = "违约金上限为合同总额的百分之五。"
+    other_id = library.ingest(_text_source(other, source_id="another"))
+    sources = [_text_source()]
+
+    monkeypatch.setenv("MINDMAP_GRAPH_SEARCH", "1")
+    monkeypatch.setenv(graph_search.FUSION_ENV, "admission")
+    install_graph(
+        monkeypatch,
+        entities=["违约金"],
+        paths={"违约金": [_path(["违约金", "甲公司"], [(other_id, 0, len(other))])]},
+    )
+    hits = search_parent(sources, "违约金", 5)
+
+    graph_hits = [hit for hit in hits if hit.origin == "graph"]
+    assert graph_hits, hits
+    assert graph_hits[0].source_id == other_id
+    # 换入的图证据排在末尾：文本路那几条前排原样
+    assert hits[-1].origin == "graph"
+
+
 # ---------------------------------------------------------------- 6 开关关着 = 没接
 
 
