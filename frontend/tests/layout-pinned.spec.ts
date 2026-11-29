@@ -205,37 +205,36 @@ describe('store：拖动落地写 pos（协作意义上的共享）', () => {
 
 describe('核心验收：两个客户端打开同一张图', () => {
   /**
-   * 这一条就是"协作意义上的坐标共享"的可执行形式。
+   * 这一条就是"协作意义上的坐标共享"的可执行形式：同一份保存下来的内容，两个独立的
+   * store 实例（= 两台机器）算出同一套坐标。
    *
-   * 两个客户端用**不同的朝向**（= 不同的窗口形状下用户各自选的布局档位）打开同一份
-   * 保存下来的内容。这不是造作的极端情设：朝向是每人各自选的，`store.setDirection`
-   * 存在就是为了这件事。
+   * **先说清它证明的到底是什么**，因为这里有个容易搞反的前提：自动布局**不吃窗口**。
+   * `layoutTidy` 的 `nodeWidth` / `nodeHeight` / `depthGap` / `siblingGap` 全是常量
+   * （`tidy.ts::DEFAULTS`），朝向也是从 `content` 读的（`directionOf`，落在
+   * `layout` + `theme.direction`）。所以"两个人打开同一张图、看到的坐标不一样"**从来
+   * 不是布局差异造成的**——只要没有任何人摆过，两人的坐标逐值相同。
    *
-   * 结论必须同时是这两句，缺一句都不算做完：
-   *  - **摆过的那一格**：两边坐标完全相同——A 摆的位置 B 看到的就是那个位置；
-   *  - **没摆过的格子**：两边不同，各自按自己的布局算——"这张图保存过"没有把整张图
-   *    固化成一幅截图。
+   * 那么这一环解决的问题是另一个：**"手摆"这个动作的结果此前根本没被保存**。用户拖完
+   * 松手，坐标只在内存里，保存时丢掉，于是别人（以及他自己下次）打开都回到布局位置。
+   * 现在 `pos` 随图保存，那个位置才第一次成为"这张图的一部分"。
+   *
+   * 所以验收的正确形状是：**摆过 → 保存 → 新实例打开 → 落在同一格**，而不是"两个
+   * 布局之间对齐"。
    */
-  it('摆过的格子两台机器同一处，没摆过的各按自己的朝向', () => {
+  it('摆过的那一格随图保存：新实例打开落在同一处', () => {
     const pinned = { c: { x: 300, y: 120 } };
+    const saved: MindMapContent = { title: 't', layout: 'manual', root: withPins(pinned) };
 
     setActivePinia(createPinia());
     const clientA = useMindMapStore();
-    clientA.loadMap(
-      { title: 't', layout: 'manual', root: withPins(pinned) },
-      RECORD,
-    );
+    clientA.loadMap(saved, RECORD);
     clientA.expandAllInView();
-    clientA.setDirection('right');
 
+    // clientB 从**同一份序列化内容**开始：`loadMap` 收到的就是磁盘上那个 JSON 的形状
     setActivePinia(createPinia());
     const clientB = useMindMapStore();
-    clientB.loadMap(
-      { title: 't', layout: 'manual', root: withPins(pinned) },
-      RECORD,
-    );
+    clientB.loadMap(JSON.parse(JSON.stringify(saved)) as MindMapContent, RECORD);
     clientB.expandAllInView();
-    clientB.setDirection('down');
 
     const at = (store: typeof clientA, id: string) => store.nodes.find(item => item.id === id)!.position;
 
@@ -245,7 +244,37 @@ describe('核心验收：两个客户端打开同一张图', () => {
       x: pinned.c.x - NODE_SIZE.width / 2,
       y: pinned.c.y - NODE_SIZE.height / 2,
     });
-    // 没摆过的：两个朝向给出两套不同的坐标（自动布局照旧工作）
-    expect(at(clientA, 'a1')).not.toEqual(at(clientB, 'a1'));
+    // 没摆过的：两边也都一样，而且来自布局（不是被保存固化的旧位置）
+    const auto = layoutTidy(tree(), { direction: 'right' });
+    expect(at(clientA, 'a1')).toEqual(at(clientB, 'a1'));
+    expect(at(clientA, 'a1')).toEqual({
+      x: auto.positions.get('a1')!.x - NODE_SIZE.width / 2,
+      y: auto.positions.get('a1')!.y - NODE_SIZE.height / 2,
+    });
+  });
+
+  /**
+   * 换朝向是**同一张图的另一次改动**（`withDirection` 写进 `content`），不是"另一个
+   * 客户端的视图"。所以这里问的是：摆过的格子会不会被一次朝向变更顶掉？
+   *
+   * 答案是**不会**——`pos` 覆盖发生在布局算完之后，而布局怎么排是朝向的事。
+   * 这一条是真会发生的场景（用户先摆两个节点，再换朝向看一眼），也是"坐标归属"
+   * 与"布局档位"分工的证明：两者都共享，但互不覆盖。
+   */
+  it('换朝向重排了其余节点，摆过的那一格原地不动', () => {
+    const pinned = { c: { x: 300, y: 120 } };
+    const client = useMindMapStore();
+    client.loadMap({ title: 't', layout: 'manual', root: withPins(pinned) }, RECORD);
+    client.expandAllInView();
+
+    const at = (id: string) => client.nodes.find(item => item.id === id)!.position;
+    const before = { c: at('c'), a1: at('a1') };
+
+    client.setDirection('down');
+
+    // 摆过的：一个像素都没动（朝向不碰它）
+    expect(at('c')).toEqual(before.c);
+    // 没摆过的：跟着朝向重排了（自动布局照旧工作）
+    expect(at('a1')).not.toEqual(before.a1);
   });
 });
