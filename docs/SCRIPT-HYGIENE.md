@@ -353,7 +353,7 @@ def _read(name: str):
 | DDL 与补列表一致 | `app/**/*.py` 的语法树 + SQL 字符串文本（f-string 的表名由模块级常量解析） | 有 | 本机与干净 checkout 同结论（不 import `app`、不连库） | 新增（本轮）。21 张表 / 161 列 / 补列 3 个 / 16 张表被建两遍；4 条 rejects + 2 条正例 |
 | 注释里的符号 | `app/**` `scripts/**` `tests/**` 的注释、docstring 与语法树；`frontend/src`、`deploy`、`.env.example` 的 token；运行期取的标准库名表 | 有（前端与 deploy 都在 git 里；标准库名来自解释器，CI 是 3.12） | 本机与干净 checkout 同结论（只读文本与 AST） | 新增（本轮）。四档进闸 48 处 / 基线 44 条，每条带 reason；4 条 rejects + 2 条正例 |
 | Test（pytest 全量） | 见下三行 | 大部分有 | **3470 passed / 37 skipped / 29 subtests，两侧逐条相同** | 无。`conftest.py` 清 23 个环境变量、库落 `tmp_path`、网络闸拦真请求 |
-| 零引用函数棘轮 | `app/`、`tests/`、`scripts/` 文本 + 基线 JSON | 有 | 都 8 条在基线内 | 无 |
+| 零引用函数棘轮 | `app/`、`tests/`、`scripts/` 文本 + 基线 JSON | 有 | 都 10 条在基线内（`scripts/acc3/unwired_baseline.json` 现数；这格原写 8，是那之后的两次提交各加了一条） | 无 |
 | OpenAPI 快照 | `app/**`、`openapi.json` | 有 | 两侧 `export_openapi.py` 后 `git diff` 都是空 | 无（生成的 schema 不随 `.env` 的取值变） |
 | `npm ci` | `package-lock.json` + 网络 | lock 有 | — | 依赖 PyPI/npm 的安装步骤本身就可能红，与本项目改了什么无关 |
 | 契约类型（`gen:api` + diff） | **`npx --yes openapi-typescript@7.13.0`：每次联网拉包 + 本机 npx 缓存** | **没有** | **本机曾经两侧都跑不起来**（npx 缓存里缺这个包）；CI 上是绿的 | 加 `--prefer-offline` + CI 缓存 `~/.npm/_npx`。**没**提进 `devDependencies`：7.13.0 的 peer 是 `typescript: ^5.x`，本仓库钉 `^6.0.3`，实测 `npm install -D` 直接 ERESOLVE |
