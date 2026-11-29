@@ -844,6 +844,45 @@
         }
       }
     },
+    "/api/ingestion/media/{digest}": {
+      "get": {
+        "tags": [
+          "多模态输入"
+        ],
+        "summary": "Get Media",
+        "description": "取回一份**材料图片**的字节（`Node.image` 的引用落到这里）。\n\n为什么不新开一个 `media` 路由：媒体是材料的字节，`/api/ingestion/media/...`\n这句话本身就说清了它属于谁；而新开一个 router 要在 `main.py` 多注册一行，\n那一行是所有并发改动都会碰到的地方（`app/main.py` 是共享文件）。\n\n路径参数**不做任何转义处理**：`media.path_of` 用一条正则判 digest 的形状\n（64 位十六进制 + 扩展名），不合法直接 404。那是目录穿越的唯一防线——这道\n路由把用户给的字符串拼进文件路径，而 `../../` 在这里是一次真实的读文件。",
+        "operationId": "get_media_api_ingestion_media__digest__get",
+        "parameters": [
+          {
+            "name": "digest",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Digest"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "*/*": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/agent/tasks": {
       "post": {
         "tags": [
@@ -4972,6 +5011,16 @@
             "maxItems": 20,
             "title": "Source Refs"
           },
+          "image": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NodeImage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "pos": {
             "anyOf": [
               {
@@ -5132,6 +5181,16 @@
             "maxItems": 20,
             "title": "Source Refs"
           },
+          "image": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NodeImage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "pos": {
             "anyOf": [
               {
@@ -5150,6 +5209,30 @@
           "label"
         ],
         "title": "Node"
+      },
+      "NodeImage": {
+        "properties": {
+          "ref": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Ref"
+          },
+          "alt": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Alt"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ref",
+          "alt"
+        ],
+        "title": "NodeImage",
+        "description": "节点上的一张图：**引用 + alt**（不是位图本身）。\n\n## 为什么是引用，不是\"图节点\"\n\n\"多模态混合生成\"的现实形态是**模型判断某个节点该配材料里的哪张图**，而不是\n模型画出一张图——这个仓库没有文生图，把它写进契约等于定一个没人能兑现的字段。\n所以这里存的是一个**指得回来源的地址**，位图本身待在材料的媒体仓里\n（`app/ingestion/media.py`），与\"图片作为材料\"共用同一份字节。\n\n三条不能走的替代路：\n\n  - **不加 `NodeKind = \"image\"` 的节点类型**。那要改三处遍历（树/流程/鱼骨）、\n    两处渲染、四种导出，而换来的能力与\"给节点挂一张图\"完全一样——代价是\n    \"每个消费者都要学会一个新形状\"。而且它会**丢掉标题**：一个纯图节点在画布上\n    没有字，而文字是这张图唯一的可搜、可导出、可评的东西。\n  - **不塞 `style`**（那是导入侧的\"用户画的那个颜色/形状\"，逐像素还原用）。\n  - **不放 `metadata`**——`Node` 没有这个字段，而\"图\"是内容不是来源描述。\n\n## `ref` 的两种取值，与\"图存哪\"的答案\n\n  - **本次输入里某份图片材料的 `source_id`**（生成链路的唯一产物）。校验是\n    **结构判**：`_scan_tree` 要求它出现在 `source_usage` 里、且那份来源的\n    `kind == \"image\"`。于是\"模型编一张不存在的图\"与\"张冠李戴到一份文本文档上\"\n    在契约层就被按住，不需要任何语义比较。\n  - **`http(s)://` 绝对地址**（用户手改、或将来接外部图）。不参与来源校验：\n    它不依赖我们的坐标体系。`IMAGE_REF_HTTP_PREFIXES` 是白名单。\n\n## 为什么 `alt` 必填\n\n它是**这张图说了什么**的文字化，而这张导图有三条路会丢掉图本身：导出成 markdown\n给别人看（图是引用，对方未必能取到）、读屏软件、以及\"图没存下来\"的部署故障。\n三条路上 `alt` 是唯一还在的东西。允许 `None` 等于允许一个 `![](...)`，那比没有\n图更糟：它看起来配了图。"
       },
       "NodeStyle": {
         "properties": {
@@ -6178,6 +6261,17 @@
               }
             ],
             "title": "Content Hash"
+          },
+          "media_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Media Ref"
           }
         },
         "additionalProperties": false,
@@ -6448,6 +6542,17 @@
               }
             ],
             "title": "Url"
+          },
+          "media_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Media Ref"
           }
         },
         "additionalProperties": false,

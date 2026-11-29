@@ -456,6 +456,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ingestion/media/{digest}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Media
+         * @description 取回一份**材料图片**的字节（`Node.image` 的引用落到这里）。
+         *
+         *     为什么不新开一个 `media` 路由：媒体是材料的字节，`/api/ingestion/media/...`
+         *     这句话本身就说清了它属于谁；而新开一个 router 要在 `main.py` 多注册一行，
+         *     那一行是所有并发改动都会碰到的地方（`app/main.py` 是共享文件）。
+         *
+         *     路径参数**不做任何转义处理**：`media.path_of` 用一条正则判 digest 的形状
+         *     （64 位十六进制 + 扩展名），不合法直接 404。那是目录穿越的唯一防线——这道
+         *     路由把用户给的字符串拼进文件路径，而 `../../` 在这里是一次真实的读文件。
+         */
+        get: operations["get_media_api_ingestion_media__digest__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/tasks": {
         parameters: {
             query?: never;
@@ -2393,6 +2421,7 @@ export interface components {
             role?: ("step" | "decision" | "start" | "end" | "data" | "database") | null;
             /** Source Refs */
             source_refs?: components["schemas"]["SourceRef"][];
+            image?: components["schemas"]["NodeImage"] | null;
             pos?: components["schemas"]["Position"] | null;
         };
         /** Node */
@@ -2433,7 +2462,50 @@ export interface components {
             role?: ("step" | "decision" | "start" | "end" | "data" | "database") | null;
             /** Source Refs */
             source_refs?: components["schemas"]["SourceRef"][];
+            image?: components["schemas"]["NodeImage"] | null;
             pos?: components["schemas"]["Position"] | null;
+        };
+        /**
+         * NodeImage
+         * @description 节点上的一张图：**引用 + alt**（不是位图本身）。
+         *
+         *     ## 为什么是引用，不是"图节点"
+         *
+         *     "多模态混合生成"的现实形态是**模型判断某个节点该配材料里的哪张图**，而不是
+         *     模型画出一张图——这个仓库没有文生图，把它写进契约等于定一个没人能兑现的字段。
+         *     所以这里存的是一个**指得回来源的地址**，位图本身待在材料的媒体仓里
+         *     （`app/ingestion/media.py`），与"图片作为材料"共用同一份字节。
+         *
+         *     三条不能走的替代路：
+         *
+         *       - **不加 `NodeKind = "image"` 的节点类型**。那要改三处遍历（树/流程/鱼骨）、
+         *         两处渲染、四种导出，而换来的能力与"给节点挂一张图"完全一样——代价是
+         *         "每个消费者都要学会一个新形状"。而且它会**丢掉标题**：一个纯图节点在画布上
+         *         没有字，而文字是这张图唯一的可搜、可导出、可评的东西。
+         *       - **不塞 `style`**（那是导入侧的"用户画的那个颜色/形状"，逐像素还原用）。
+         *       - **不放 `metadata`**——`Node` 没有这个字段，而"图"是内容不是来源描述。
+         *
+         *     ## `ref` 的两种取值，与"图存哪"的答案
+         *
+         *       - **本次输入里某份图片材料的 `source_id`**（生成链路的唯一产物）。校验是
+         *         **结构判**：`_scan_tree` 要求它出现在 `source_usage` 里、且那份来源的
+         *         `kind == "image"`。于是"模型编一张不存在的图"与"张冠李戴到一份文本文档上"
+         *         在契约层就被按住，不需要任何语义比较。
+         *       - **`http(s)://` 绝对地址**（用户手改、或将来接外部图）。不参与来源校验：
+         *         它不依赖我们的坐标体系。`IMAGE_REF_HTTP_PREFIXES` 是白名单。
+         *
+         *     ## 为什么 `alt` 必填
+         *
+         *     它是**这张图说了什么**的文字化，而这张导图有三条路会丢掉图本身：导出成 markdown
+         *     给别人看（图是引用，对方未必能取到）、读屏软件、以及"图没存下来"的部署故障。
+         *     三条路上 `alt` 是唯一还在的东西。允许 `None` 等于允许一个 `![](...)`，那比没有
+         *     图更糟：它看起来配了图。
+         */
+        NodeImage: {
+            /** Ref */
+            ref: string;
+            /** Alt */
+            alt: string;
         };
         /**
          * NodeStyle
@@ -2936,6 +3008,8 @@ export interface components {
             metadata?: components["schemas"]["SourceMetadata"];
             /** Content Hash */
             content_hash?: string | null;
+            /** Media Ref */
+            media_ref?: string | null;
         };
         /**
          * SourceKind
@@ -3024,6 +3098,8 @@ export interface components {
             char_count: number;
             /** Url */
             url?: string | null;
+            /** Media Ref */
+            media_ref?: string | null;
         };
         /** SuggestResponse */
         SuggestResponse: {
@@ -3872,6 +3948,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    get_media_api_ingestion_media__digest__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                digest: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
