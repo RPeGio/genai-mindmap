@@ -84,6 +84,7 @@
 | reference | `docs/BRANCH-CAP.md` | 一级分支条数：不设限的来龙去脉，与"按偏好"那套的设计留档 | — |
 | reference | `docs/BRANCH-DIGEST.md` | 一级分支的概括角标：这一支还有多少、讲的是什么 | — |
 | reference | `docs/CHECK-INTERFACE-GAP.md` | 结构体检只收树型：那 12 条鱼骨 / 流程诊断卡在哪一层 | — |
+| reference | `docs/COLD-START.md` | cold-start.spec：从 git clone 到第一张图 | — |
 | reference | `docs/CONTRACT_V2.md` | MindMapContent v2 契约 | — |
 | reference | `docs/CROSS-BRANCH-DUPLICATES.md` | 跨支重复 17 处：逐条分类、D 判据的意图、该改哪一头 | — |
 | reference | `docs/DEEPSEEK-TOOL-APIS.md` | DeepSeek 工具 API 五件套：是什么，以及我们哪些已经有了 | — |
