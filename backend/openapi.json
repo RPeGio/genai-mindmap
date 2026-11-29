@@ -375,6 +375,48 @@
         }
       }
     },
+    "/api/mindmaps/{map_id}/events": {
+      "get": {
+        "tags": [
+          "导图管理"
+        ],
+        "summary": "Map Events",
+        "description": "订阅这张图的变更（SSE）。第一帧是 `hello`（带当前版本），之后 `saved` / `deleted`。\n\n## 为什么是 `async def`\n\n它要读一次库（`await asyncio.to_thread`）并返回一条长命响应。写成同步函数的话，\n读库会占着线程池，而这条端点会在每次打开图时被调用一次——那点占用本身不大，\n但把一个\"长期存在的连接\"的建立放在线程池里，等于让线程池的容量成为\"同时能开\n多少张图\"的上限，而那个上限与本项目别处（生成）共享。\n\n## 404 与 429 的分别\n\n图不存在 → 404（订阅一张不存在的图没有任何\"以后会变\"的可能）。订阅数超限 →\n429 + `live_too_many`：它是**可重试**的（另一个人关掉标签页就腾出位置），所以\n不能与 404 混成同一档。",
+        "operationId": "map_events_api_mindmaps__map_id__events_get",
+        "parameters": [
+          {
+            "name": "map_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Map Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              },
+              "text/event-stream": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/mindmaps/{map_id}/members": {
       "get": {
         "tags": [

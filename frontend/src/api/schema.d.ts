@@ -219,6 +219,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/mindmaps/{map_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Map Events
+         * @description 订阅这张图的变更（SSE）。第一帧是 `hello`（带当前版本），之后 `saved` / `deleted`。
+         *
+         *     ## 为什么是 `async def`
+         *
+         *     它要读一次库（`await asyncio.to_thread`）并返回一条长命响应。写成同步函数的话，
+         *     读库会占着线程池，而这条端点会在每次打开图时被调用一次——那点占用本身不大，
+         *     但把一个"长期存在的连接"的建立放在线程池里，等于让线程池的容量成为"同时能开
+         *     多少张图"的上限，而那个上限与本项目别处（生成）共享。
+         *
+         *     ## 404 与 429 的分别
+         *
+         *     图不存在 → 404（订阅一张不存在的图没有任何"以后会变"的可能）。订阅数超限 →
+         *     429 + `live_too_many`：它是**可重试**的（另一个人关掉标签页就腾出位置），所以
+         *     不能与 404 混成同一档。
+         */
+        get: operations["map_events_api_mindmaps__map_id__events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/mindmaps/{map_id}/members": {
         parameters: {
             query?: never;
@@ -3802,6 +3835,38 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    map_events_api_mindmaps__map_id__events_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                map_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                    "text/event-stream": unknown;
+                };
             };
             /** @description Validation Error */
             422: {
