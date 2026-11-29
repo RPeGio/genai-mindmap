@@ -193,11 +193,15 @@ is_reported_after_the_repair` 的 `len(reported) == 1` 现在钉的是"没有两
    `optimization/{service,cross_branch,source_refs}.py` 是 `check()` 这一侧，其余是别的路径。
 2. **运行期**：`backend/data/acc_trees*` 下所有真树跑一遍 `check()`，收实际产出的码。
 
-当前读数（本轮）：静态 87 个码 → 两侧都产生 3、只在 `check()` 一侧 12、**只在
-`check()` 之外 72**；运行期在 72 棵真树上产出 5 个码（`CROSS_BRANCH_DUPLICATE` 27 次、
-`CROSS_BRANCH_UNLINKED` 11 次、`LABEL_OVERLONG_IN_DELIVERY` 17 次、`SHALLOW_BRANCH`
-6 次、`MISSING_DETAIL` 1 次）。**这一组数是那一次普查的读数，不是现状**：此后每加一个
-生成侧码它就 +1（`CROSS_REFERENCE_AT_LIMIT` 就是这样一个），要现值就跑上面那条命令。
+当前读数（**本轮复算**）：静态 **90** 个码 → 两侧都产生 3、只在 `check()` 一侧 12、
+**只在 `check()` 之外 75**；运行期在 **87 棵**真树上产出 5 个码（`CROSS_BRANCH_DUPLICATE`
+32 次、`CROSS_BRANCH_UNLINKED` 14 次、`LABEL_OVERLONG_IN_DELIVERY` 17 次、`SHALLOW_BRANCH`
+24 次、`MISSING_DETAIL` 1 次）。
+
+下面"那 72 条落在四类里"与附录那份名单是**上一轮普查的快照**（当次静态 87 → 之外 72、
+72 棵真树）。此后多模态那条线新增了 3 个只在生成侧产生的码——`IMAGE_ATTACHED` /
+`IMAGE_DROPPED` 是其中两条，本轮已在 §二 补上判定（一条"搬得动没搬"、一条"搬不动"）。
+**这一类数的现值永远靠自己跑上面那条命令，不靠这张快照。**
 
 那 72 条落在四类里，**只有前两类需要判定，后两类不需要**：
 
