@@ -1,4 +1,4 @@
-﻿import { flushPromises, mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -40,6 +40,11 @@ function row(partial: Partial<EditEventRow> & Pick<EditEventRow, 'kind'>): EditE
     map_id: MAP,
     actor: 'user',
     node_id: 'c1',
+    // 缺省是"**你**自己改的"：绝大多数用例关心的是动作文案，不是人称。要验人称的
+    // 用例自己覆盖这三个字段（`describe('谁改的')`）。
+    owner: 'user:me',
+    actor_name: 'me',
+    actor_is_me: true,
     at: '2026-11-27T10:00:00.000Z',
     recorded_at: '2026-11-27T10:00:01.000Z',
     ...partial,
@@ -314,3 +319,4 @@ describe('账本：这张图改过什么', () => {
     expect(wrapper.find('[data-test="edit-ledger-error"]').exists()).toBe(false);
   });
 });
+

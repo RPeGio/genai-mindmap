@@ -140,10 +140,52 @@ class EditEventIn(BaseModel):
 
 
 class EditEventRow(EditEventIn):
-    """落库后的一行：载荷 + 自增 id + 服务端写入时刻。"""
+    """落库后的一行：载荷 + 自增 id + 服务端写入时刻 + **谁改的**。
+
+    ## `actor` 与 `owner` 是两个问题
+
+    `actor` 回答"谁有能动性"（人 vs 模型），只有两个值，它**永远分不出张三和李四**。
+    "哪一个人"在 `owner` 列上：`user:<id>` / `guest:<id>` / `None`。
+
+    `owner` 是表上已有的列（`db/schema.py` 的 `edit_events` DDL），不是这一次新加的：
+    `mindmaps/router.py::_record_edits` 从 2026-11 起就在传 `current_owner()`，实测真
+    库里已有 9 条带 `guest:` 的行。所以这一环补的是**读**——契约把它暴露出来、界面
+    把它念出来，而不是"开始记"。
+
+    **为什么不再加一列 `actor_user_id`。** 那会让同一个事实有两个列，而本仓最贵的
+    故障一直是"两个真相"（见 `auth/owner.py` 开头"一张表一个 owner 列"）。`owner`
+    在 `edit_events` 上就是"谁做的这一次改动"：`record()` 的 docstring 写着这个名字，
+    `memory/summarize.py` 已经按它做归属归纳——它已经是那个真相了。
+
+    ## 三态，不许把"不知道"变成"错误"
+
+    - `user:<uuid>`：登录用户改的。`actor_name` 是他 `users.username`。
+    - `guest:<uuid>`：游客身份改的（`auth/identity.py` 的游客 cookie）。**能区分
+      A 和 B**，但它是"这台设备的一个身份"，没有名字，所以 `actor_name` 是 `None`。
+    - `None`：**这一条发生在记身份之前**。列本身是 `NOT NULL DEFAULT ''`（与
+      `runs` / `user_prefs` / `memory_items` 同一个惯例），空串在这里的含义只有一个，
+      就是"当时没记"；契约层把它翻成 `None`，因为"空串"在 JSON 里会读成一个值。
+
+    历史行**不补猜**：拿 `mindmaps.owner`（图的创建者）去填历史事件的 `owner` 是
+    编造——一张图可以被多个用户改过，"图是谁建的"和"这一条是谁改的"是两件事。
+    实测真库 574 行：565 行空串（563 条 `user` + 2 条 `agent`）、9 行已带 `guest:`。
+    空串一律读成 `None`，界面念"未知用户"。**这比猜一个名字诚实，也是唯一不造假的
+    做法**——把不知道标成错误和标成别人，是两种不同的伤害，这里两种都不选。
+
+    `actor_is_me` 是给人称用的：界面在"你"和用户名之间切换，判据只能在服务端算
+    ——游客身份是 HttpOnly cookie 里的 uuid，前端拿不到也没法可靠比对，
+    让它猜就会把"别人改的"念成"你改的"，那是这一环最不能出的错。
+    """
 
     id: int
     map_id: str
+    #: 谁做的这次改动（原样）。`user:<id>` / `guest:<id>`；`None` = 记录身份之前。
+    owner: str | None
+    #: 那个人的显示名（`users.username`）。游客与"当时没记"都是 `None`。
+    actor_name: str | None
+    #: 这一条是不是**当前请求这个人**做的。`owner` 为空时恒为 `False`（"谁都不知道"
+    #: 不等于"就是我"）。
+    actor_is_me: bool
     at: str
     recorded_at: str
 

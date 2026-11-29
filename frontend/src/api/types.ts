@@ -1359,7 +1359,12 @@ export interface EditEventPayload {
   at: string;
 }
 
-/** 落库后的一行：载荷 + 自增 id + 入库时刻（`GET /mindmaps/{id}/edits`）。 */
+/**
+ * 落库后的一行：载荷 + 自增 id + 入库时刻 + **谁改的**（`GET /mindmaps/{id}/edits`）。
+ *
+ * `actor`（在 `EditEventPayload` 里）只回答"人还是模型"，永远分不出张三和李四；
+ * "哪一个人"在这里三个字段上。三态与理由见后端 `contracts/edits.py::EditEventRow`。
+ */
 export interface EditEventRow extends EditEventPayload {
   id: number;
   /**
@@ -1368,6 +1373,22 @@ export interface EditEventRow extends EditEventPayload {
    */
   recorded_at: string;
   map_id: string;
+  /**
+   * 谁做的这次改动，原样：`user:<id>` / `guest:<id>` / `null`。
+   *
+   * `null` **不是错误**：它说的是"这一条发生在记身份之前"（真库里 574 行里 565 行
+   * 是这样）。别拿 `mindmaps.owner` 去补——图是谁建的和这条是谁改的是两件事。
+   */
+  owner: string | null;
+  /** 那个人的名字（登录用户的 `username`）。游客与 `null` 的 owner 都是 `null`。 */
+  actor_name: string | null;
+  /**
+   * 这一条是不是**当前请求这个人**做的。
+   *
+   * 判据只能在服务端算：游客身份是 HttpOnly cookie 里的 uuid，前端拿不到也没法可靠
+   * 比对——让它猜就会把"别人改的"念成"你改的"。`owner` 为 `null` 时恒为 `false`。
+   */
+  actor_is_me: boolean;
 }
 
 /**
