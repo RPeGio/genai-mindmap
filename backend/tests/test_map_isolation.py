@@ -25,7 +25,9 @@ SQL 把"owner = 我 OR 我在成员表里 OR 无主"再拼一遍，两份判据�
 """
 from __future__ import annotations
 
+import ast
 from contextlib import closing
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
@@ -34,6 +36,10 @@ from app.mindmaps import repository
 from conftest import guest_client
 
 PASSWORD = "password123"
+
+#: `app/` 的绝对路径。闸门以 `__file__` 为锚，不读 cwd——它在 CI 的干净 checkout 上
+#: 与本地逐行一致（与 `scripts/check_doc_claims.py` 同一条纪律）。
+APP_DIR = Path(__file__).resolve().parent.parent / "app"
 
 
 def _register(username: str) -> TestClient:
@@ -264,3 +270,98 @@ def test_the_list_is_exactly_what_the_verdict_allows():
                   repository.list_visible_maps(owner="user:parity-b", allow_unowned=True)}
     assert listed == allowed
     assert "legacy-parity" in listed, "allow_unowned=True 时判据必须放行无主行"
+
+
+# ---------------------------------------------------------------- 闸门：新列表端点不许漏
+
+
+#: 每一个"声明的响应形状是列表"的 GET 端点，以及**它凭什么不（或怎么样）判可见性**。
+#:
+#: 这张表是这一件的闸门，不是文档：`list_maps` 那条 SQL 不过滤 owner，而在 2026-11 之前
+#: **没有任何东西钉着"列表必须按读权限过滤"**——于是它静静地错了很久，直到有人手动翻库
+#: 才发现"一个游客能看到 29 张图"。补一条实现不会让下一个人不犯同样的错；补一条**闸**会。
+#:
+#: 判据只有一句：**这个列表是给我的，还是给系统的？**
+#:   给我的 → 按 `_access_verdict` / owner 判；给系统的（统计、别名、格式常量）→ 不隔离。
+LIST_ENDPOINTS: dict[str, str] = {
+    "app/agent/router.py::list_runs":
+        "按 owner 过滤：`runs.pending(owner=…)` 的 WHERE 里就有 owner（别人的 run 是过程记录）",
+    "app/knowledge/router.py::list_aliases":
+        "系统的：别名表回答的是「这个术语在库里指什么」，不是谁的数据",
+    "app/knowledge/router.py::list_library":
+        "**刻意共享**：材料库是单库部署假设（`docs/DEPLOY.md` 有原文），按租户切会让"
+        "「一共几份材料」对每个人给出不同答案",
+    "app/memory/router.py::list_memories":
+        "按 owner 过滤：`store.items(…, owner=current_owner())`——记忆是「关于这个人的推断」",
+    "app/mindmaps/router.py::list_edits":
+        "寻址路径：先判存在再读，可见性与单图读同一口径（共享）",
+    "app/mindmaps/router.py::list_maps":
+        "**已隔离**：`repository.list_visible_maps(need=\"read\")` 逐张判，见本文件其余用例",
+    "app/prefs/router.py::list_prefs":
+        "按 owner 过滤：`service.rows()` 的 WHERE 里有 owner",
+    "app/prefs/router.py::list_suggestions":
+        "按 owner 过滤：`service.suggestions()` 读的是自己那几行的历史运行",
+}
+
+
+def _is_list_shaped(model: str) -> bool:
+    """这个 `response_model` 源码文本是不是"一个列表"。
+
+    两种形状都算：`list[X]`（最常见）与 `XxxList` / `XxxListing`（包装成对象再带 `total`
+    或 `items` 的那种——`LibraryList` 与 `AliasListing` 就靠这一条被抓住）。只认前一种会
+    漏掉"包装型列表"，而那正是最容易在新端点上被写出来的形状。
+    """
+    head = model.split("[", 1)[0].rsplit(".", 1)[-1]
+    return model.startswith("list[") or head.endswith(("List", "Listing"))
+
+
+def _list_endpoints() -> dict[str, str]:
+    """扫 `app/**/router.py`：`{相对路径::函数名: response_model 源码}`，只收列表形状的 GET。"""
+    found: dict[str, str] = {}
+    for path in sorted(APP_DIR.rglob("router.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in tree.body:
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for decorator in node.decorator_list:
+                if not isinstance(decorator, ast.Call):
+                    continue
+                target = decorator.func
+                if not (isinstance(target, ast.Attribute) and target.attr == "get"):
+                    continue
+                model = next((ast.unparse(keyword.value) for keyword in decorator.keywords
+                              if keyword.arg == "response_model"), None)
+                if model is None or not _is_list_shaped(model):
+                    continue
+                key = f"{path.relative_to(APP_DIR.parent).as_posix()}::{node.name}"
+                found[key] = model
+    return found
+
+
+def test_every_list_endpoint_declares_who_decides_visibility():
+    """**每一条"返回列表"的 GET 端点都必须回答"谁判可见性"。**
+
+    新加一个 `list_*` 端点而忘了过滤时，这条用例会红并指名道姓。这正是 `list_maps` 那条
+    缺口当时缺的东西：SQL 里少一个 `WHERE`，没有任何东西会响。
+
+    两个方向都判：新端点没登记（漏了）、登记了但端点改名/删了（表烂了）。后者与
+    `scripts/acc3/find_unwired.py` 的基线同一个取向——只判前者的表会烂成一张"别查我"。
+    """
+    found = _list_endpoints()
+    assert found, "扫不到任何列表端点：判据本身坏了（`APP_DIR` 指错了？）"
+
+    missing = sorted(set(found) - set(LIST_ENDPOINTS))
+    assert not missing, (
+        "新加的列表端点没有回答「谁判可见性」：" f"{missing}。"
+        "要么按 `_access_verdict` / owner 过滤，要么在 `LIST_ENDPOINTS` 里写清为什么它是"
+        "「给系统的」——两张嘴都不能不说。")
+
+    stale = sorted(set(LIST_ENDPOINTS) - set(found))
+    assert not stale, (
+        "`LIST_ENDPOINTS` 里这些条目已经对不上任何端点（改名或删了？）：" f"{stale}。"
+        "表过期会让人以为那一处已经判过。")
+
+    # 已隔离的那一条必须真的还在用逐张判据：它是最容易被"优化成一条 SQL"的一处。
+    source = (APP_DIR / "mindmaps" / "router.py").read_text(encoding="utf-8")
+    assert "list_visible_maps" in source, "`GET /mindmaps` 不再用逐张判据了"
+
