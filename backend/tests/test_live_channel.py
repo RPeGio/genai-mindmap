@@ -78,8 +78,8 @@ class _SseStream:
     """在独立线程里跑 `app(scope, send, receive)`，把 body 的每一块收集进队列。
 
     `close()` 之后的最坏等待是一个 `HEARTBEAT_SECONDS`（生成器只在 yield 之间才看
-    得到断开），所以 `_watch` 那个小任务专门用来把 stop 变成 `http.disconnect`——
-    没有它，一次 `close()` 会白等十秒。
+    得到断开），所以 `_drive` 里那个 `watch` 小任务专门用来把 stop 变成
+    `http.disconnect`——没有它，一次 `close()` 会白等十秒。
     """
 
     def __init__(self, path: str, cookies: dict[str, str] | None = None) -> None:
@@ -292,11 +292,17 @@ def test_a_save_reaches_the_other_client():
     kinds = [(frame["kind"], frame["version"]) for frame in frames]
     assert ("saved", expected) in kinds, buffer
     assert expected == base + 1
-    # 两段分开报：前者是保存本身的代价（与通道无关），后者才是这一环的读数。
-    # 后者在毫秒以下：这条链上没有 socket，它是"广播 + 订阅者的 loop 把它写出去"的
-    # 纯进程内耗时。用户感知的延迟等于它加一次网络往返（一次 `GET` 拉最新内容）。
+
+    # 用户感知的那一整段：收到帧之后客户端还要再拉一次内容（前端 `syncFromChannel`）。
+    refetch_started = time.perf_counter()
+    fresh = b.get(f"/api/mindmaps/{map_id}").json()
+    refetch_ms = (time.perf_counter() - refetch_started) * 1000
+    assert fresh["version"] == expected
+    end_to_end = (arrived_at - started) * 1000 + refetch_ms
+    # 三段分开报：保存本身、广播、以及"画布真的变成新的"那一段（含一次 GET）。
     print(f"PUT 往返 {(saved_at - started) * 1000:.1f} ms；"
-          f"保存落库 → B 收到推送 {(arrived_at - saved_at) * 1_000_000:.0f} µs")
+          f"保存落库 → B 收到推送 {(arrived_at - saved_at) * 1_000_000:.0f} µs；"
+          f"保存 → B 拉到新内容 {end_to_end:.1f} ms（其中 refetch {refetch_ms:.1f} ms）")
 
 
 def test_the_frame_only_carries_a_version_not_the_content():
@@ -543,7 +549,7 @@ def test_the_deployment_must_run_one_worker_because_broadcast_is_in_process():
 
     所以这里钉的不是"部署文件里有个 1"，而是**「进程内广播」与「单 worker」这一对前提
     同时成立**。要改它的人只有两条路：把 workers 改回去，或者把广播换成跨进程的
-    （`POSTGRES` 的 `LISTEN` / `NOTIFY`——库已经在，是本仓唯一一处跨进程共享状态）。
+    （`PostgreSQL` 的 `LISTEN` / `NOTIFY`——库已经在，是本仓唯一一处跨进程共享状态）。
 
     ★ 这条用例会在 CI 里红，而 `docker/verify-static.py` 里那条同义 check 只在部署时
     被手动跑。两处都写是因为它们回答的读者不同：这里回答"能不能合并"，那里回答

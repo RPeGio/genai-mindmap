@@ -4175,11 +4175,18 @@ export const useMindMapStore = defineStore('mindmap', () => {
         + '改动，保存时会自动合并。';
       return;
     }
-    await syncFromChannel(change.version);
+    await syncFromChannel();
   }
 
-  /** 通道说"服务端已经到 `expected` 版了"，于是拉一次最新内容换到画布上。 */
-  async function syncFromChannel(expected: number): Promise<void> {
+  /**
+   * 通道说"这张图变了"，于是拉一次最新内容换到画布上。
+   *
+   * **不带参数**：帧里的 `version` 只用来判"要不要拉"（调用方已经判过），拉回来之后
+   * 一切以 `GET` 那一份为准。把一个不用的数字传进来是"以后可能用得上"的典型借口，
+   * 而它会让下一个人以为这里做过"拉回来的版本够不够新"的校验——那件事本仓不需要做
+   * （版本单调，且没有缓存层）。
+   */
+  async function syncFromChannel(): Promise<void> {
     const id = mapId.value;
     if (!id) return;
     const session = mapSession;
