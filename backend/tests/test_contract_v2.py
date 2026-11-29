@@ -155,6 +155,25 @@ class PositionTest(unittest.TestCase):
             MindMapContent.model_validate(content(node("root", pos={"x": 1, "y": 2})))
         self.assertIn("只有手动布局才允许", str(caught.exception))
 
+    def test_manual_layout_allows_partial_positions(self):
+        """`manual` 只要求**至少一个**坐标：拖过几个节点就只写那几个。
+
+        这一条是"共享什么"的准确边界——协作要共享的是**人摆过的格子**，不是整张图
+        的坐标。要求每个节点都有 `pos`，等于把没拖过的节点也固化在保存那一刻的布局上，
+        而那正是"自动布局"要避免的事。
+        """
+        parsed = MindMapContent.model_validate(content(
+            node("root", children=[node("a", pos={"x": 10, "y": 20}), node("b")]),
+            layout="manual",
+        ))
+        self.assertEqual(parsed.root.children[0].pos.x, 10)
+        self.assertIsNone(parsed.root.children[1].pos)
+
+    def test_position_is_optional_on_every_node(self):
+        """`pos` 缺省是 `None`：所有旧图零迁移，且"这一格由布局算"有明确表达。"""
+        parsed = MindMapContent.model_validate(content(node("root")))
+        self.assertIsNone(parsed.root.pos)
+
 
 class TreeLimitTest(unittest.TestCase):
     def test_node_limit_follows_current_capacity(self):

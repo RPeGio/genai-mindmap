@@ -389,8 +389,24 @@ def _fold(text: str) -> str:
 
 
 class Position(BaseModel):
-    """节点坐标。只有 `layout == "manual"` 时有意义——自动布局的坐标是算出来的，
-    存进数据只会在下次换布局时被当成用户意图。"""
+    """节点坐标，**节点中心**（与前端 `LayoutResult.positions` 同一口径）。
+
+    它存在的意思是"**这一格是用户亲手摆的**"，不是"这是节点该在的地方"：
+
+      - **自动布局永远不写它**。算出来的坐标存进数据，下次换布局时会被当成用户意图，
+        画出来是一团乱麻——这条约束没有变，它只是被说得更准了（原文是"自动布局保存
+        时不得携带坐标"，读起来像"坐标永远不该落库"，而实际要禁的是"把算出来的坐标
+        落库"）。
+      - **用户拖动落地时才写它**，而且是逐个节点写。所以"这张图里哪些格子是人摆的"
+        这个问题在数据里有答案：带 `pos` 的那些。没带的仍然按布局算——"保存过一次"
+        不会把没拖过的节点固化在旧位置。
+      - 于是它天然是**共享状态**：A 摆过的格子随图保存，B 打开时算出来的就是同一格。
+        两个人看到同一张图的坐标，靠的就是这一个字段，不需要另一张表。
+
+    `layout == "manual"` 是它的**准入门**（`MindMapContent.validate_tree` 两条硬拒）：
+    非 manual 的图不许带 `pos`，manual 的图至少有一个。所以"这张图有没有人摆过的
+    格子"读 `layout` 就够，不用遍历树。
+    """
     model_config = ConfigDict(extra="forbid")
     x: float = Field(ge=-1e6, le=1e6)
     y: float = Field(ge=-1e6, le=1e6)
@@ -628,7 +644,7 @@ class LayoutKind(str, Enum):
     logic = "logic"        # 逻辑结构图（向右缩进的清单，与 vertical 不同）
     timeline = "timeline"
     fishbone = "fishbone"  # L3，不进 v1.0.0 的 UI
-    manual = "manual"      # 用户拖拽后进入，pos 生效
+    manual = "manual"      # 有节点带 pos（用户亲手摆过）；自动布局的图不许进这一档
 
 
 class Edge(BaseModel):
@@ -786,6 +802,14 @@ class Node(BaseModel):
     # "配哪张图"目前只有生成侧在写；将来要做手动画布改图，该走的是与 `color` / `icon`
     # 同一批的可编辑字段，那是另一次改动（要同时给前端一个选图手势）。
     image: NodeImage | None = None
+    # 用户亲手摆过的这一格（契约 `Position`，节点中心）。**可选**，缺省表示"这一格
+    # 由自动布局算"，所以旧图零迁移，而且"保存过一次"不会把没拖过的节点固化。
+    #
+    # 它是**共享状态**而不是视图私有物：随图保存之后，任何客户端打开算出来的都是
+    # 同一格。写入口只有一条——前端 `stores/mindmap.ts::commitNodePosition`（自由
+    # 摆放模式下松手），生成 / 导入的坐标走的是另一条（`importing/normalize.py`
+    # 只在文件自称 manual 时保留）。自动布局**永不写它**，这是"算出来的"与"人摆的"
+    # 能被区分的全部实现。
     pos: Position | None = None
 
     @field_validator("label")
@@ -1065,6 +1089,15 @@ class MindMapContent(ContentBase):
 
         # 坐标只在手动布局下有意义：自动布局的图带着历史坐标，换布局时会被
         # 当成"用户想把这个节点放这里"，画出来是一团乱麻。
+        #
+        # 这两条**不是**"坐标不该共享"，恰恰相反：它们是"算出来的坐标"与"人摆的
+        # 坐标"之间的那道墙。墙的一边是自动布局（一个坐标都不许落库），另一边是
+        # 用户亲手摆的格子（`pos` 存在即共享）。所以：
+        #
+        #   - `manual` 只需**至少一个**坐标，不要求每个节点都有——没拖过的节点没有
+        #     `pos`，打开时仍按布局算，"这张图保存过"不会把它们固化在旧位置；
+        #   - 非 `manual` 一个都不许有，所以"这张图有没有人摆过的格子"读 `layout`
+        #     就够，不用遍历树。
         if self.layout is LayoutKind.manual:
             if not has_position:
                 raise ValueError("手动布局至少需要一个节点带坐标")
