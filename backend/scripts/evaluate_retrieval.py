@@ -1187,6 +1187,9 @@ def _run_matrix(
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "elapsed_seconds": round(time.perf_counter() - started, 2),
         "embedding_configured": bool(embedding_configured()),
+        # 两维可能改变"图路能捞到什么"的开关，进报告：读数离开这两个取值就不可比。
+        "graph_search": os.getenv("MINDMAP_GRAPH_SEARCH", ""),
+        "graph_entity_mode": os.getenv("MINDMAP_GRAPH_ENTITY_MODE", ""),
         "top_k": sorted({int(value) for value in top_k}),
         "case_count": len(dataset.cases),
         # 无信息检索的地板：真实 recall@1 减去它才是检索自己的贡献。
@@ -1676,6 +1679,13 @@ def _parser() -> argparse.ArgumentParser:
                              "`--rerank` 相同，加上一条：图是**跨机器的外部状态**（Neo4j 在不在、"
                              "图里有什么），不钉住这一维，`--check` 会在配了图的机器上悄悄多一条"
                              "召回通道。Neo4j 不通时 --graph 1 与 --graph 0 逐位相同（降级契约）。")
+    parser.add_argument("--entity-mode", choices=("proper", "legacy"), default="proper",
+                        metavar="proper|legacy",
+                        help="query→实体 的匹配口径（`MINDMAP_GRAPH_ENTITY_MODE`，默认 proper）。"
+                             "proper=从 query 切短语、精确等于图里的实体名；legacy=旧行为（把图里"
+                             "前 500 个名字挨个判断是不是这句话的子序列）。**只在 --graph 1 时有"
+                             "意义**；两种口径并排跑是回答「零收益是嵌入没用还是前置没做对」的"
+                             "唯一办法，见 docs/GRAPH-ENTITY-MATCH.md。")
     parser.add_argument("--top-k", default=",".join(str(k) for k in DEFAULT_TOP_K))
     parser.add_argument("--json", metavar="PATH", help="报告落盘（- 表示 stdout）")
     parser.add_argument("--markdown", nargs="?", const="-", metavar="PATH",
@@ -1704,6 +1714,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     # `--check` 会在"配了图"的机器上悄悄多一条召回通道，基线对比立刻漂 1–2pp 而看不出
     # 原因。要看图的收益就 `--graph 1` 跑一遍再与默认那遍比，与 `--rerank` 完全相同。
     os.environ["MINDMAP_GRAPH_SEARCH"] = args.graph
+    # query→实体的匹配口径。与上面两个开关同一个理由：它改变"图路能捞到什么"，而
+    # `--graph 1` 的读数完全取决于这一步（实测旧口径 71 条图命中里有 0 条落在标注
+    # 区间）。钉住它，`--graph 1` 才是一个可复现的配置而不是"取决于代码当期状态"。
+    os.environ["MINDMAP_GRAPH_ENTITY_MODE"] = args.entity_mode
     # 默认值分两种情形：平时两套都跑（要看见真实那套），--check 只跑 title（回归门槛）。
     suite = args.suite or ("title" if args.check else "both")
     if args.check and suite == "manual":

@@ -389,6 +389,19 @@ CYPHER_RECENT_ENTITIES = (
     "ORDER BY created_at DESC, name LIMIT $limit"
 )
 
+# 给定名词表，问图里有没有：走 (name, type) 复合索引的前缀，一条 `UNWIND` 做完。
+# 与 `CYPHER_ENTITY_DEGREES` 的区别是**方向**：那个是"图里最值钱的名字有哪几个"
+# （top-N），这个是"这些名字里哪几个在图上"（全库，不受 N 限制）。后者才是
+# "query 里提到了图的哪个实体"该问的问题。
+CYPHER_EXISTING_NAMES = (
+    "UNWIND $names AS name\n"
+    f"MATCH (e:{ENTITY_LABEL} {{name: name}})\n"
+    f"OPTIONAL MATCH (e)-[r:{EDGE_TYPE}]-()\n"
+    "RETURN e.name AS name, count(r) AS degree, "
+    "collect(DISTINCT e.type) AS types\n"
+    "ORDER BY name"
+)
+
 # 只回查直接挂在名字上的证据，不能走别名展开：预览必须展示合并前各自的出处。
 CYPHER_ENTITY_EVIDENCE = (
     "UNWIND $names AS name\n"
@@ -1041,6 +1054,51 @@ def entity_degrees(*, limit: int = 500, strict: bool = False) -> list[tuple[str,
     recent_names = {name for name, _ in recent_rows}
     return ([item for item in ranked if item[0] not in recent_names][
         :cap - len(recent_rows)] + recent_rows)
+
+
+def existing_names(
+    names: Sequence[str],
+) -> dict[str, tuple[int, tuple[str, ...]]]:
+    """这批名字里，哪些在图里真有节点：`{图里的名字: (边数, 出现过的类型)}`。
+
+    **为什么需要它**（`graph_search` 的 query→实体匹配靠这个）：`entity_degrees` 是
+    "按边数取前 N 个"，它回答的是"图里哪些名字最值钱"，不是"这句话里提到了图的哪个
+    实体"。拿前者当后者用，**排在第 N 名之后的专名就永远没机会被匹配上**——实测本机
+    图上 3210 个带边实体里，`candidaterevision` / `batchid` / `apply_ops` /
+    `search_parent` / `rrf` 分别排在第 1438 / 737 / 735 / 518 / 516 名，全在
+    `graph_search.ENTITY_CANDIDATES = 500` 之外，而它们是那份材料里真正的术语。
+    "从 query 里切短语、逐个精确等于图里的名字"要求的是反向查询：给定名词表，问图里
+    有没有。这条路走 (name, type) 复合索引的前缀，一次 `UNWIND` 批量做完。
+
+    入参先过 `normalize_name`（库里存的就是归一化后的名字），出参的名字也是库里的
+    形态——调用方拿它去做 `neighbors`，那一步同样按归一化名字匹配。
+
+    同名多类型（「苹果」公司 / 「苹果」水果）按名字并成一行，`types` 里给出这一批
+    类型：名字级的别名模型本来就分不开它们（见模块 docstring），把"这个词有歧义"
+    交给调用方去决定"要不要用它、排在哪儿"，比在这里替它挑一个类型诚实。
+
+    读不到库（没配 / 连不上 / 超时）返回 `{}`，与"这些名字都不在图里"同形——与
+    `entity_degrees` 的降级口径一致（读接口不抛），调用方据此走纯文本检索。
+    """
+    wanted: list[str] = []
+    for raw in names:
+        key = normalize_name(raw)
+        if key and key not in wanted:
+            wanted.append(key)
+    if not wanted:
+        return {}
+    try:
+        with _transaction(read_only=True) as transaction:
+            records = list(transaction.run(CYPHER_EXISTING_NAMES, {"names": wanted}))
+    except (GraphStoreError, OSError) as exc:
+        logger.warning("图谱实体名查询不可用：%s", type(exc).__name__)
+        return {}
+    found: dict[str, tuple[int, tuple[str, ...]]] = {}
+    for record in records:
+        name = str(record["name"])
+        types = tuple(sorted(str(item) for item in (record["types"] or ()) if item))
+        found[name] = (int(record["degree"] or 0), types)
+    return found
 
 
 def entity_evidence(names: list[str]) -> dict[str, list[tuple[str, int, int]]]:

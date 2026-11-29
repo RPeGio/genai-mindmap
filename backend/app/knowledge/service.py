@@ -1261,10 +1261,13 @@ def _parent_retrieval_enabled() -> bool:
 # `MINDMAP_GRAPH_SEARCH` 控制"图游走并进检索"（`search_parent` 的两个出口）。
 #
 # **默认 0**：图值不值得进检索要由数字回答，不由设计回答。开关打开时一次检索会多
-# 一次 `entity_degrees` + 至多 `graph_search.MAX_ENTITIES` 条变长路径查询，而图里的
-# 实体精度（`graph_resolve` 的实测：合 7 / 漏 5 / 错 1）决定了这些多出来的证据里有
-# 多少是真关联。没量过之前默认关，与 `MINDMAP_RERANK` 当初"先接线、后翻默认值"的
-# 顺序一致。
+# 一次 `existing_names`（或 `entity_degrees`）+ 至多 `graph_search.MAX_ENTITIES` 条变长
+# 路径查询，而图里的实体精度（`graph_resolve` 的实测：合 7 / 漏 5 / 错 1）决定了这些
+# 多出来的证据里有多少是真关联。**两轮实测（`docs/GRAPH-ENTITY-MATCH.md`）之后默认值
+# 仍然是 0**，但理由换了：query→实体已经改成专名匹配（`MINDMAP_GRAPH_ENTITY_MODE`），
+# 图证据落区间的条数从 0–2 涨到 7（含 4 条文本没覆盖的增量），而端到端指标仍然没动——
+# 瓶颈挪到了融合准入（`graph_search.fuse_hits` 里图名次从 1 起算，无条件压过文本第
+# 6 名之后）。在那一步做出正收益之前，翻默认值只是把一段已知无兑换率的查询加进热路径。
 GRAPH_SEARCH_ENV = "MINDMAP_GRAPH_SEARCH"
 
 # 正列举真值，与 `_PARENT_RETRIEVAL_TRUTHY` 同一套写法：改默认值时判定逻辑不用动。
