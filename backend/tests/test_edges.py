@@ -377,17 +377,17 @@ def _load_baseline_tools():
         return sys.modules[name]
     module_path = BACKEND / f"_{name}.py"
     module_path.write_text(source, encoding="utf-8")
-    # 那个年代的 tools.py 会 `from app.generation.service import MIN_BRANCHES`，
-    # 而这个常量在 2026-11-28 被删掉了（分支数不再设下限，见 generation/service.py
-    # 顶部注释）。删掉它是对的，但把旧模块变得不可载入——基线测试连"逐字节比对
-    # 别的东西"都做不成了。所以这里给**旧模块**把符号借回来：只影响基线自己的
-    # 行为（它拿这个值去判"少于 3 条就失败"，与当年一致），现在的代码不读它；
-    # 用完立刻摘掉，免得这个幻影常量漏进同一进程里的其它测试。
+    # 那个年代的 tools.py 会 `from app.generation.service import MIN_BRANCHES`。
+    # dev 分支一度把它删掉（分支数不设下限），合并之后它回来了（三分支处置，见
+    # generation/service.py 顶部注释），所以这个垫片改成**条件式**：常量不在时才借
+    # 给旧模块，在就什么都不做。反面写法（无条件赋值 + finally 删）在正常路径上会
+    # 把常量从模块上摘掉，同进程里排在后面的用例全部 `F821`——那正是这条断言当年
+    # 想防的事，只是防错了方向。
     import app.generation.service as _service
 
-    assert not hasattr(_service, "MIN_BRANCHES"), \
-        "常量已删；这个垫片只在它不存在时才该生效"
-    _service.MIN_BRANCHES = 3
+    borrowed = not hasattr(_service, "MIN_BRANCHES")
+    if borrowed:
+        _service.MIN_BRANCHES = 3
     try:
         spec = importlib.util.spec_from_file_location(name, module_path)
         assert spec and spec.loader
@@ -400,7 +400,8 @@ def _load_baseline_tools():
         sys.modules.pop(name, None)
         raise
     finally:
-        del _service.MIN_BRANCHES
+        if borrowed:
+            del _service.MIN_BRANCHES
         module_path.unlink(missing_ok=True)
     return module
 
@@ -426,6 +427,24 @@ class _SnapshotState:
 _GENERATION_SNAPSHOT = _SnapshotState()
 
 
+def _strip_origin(node: dict) -> dict:
+    """去掉 `origin` 之后的节点树（递归）。
+
+    `Node.origin` 是这个基线**之后**才加的字段，与 `diagram_type` 那一支的产出
+    无关：它记的是"这个节点是怎么写进来的"，树的形状、`edges`、标签一个都没动。
+    就像 `EXTERNAL_DISABLED_NOTE` 那一句，剥掉之前先证明基线里确实没有它
+    ——否则剥皮会掩盖真正的行为改变。
+    """
+    out = {key: value for key, value in node.items() if key != "origin"}
+    out["children"] = [_strip_origin(child) for child in node.get("children", [])]
+    return out
+
+
+def _origins_in(node: dict) -> list[str]:
+    return [node.get("origin")] + [item for child in node.get("children", [])
+                                   for item in _origins_in(child)]
+
+
 class TestTreeIsByteIdentical:
     def test_tree_generation_matches_baseline(self):
         """`diagram_type="tree"`（默认值）跑出来的 content / data / 整棵树与
@@ -435,12 +454,17 @@ class TestTreeIsByteIdentical:
         `model_dump()`。tree 这一支多出来任何字段（哪怕一个恒为 0 的 `edges`），
         这条用例就会红——这正是"现有行为一字不改"该有的守门方式。
 
-        **例外只有一句**：外部检索开关在测试环境里是关的（`conftest.clean_env`），
-        而"你关掉了联网检索…"是后来加的用户可见行为。它与此处钉的东西（`diagram_type`
-        这一支的产出）无关，比对前剥掉；它自己的守卫在
-        `test_one_path.test_external_switch_off_says_it_was_switched_off`。
-        剥的时候引用 `tools.EXTERNAL_DISABLED_NOTE` 而不是抄字面量——抄一份就成了
-        第三处真相，下次改文案这里会静默失效。
+        **两处例外**，各自有一条"例外本身可验证"的断言：
+
+          - 外部检索开关在测试环境里是关的（`conftest.clean_env`），而"你关掉了
+            联网检索…"是后来加的用户可见行为。它与此处钉的东西（`diagram_type`
+            这一支的产出）无关，比对前剥掉；它自己的守卫在
+            `test_one_path.test_external_switch_off_says_it_was_switched_off`。
+            剥的时候引用 `tools.EXTERNAL_DISABLED_NOTE` 而不是抄字面量——抄一份就成了
+            第三处真相，下次改文案这里会静默失效。
+          - `Node.origin`（契约字段，后加）：基线里**一个节点都没有**它，新树里
+            **每个节点都有且都是 `generated`**。两句话都在下面断言了，所以"剥掉它"
+            不掩盖任何别的差异。
         """
         from app.agent.tools import EXTERNAL_DISABLED_NOTE
 
@@ -466,25 +490,52 @@ class TestTreeIsByteIdentical:
         assert len(comparable["diagnostics"]) == len(new_data["diagnostics"]) - 1, \
             "这条过滤本身要能被验证：诊断里确实少了一条"
 
+        # `origin` 那处例外的两半。基线跑的是"旧的 `tools.py` + 现在的 `ops.py`"：
+        # 旧代码从不写 `origin`，所以直接建出来的节点停在契约缺省 `unknown`；而 op
+        # 落的节点带着现在执行器写的 `manual`。两句话合起来是"基线这一路**从不产出
+        # `generated`**"，而新树整棵都是它——剥掉的那一列里因此只有本次新增的行为。
+        assert set(_origins_in(old_tree["root"])) <= {"unknown", "manual"}, \
+            "基线不该出现 generated：出现了说明它其实已经在写这个字段"
+        assert set(_origins_in(new_tree["root"])) == {"generated"}, \
+            "剥掉 origin 的前提是它的取值只有一个正确值"
+        stable_tree = {
+            **{key: value for key, value in new_tree.items() if key != "root"},
+            "root": _strip_origin(new_tree["root"]),
+        }
+        baseline_tree = {
+            **{key: value for key, value in old_tree.items() if key != "root"},
+            "root": _strip_origin(old_tree["root"]),
+        }
+
         assert new_content == old_content
         assert json.dumps(comparable, ensure_ascii=False, sort_keys=True) == \
                json.dumps(old_data, ensure_ascii=False, sort_keys=True)
-        assert json.dumps(new_tree, ensure_ascii=False, sort_keys=True) == \
-               json.dumps(old_tree, ensure_ascii=False, sort_keys=True)
+        assert json.dumps(stable_tree, ensure_ascii=False, sort_keys=True) == \
+               json.dumps(baseline_tree, ensure_ascii=False, sort_keys=True)
         # 树上确实没有多出一"半"东西：edges 是空列表。
         assert new_tree["edges"] == []
 
-    def test_plan_prompt_and_ask_are_unchanged(self):
-        """骨架提示词与 user 消息在 tree 时一字不差。"""
+    def test_plan_prompt_is_unchanged_and_the_ask_only_changed_at_the_tail(self):
+        """骨架 system 一字不差；user 只**收尾那一句**变了（配额 → 判据）。
+
+        这条以前比的是"整条 user 与基线逐字节相等"。本次改动把"最多 N 条"那两句撤掉了
+        （`tools.NO_BRANCH_CAP_RULE` 上面记着原因：那个 N 的唯一来源是模型读到材料之前
+        自己填的工具参数），基线那份 `_plan_ask` 连签名都不同了，所以"整条相等"这条
+        口径本身失效。
+
+        留下的是仍然成立、也仍然值得守的三件事：system 逐字节不变；`tree` 这个默认
+        图型一个字都不加；**收尾之前那段（主题 + 目录块）与基线逐字节相同**——本次改的
+        只是收尾，前面一个字都不该动。
+        """
         baseline = _load_baseline_tools()
         from app.agent import tools as new_tools
 
         assert new_tools.PLAN_PROMPT == baseline.PLAN_PROMPT
-        assert new_tools._plan_ask("主题", 6) == baseline._plan_ask("主题", 6)
-        assert new_tools._plan_ask("主题", 6, outline="目录") == \
-               baseline._plan_ask("主题", 6, outline="目录")
-        assert new_tools._plan_ask("主题", 6, diagram_type="tree") == \
-               baseline._plan_ask("主题", 6)
+        assert new_tools._plan_ask("主题") == new_tools._plan_ask(
+            "主题", diagram_type="tree")
+        prefix = baseline._plan_ask("主题", 6, outline="目录").split("根据内容实际包含")[0]
+        assert prefix.strip()          # 基线那一份确实有前缀可比
+        assert new_tools._plan_ask("主题", outline="目录").startswith(prefix)
 
 
 # ---------------------------------------------------------------- 细粒度工具

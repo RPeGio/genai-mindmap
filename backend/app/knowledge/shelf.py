@@ -22,12 +22,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.contracts.mindmap import (
-    DiagramContent,
-    FishboneContent,
-    FlowContent,
-    Node,
-)
+from app.agent import shapes
+from app.contracts.mindmap import DiagramContent
 from app.contracts.source import SourceKind
 from app.db.errors import DatabaseError
 from app.knowledge import library as knowledge_library
@@ -42,6 +38,14 @@ DEFAULT_LIMIT = 50
 # 单份正文预览的截断长度（按码点）。列表页点开只是"确认一下是不是这份"，
 # 不提供全文阅读——真要看全文，用户手里有原文件。
 PREVIEW_CHARS = 4000
+
+# 单次响应最多返回多少字正文（按码点）。
+#
+# 存在的理由是"点引用跳原文"：`SourceRef.start/end` 是**全文码点偏移**，要让界面
+# 定位到第 20000 字处，就必须能拿到那之前的正文。一份 2 万字的中文 PDF 转成 JSON
+# 约 60KB，20 万字约 600KB——本机回环下都是毫秒级，而这个上限挡住的是"把一份
+# 几十万字的音频转写整份塞进一次响应"。
+MAX_READ_CHARS = 200_000
 
 
 class LibraryEntry(BaseModel):
@@ -78,6 +82,20 @@ class LibrarySource(BaseModel):
     total_chars: int = Field(ge=0)
 
 
+class LibraryDeletion(BaseModel):
+    """删一份材料的结果。`cited_by` 是**删除前**引用它的已保存导图数。
+
+    带上这个数是为了让界面能说清发生了什么："删掉了，原来有 2 张导图引用它，
+    那些引用现在显示「来源原文不可用」"。只回一个 `deleted: true` 的话，用户就
+    只能在下次打开那张图时自己发现。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    source_id: str
+    deleted: bool
+    cited_by: int = Field(ge=0)
+
+
 
 class SourceNotFound(LookupError):
     """库里没有这个 id。路由层翻成 404，与"导图不存在"同一套措辞。"""
@@ -89,6 +107,19 @@ class LibraryUnavailable(RuntimeError):
     两者必须分开：404 告诉用户"这份材料没了，重试也没用"，503 才是"稍后再看"。
     混成 404 会让人以为材料被删了，而这恰恰是排查时最误导的一条反馈。
     """
+
+
+class SourceCited(RuntimeError):
+    """这份材料还被已保存导图引用着，而调用方没确认"引用会一起坏掉"。
+
+    `cited_by` 带出去给界面用：它要能写出"被 3 张导图引用，删掉之后那些引用会显示
+    「来源原文不可用」"，再由用户决定要不要删。
+    """
+
+    def __init__(self, source_id: str, cited_by: int) -> None:
+        super().__init__(source_id)
+        self.source_id = source_id
+        self.cited_by = cited_by
 
 
 # "被几张导图引用"是展示值，精度要求很低；算它却要把每一张已保存导图的正文全量
@@ -126,28 +157,6 @@ def _cited_counts(*, refresh: bool = False) -> dict[str, int]:
     return counts
 
 
-def _roots(content: DiagramContent) -> list[Node]:
-    """这份内容的各子树根，按画布阅读顺序。
-
-    **不能写死 `content.root`**：只有 `MindMapContent` 有这个字段，鱼骨图是六根骨
-    （`bones[i].root`）、流程图是若干阶段（`stages[i].root`）。写死会让库里一旦存在
-    非树形状的导图，`GET /api/knowledge/library` 就整体 500——而那条路只是算"被几张
-    图引用"的旁路统计，不该因为它打挂列表入口（线上真实发生过：
-    `AttributeError: 'FishboneContent' object has no attribute 'root'`）。
-
-    形状分派只看 `isinstance` 不看 `diagram_type` 字段：库里存在"标着 fishbone、
-    形状是树"的历史记录（阶段 2 之前生成侧就这么产出的），按自述字段分派会让那些
-    图走进不存在的分支。这与 `agent.shapes.roots()` / `export.service` 的分派同一口径；
-    这里自己写一份而不 import `agent.shapes`，是因为那条依赖方向是倒的（agent 依赖
-    knowledge），且 `shapes.py` 还带着写操作，列表页不需要那半边的能力。
-    """
-    if isinstance(content, FishboneContent):
-        return [bone.root for bone in content.bones]
-    if isinstance(content, FlowContent):
-        return [stage.root for stage in content.stages]
-    return [content.root]
-
-
 def _scan_cited_counts() -> dict[str, int]:
     """全量扫一遍导图表，算出每个来源被几张图引用。
 
@@ -158,6 +167,14 @@ def _scan_cited_counts() -> dict[str, int]:
     warning（由 `repository.list_maps(tolerant=True)` 逐行兜住），导图表整个读不
     出来时返回空计数、列表照常展示（`cited_by` 退化成 0）。真正"坏在哪儿"由列表
     页/单图接口去暴露，不是这里。
+
+    **遍历必须与形状无关**：`MindMapContent.root` 只是三种 content 里的一种，
+    流程图是 `FlowContent`（阶段在 `stages[i].root`）、鱼骨图是 `FishboneContent`
+    （骨在 `bones[i].root`），两者都没有 `.root`。写死 `content.root` 的那一版会让
+    "库里躺着一张流程图"变成整个列表 500——而 `cited_by` 是旁路展示，它没有资格
+    把入口打挂。所以这里用 `agent.shapes.iter_nodes`：仓库里**唯一**一份认三种形状
+    的遍历（树 / 六根骨 / 若干阶段），诊断、体检、优化那一侧用的都是它。自己再写
+    一个 if/elif 只会成为第四个"只处理了一种形状"的地方。
     """
     counts: dict[str, int] = {}
     try:
@@ -170,12 +187,9 @@ def _scan_cited_counts() -> dict[str, int]:
     for record in maps:
         content: DiagramContent = record.content
         used = {usage.source_id for usage in content.source_usage}
-        stack = list(_roots(content))
-        while stack:
-            node = stack.pop()
+        for node in shapes.iter_nodes(content):
             for ref in node.source_refs or ():
                 used.add(ref.source_id)
-            stack.extend(node.children)
         # 同一张图里同一份来源出现多次只算一张：口径是"被几张导图引用"，
         # 不是"被引用几次"。
         for source_id in used:
@@ -226,11 +240,18 @@ def list_entries(*, limit: int = DEFAULT_LIMIT) -> LibraryList:
     )
 
 
-def read_entry(source_id: str) -> LibrarySource:
-    """单份来源的正文预览。不存在抛 `SourceNotFound`，库读不出来抛 `LibraryUnavailable`。
+def read_entry(source_id: str, *, limit: int = PREVIEW_CHARS) -> LibrarySource:
+    """单份来源的正文。不存在抛 `SourceNotFound`，库读不出来抛 `LibraryUnavailable`。
 
-    `truncated` / `total_chars` 两个字段是给界面的：只截了前 4000 字就必须说清，
+    `truncated` / `total_chars` 两个字段是给界面的：只截了前若干字就必须说清，
     否则用户会拿预览当全文，回头在导图里引用一句"材料里其实没有"的话。
+
+    `limit` 是**单次返回多少字**，默认仍是预览口径。界面点"看上下文"时要按
+    `SourceRef.start/end` 定位到原文的某一处，而那个坐标是**全文码点偏移**——
+    只给前 4000 字的话，引用落在第 20000 字处就什么也看不见。调用方传全文长度
+    即可拿到整份正文；`MAX_READ_CHARS` 是这一次传输的上限，超过它仍然只给前
+    这么多，并由 `truncated` 如实标记（界面据此说"后面的没载入"，而不是假装
+    引用不存在）。
     """
     try:
         source = knowledge_library.load(source_id)
@@ -242,26 +263,81 @@ def read_entry(source_id: str) -> LibrarySource:
         raise SourceNotFound(source_id)
 
     text = source.text or ""
+    # 夹一次而不是信任调用方：`limit` 直接来自 query string，负数会让切片从尾部
+    # 取（`text[:-5]` 是一个**合法**但完全错误的结果），超大则把响应撑成几 MB。
+    size = max(1, min(limit, MAX_READ_CHARS))
     # 不带 created_at / last_used_at：界面是从列表点进来的，那两个字段已经在
     # 手上；这里再查一次库只为它们，等于每次点开都多一次 SELECT。
     return LibrarySource(
         source_id=source.id,
         filename=source.filename,
         kind=source.kind,
-        text=text[:PREVIEW_CHARS],
-        truncated=len(text) > PREVIEW_CHARS,
+        text=text[:size],
+        truncated=len(text) > size,
         total_chars=len(text),
     )
 
 
+def _drop_cited_cache() -> None:
+    """删完材料后把引用计数缓存作废。
+
+    缓存指纹只看导图表（条数 + 最后更新时间），删材料不改导图表——不作废的话，
+    列表会拿删之前算出来的计数继续显示"被 1 张导图引用"，而那份材料已经不在列表里。
+    """
+    global _cited_cache
+    _cited_cache = None
+
+
+def delete_entry(source_id: str, *, force: bool = False) -> LibraryDeletion:
+    """删掉一份材料。不存在抛 `SourceNotFound`；被引用且 `force=False` 抛 `SourceCited`。
+
+    **为什么"被引用"要单独拦一道**：材料正文是导图证据的最终依据。删掉之后那些节点
+    的 `source_refs` 仍然在（导图表里是值对象，没有外键），但它们打开时只能拿到
+    `SOURCE_TEXT_UNAVAILABLE`——证据从"可核验"退回"不可核验"，而这次退回**不可逆**：
+    正文没了，谁也没法再回填。所以代价必须先说清、由用户确认，而不是删完之后让他
+    自己去发现。
+
+    `force=True` 之后就是硬删：不搬动任何一张导图、不写"墓碑"记录。三条理由：
+
+      1. "删除"在用户的语义里就是东西不在了。留一行正文被清空的墓碑，收益只是让
+         诊断能说"这份材料被删了"而不是"来源不存在"——一句措辞换一次 schema 迁移、
+         一遍读路径过滤、外加"重新上传同一份内容撞上墓碑"的复活规则，不划算；
+      2. 那些引用的坏状态**本来就有表达方式**（`SOURCE_TEXT_UNAVAILABLE`），用户
+         看到的是"来源原文不可用"，而不是一条错乱的高亮；
+      3. 删材料最常见的动机是"传错了 / 重复了 / 不该传"，这类材料往往还没被任何
+         导图引用（`cited_by == 0` 直接删）；真有引用的那一批，用户已经在确认框里
+         看到了代价。
+    """
+    try:
+        source = knowledge_library.load(source_id)
+    except (DatabaseError, OSError) as exc:
+        raise LibraryUnavailable(source_id) from exc
+    if source is None:
+        raise SourceNotFound(source_id)
+    # `refresh=True`：确认框里那个 N 必须是这一刻的 N。缓存 30 秒，正好够"刚存完
+    # 一张图就来删材料"这个顺序踩空，而踩空的后果是用户在没被警告的情况下删掉引用。
+    cited_by = _cited_counts(refresh=True).get(source_id, 0)
+    if cited_by and not force:
+        raise SourceCited(source_id, cited_by)
+    deleted = knowledge_library.forget(source_id)
+    _drop_cited_cache()
+    if deleted:
+        logger.info("知识库删除一份材料（删除前被 %d 张导图引用）", cited_by)
+    return LibraryDeletion(source_id=source_id, deleted=deleted, cited_by=cited_by)
+
+
 __all__ = [
     "DEFAULT_LIMIT",
+    "MAX_READ_CHARS",
     "PREVIEW_CHARS",
+    "LibraryDeletion",
     "LibraryEntry",
     "LibraryList",
     "LibrarySource",
     "LibraryUnavailable",
+    "SourceCited",
     "SourceNotFound",
+    "delete_entry",
     "list_entries",
     "read_entry",
 ]

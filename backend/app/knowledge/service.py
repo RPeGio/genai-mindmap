@@ -4,7 +4,9 @@
 用检索结果给模型补上下文，不进导图契约。
 
 两条线，互不影响：
-  - `search()` / `KnowledgeHit`：面向向量库的检索桩，仍然返回空列表（未接）
+  - `search()` / `KnowledgeHit`：**对外**的库内检索（`POST /api/knowledge/search`），
+    候选集是用户知识库。它此前是桩（恒返回空 + `implemented=false`），现在接的是
+    下面那条 `search_sources` / `search_parent` 那一套，选法与生成时逐条一致
   - `search_sources()` / `EvidenceHit`：只在本**次请求带来的来源**里定位片段，
     这是 `rag_query` 真正走的路，也是本文件的主体
 
@@ -34,8 +36,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
-from app.contracts.source import (Source, SourceKind, SourceMetadata, blank_to_none,
-                                  clean_tags, to_utc_iso)
+from app.contracts.source import (SOURCE_REF_QUOTE_MAX_CHARS, Source, SourceKind,
+                                  SourceMetadata, blank_to_none, clean_tags,
+                                  to_utc_iso)
 from app.db.errors import DatabaseError
 from app.knowledge import library as knowledge_library
 from app.knowledge import rerank as knowledge_rerank
@@ -52,10 +55,33 @@ logger = logging.getLogger(__name__)
 
 
 class KnowledgeHit(BaseModel):
+    """一条**库内**检索命中：来源身份 + 原文区间 + 片段。
+
+    形状与 `EvidenceHit` 刻意分开，不要合并：那个回答"在这次请求带来的材料里
+    哪一段最相关"，候选集由调用方给定、`source_id` 是请求内 uuid；这个回答
+    "我的知识库里有什么"，候选集是库、`source_id` 是**持久 id**——拿它可以
+    `library.load()` 回查原文，也可以 `GET /api/knowledge/library/{id}` 点开。
+
+    `start` / `end` 是 `snippet` 在那份来源全文里的**码点**偏移（与 `SourceRef`
+    同口径），前端要定位高亮就靠它，别用 UTF-16 下标。
+
+    分数三列与 `EvidenceHit` 同一个意思（`score` 是融合分、只在本次检索内可比；
+    `score_bm25` / `score_vector` 是两路原始分，没走那一路时是 None 而不是 0）。
+    """
+
     model_config = ConfigDict(extra="forbid")
-    source_id: str | None = None
+    source_id: str
+    # 人类可读的"哪一份"。缺了它，调用方拿到一串持久 id 还得再查一次列表接口。
+    filename: str | None = None
+    kind: SourceKind | None = None
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
     snippet: str = ""
     score: float = 0.0
+    score_bm25: float | None = None
+    score_vector: float | None = None
+    method: Literal["lexical", "hybrid"] = "lexical"
+    rerank_score: float | None = None
 
 
 class SearchRequest(BaseModel):
@@ -66,19 +92,60 @@ class SearchRequest(BaseModel):
 
 class SearchResponse(BaseModel):
     hits: list[KnowledgeHit] = Field(default_factory=list)
-    implemented: bool = False
+    #: 这条路接上了没有。**只回答"接没接"，不回答"有没有命中"**：接上之后它恒为
+    #: True，`hits=[]` 就只表示"这次没检索到"。两者混在一个字段里时，"库是空的"
+    #: 会被读成"功能没做"（本字段此前就是这个用法：恒为 false）。
+    implemented: bool = True
 
 
 def search(query: str, top_k: int = 5) -> list[KnowledgeHit]:
-    """检索知识库。
+    """在**用户知识库**里检索：`POST /api/knowledge/search` 的全部逻辑。
 
-    TODO(F12/F13)：
-      - 建索引：文档 → 分块 → 嵌入 → 存向量列
-      - 检索：query → 嵌入 → 相似度排序 → 返回片段 + 来源定位
-    现在返回空列表，调用方能正常跑完流程，但不会得到任何增强。
+    在接上之前这里返回空列表且 `implemented=false`——而库里明明有 4913 条向量，
+    内部 `search_sources()` 也一直是好的。用例覆盖的是 service 层那几个函数，
+    没有一条走路由，所以"绿"与"不可用"同时成立了很久。
+
+    现在走的是**生成链路同一套检索**，不另写一条：
+
+      1. `_library_sources` 挑候选（按 `last_used_at` 取最近 100 份 → 查询词字面
+         覆盖率粗筛 → 至多 `LIBRARY_PICK` 份）。选法必须与生成时一致，否则"库检索
+         能查到"与"生成时能用到"会是两份不同的答案；
+      2. `search_parent` 打分（子块匹配、父块返回；开关关着时它自己转发给
+         `search_sources`，粒度退回单级块）——同样是生成链路那个入口；
+      3. `touch` 记一次"被用到"，与 `_library_batch` 同口径（`prune` 的保留依据
+         就是它）。
+
+    空库、库读不出来、粗筛一份都没选中 → 返回 `[]`，不抛错（与生成侧一致：
+    库不可用只是"这次没有库证据"）。
+
+    **同步**：这条路要切块、算 BM25、可能 embed 一次查询。它是 FastAPI 的同步
+    路由，跑在线程池里，不会占住事件循环。
     """
-    _ = (query, top_k)
-    return []
+    question = (query or "").strip()
+    if not question or top_k <= 0:
+        return []
+    picked = _library_sources(question, None, [])
+    if not picked:
+        return []
+    knowledge_library.touch([source.id for source in picked])
+    by_id = {source.id: source for source in picked}
+    return [
+        KnowledgeHit(
+            source_id=hit.source_id,
+            filename=(by_id[hit.source_id].filename
+                      if hit.source_id in by_id else None),
+            kind=by_id[hit.source_id].kind if hit.source_id in by_id else None,
+            start=hit.start,
+            end=hit.end,
+            snippet=hit.quote,
+            score=hit.score,
+            score_bm25=hit.score_bm25,
+            score_vector=hit.score_vector,
+            method=hit.method,
+            rerank_score=hit.rerank_score,
+        )
+        for hit in search_parent(picked, question, top_k)
+    ]
 
 
 # ---------------------------------------------------------------- 本次来源内检索
@@ -582,19 +649,23 @@ def _chunks(text: str) -> Iterator[tuple[int, int, str]]:
 # 测试的基础，它的块边界同时是父块的边界——两套边界一旦不同，"父块"就会变成
 # 一个与 `search_sources` 返回的块无法对齐的概念，将来接落库时要多一份映射。
 LEAF_TARGET_CHARS = 200    # 子块目标长度：一句话群，足够判定"讲的是这件事"
-LEAF_MAX_CHARS = 300       # 子块硬上限：不得超过 `SourceRef.quote` 的 300（理由见下）
+# 子块硬上限：**就是** `SourceRef.quote` 的字数上限，不是"另写的 300 恰好相等"。
+# 这个数曾经是本地字面量，而被引用的那一侧（`contracts/source.py`）也是内联字面量
+# ——两处都没名字，等于靠读注释的人记住"它们得一样"。现在同源。
+LEAF_MAX_CHARS = SOURCE_REF_QUOTE_MAX_CHARS
 LEAF_MIN_CHARS = 100       # 低于它向后合并：一百字以下的子块匹配时区分度不足
 
-# `LEAF_MAX_CHARS` 取 300 不只是"再长会混进两三个话题"：它是**引用证据链**的一段。
+# 为什么 `LEAF_MAX_CHARS` 必须等于 `SourceRef.quote` 的上限（不只是"再长会混进两三个话题"）
+# ——它是**引用证据链**的一段。
 # `tools._citable_hits` 把命中的子块整段当 `evidence_quote` 回给模型，而
-# `SourceRef.quote` 的上限就是 300。子块超过它时那条命中只能不给 `evidence_*`
-# （截断后的 quote 与偏移对不上，逐字校验必挂），模型随即退回"只抄 quote、不写
-# 偏移"——而 `source_refs._evidence_problem` 对没有区间的引用不施加约束，于是
+# `SourceRef.quote` 的上限也是同一个常量。子块超过它时那条命中只能不给
+# `evidence_*`（截断后的 quote 与偏移对不上，逐字校验必挂），模型随即退回"只抄
+# quote、不写偏移"——而 `source_refs._evidence_problem` 对没有区间的引用不施加约束，于是
 # "引的这句在命中的那段里吗"这条判定对这批命中整个失效。模型可以从父块里挑任意
 # 一句看着相关的话，逐字校验照样通过。缝原来只有二十几个字，但它正是这条防护要
 # 挡的那件事，所以子块上限与引用上限取同一个数。
 #
-# 压到 300 之后，**末块合并也必须跟着压**（见 `_leaf_spans` 的 `last_ceiling`）：
+# 压到那个数之后，**末块合并也必须跟着压**（见 `_leaf_spans` 的 `last_ceiling`）：
 # `_merge_short` 默认把末块上限放宽到 `ceiling + minimum`（父块是 700+150），子块
 # 照抄这条规则会让末块并到 400 字——缝不但没堵上，还比原来更宽。
 
@@ -719,6 +790,23 @@ OUTLINE_MIN_TITLE_CHARS = 2
 OUTLINE_COLON_TAIL_CHARS = 20
 """冒号后的分句超过这么长就判为正文。见 `_looks_like_prose`。"""
 
+_SENTENCE_TAIL_CHARS = "。！？；"
+"""以这些收尾的候选是**一句话**，不是章节名。见 `_looks_like_prose` 第四条。"""
+
+STRUCTURAL_KINDS = frozenset({"chapter", "section", "article", "cn1"})
+"""**本身就算结构证据**的编号形状：`第N章` / `第N节` / `第N条` / `一、`。
+
+它们不需要 `_followed_by_blank_line` 那道版式证据——"标题后面空一行"是排版习惯
+（markdown、docx 导出都是这样），而中文手写材料十有八九是"`一、背景` 下一行就是
+正文"。实测（`backend/scripts/acc_samples.json` 的 20 条真实材料）：这一类行**全部**
+被那道版式闸挡掉，于是 20 条样本一条目录都抽不出来——骨架那一次只剩"主题 + 文件名"，
+一级分支只能按模型对**这类文档**的先验走。这正是"会议纪要生成成会议纪要怎么写"
+与"项目立项给 2 条分支被判死"两处缺陷的共同上游（`docs/OFF-TOPIC-AND-FEW-BRANCHES.md`）。
+
+小数编号（`1.` / `3.1`）**不在此列**，继续要求后面跟空行：假阳性全在那里
+（正文里的编号列表项），而 `一、` 与 `第N章` 几乎不会被列表使用。
+"""
+
 # markdown 标题行：`#` 到 `######`，中间**必须有空格**（`#tag` 不是标题）；
 # 行尾的闭合 `#`（`## 标题 ##`）是 ATX 语法的一部分，取标题时剥掉。
 # 用 `[ \t]` 而不是 `\s`：`\s` 会让一行孤零零的 `#`（正文在下一行）也匹配上。
@@ -837,7 +925,7 @@ def _numbering_line(line: str) -> tuple[str, str] | None:
 def _looks_like_prose(title: str, max_title_chars: int) -> bool:
     """这条候选长得像**正文句子 / 表格行 / 列表项**，而不是标题。
 
-    三条都是实测出来的假阳性特征（`scripts/measure_outline_headings.py` 的报告段
+    四条都是实测出来的假阳性特征（`scripts/measure_outline_headings.py` 的报告段
     直接列出了误判行）：
 
       - 含 `**`：`1. **判断器不是噪声源，是系统性失效**。同一 query 跑 3 次…`
@@ -845,11 +933,21 @@ def _looks_like_prose(title: str, max_title_chars: int) -> bool:
       - 含 `|`：`| 4 | 单换行 | 列…` 是表格行；
       - 冒号后跟长分句（> `OUTLINE_COLON_TAIL_CHARS`）或带逗号句号：
         `1. 检索：把整份材料交给模型、让模型自己找` 是编号列表项。真标题的冒号
-        后面是短语（`5 下一步：结构引导的召回`，7 字）。
+        后面是短语（`5 下一步：结构引导的召回`，7 字）；
+      - **以句末标点收尾**（`。！？；`）：章节名是一个名词短语，句子才带句号。
+        这一条是 `backend/scripts/acc_samples.json` 那批真实材料实测出来的：
+        20 条里有 3 条（S17/S19/S20 项目立项）的"目录"是
+        `3. 半年内支持 20 个热门项目、100 位贡献者。` 这种**正文列表项**——
+        它们恰好满足"行首大写编号 + 后面跟一个空行"两条版式证据，于是成了
+        目录里仅有的两条，骨架照着它给 2 条一级分支，`MIN_BRANCHES = 3` 当场
+        判废（`docs/OFF-TOPIC-AND-FEW-BRANCHES.md`）。句末标点是这一批假阳性
+        唯一共有的、与版式无关的特征。
     """
     if "**" in title or "|" in title:
         return True
     if len(title) > max_title_chars:
+        return True
+    if title and title[-1] in _SENTENCE_TAIL_CHARS:
         return True
     tail = _COLON_TAIL_RE.search(title)
     if tail:
@@ -926,7 +1024,7 @@ def _outline_lines(text: str, *, max_title_chars: int) -> list[tuple[int, str]]:
             continue
         if _looks_like_prose(title, max_title_chars):
             continue
-        if not _followed_by_blank_line(text, line_end):
+        if kind not in STRUCTURAL_KINDS and not _followed_by_blank_line(text, line_end):
             continue
         numbered.append((line_start, title[:max_title_chars], kind))
     # 整个段落加粗的编号行（`**一、实验须知**`）：`_HEADING_RE` 的 `^` 吃不到它
@@ -944,7 +1042,7 @@ def _outline_lines(text: str, *, max_title_chars: int) -> list[tuple[int, str]]:
             continue
         if _looks_like_prose(title, max_title_chars):
             continue
-        if not _followed_by_blank_line(text, line_end):
+        if kind not in STRUCTURAL_KINDS and not _followed_by_blank_line(text, line_end):
             continue
         numbered.append((line_start, title[:max_title_chars], kind))
     numbered.sort(key=lambda item: item[0])
@@ -1010,14 +1108,39 @@ def heading_outline(
     上限、去重都在这一层收口：`max_items` 条以内、按原文顺序、标题互不重复，
     `coverage` 之和就是这份目录"管住了多少字"（见 `outline_coverage`）。
     多份材料时先各自出目录再一起裁剪：一份材料的结构不因另一份材料存在而变形。
+
+    **但"一起裁剪"是整批二选一**：`_trim_outline` 按 coverage 挑前 `max_items` 条，
+    一批材料里只要有一份（或几份）抽不出目录，它们在这份列表里一条都不占——调用方
+    看到的是"这批材料有目录"或"这批材料没有目录"，看不到"这几份有、那几份没有"。
+    要那个区分时用 `heading_outline_by_source`（逐份给，不裁剪），它就是为此拆出来的：
+    调用的还是同一个 `_outline_entries`，只是把"合并后裁剪"换成"各自交出去"。
     """
-    entries: list[OutlineEntry] = []
+    groups = heading_outline_by_source(sources, max_title_chars=max_title_chars)
+    entries = [entry for group in groups for entry in group]
+    return _trim_outline(entries, max_items)
+
+
+def heading_outline_by_source(
+    sources: list[Source], *, max_title_chars: int = OUTLINE_MAX_TITLE_CHARS,
+) -> list[list[OutlineEntry]]:
+    """**每份材料各自**的目录：`[第 1 份的条目, 第 2 份的条目, ...]`，与 `sources` 同序。
+
+    与 `heading_outline` 的唯一区别是**不做跨材料的裁剪**：那一层把多份目录拼起来再
+    按 coverage 挑 top-N，于是一份材料的目录可能被另一份的大章整批挤掉（混合材料里
+    无章节那几份本身就没有条目，有章节的也会在小材料上被挤）。这里只回答"这一份
+    自己有没有可用目录"，取舍交给调用方——它才知道"每份至少要有一条"这种约束。
+
+    空正文给空列表（没有结构可言，`status` 只给界面看）；判据（`OUTLINE_MIN_ITEMS`
+    起算、去重）与 `heading_outline` 逐字同源，两处不可能给出不同答案。
+    """
+    groups: list[list[OutlineEntry]] = []
     for source in sources:
         text = source.text or ""
-        if not text.strip():
-            continue                      # 空正文没有结构可言（`status` 只给界面看）
-        entries.extend(_outline_entries(text, max_title_chars=max_title_chars))
-    return _trim_outline(entries, max_items)
+        groups.append(
+            _outline_entries(text, max_title_chars=max_title_chars)
+            if text.strip() else []
+        )
+    return groups
 
 
 def outline_coverage(
@@ -1394,6 +1517,219 @@ def _pick_top(hits: list[EvidenceHit], top_k: int) -> list[EvidenceHit]:
     # RRF 下这条仍然必要——两路名次互换的组合（1+2 与 2+1）分数完全相同。
     ordered = sorted(hits, key=lambda hit: (-hit.score, hit.end - hit.start))
     return _pick_ordered(ordered, top_k)
+
+
+# ---------------------------------------------------------------- 按分数取（阈值 + 上下界）
+#
+# 固定 `top_k` 的问题是"第 4 条可能只差 0.01 分却被砍掉"。实测口径在
+# `scripts/measure_topk_threshold.py`（五组真实材料 × 真实小节标题，`top_k=60`
+# 拿全量，23 组），三件事：
+#
+#   1. 分布不是"3 附近有断崖"，而是**首位离群 + 3 之后长尾**：第 1 名常常是第 2
+#      名以外的 2–11 倍（BM25 15.25 vs 4.52、58.7 vs 5.1——整句标题恰好在某一处
+#      原样出现过），第 3 到第 12 名之间则缓慢下降；
+#   2. 第 3→4 条的跌幅**中位 0.026（hybrid）/ 0.047（纯 BM25）**，也就是大半
+#      情况下第 4 条与第 3 条差不到 5%；
+#   3. 被砍掉的第 4–10 条里 **131/140（94%）落在不同的父块**上——多给几条是真的
+#      多给信息，不是同一段换个开头。
+#
+# 所以"分数差不多就都拼"成立。但**"最优分 × 相对系数"这个朴素写法会退化**：
+# 第 1 名是离群点，拿它乘 0.85 实测中位只剩 3.0 条（与现在的 3 条一样，等于没改）。
+# 基准因此取**头部稳健值**——第 `min_k` 名的分，不取第 1 名。
+#
+# 而"分数"在这里必须挑对量纲：三种可得，可比的只有两种半。
+#
+#   - `score`：hybrid 时是 **RRF 分**（两路 `1/(60+名次)` 之和）。实测前 12 名全落在
+#     0.024–0.033（差 27%）、第 20 名还有第 1 名的 38%——它是**名次的函数**，拿它
+#     做阈值等于按名次取，改个说法而已。**不用。**
+#   - `score_vector`：**余弦**。0–1、跨 query 同量纲、有绝对含义。hybrid 时的首选。
+#   - `score_bm25`：BM25 原始分。同一次检索内可比（同 query、同块集合、同 N/df），
+#     跨 query 不可比（实测同一个词在不同 query 下 5.1 与 58.7 差 11 倍），所以只能
+#     配相对系数，绝对下限只能是 0。纯 BM25 降级时用它。
+#   - `rerank_score`：cross-encoder 概率，0–1 且**绝对可分**（`tools.py` 的实测：
+#     无关 0.191–0.294、真相关 0.584–0.890）。有值就用它——它比余弦强的地方正是
+#     "噪声与真相关不重叠"，余弦做不到这一点。
+#
+# 图游走（`origin="graph"`）的证据没有可比分数：它们不参与阈值判定，只跟着"条数"
+# 一起被带出来（`keep_by_score` 截长度而不是逐条筛，理由见该函数）。
+KEEP_SCORE_RERANK: Literal["rerank"] = "rerank"
+KEEP_SCORE_VECTOR: Literal["vector"] = "vector"
+KEEP_SCORE_BM25: Literal["bm25"] = "bm25"
+
+
+@dataclass(frozen=True)
+class KeepPolicy:
+    """一次检索取多少条：绝对阈值 + 相对系数 + 上下界。
+
+    形状是 `取所有 score >= max(绝对阈值, 基准分 × rel)`，再 clamp 到
+    `[min_k, max_k]`。两个坏法都要防，实测各出现过一侧：
+
+      - **都很低时纯相对系数会取到一条**（第 2 条就跌了）→ `min_k` 托底；
+      - **都很高时能取到 30 条**（余弦长尾一路在 0.4 以上）→ `max_k` 封顶。
+
+    **`max_k` 在 hybrid 下才是真正的闸**：实测任何 `rel`（0.6–0.85）取值都不会把
+    余弦长尾截断（r10 ≈ 0.74、r20 ≈ 0.65，没有断点），所以"取几条"由 `max_k`
+    决定，`rel` 只在"这一支整体都低"时防止硬凑。这一条写在类上，是因为读代码的人
+    很容易以为 `rel` 是主要旋钮。
+    """
+
+    min_k: int = 3
+    max_k: int = 6
+    #: 相对系数。基准是第 `min_k` 名的分（不是第 1 名，理由见上面那一段）。
+    rel: float = 0.85
+    #: 余弦下限。只砍"明显无关"：实测噪声余弦能到 0.57、真相关低到 0.56，两个分布
+    #: 重叠（`_ENTRY` 与 `EXTERNAL-RELEVANCE.md` 那轮），所以这里取一个远低于它们
+    #: 的值——真正的判据是相对系数，绝对值只负责把"整批都在 0.4 以下"的检索判死。
+    abs_vector: float = 0.45
+    #: BM25 原始分下限。跨 query 不可比，只能是 0：过门只要求"这条命中过查询词"。
+    abs_bm25: float = 0.0
+    #: 重排概率下限。0.30 是实测噪声上界（无关 0.191–0.294）再留一点余量。
+    abs_rerank: float = 0.30
+
+    def budget(self, top_k: int) -> int:
+        """这一次检索往下游要多少条：`max(max_k, top_k, min_k)`。
+
+        `top_k` 从此是**下界**而不是条数：调用方说"我要 5 条"意味着"至少 5 条"，
+        而不是"最多 5 条"。这一条是整个改动的语义变化，写在这里免得两处理解不同。
+        """
+        return max(self.max_k, top_k, self.min_k)
+
+
+#: 按支检索（`tools.DEEP_BRANCH_TOP_K` 那一族）与 `rag_query` 共用同一份实测口径：
+#: 每支 3–6 条、`rel=0.85`。`max_k=6` 而不是 10 是**成本闸**：20 支 × 6 = 120 条
+#: 父块 ≈ 6 万字，再高就撑爆按支检索那一次 prompt（实测见 docs/RETRIEVAL-KEEP.md）。
+DEFAULT_KEEP = KeepPolicy()
+
+
+def _keep_scale(hits: list[EvidenceHit]) -> Literal["rerank", "vector", "bm25", "score"]:
+    """整批统一选一个标尺：重排 > 余弦 > BM25 > 融合分。
+
+    **必须整批一个**：同一次排序里不同条目用不同量纲，`>= floor` 比出来的就是两个
+    世界（余弦 0.55 与 BM25 4.5 摆在一起比大小）。选的顺序也对应可信度：重排分是
+    专门判相关性的、余弦是语义距离、BM25 是字面匹配、融合分只是名次的函数。
+    """
+    if hits and all(hit.rerank_score is not None for hit in hits):
+        return KEEP_SCORE_RERANK
+    if any(hit.score_vector is not None for hit in hits):
+        return KEEP_SCORE_VECTOR
+    if any(hit.score_bm25 is not None for hit in hits):
+        return KEEP_SCORE_BM25
+    return "score"
+
+
+def _keep_value(hit: EvidenceHit, scale: str) -> float:
+    """一条命中在选定标尺上的分。缺值按 0 处理（"没参与那一路"当作最低）。"""
+    if scale == KEEP_SCORE_RERANK:
+        return hit.rerank_score or 0.0
+    if scale == KEEP_SCORE_VECTOR:
+        return hit.score_vector or 0.0
+    if scale == KEEP_SCORE_BM25:
+        return hit.score_bm25 or 0.0
+    return hit.score
+
+
+def _keep_scored(hit: EvidenceHit, scale: str) -> bool:
+    """这条命中在选定标尺上**有没有真的分**。
+
+    用途只有一个：图游走（`origin="graph"`）的证据三列原始分全是 None——它们不是
+    "得了 0 分"，是"根本没参与文本路打分"。把它们算进"达标条数"会把门槛拉低，
+    算进"不达标"又会让整条图路被阈值判死，所以单独认出来、按条数带着走
+    （见 `keep_by_score` 的 `extra`）。
+    """
+    if scale == KEEP_SCORE_RERANK:
+        return hit.rerank_score is not None
+    if scale == KEEP_SCORE_VECTOR:
+        return hit.score_vector is not None
+    if scale == KEEP_SCORE_BM25:
+        return hit.score_bm25 is not None
+    return True
+
+
+def _keep_abs(policy: KeepPolicy, scale: str) -> float:
+    if scale == KEEP_SCORE_RERANK:
+        return policy.abs_rerank
+    if scale == KEEP_SCORE_VECTOR:
+        return policy.abs_vector
+    if scale == KEEP_SCORE_BM25:
+        return policy.abs_bm25
+    return 0.0
+
+
+def keep_by_score(hits: list[EvidenceHit], policy: KeepPolicy | None, *,
+                  at_least: int = 0) -> list[EvidenceHit]:
+    """"分数差不多就都留着"：按阈值数出条数，再把列表截到那个长度。
+
+    `policy is None` 时**原样返回同一个列表对象**——这是"没启用"的构造保证：所有
+    既有调用点（含 20 个测试文件里的桩）不传 policy，行为必须逐字段不变。
+
+    `at_least` 是**调用方要的条数**（也就是传进来的 `top_k`）。它进上下界两侧：
+    `low = max(min_k, at_least)`、`high = max(max_k, at_least)`。少了这一半会出现
+    一种很隐蔽的退化——`top_k=5` 而 `min_k=3` 时，达标数只有 4 就取 4 条，比改之前
+    的 5 条**更少**（实测在 `rag_query` 那个口径上出现过 0.60x）。
+
+    三条实现约束，各对应一种能静默出错的写法：
+
+      1. **截长度，不逐条筛**。`search_multi` 的顺序是"保底段 + 竞争段"，保底段
+         最后一条的 `score` 可能低于竞争段第一条（那是有意的，见 `search_multi` 的
+         「代价」）。逐条筛会把保底段中间挖空，而保底段正是"用户原话找到的那几条"。
+         图游走的命中同样没有可比分数，逐条筛会把它们全判死。
+      2. **基准取第 `min_k` 名，不取第 1 名**。第 1 名是离群高点：实测拿它当基准
+         乘 0.85，中位只剩 3.0 条（等于没改）；取第 3 名做基准是 4.5–5.4 条。
+         注意是**列表里第 `min_k` 条**，不是"前 `min_k` 名的中位数"——后者在
+         `[58.7, 37.6, 5.1, …]` 这种形状下会取到 37.6，门槛跟着离群点跑，又回到
+         第 1 名那个错上。
+      3. **条数只增不减地 clamp**：`max(min_k, min(max_k, 达标数))`，再与
+         `len(hits)` 取小。`min_k` 托住"都很低"那一侧，`max_k` 封住"都很高"那一侧，
+         而 `len(hits)` 决定"材料本来就不够"（薄批只有 1 个父块）时不能凭空凑。
+      4. **没有可比分的条目（图证据）不进达标数，但也不会被截掉**：它们的
+         `score_*` 三列全是 None，既不该算"低分"也不该算"高分"；`extra` 把它们
+         按原有顺序补回尾部。
+
+    返回值永远是 `hits` 的前缀（顺序不变、对象不变）：调用方已经按相关性排过序
+    （`_pick_ordered` / `_dedupe_exact` / `_fold_to_parents` / `_rerank_top`），
+    这里只决定"给到第几条"。
+
+    ## 这个函数承诺什么、不承诺什么
+
+    **承诺**：用可比原始分**估算该取多少条**，同时**保持上游的融合顺序不变**。
+
+    **不承诺**："返回的每一条都达到了门槛"。因为它是按"达标条数"截长度、不是逐条
+    筛（上面第 1 条），所以**前缀里可能出现未达标的一条，而一条达标的会被截掉**。
+    例子（融合序与原始分不同序时就会出现）：
+
+        融合排序后的余弦：0.80、0.70、0.60、0.40、0.69、0.55
+        基准取第 3 条 → 门槛 0.60 × 0.85 = 0.51
+        达标的是 0.80 / 0.70 / 0.60 / 0.69 / 0.55，共 5 条 → 返回前 5 条
+        → 前缀里有未达标的 0.40，而达标的 0.55 被截掉了
+
+    这不是 bug，是两个目标（"条数按相关性估"与"顺序不许动"）之间的既定取舍：
+
+      - 要做到"逐条筛"，就得允许重排，而**保底段**（`search_multi` 的前
+        `ceil(top_k/2)` 条，来自用户原话那一路）会被挖空——那个代价更大，见上面第 1 条；
+      - 单路时两者没有冲突（`_pick_ordered` / `_fold_to_parents` / `_rerank_top` 出来的
+        顺序就是分数序），此时"前缀"与"逐条筛"是同一个集合。冲突**只在多路融合与
+        重排之后**存在——那里 `score` 是融合分、标尺另有其列。
+
+    谁需要"逐条保留达标结果"，那是另一个函数（且要先解决保底段与图证据），不要在这里
+    加一个开关：同一批证据按两种口径返回，调用方没法判断自己拿到的是哪一种。
+    """
+    if policy is None or not hits:
+        return hits
+    scale = _keep_scale(hits)
+    values = [_keep_value(hit, scale) for hit in hits]
+    anchor = values[min(policy.min_k, len(values)) - 1]
+    floor = max(_keep_abs(policy, scale), anchor * policy.rel)
+    passed = sum(1 for hit, value in zip(hits, values)
+                 if _keep_scored(hit, scale) and value >= floor)
+    low, high = max(policy.min_k, at_least), max(policy.max_k, at_least)
+    count = max(low, min(high, passed))
+    # 上图/图路那类"没有可比分"的条目：只把落在截断线之外的那些补回来，
+    # 已经在前缀里的不用动。
+    extra = sum(1 for hit in hits[count:] if not _keep_scored(hit, scale))
+    count = min(len(hits), count + extra)
+    logger.debug("按分数取：标尺 %s、基准 %.4f、门槛 %.4f、达标 %d → 取 %d/%d 条",
+                 scale, anchor, floor, passed, count, len(hits))
+    return hits[:count]
 
 
 def _collect_chunks(sources: list[Source]) -> list[tuple[str, int, int, str]]:
@@ -2129,7 +2465,8 @@ def _search_parent_core(
 def search_parent(sources: list[Source], query: str, top_k: int = 5, *,
                   filters: SourceFilter | None = None,
                   library: bool = False,
-                  drop_external: bool = False) -> list[EvidenceHit]:
+                  drop_external: bool = False,
+                  keep: KeepPolicy | None = None) -> list[EvidenceHit]:
     """**用子块匹配、把父块回给调用方**（small-to-big / parent-document retrieval）。
 
     与 `search_sources` 的差别只有粒度，不是另一套检索：
@@ -2221,25 +2558,77 @@ def search_parent(sources: list[Source], query: str, top_k: int = 5, *,
         分数，塞进重排只会让它的 [0,1] 概率与名次混在一起）。要重排图证据是另一轮的事。
       - 融合后 `score` 一律变成 RRF 分（图命中没有可加的原始分），`origin="graph"`
         标出哪几条是图带来的——`method` 不动。
+
+    **按分数取数（`keep`）**：给了 policy 时 `top_k` 变成**下界**——下游按
+    `keep.budget(top_k) = max(max_k, top_k)` 要更多候选（多出来的部分才让阈值有东西
+    可数），出口再交给 `keep_by_score` 截一次。顺序是"先 `_with_graph`、后
+    `keep_by_score`"：图证据没有可比分数，先进来才能跟着"条数"被带出去，反过来
+    先截就会把它们当"0 分"整批判死。`keep=None`（所有既有调用点）时 `want == top_k`、
+    出口原样返回列表，行为逐字段不变。
     """
+    want = top_k if keep is None else keep.budget(top_k)
     if not _parent_retrieval_enabled():
-        hits = search_sources(sources, query, top_k, filters=filters, library=library,
+        hits = search_sources(sources, query, want, filters=filters, library=library,
                               drop_external=drop_external)
-        return _with_graph(hits, sources, query.strip(), top_k, filters, parent=False)
+        return keep_by_score(
+            _with_graph(hits, sources, query.strip(), want, filters, parent=False), keep,
+            at_least=top_k)
 
     question = query.strip()
-    depth = _rerank_depth(top_k)
-    base = _search_parent_core(sources, question, top_k, filters, depth=depth)
+    depth = _rerank_depth(want)
+    base = _search_parent_core(sources, question, want, filters, depth=depth)
     if not library:
         # 单 query 没有"原 query 那一路"可言，池里也没有保底段。
-        hits = _rerank_top(question, base, top_k)
+        hits = _rerank_top(question, base, want)
     else:
         extra = _library_batch(question, depth, filters, exclude=sources, parent=True,
                                drop_external=drop_external)
         merged, reserve = _merge_batches(base, extra, depth, parent=True)
-        hits = _rerank_top(question, merged, top_k,
-                           reserve=min(reserve, _reserve_seats(top_k)))
-    return _with_graph(hits, sources, question, top_k, filters, parent=True)
+        hits = _rerank_top(question, merged, want,
+                           reserve=min(reserve, _reserve_seats(want)))
+    return keep_by_score(
+        _with_graph(hits, sources, question, want, filters, parent=True), keep,
+        at_least=top_k)
+
+
+def search_exact_blocks(sources: list[Source], query: str, top_k: int = 3,
+                        *, keep: KeepPolicy | None = None,
+                        ) -> list[EvidenceHit]:
+    """**父块粒度、但不重排也不查库**的检索：给"用短语去定位原文"的调用方。
+
+    与 `search_parent` 的差别只有两处，都是刻意去掉的：
+
+      - **不重排**（不走 `_rerank_depth` / `_rerank_top`，候选池不扩）；
+      - **不查知识库**（`library` 那一路不存在）。
+
+    为什么这条路**该**关掉重排：`knowledge/rerank.py` 的注释写着那个前提——重排的
+    默认值是按"自然语言问法"评估出来的（`R@1` 67.9% → 82.1%），而对"标题定位"
+    "关键词跳到某章"这类**字面检索**，开着它是负收益，且是**静默**的负收益
+    （结果照样返回，只是顺序变差）。本函数的调用方（第三段的按节点检索）正是
+    那种形态：query 是章节内一个节点的 label（几个词的名词短语），候选池是同**一章**
+    里切出的三五个父块——这个尺度上重排模型没有可加的语义信号，只剩一次网络往返。
+    所以它不复用 `search_parent`：那里没有"这次别重排"的口子，而**改开关是全局的**
+    （`MINDMAP_RERANK` 同时管着 `rag_query` 那条自然语言路），不能为一个调用方翻。
+
+    不查库的理由是"范围即承诺"：这个函数的调用方只允许看见**它自己那一章**的原文
+    （`MINDMAP_DETAIL_RETRIEVAL` 的机制保证），库里别的材料一旦被捞进来，那句话就
+    不成立了，而产出上看不出区别。
+
+    粒度仍是父块（`CHUNK_*`，450–700 字），`start/end/quote` 与 `search_parent`
+    同口径；`leaf_*` 记命中的那一小段（父块模式下恒有值，理由见 `search_parent`）。
+    `score` 是 RRF 分（两路）或 BM25 分（单路），**只在本次检索内可比**——与所有
+    其它入口同一条约定。
+
+    `keep` 与 `search_parent` 的同名参数同一个意思（`top_k` 变成下界、出口按阈值
+    截一次）。本函数**不扩池**，所以阈值数的是"这一章里全量的父块命中"——章内一共
+    只有 3–5 个父块，`max_k` 一般就是那一章的全部。
+    """
+    question = (query or "").strip()
+    if top_k <= 0 or not question:
+        return []
+    want = top_k if keep is None else keep.budget(top_k)
+    return keep_by_score(_search_parent_core(sources, question, want, None), keep,
+                         at_least=top_k)
 
 
 # ---------------------------------------------------------------- 图游走接线
@@ -2470,6 +2859,7 @@ async def search_multi(
     hyde: str | None = None,
     library: bool = False,
     drop_external: bool = False,
+    keep: KeepPolicy | None = None,
 ) -> list[EvidenceHit]:
     """在**同一批来源**上并行跑 N 个 query，按 RRF 名次把各路**累加**后融合。
 
@@ -2613,31 +3003,41 @@ async def search_multi(
     `rerank_score` 排，被挤出去的按池序补在段尾）。这一条不能省：`_rerank_depth`
     把池子放宽到 `pool_size(top_k)`，保底信息若不带到重排之后，扩池就等于把交付
     口径偷换成池口径——"扩展路最多贡献 `top_k - ceil(top_k/2)` 条"那条承诺失效。
+
+    **按分数取数（`keep`）**：与 `search_parent` 同一条约定——`top_k` 变下界、
+    下游按 `keep.budget(top_k)` 要候选、出口交给 `keep_by_score` 截一次。这里多一条
+    必须写清的边界：**`keep` 数的是"交付口径的分数"，而多路的 `score` 是各路 RRF
+    累加**（名次函数），所以标尺会落到 `score_vector`（hybrid）或 `score_bm25`
+    （纯 BM25 降级）上，见 `_keep_scale`。这与单路的取舍完全一样，不是这里另开一套。
     """
     # 粒度跟着 `search_parent`：同一个开关（`MINDMAP_PARENT_RETRIEVAL`）决定多路
     # 是"子块匹配 → 折父块"还是"单级块匹配"。两处各判一次的话，会出现"本次那批
     # 折父块、库里那批没折"的粒度错位，而那种错只有调用方按 `end - start` 估信息
     # 密度时才会暴露。
+    want = top_k if keep is None else keep.budget(top_k)
     parent = _parent_retrieval_enabled()
-    depth = _rerank_depth(top_k)
-    fused, reserve = await _search_multi_core(sources, queries, top_k, filters, hyde,
+    depth = _rerank_depth(want)
+    fused, reserve = await _search_multi_core(sources, queries, want, filters, hyde,
                                              depth=depth, parent=parent)
     question = next((text.strip() for text in queries
                      if isinstance(text, str) and text.strip()), "")
     if not question:
-        return fused[:top_k]
-    # 交付口径的保底席是 `ceil(top_k/2)`；池子里那一段按 `depth` 算得更宽，这里取
+        return keep_by_score(fused[:want], keep, at_least=top_k)
+    # 交付口径的保底席是 `ceil(want/2)`；池子里那一段按 `depth` 算得更宽，这里取
     # 交集。`reserve` 可能更小（原 query 只命中一两条父块），也可能为 0（单路）。
-    seats = min(reserve, _reserve_seats(top_k))
+    seats = min(reserve, _reserve_seats(want))
     if not library:
-        return _rerank_top(question, fused, top_k, reserve=seats)
+        return keep_by_score(_rerank_top(question, fused, want, reserve=seats), keep,
+                             at_least=top_k)
     # 跨批融合在**折叠之后**做（`parent` 一致时两批都是同一粒度），理由见
     # docstring 的 `library=True` 那一段。
     extra = _library_batch(question, depth, filters, exclude=sources, parent=parent,
                            drop_external=drop_external)
     merged, merged_reserve = _merge_batches(fused, extra, depth, parent=parent)
-    return _rerank_top(question, merged, top_k,
-                       reserve=min(merged_reserve, _reserve_seats(top_k)))
+    return keep_by_score(
+        _rerank_top(question, merged, want,
+                    reserve=min(merged_reserve, _reserve_seats(want))), keep,
+        at_least=top_k)
 
 
 async def _search_multi_core(

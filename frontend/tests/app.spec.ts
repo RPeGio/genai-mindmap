@@ -1,4 +1,4 @@
-﻿import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia } from 'pinia';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -324,17 +324,111 @@ describe('节点引用', () => {
     expect(wrapper.text()).toContain('矩阵的秩');
   });
 
-  it('没有引用的节点明确说明没有，而不是留一片空白', async () => {
+  it('没有引用的节点明确说明没有，并给出全图覆盖率（不是一个坏掉的功能）', async () => {
     const wrapper = mountApp();
     const store = useMindMapStore();
     store.preview(withRefs([]), 'right');
     store.select('r');
     await wrapper.vm.$nextTick();
 
-    expect(wrapper.text()).toContain('这个节点没有来源引用');
+    const empty = wrapper.get('[data-test="ref-empty"]');
+    expect(empty.text()).toContain('这个节点没有原文引用');
+    // 全图 0 个节点有引用 → 说清是"没有可回查的材料"，而不是让用户去点空白
+    expect(empty.text()).toContain('都没有原文引用');
   });
 
-  it('点引用打开右侧抽屉；手边没有原文时说明只能看摘录', async () => {
+  /**
+   * `origin` 落地之后的那个硬要求：**界面上不再有一句把两件事并列的免责声明**。
+   *
+   * 三档各说各的，判据是"下一步动作不同"：
+   *   - `generated` → 可以补材料再生成一次；
+   *   - `manual` → 本来就没有原文可引，不必处理；
+   *   - `unknown` → 界面不替它归因。
+   *
+   * 这三条必须能红：把 `NO_CITE_NOTE` 换回原来那句"……或者这个节点是你自己加的"，
+   * 后两条立刻失败（那句既不说"不必处理"，也不说"不判断原因"）。
+   */
+  describe('没有引用那句按来历分开说', () => {
+    const withOrigin = (origin: 'generated' | 'manual' | 'unknown' | undefined) => ({
+      title: '分来历',
+      root: {
+        id: 'r',
+        label: '根',
+        children: [{
+          id: 'a', label: '甲', children: [], ...(origin ? { origin } : {}),
+        }],
+      },
+    });
+
+    const mountWith = async (origin: 'generated' | 'manual' | 'unknown') => {
+      const wrapper = mountApp();
+      const store = useMindMapStore();
+      store.preview(withOrigin(origin), 'right');
+      store.select('a');
+      await wrapper.vm.$nextTick();
+      return wrapper;
+    };
+
+    it('generated：说成"模型没找到对应句子"，并给出可以做的事', async () => {
+      const why = (await mountWith('generated')).get('[data-test="ref-empty-why"]');
+      expect(why.text()).toContain('生成时写的');
+      expect(why.text()).toContain('补一份材料');
+      // 这一档最容易被写成"不必处理"——那是 `manual` 的话
+      expect(why.text()).not.toContain('不必处理');
+    });
+
+    it('manual：说清"不来自生成链路、不必处理"，不冒充成生成产出', async () => {
+      const why = (await mountWith('manual')).get('[data-test="ref-empty-why"]');
+      expect(why.text()).toContain('不来自生成链路');
+      expect(why.text()).toContain('不必处理');
+      expect(why.text()).not.toContain('没在材料里找到');
+    });
+
+    it('unknown：不替旧图下结论', async () => {
+      const why = (await mountWith('unknown')).get('[data-test="ref-empty-why"]');
+      expect(why.text()).toContain('没有来历记录');
+      expect(why.text()).toContain('不判断原因');
+      // 既不能说成生成产出（"可以补材料"），也不能说成手加（"不必处理"），
+      // 也不能替它编一个原因（"这张图是旧的"——第三方导入与演示内容同样是 unknown）
+      expect(why.text()).not.toContain('补一份材料');
+      expect(why.text()).not.toContain('不来自生成链路');
+      expect(why.text()).not.toContain('之前保存的');
+    });
+
+    it('全图那句把"没有引用"按来历拆成计数，而不是一句免责', async () => {
+      const wrapper = mountApp();
+      const store = useMindMapStore();
+      // 2 个生成 + 1 个手加 + 1 个旧数据，全都没有引用
+      store.preview({
+        title: '混的',
+        root: {
+          id: 'r', label: '根', origin: 'generated',
+          children: [
+            { id: 'a', label: '甲', children: [], origin: 'generated' },
+            { id: 'b', label: '乙', children: [], origin: 'manual' },
+            { id: 'c', label: '丙', children: [], origin: 'unknown' },
+          ],
+        },
+      }, 'right');
+      store.select('a');
+      await wrapper.vm.$nextTick();
+
+      const text = wrapper.get('[data-test="ref-empty"]').text();
+      expect(text).toContain('2 个是生成时没在材料里找到对应句子');
+      expect(text).toContain('1 个不来自生成链路');
+      expect(text).toContain('1 个没有来历记录');
+      // 旧那句的两个并列词一个都不能留
+      expect(text).not.toContain('或者');
+    });
+  });
+
+  it('点引用打开右侧抽屉；来源不在知识库里时说明只能看摘录', async () => {
+    // 抽屉会按 `source_id` 去知识库取原文——这份临时来源（`s1`）不在库里，后端 404。
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: false,
+      status: 404,
+      json: async () => ({ code: 'not_found', message: '这份来源不在知识库里' }),
+    })));
     const wrapper = mountApp();
     const store = useMindMapStore();
     store.preview(withRefs([{ source_id: 's1', page: 2, quote: '矩阵的秩' }]), 'right');
@@ -342,10 +436,12 @@ describe('节点引用', () => {
     await wrapper.vm.$nextTick();
 
     await buttonByText(wrapper, '矩阵的秩').trigger('click');
-    const drawer = wrapper.find('[aria-labelledby="ref-title"]');
+    await flushPromises();
+    const drawer = wrapper.find('[data-test="ref-drawer"]');
     expect(drawer.exists()).toBe(true);
+    // 摘录始终看得见：取不到原文不该连这句话一起消失。
     expect(drawer.text()).toContain('矩阵的秩');
-    expect(drawer.text()).toContain('原文没有随导图保存');
+    expect(drawer.find('[data-test="ref-note"]').text()).toContain('原文没能读取');
   });
 
   it('本次会话解析过的来源能在抽屉里高亮命中句', async () => {
@@ -360,9 +456,15 @@ describe('节点引用', () => {
     await wrapper.vm.$nextTick();
 
     await buttonByText(wrapper, '矩阵的秩等于').trigger('click');
-    const drawer = wrapper.find('[aria-labelledby="ref-title"]');
+    const drawer = wrapper.find('[data-test="ref-drawer"]');
+    // ① 先看到那句引用本身（不点上下文也有）。
+    expect(drawer.text()).toContain('矩阵的秩等于');
+
+    // ② 点「看上下文」才展开高亮——分两步是为了"先确认是不是这句"。
+    await drawer.get('[data-test="ref-context-toggle"]').trigger('click');
+    await flushPromises();
     expect(drawer.find('mark').text()).toBe('矩阵的秩等于');
-    expect(drawer.text()).not.toContain('原文没有随导图保存');
+    expect(drawer.find('[data-test="ref-note"]').exists()).toBe(false);
   });
 });
 
@@ -833,5 +935,211 @@ describe('知识库入口', () => {
     await buttonByText(wrapper, '知识库').trigger('click');
     await vi.waitFor(() => expect(wrapper.text()).toContain('还是空的'));
     expect(wrapper.text()).toContain('带着材料生成一次导图');
+  });
+
+  /** 删除一条材料：`DELETE /knowledge/library/{id}`，列表随之刷新。 */
+  function stubDelete(list: LibraryList, after: LibraryList) {
+    let deleted = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/health')) {
+        return { ok: true, status: 200, json: async () => ({ status: 'ok', version: 'dev' }) } as unknown as Response;
+      }
+      if (init?.method === 'DELETE' && url.includes('/knowledge/library/')) {
+        deleted = true;
+        const cited = list.items[0]?.cited_by ?? 0;
+        return {
+          ok: true, status: 200,
+          json: async () => ({ source_id: 'src-1', deleted: true, cited_by: cited }),
+        } as unknown as Response;
+      }
+      if (url.includes('/knowledge/library')) {
+        return { ok: true, status: 200, json: async () => (deleted ? after : list) } as unknown as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({}) } as unknown as Response;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  /**
+   * 材料行那个删除按钮。
+   *
+   * 按 `data-test` 而不是按文本「删除」：同一个抽屉里还有别名行的删除，左边的历史
+   * 抽屉里还有导图的删除。三个都叫「删除」时这条用例只能靠"第一个匹配"站住，而
+   * 文档顺序不是契约（见 `delete-actions.spec.ts`）。
+   */
+  function deleteButton(wrapper: VueWrapper) {
+    return wrapper.find('[data-test="library-source-delete"]');
+  }
+
+  it('删未被引用的材料：不问直接删，删完刷新列表并说明结果', async () => {
+    const fetchMock = stubDelete(
+      { total: 1, items: [entry({ cited_by: 0 })] },
+      { total: 0, items: [] },
+    );
+    const confirm = vi.spyOn(window, 'confirm');
+    const wrapper = mountApp();
+    await flushPromises();
+
+    await buttonByText(wrapper, '知识库').trigger('click');
+    await vi.waitFor(() => expect(wrapper.text()).toContain('管理办法.pdf'));
+
+    const remove = deleteButton(wrapper);
+    expect(remove).toBeTruthy();
+    expect(remove!.attributes('title')).toContain('还没有被任何导图引用');
+    await remove!.trigger('click');
+    await vi.waitFor(() => expect(wrapper.text()).toContain('已删除'));
+
+    // 没被引用就没有"后果"要确认——弹一次只会训练用户闭眼点掉后面的确认框。
+    expect(confirm).not.toHaveBeenCalled();
+    const call = fetchMock.mock.calls.find(
+      ([, init]) => (init as RequestInit | undefined)?.method === 'DELETE');
+    expect(String(call?.[0])).not.toContain('force=true');
+    // 删完必须重新读列表：留着那一行会让人下次以为"没删掉"。
+    await vi.waitFor(() => expect(wrapper.text()).toContain('还是空的'));
+    confirm.mockRestore();
+  });
+
+  it('删被引用的材料：先确认，确认后带 force=true 才真删', async () => {
+    const fetchMock = stubDelete(
+      { total: 1, items: [entry({ cited_by: 2 })] },
+      { total: 0, items: [] },
+    );
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const wrapper = mountApp();
+    await flushPromises();
+
+    await buttonByText(wrapper, '知识库').trigger('click');
+    await vi.waitFor(() => expect(wrapper.text()).toContain('管理办法.pdf'));
+
+    await deleteButton(wrapper)!.trigger('click');
+    await vi.waitFor(() => expect(wrapper.text()).toContain('已删除'));
+
+    // 确认框里必须出现"几张图"与"不可恢复"：正文是证据的最终依据，删掉补不回来。
+    expect(confirm).toHaveBeenCalledTimes(1);
+    const asked = String(confirm.mock.calls[0]?.[0] ?? '');
+    expect(asked).toContain('2 张导图');
+    expect(asked).toContain('来源原文不可用');
+    const call = fetchMock.mock.calls.find(
+      ([, init]) => (init as RequestInit | undefined)?.method === 'DELETE');
+    expect(String(call?.[0])).toContain('force=true');
+    // 回执里的 cited_by 要出现在结论里：用户得知道哪几张图受了影响。
+    expect(wrapper.text()).toContain('2 张导图引用它');
+    confirm.mockRestore();
+  });
+
+  it('用户取消确认就一个请求都不发', async () => {
+    const fetchMock = stubDelete(
+      { total: 1, items: [entry({ cited_by: 3 })] },
+      { total: 0, items: [] },
+    );
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const wrapper = mountApp();
+    await flushPromises();
+
+    await buttonByText(wrapper, '知识库').trigger('click');
+    await vi.waitFor(() => expect(wrapper.text()).toContain('管理办法.pdf'));
+
+    await deleteButton(wrapper)!.trigger('click');
+    await flushPromises();
+
+    expect(confirm).toHaveBeenCalledTimes(1);
+    // 关键：取消之后材料还在列表里，而且没有任何 DELETE 发出去。
+    expect(wrapper.text()).toContain('管理办法.pdf');
+    expect(fetchMock.mock.calls.some(
+      ([, init]) => (init as RequestInit | undefined)?.method === 'DELETE')).toBe(false);
+    confirm.mockRestore();
+  });
+});
+
+describe('实体别名入口', () => {
+  const edge = {
+    alias: '市场监管总局',
+    canonical: '国家市场监督管理总局',
+    source: 'substring',
+    similarity: 0.93,
+    created_at: '2026-11-16T10:00:00.000Z',
+  };
+
+  function stubAliases(items: (typeof edge)[], configured = true) {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/health')) {
+        return { ok: true, status: 200, json: async () => ({ status: 'ok', version: 'dev' }) } as unknown as Response;
+      }
+      if (init?.method === 'DELETE' && url.endsWith('/knowledge/aliases')) {
+        // 清空整表：与"删一条"（下面那一支）是两个不同的端点，回执形状也不同
+        // （`AliasClearance` 只有 `deleted` 一个字段，没有"哪一条"）。
+        return {
+          ok: true, status: 200,
+          json: async () => ({ deleted: items.length }),
+        } as unknown as Response;
+      }
+      if (init?.method === 'DELETE' && url.includes('/knowledge/aliases/')) {
+        return {
+          ok: true, status: 200,
+          json: async () => ({ alias: edge.alias, deleted: 1 }),
+        } as unknown as Response;
+      }
+      if (url.includes('/knowledge/aliases')) {
+        return {
+          ok: true, status: 200,
+          json: async () => ({ items, total: items.length, configured }),
+        } as unknown as Response;
+      }
+      if (url.includes('/knowledge/library')) {
+        return { ok: true, status: 200, json: async () => ({ items: [], total: 0 }) } as unknown as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({}) } as unknown as Response;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  it('展开「实体别名」列出合并结果与依据，删掉那一条', async () => {
+    const fetchMock = stubAliases([edge]);
+    const wrapper = mountApp();
+    await flushPromises();
+
+    await buttonByText(wrapper, '知识库').trigger('click');
+    await flushPromises();
+    // 默认收起：进抽屉不该顺手多打一次图存储——那里可能连不上。
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/knowledge/aliases'))).toBe(false);
+
+    await buttonByText(wrapper, '查看').trigger('click');
+    await vi.waitFor(() => expect(wrapper.text()).toContain('市场监管总局'));
+
+    // 「别名 → 主名」与落库依据都要看得见：凭构词关系合的与凭向量兜底合的不是一回事。
+    expect(wrapper.text()).toContain('→');
+    expect(wrapper.text()).toContain('国家市场监督管理总局');
+    expect(wrapper.text()).toContain('构词关系');
+    expect(wrapper.text()).toContain('找出可合并的实体');
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/aliases/candidates'))).toBe(false);
+
+    // 按 `data-test` 定位而不是按文本「删除」：那个抽屉里同时有材料行的删除与别名行的
+    // 删除，两个都曾只写「删除」，只能靠"第几个"区分——而那正是缺陷本身（见
+    // `delete-actions.spec.ts`）。
+    const remove = wrapper.get('[data-test="alias-delete"]');
+    await remove!.trigger('click');
+    await vi.waitFor(() => expect(wrapper.text()).toContain('已删掉'));
+    const del = fetchMock.mock.calls.find(
+      ([, init]) => (init as RequestInit | undefined)?.method === 'DELETE');
+    // 别名含中文：必须编码，否则某些环境下路径会被截断。
+    expect(String(del?.[0])).toContain(encodeURIComponent('市场监管总局'));
+  });
+
+  it('图存储没开时说的是"这一层没启用"，不是"没有别名"', async () => {
+    stubAliases([], false);
+    const wrapper = mountApp();
+    await flushPromises();
+
+    await buttonByText(wrapper, '知识库').trigger('click');
+    await flushPromises();
+    await buttonByText(wrapper, '查看').trigger('click');
+    await vi.waitFor(() => expect(wrapper.text()).toContain('图存储没有启用'));
+
+    // 两条建议完全不同（去配 Neo4j vs 去跑实体消解），所以不能共用一句话。
+    expect(wrapper.text()).not.toContain('还没有别名');
   });
 });

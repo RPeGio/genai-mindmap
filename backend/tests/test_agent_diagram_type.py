@@ -194,17 +194,17 @@ def _load_baseline_tools():
         return sys.modules[name]
     module_path = BACKEND / f"_{name}.py"
     module_path.write_text(source, encoding="utf-8")
-    # 那个年代的 tools.py 会 `from app.generation.service import MIN_BRANCHES`，
-    # 而这个常量在 2026-11-28 被删掉了（分支数不再设下限，见 generation/service.py
-    # 顶部注释）。删掉它是对的，但把旧模块变得不可载入——基线测试连"逐字节比对
-    # 别的东西"都做不成了。所以这里给**旧模块**把符号借回来：只影响基线自己的
-    # 行为（它拿这个值去判"少于 3 条就失败"，与当年一致），现在的代码不读它；
-    # 用完立刻摘掉，免得这个幻影常量漏进同一进程里的其它测试。
+    # 那个年代的 tools.py 会 `from app.generation.service import MIN_BRANCHES`。
+    # dev 分支一度把它删掉（分支数不设下限），合并之后它回来了（三分支处置，见
+    # generation/service.py 顶部注释），所以这个垫片改成**条件式**：常量不在时才借
+    # 给旧模块，在就什么都不做。反面写法（无条件赋值 + finally 删）在正常路径上会
+    # 把常量从模块上摘掉，同进程里排在后面的用例全部 `F821`——那正是这条断言当年
+    # 想防的事，只是防错了方向。
     import app.generation.service as _service
 
-    assert not hasattr(_service, "MIN_BRANCHES"), \
-        "常量已删；这个垫片只在它不存在时才该生效"
-    _service.MIN_BRANCHES = 3
+    borrowed = not hasattr(_service, "MIN_BRANCHES")
+    if borrowed:
+        _service.MIN_BRANCHES = 3
     try:
         spec = importlib.util.spec_from_file_location(name, module_path)
         assert spec and spec.loader
@@ -217,7 +217,8 @@ def _load_baseline_tools():
         sys.modules.pop(name, None)
         raise
     finally:
-        del _service.MIN_BRANCHES
+        if borrowed:
+            del _service.MIN_BRANCHES
         module_path.unlink(missing_ok=True)
     return module
 
@@ -248,6 +249,24 @@ def _snapshot(module, *, request_diagram_type: str | None, arguments: dict) -> t
         result = _run(module._generate_deep(args, ctx))
     assert result.ok, result.content
     return result.content, result.data, ctx.candidate.model_dump()
+
+
+def _strip_origin(node: dict) -> dict:
+    """去掉 `origin` 之后的节点树（递归）。
+
+    与 `test_edges.py` 的同名函数是同一处例外、同一份理由：`Node.origin` 是这个基线
+    之后才加的契约字段，记的是"这个节点怎么写进来的"，树的形状一个字节都没动。
+    剥之前先证明基线里它只有缺省值 / `manual`、新树里只有 `generated`——否则剥皮会
+    掩盖真正的行为改变。
+    """
+    out = {key: value for key, value in node.items() if key != "origin"}
+    out["children"] = [_strip_origin(child) for child in node.get("children", [])]
+    return out
+
+
+def _origins_in(node: dict) -> list[str]:
+    return [node.get("origin")] + [item for child in node.get("children", [])
+                                   for item in _origins_in(child)]
 
 
 class TestRequestWithoutDiagramTypeIsUnchanged:
@@ -293,8 +312,18 @@ class TestRequestWithoutDiagramTypeIsUnchanged:
         assert new_content == old_content
         assert json.dumps(comparable, ensure_ascii=False, sort_keys=True) == \
                json.dumps(old_data, ensure_ascii=False, sort_keys=True)
-        assert json.dumps(new_tree, ensure_ascii=False, sort_keys=True) == \
-               json.dumps(old_tree, ensure_ascii=False, sort_keys=True)
+        # `Node.origin` 那处例外的两半。基线跑的是"旧的 `tools.py` + 现在的
+        # `ops.py`"：旧代码从不写这个字段，所以直接建出来的节点停在缺省 `unknown`，
+        # op 落的节点带着现在执行器写的 `manual`。两句话合起来是"基线这一路从不产出
+        # `generated`"，而新树整棵都是它——剥掉的那一列里因此只有本次新增的行为。
+        assert set(_origins_in(old_tree["root"])) <= {"unknown", "manual"}, \
+            "基线不该出现 generated：出现了说明它其实已经在写这个字段"
+        assert set(_origins_in(new_tree["root"])) == {"generated"}, \
+            "剥掉 origin 的前提是它的取值只有一个正确值"
+        assert json.dumps(_strip_origin(new_tree["root"]), ensure_ascii=False,
+                          sort_keys=True) == \
+               json.dumps(_strip_origin(old_tree["root"]), ensure_ascii=False,
+                          sort_keys=True)
 
     def test_tool_schema_is_byte_identical_when_no_type_is_fixed(self):
         """请求没定图型时，下发给模型的工具定义与 `2ed92ac` 一字不差。
@@ -302,18 +331,34 @@ class TestRequestWithoutDiagramTypeIsUnchanged:
         这一条守的是"老前端看不到任何变化"：参数还在、描述还是那句"diagram_type
         选图型"、没有多出隐藏字段。改描述时最容易在这里露馅。
 
-        有一处**有意**的差异：`branches` 的下限。当年 `ge=3` 是 `MIN_BRANCHES`
-        那条硬失败的一部分——模型要 2 条分支会在参数校验层就被拒掉，跟 `_generate`
-        里"少于 3 条就整轮失败"是同一个洞的两个口。2026-11-28 那条硬失败删掉了
-        （分支数按需定，见 `GenerateDeepArgs.branches` 的注释），参数层的口也一起
-        放开成 `ge=1`。所以比对时把这一处归一化：其余 705+ 个字符仍然逐字节比。
+        **两处例外，且例外本身被断言了**：`branches.description` 从"一级分支数量上限"
+        改成了"已废弃：…填什么都不会改变结果"，`parameters.description`（模型 docstring）
+        里关于它的那半句也跟着改（`docs/BRANCH-CAP.md` §5.2.1）。那个字段早就不控制任何
+        东西（`app/**` 里零读取），旧描述是一句**错话**；改的是它，不是行为。所以下面把
+        这两格归一化之后再整份比——别的任何一格变了、或者这两格被改回旧口径，断言各自会红。
         """
+        def _normalized(schema: dict) -> dict:
+            clone = json.loads(json.dumps(schema, ensure_ascii=False))
+            parameters = clone["function"]["parameters"]
+            parameters["description"] = "<params>"
+            parameters["properties"]["branches"]["description"] = "<inert>"
+            return clone
+
         baseline = _load_baseline_tools()
         old = baseline._TOOL_SPECS["mindmap_generate_deep"]().schema()
         new = _generate_deep_spec().schema()
-        normalized = json.dumps(new, ensure_ascii=False, sort_keys=True).replace(
-            '"minimum": 1, "title"', '"minimum": 3, "title"')
-        assert normalized == json.dumps(old, ensure_ascii=False, sort_keys=True)
+
+        old_parameters = old["function"]["parameters"]
+        new_parameters = new["function"]["parameters"]
+        assert "期望值" in old_parameters["description"], (
+            "基线那一头的旧口径变了——改了说明基线选错或这处已被人动过")
+        assert "历史遗留的无效字段" in new_parameters["description"]
+        assert old_parameters["properties"]["branches"]["description"] == "一级分支数量上限"
+        new_description = new_parameters["properties"]["branches"]["description"]
+        assert "已废弃" in new_description and "上限" not in new_description
+
+        assert json.dumps(_normalized(new), ensure_ascii=False, sort_keys=True) == \
+               json.dumps(_normalized(old), ensure_ascii=False, sort_keys=True)
 
 
 # ---------------------------------------------------------------- 3. 两处打架

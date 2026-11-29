@@ -16,7 +16,6 @@
 from __future__ import annotations
 
 
-import pytest
 from fastapi.testclient import TestClient
 
 from app.auth import identity, store, throttle

@@ -24,6 +24,7 @@ import pytest
 
 from app.agent.contracts import AgentRunRequest, RunBudget, RunContext, ToolCall
 from app.agent.tools import (
+    NO_BRANCH_CAP_RULE,
     OUTLINE_HEADER,
     OUTLINE_MIN_COVERAGE,
     PLAN_PROMPT,
@@ -163,6 +164,47 @@ def test_list_item_without_blank_line_after_is_filtered_out():
     text = ran + "\n" + "一、实验环境\n\n" + FILLER + "\n\n" + "二、实验步骤\n\n" + FILLER + "\n"
     entries = heading_outline([_source(text)])
     assert _titles(entries) == ["实验环境", "实验步骤"]
+
+
+def test_numbered_heading_right_above_its_body_is_still_a_heading():
+    """`一、背景` 的下一行就是正文（**没有空行**）也是标题。
+
+    "标题后面空一行"是**排版**习惯（markdown、docx 导出都是这样），不是文档结构；
+    而中文手写材料十有八九是紧贴的。这条原来一律被挡掉，实测后果是
+    `backend/scripts/acc_samples.json` 那 20 条真实材料**一条目录都抽不出来**——
+    骨架那一次只剩"主题 + 文件名"，一级分支只能按模型对这类文档的先验走
+    （`docs/OFF-TOPIC-AND-FEW-BRANCHES.md`）。
+    """
+    text = (
+        "一、背景\n现有做法是人工 fork 仓库翻译，译文分散、术语不统一。\n\n"
+        "二、目标\n1. 同步延迟 7 天内。\n2. 术语表覆盖率 90%。\n\n"
+        "三、风险\n1. 上游改结构会导致指纹失效。\n"
+    )
+    entries = heading_outline([_source(text)])
+    assert _titles(entries) == ["背景", "目标", "风险"]
+
+
+def test_sentence_tail_marks_a_prose_line_not_a_heading():
+    """以句末标点收尾的候选是**一句话**，不是章节名。
+
+    实测那三条（S17/S19/S20 项目立项）的"目录"就是
+    `3. 半年内支持 20 个热门项目、100 位贡献者。` 这种正文列表项：它们满足
+    "大写编号 + 后面跟空行"两条版式证据，于是成了目录里仅有的两条，把骨架钉在
+    2 条一级分支上 → `MIN_BRANCHES = 3` 判废。句末标点是这批假阳性唯一共有的、
+    与版式无关的特征。
+    """
+    text = (
+        "一、目标\n"
+        "1. 同步延迟 7 天内。\n"
+        "2. 术语表覆盖率 90%。\n"
+        "3. 半年内支持 20 个热门项目、100 位贡献者。\n\n"
+        "二、风险\n"
+        "1. 上游改结构会导致指纹大面积失效。\n"
+        "2. 机译成本随项目数线性增长。\n"
+        "3. 志愿者流失，需要贡献榜与荣誉机制。\n"
+    )
+    entries = heading_outline([_source(text)])
+    assert _titles(entries) == ["目标", "风险"]
 
 
 def test_repeated_header_is_deduplicated_keeping_first_position():
@@ -395,31 +437,47 @@ def test_outline_is_absent_when_material_has_no_outline():
     result, model = _run_deep(sources)
     assert result.ok, result.content
     assert OUTLINE_HEADER not in model.plan_user
-    # 与没有目录时逐字相同：主题 + 条数要求
-    assert model.plan_user.startswith("主题：管理办法\n根据内容实际包含的方面")
+    # 没有目录时进 prompt 的只有**清单**（`_material_inventory`），章节块一个字不加：
+    # 主题 → 清单 → 条数要求。这条断言在加清单之前是"主题后面直接跟条数要求"，
+    # 加清单之后中间多了一段——**这是本次改动的意图**，不是回归；"没有材料时逐字节
+    # 不变"那条不变量由 `test_plan_ask_without_outline_is_unchanged` 单独钉着。
+    # 表头不含份数：那个数字在薄批上会被读成"该切几条分支"（`docs/GRAPH-SCALE.md`
+    # 第 11 节），所以逐字节钉住的这一行只剩字数。
+    assert model.plan_user.startswith(
+        "主题：管理办法\n\n这次的材料（合计 1,400 字，没有可用的章节标题）：")
+    # 清单在**收尾要求**之前。这一条原先锚在"最多 3 条"上——不设限之后那句已经不进
+    # 提示词了（`tools.NO_BRANCH_CAP_RULE`），收尾那一段只剩判据，所以改锚判据。
+    # 钉的仍然是同一件事：清单在前、收尾在后（顺序即权重）。
+    assert model.plan_user.index("这次的材料") < model.plan_user.index(NO_BRANCH_CAP_RULE)
 
 
 def test_plan_ask_without_outline_is_unchanged():
-    """没有目录时 user 消息的形状不变（回归口径）。
+    """没有目录、也没有材料时 user 消息的形状（回归口径）。
 
     「20 字」在 2026-11 这次改动里改成了 16：`PLAN_PROMPT` 一直说的是 16、
     `_skeleton_titles` 也按 16 截，只有这一句 user 说 20——模型照 user 写，
     写出来就被截，一级分支标题从中间断掉。三处现在都读
     `GENERATED_LABEL_MAX_CHARS`。
+
+    收尾那一句从"最多 3 条 + 用足别凑"两句变成**一句判据**（`NO_BRANCH_CAP_RULE`）：
+    条数不再由代码定（`tools._plan_ask` 的 docstring）。这条用例的价值不变——它是
+    纯主题那一路上唯一一份"逐字节"的 user 快照。
     """
-    assert _plan_ask("管理办法", 3) == (
+    assert _plan_ask("管理办法") == (
         "主题：管理办法\n"
-        "根据内容实际包含的方面来定一级分支数量，最多 3 条。\n"
-        "材料层次多就用足、内容单薄就少给，不要为了凑数把不同的事塞进同一支。\n"
+        f"{NO_BRANCH_CAP_RULE}\n"
         "每条不超过 16 字，互不重叠，按逻辑顺序排列。"
     )
 
 
-def test_plan_ask_puts_outline_between_topic_and_count():
-    """目录在主题之后、条数要求之前：先看结构，再数条数。"""
-    ask = _plan_ask("管理办法", 3, outline=OUTLINE_HEADER + "\n1. 预算审批（约占 40%）")
+def test_plan_ask_puts_outline_between_topic_and_the_rule():
+    """目录在主题之后、收尾判据之前：先看结构，再定条数。
+
+    名字里的 `count` 换成了 `the_rule`：那一段现在是一句判据，不是一个数。
+    """
+    ask = _plan_ask("管理办法", outline=OUTLINE_HEADER + "\n1. 预算审批（约占 40%）")
     assert ask.index("主题：管理办法") < ask.index(OUTLINE_HEADER)
-    assert ask.index(OUTLINE_HEADER) < ask.index("最多 3 条")
+    assert ask.index(OUTLINE_HEADER) < ask.index(NO_BRANCH_CAP_RULE)
 
 
 def test_skeleton_outline_reports_whole_material_shares():

@@ -2,13 +2,29 @@ import type { Edge as FlowEdge, Node as FlowNode } from '@vue-flow/core';
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 
-import { ApiError, createMindMap, getMindMap, getRun, listMindMaps, listRuns, markRunSaved, runAgentStream, updateMindMap } from '../api/client';
+import { ApiError, createMindMap, deleteMindMap, getMindMap, getRun, listMindMaps, listRuns, markRunSaved, runAgentStream, updateMindMap } from '../api/client';
 import type { AgentEvent, AgentRunRequest, DiagramContent, DiagramTypeChoice, EdgeKind, MapRecord, MindEdge, MindMapContent, MindNode, MindRelation, NodeColor, OpBatch, RunSummary, Source, SourceRef } from '../api/types';
 import { directionOf, withDirection } from '../mindmap/direction';
-import { diffEdits, EDIT_EVENT_LIMIT, generateEvent, type EditActor, type EditEvent } from '../mindmap/edit-log';
+import {
+  detachMessage,
+  dropMessage,
+  insertMessage,
+  planDetach,
+  planDrop,
+  planInsert,
+  type DetachRejectionCode,
+  type DropIntent,
+  type DropPlanOk,
+  type DropRejectionCode,
+  type InsertIntent,
+  type InsertRejectionCode,
+} from '../mindmap/drop-plan';
+import { diffEdits, EDIT_EVENT_LIMIT, generateEvent, type EditActor, type EditEvent, type EditKind } from '../mindmap/edit-log';
 import { CONNECTION_LOST, guideForFailure, INVALID_SOURCES, NO_CONTENT, type FailureGuide } from '../mindmap/failures';
+import { evictCount } from '../mindmap/history-limit';
+import { moveScopeProblem } from '../mindmap/move-scope';
 import { applyOps } from '../mindmap/ops';
-import { buildRefIndex } from '../mindmap/refs';
+import { buildRefIndex, refCoverage } from '../mindmap/refs';
 import { diagnosticCount, diagnosticsHint } from '../mindmap/run-status';
 import {
   canvasEdgesOf,
@@ -21,10 +37,10 @@ import {
   edgeEndpointLabel,
   findIn,
   findParentIn,
-  iterNodesIn,
   isContainerRoot,
   isFlow,
   isTree,
+  iterNodesIn,
   kindOf,
   nodeShapeOf,
   pathToIn,
@@ -32,16 +48,29 @@ import {
   rootsOf,
   stageInnerEdgesOf,
   stageOfNode,
+  withRoots,
   type NodeRole,
   type NodeShape,
 } from '../mindmap/shape';
 import { sourceInputError } from '../sources/input';
 import { useSourcesStore } from './sources';
-import { childSide, NODE_SIZE, type ChildSide, type Direction } from '../canvas/layout/tidy';
+import { childSide, layoutTidy, NODE_SIZE, type ChildSide, type Direction } from '../canvas/layout/tidy';
 import { diagramTypeOf, layoutDiagram, type DiagramLayout } from '../canvas/layout';
 import type { NodeSize } from '../canvas/layout/flow';
 import {
+  MINDMAP_BRANCH_BADGE_MIN_HIDDEN,
+  MINDMAP_VISIBLE_NODE_LIMIT,
+  foldActionOf,
+  revealedOptions,
+  viewTree,
+  type FoldInfo,
+  type FoldOpenReason,
+  type ViewTreeOptions,
+  type ViewTreeResult,
+} from '../canvas/view-collapse';
+import {
   addChild,
+  addChildAt,
   addEdge as addEdgeToContent,
   addSibling,
   charLength,
@@ -61,6 +90,58 @@ import {
 
 /** 画布节点上最多显示的字数（按码点算，避免把 emoji 切成半个）。 */
 export const TRUNCATE_CHARS = 24;
+
+/**
+ * 拖动落点的预演结果：松手之后它会落在哪儿、这一步合不合法。
+ *
+ * `rect` 是**松手之后的真实位置**（flow 坐标，节点左上角），不是"光标当前位置"。
+ * 两者的区别就是这一轮的全部设计：坐标仍然只有一个来源（布局），拖动表达的是
+ * **结构**；幽灵框把这个结构的结果提前画出来，于是"手拖的位置"从来不需要被保存，
+ * `Node.pos` 也一直不需要被写（见 `docs/NODE-DRAG.md` §1）。
+ */
+export interface MovePreview {
+  /**
+   * **这个落点允不允许**（结构层的结论）。
+   *
+   * 它只管"能不能落"，不管"能不能画出来"：`rect` 缺失（几何算不出来）时它仍然是
+   * `true`。这两件事曾经混在一起——预算截断的树上把节点挂深一层，预演拿不到坐标
+   * 就返回 `ok:false, reason:'算不出落点'`，而画布拿 `ok` 当"能不能落"，于是结构
+   * 完全合法的拖动变成死手势（松手什么都不发生、`status` 也不写）。
+   *
+   * 所以读它的地方只有一条判据：`false` ⟹ 不要改内容，把 `reason` 说给用户听。
+   */
+  ok: boolean;
+  /**
+   * 拒绝原因分类。`not-tree` 是"这条图型上这个动作整类不做"。
+   *
+   * 三种拒绝各有一套 code（移动 / 断开 / 新增）：它们不进同一个判据表，但**读它的人
+   * 是同一个**——`dragOverlay` 与 `status` 只关心"是哪一类原因"，文案本身在各自的
+   * `plan*` 里。合成一套联合编码会让 `planDrop` 的六种与 `planDetach` 的四种共享一张
+   * 命名空间，而它们之间没有任何一种可以互换。
+   *
+   * `'cross-container'` 是第二轮**新加**的那一档，含义与前两类都不同：手势本身合法、
+   * 结构上也能算出来，但它跨过了"这一步属于哪个阶段 / 这条原因属于哪根骨"这条线
+   * （判据与三条理由在 `mindmap/move-scope.ts`）。它属于移动那一套，所以不进
+   * `DropRejectionCode`——那个类型是 `planDrop` 的输出，而 `planDrop` 看不到容器。
+   */
+  code?: DropRejectionCode | DetachRejectionCode | InsertRejectionCode | 'not-tree' | 'cross-container';
+  /** 直接给用户看的那句话（非法时画布把它画在光标旁）。 */
+  reason?: string;
+  /** 落点父节点 id（"它会挂到谁下面"）。 */
+  parentId?: string;
+  index?: number;
+  /**
+   * 这一次是**断开**：被断掉的那个父节点 id。
+   *
+   * 单独一个字段而不是复用 `parentId`：断开之后 `parentId` 是根（新位置），而"要断的是
+   * 哪条边"说的是**旧树**里的那个父。预览层要拿它画目标光圈——空白处没有任何视觉锚点
+   * 告诉用户会断掉哪条边，那一圈就是这个功能的可读性本身（`docs/NODE-EDIT.md` §一）。
+   */
+  detachedFrom?: string;
+  /** 落点左上角 + 尺寸，画布据此画那个虚线幽灵框。**可能缺失**（几何算不出来时
+   * 只给结构结论、不画框），读它的地方必须容忍 `undefined`。 */
+  rect?: { x: number; y: number; width: number; height: number };
+}
 
 /** 撤销栈上限。整树快照一步几 KB，50 步封顶，内存与手感都够用。 */
 export const HISTORY_LIMIT = 50;/**
@@ -622,6 +703,50 @@ export interface MindNodeData {
    * 被动过。清单在 `commitGenerated` 里冻结一次（`generatedChanges`）。
    */
   changed?: boolean;
+  /**
+   * 视图层收起：这一屏**还有几个直接子节点没画出来**。
+   *
+   * 与 `expandable` 不是一回事，别混：`expandable` 说的是"模型还能不能再长"
+   * （三态，跟着数据走），这个数说的是"这一屏少画了几个"（跟着视图走）。
+   * 一个节点可以 `expandable: 'no'`（内容到头了）却仍然有 18 个子节点被截在预算外。
+   *
+   * `undefined` = 这一屏没藏它的任何直接子节点（画布上绝大多数节点是这样），
+   * 渲染层据此不画 `+N` 角标。
+   */
+  hiddenChildren?: number;
+  /** 与 `hiddenChildren` 同一次截断：整棵子树里还有多少节点没画出来。给 `title` 与读屏用。 */
+  hiddenSubtree?: number;
+  /**
+   * 这个节点的子节点正显示着，而且是**用户要求**显示着的（点开过，或点了「全部展开」）。
+   *
+   * 渲染层据此给一枚「−」角标：那是"再点一下叠回去"的入口。与 `hiddenChildren` 互斥
+   * ——一个节点的子节点要是被截断过，它就不可能"已经全显示"。
+   */
+  foldOpen?: boolean;
+  /**
+   * 这一屏上这个节点**正显示着几个子节点**（视图树里的 `children.length`）。
+   *
+   * 只服务一件小事：渲染层判"有没有东西可以叠回去"——0 就是叶子，`−` 角标不该出现。
+   * 不从 `hiddenChildren` 反推：两者都为空时，"叶子"与"孩子全靠预算显示着"是两种
+   * 不同的状态，反推会把它们混成一种。
+   */
+  visibleChildren?: number;
+  /**
+   * **一级分支**这一支在讲什么（8–12 字，生成时调的模型）。
+   *
+   * 只在一级分支（`depth === 1`）上有值，其余节点恒为 `undefined`。与 `label` 并列
+   * 显示在节点上方那枚角标里，说的是"这一支的范围"，而 `label` 说的是"这一支叫什么"
+   * ——两者重合时这枚角标就是噪声，那正是 `branchHidden` 与它必须同时成立的原因。
+   */
+  branchDigest?: string;
+  /**
+   * **一级分支**整支还有几个节点没画（含更深处）。
+   *
+   * 与 `hiddenSubtree` 的区别是覆盖面：那个只在"这个父节点自己有直接孩子没画"时
+   * 存在（`+N` 的判据），这个是"这一支下面任何一处有节点没画"就存在。角标说的是
+   * "这一支还有 21 个"，那 21 个可以全在三四层深处、中间没有一处断口。
+   */
+  branchHidden?: number;
 }
 
 export interface FlatNode {
@@ -757,10 +882,46 @@ interface RenderSource {
    * 数组），所以那两种形状下这两个字段相等，布局输入一个字节都没变。
    */
   layoutEdges?: MindEdge[];
+  /**
+   * 视图层收起：被截断的节点 id → 它缺了什么。
+   *
+   * 只对树型有值（鱼骨与流程本来就是"每根骨 / 每个阶段几个节点"，收起没有收益，
+   * 而且它们的画布树是合成出来的，数量口径会把用户没生成过的东西算进去）。
+   * 空表 / `undefined` 都表示"这一屏一个节点都没截断"，渲染层不画任何角标。
+   */
+  folded?: ReadonlyMap<string, FoldInfo>;
+  /** 子节点正显示着的节点 id → 为什么显示（渲染层据此决定给不给"叠回去"的角标）。 */
+  foldOpen?: ReadonlyMap<string, FoldOpenReason>;
+  /**
+   * **这一支还有几个节点没画**：节点 id → 整棵子树里没画出来的节点数。
+   *
+   * 与 `folded` 的区别见 `view-collapse.ts::ViewTreeResult.unshown`：`folded` 只说
+   * "这个父节点自己有直接孩子没画"，这一份连"孩子都画了、但孙子被截"的支也算进来。
+   * 一级分支上的概括角标要的是后者——它说"这一支还有 21 个"，而中间可能没有一处断口。
+   */
+  unshown?: ReadonlyMap<string, number>;
+  /**
+   * 一级分支 id → **这一支在讲什么**（8–12 字，生成时调的模型，落库在
+   * `content.branch_digests`）。
+   *
+   * 原样透传 `content` 里那份 `Record`（不转 Map）：渲染层每个节点只查一次
+   * `digests?.[id]`，而转换要在每次内容变化时重建一份 Map —— 为一次取值建一张表
+   * 不划算。键可能指向已经不存在的节点（契约层不校验），取值必须容忍 `undefined`。
+   */
+  digests?: Readonly<Record<string, string>>;
 }
 
 /** 共用的空表：非预览来源不需要这份映射，别每次重算都新建一个。 */
 const NO_EXPANDABLE = new Map<string, boolean | null>();
+
+/**
+ * 两个共用空表，给"这张图一个节点都没被截断"的那条路用。
+ *
+ * 必须是常量而不是每次 `new Map()`：`nodes` 这个 computed 每次重排都会逐节点跑一遍，
+ * 在循环里新建空表等于让每个节点都产出一份垃圾。
+ */
+const NO_FOLDS: ReadonlyMap<string, FoldInfo> = new Map<string, FoldInfo>();
+const NO_FOLD_OPEN: ReadonlyMap<string, FoldOpenReason> = new Map<string, FoldOpenReason>();
 
 /**
  * 某个阶段**自己**的附加边条数（`stages[i].edges.length`）。
@@ -876,8 +1037,86 @@ export const useMindMapStore = defineStore('mindmap', () => {
   /** 用户手动平移/缩放后不再自动 fitView，否则每次节点增长都会把视图拽回去。 */
   const viewAdjusted = ref(false);
 
+  /**
+   * 上一次 `edit` / `expand` 落地时，视口该**留在谁周围**（节点 id）。
+   *
+   * 为什么需要这一位：这两类意图是"就地改"，而画布的自动适配（`scheduleFit` →
+   * `applyView`）是按**整张图**算缩放的。展开一支之后节点数从 7 变 10、改短一个
+   * 标题之后整棵树重排，`content` 换了引用就会触发一次全图适配——用户眼前的
+   * 那一支被缩到看不清，屏幕中央换成根节点，这就是"每次展开都回到主节点"。
+   *
+   * 消费方只有画布（`MindMapCanvas` 的 `content` 侦听）：它拿到 id 就先按这个节点
+   * 摆一屏（保持当前缩放，只平移），然后**清空**——一次落地只该锚一次，留着它会让
+   * 之后每一次内容变化（手动加节点、撤销）都往这个旧节点上跳。
+   *
+   * `create` 不设（新图本来就该按可读性重新铺满），视口的锚点为 `null`。
+   */
+  const viewAnchor = ref<string | null>(null);
+
+  /**
+   * 画布上**最多画几个节点**（`0` / 负数 = 不限制，见 `canvas/view-collapse.ts`）。
+   *
+   * **这是视图状态，不是内容。** 它不进 `content`、不进撤销栈、不进导出文件：
+   * 同一个文件在 13 寸屏与 4K 上、在"只想看目录"与"要逐条核对"时，合适的节点数不同，
+   * 那是"这一屏怎么看"，不是作品属性（理由见 `docs/VIEW-COLLAPSE.md` §三）。
+   *
+   * 初值取常量而不是 `Infinity`：换图那一瞬间画布还没量出尺寸，先用产品定的那一档
+   * 画出来。**它不随视口变化**——上限是认知预算，同一张图在任何屏幕上显示同一批节点；
+   * 字号由 `clearity.chooseViewMode` 那两档管，两件事分开。
+   */
+  const visibleNodeLimit = ref<number>(MINDMAP_VISIBLE_NODE_LIMIT);
+
+  /**
+   * 用户**点开过**的节点（无视预算，自己的全部子节点一律显示）。
+   *
+   * 用不可变集合（每次重建一份）而不是就地 `add`：这个集合的读者是 `renderSource`
+   * 那个 computed，就地改一个 `Set` 不会触发重算，而画布上的表现就是"点了没反应"。
+   */
+  const viewExpandedNodes = ref<ReadonlySet<string>>(new Set<string>());
+
+  /**
+   * 用户**收起过**的节点（一个子节点都不画，哪怕预算还够）。
+   *
+   * 与 `viewExpandedNodes` 分两个集合而不是一个三态 map：两边各自"加一个 / 删一个"，
+   * 合并成一个 map 的话，每次动作都要读旧值再写新值，多一处能写错的地方。
+   * 两条集合由 `expandNodeInView` / `collapseNodeInView` 互相清掉，所以同一个 id
+   * 永远只会出现在一边。
+   */
+  const viewCollapsedNodes = ref<ReadonlySet<string>>(new Set<string>());
+
+  /**
+   * 用户点了「全部展开」：这一屏就是整棵树。
+   *
+   * 用**一个布尔**而不是把每个 id 都塞进 `viewExpandedNodes`：那样"全部展开"会变成
+   * 一百多条必须逐个撤销的状态，用户想再点一支收起来时，还得先判断"它是不是被全部
+   * 展开塞进去的"。布尔 + 逐节点的 `collapsed` 让「全部展开之后逐个叠回去」只是
+   * 一次 `collapsed.add`。
+   */
+  const viewExpandAll = ref(false);
+
   /** 正在内联编辑的节点 id；null 表示没有编辑框打开。 */
   const editingId = ref<string | null>(null);
+
+  /**
+   * **就地输入框**正对着哪个节点（`canvas/NodeIntentBox.vue`）。
+   *
+   * 与 `editingId` 是两件事，这正是这一轮的核心区分：
+   *
+   * | | `editingId` | `intentTargetId` |
+   * | --- | --- | --- |
+   * | 改的是 | 这一行的**文字**（`label`） | 这张图的**结构 / 内容**（走模型） |
+   * | 谁执行 | 本地 `commitLabel`，一次内容改动 | `runGeneration(intent='edit')` |
+   * | 手势 | 双击 / F2 | **单击节点** |
+   *
+   * 两者**互斥**：同一个节点上不能既开着一个改标题的输入框、又开着一个说意图的
+   * 输入框（两个框都吃回车，用户按一下两处都提交是最坏的）。互斥的落点只有一处
+   * ——`openIntentFor()` 会先 `endEdit()`，而 `beginEdit()` 会先 `closeIntent()`
+   * （见那两个函数）。
+   *
+   * 它是**视图状态**：不进 `content`、不进撤销栈、不置脏。关掉一个输入框凭什么算
+   * 一次内容修改。
+   */
+  const intentTargetId = ref<string | null>(null);
 
   /**
    * 标题输入框里还没提交的文字。
@@ -894,8 +1133,20 @@ export const useMindMapStore = defineStore('mindmap', () => {
   const savedAt = ref<string | null>(null);
   const dirty = ref(false);
 
+  /**
+   * 撤销栈里的一步：快照原文 + **它自己的字节数**。
+   *
+   * 字节随条目一起存，而不是需要时重新编码：淘汰一份旧快照时要算它占多少，
+   * 从前每次淘汰都 `snapshotBytes(dropped)` 再编码一遍（大图时一份 200KB+，
+   * 淘汰 50 次就是 10MB 的无用编码）。
+   */
+  interface HistoryEntry {
+    snap: string;
+    bytes: number;
+  }
+
   /** 撤销/重做存整树 JSON 快照：比命令模式少一半代码。节点上限 1000、每个节点还带正文，一份快照能到几十到几百 KB，只按 50 步计会涨到十几 MB，所以除了步数还按字节截（10MB）。 */
-  const past = ref<string[]>([]);
+  const past = ref<HistoryEntry[]>([]);
   const future = ref<string[]>([]);
   /** 撤销栈已占的字节数。维护这个数，免得每次压栈都把整栈重新编码一遍。 */
   const pastBytes = ref(0);
@@ -918,9 +1169,27 @@ export const useMindMapStore = defineStore('mindmap', () => {
    * `content` 允许为 `null`：画布本来是空的时那一步没有"改动之前那棵树"，但差分
    * 本身会返回空数组（整棵树都是新的，不是 diff）——那条判断在 `diffEdits` 里。
    */
+  /**
+   * 一次改动记到谁头上、是一次什么动作。
+   *
+   * `pushHistory()` / `applyContent()` 收它而**不收位置参数**：`actor` 与 `kind` 都是
+   * 字符串字面量联合，位置传反（`('agent', 'repair')` 写成 `('repair', 'agent')`）
+   * 编译器只会在别处报一句"类型不符"，而"两个都改对了但顺序错"在加第三个参数时
+   * 必然会发生。对象字面量让每个字段自己说出名字，加字段也不会动任何调用点。
+   *
+   * 三个字段的默认值都是"最常见的那条路"：`actor='user'`（手工编辑）、`kind` 不给
+   * （让 `diffEdits` 自己判动作名）、`runId` 不给（手工编辑没有 run）。
+   */
+  interface EditOrigin {
+    actor?: EditActor;
+    kind?: EditKind;
+    runId?: string;
+  }
+
   let editBase: {
     content: DiagramContent | null;
     actor: EditActor;
+    kind?: EditKind;
     runId?: string;
   } | null = null;
 
@@ -1594,6 +1863,11 @@ export const useMindMapStore = defineStore('mindmap', () => {
   const maps = ref<MapRecord[]>([]);
   const listOpen = ref(false);
   const listBusy = ref(false);
+  /**
+   * 正在删的那张图的 id。删除是一次**不可恢复**的网络动作，在途时把按钮禁掉，
+   * 免得第二次点击拿到 404 却被界面当成"删失败"（那会让人以为图还在）。
+   */
+  const deleting = ref<string | null>(null);
 
   let controller: AbortController | null = null;
 
@@ -1609,23 +1883,93 @@ export const useMindMapStore = defineStore('mindmap', () => {
    * **没有"候选"这一级了。** 从前 `candidate` 排在中间，让用户在点「应用」之前
    * 先看见结果；现在生成完成即落地（`commitGenerated`），看得见的就是他的。
    */
+  /**
+   * 一份内容 →**画布上真正排出来的那棵树**（含视图层收起）。
+   *
+   * 抽成函数而不是写在 `renderSource` 里，是因为有两个读者，而两者必须得到**同一个**
+   * 结果：`renderSource`（画布）和 `previewMove`（拖动时的幽灵框）。
+   *
+   * 分开写一次的代价是实测出来的：预演用完整树排、画布用收起后的树排，两者在
+   * "用户点开过某一支"之后不再相等——幽灵框比真实落点高 40px，而用户读到的是
+   * "画在这儿、落在别处"。
+   *
+   * **视图层收起在这里落地**（见 `canvas/view-collapse.ts`）。
+   *
+   * 为什么必须在这个位置、而不是渲染层：`nodes`、`edges` 都从 `layout` 这一份结果里
+   * 读坐标，而 `layout` 吃的就是这棵树的根。只过滤 `flatNodes` 的话，被截断的节点
+   * 仍然参与 `layoutTidy` 的占位——它们照样撑开画布、照样把字号挤到 5px，只是看不见。
+   * 那样"收起"连一个像素的可读性都没换回来。
+   *
+   * 只在树型生效：鱼骨与流程的画布树是合成出来的（虚拟根 + 每个容器一个子），它们
+   * 本来就是"一层容器 + 一层节点"的形状，收起没有收益；更要紧的是数量口径要数
+   * "内容里真实的节点"，而合成根不在内容里，数出来的上限会凭空虚高一个。
+   */
+  function canvasTreeOfContent(current: DiagramContent, revealId?: string): {
+    root: MindNode;
+    /** 只有树型才有一份真的折叠表；鱼骨与流程恒为 null（它们不收起）。 */
+    folded: ViewTreeResult | null;
+  } {
+    const tree = canvasTreeOf(current);
+    if (diagramTypeOf(current) !== 'tree') return { root: tree.root, folded: null };
+    const folded = viewTree(tree.root, viewOptionsFor(current, revealId));
+    return { root: folded.root, folded };
+  }
+
+  /**
+   * `viewTree` 的那组选项。`revealId` 给定时把那个节点的祖先链并进去（"选中即可见"）。
+   *
+   * 抽出来是为了让**三个读者得到同一份选项**：画布渲染（不带 `revealId`）、拖动预演
+   * （带被拖节点）、以及 `revealInView` 写回状态时的那一次计算。三处各拼一份的话，
+   * 某一天给收起加一档开关，必然有一处漏掉——而漏掉的那一处表现是"幽灵框与落点
+   * 差一个常量"，只有真机上手动对比才看得出来。
+   */
+  function viewOptionsFor(current: DiagramContent, revealId?: string): ViewTreeOptions {
+    const options: ViewTreeOptions = {
+      limit: visibleNodeLimit.value,
+      expanded: viewExpandedNodes.value,
+      collapsed: viewCollapsedNodes.value,
+      expandAll: viewExpandAll.value,
+    };
+    if (!revealId) return options;
+    return revealedOptions(options, pathToIn(current, revealId));
+  }
+
   const renderSource = computed<RenderSource | null>(() => {
     if (content.value) {
       // 树型拿到的是 `content.value.root` **这一个对象**（`canvasTreeOf` 里原样透传），
       // 所以树布局的入参与返回值一个字节都没变；鱼骨/流程拿到的是一棵合成树
       // （虚拟根 + 每个容器作为一级子节点），布局函数那边一行都不用改。
       const tree = canvasTreeOf(content.value);
+      const view = canvasTreeOfContent(content.value);
+      const foldedView = view.folded;
       return {
-        root: tree.root,
+        root: view.root,
         syntheticId: tree.synthetic ? tree.root.id : null,
         kind: 'content',
         expandable: NO_EXPANDABLE,
         // 画布用的边：流程图的阶段跳转在这里换成阶段入口节点的 id（见 `canvasEdgesOf`），
         // 阶段内的边原样追加在后面。侧栏与删除仍然读内容数组，那是内容真相。
+        //
+        // 附加边的端点有可能正落在被截断的子树上（边的两端是内容 id，与视图无关）。
+        // 那时 `attachEdges` / `relationEdges` 找不到坐标就跳过——已有一条兜底，
+        // 不需要在这里过滤：过滤会让"这条线去哪了"变成一个查不出来的问题。
         edges: canvasEdgesOf(content.value),
         // 布局只吃阶段**之间**那一路（见 `RenderSource.layoutEdges`）：阶段内的判定
         // 出边要是进了 dagre，整张流程图的分层就会为了两条"是 / 否"变形。
         layoutEdges: canvasStageEdgesOf(content.value),
+        ...(foldedView && foldedView.folded.size ? { folded: foldedView.folded } : {}),
+        ...(foldedView && foldedView.open.size ? { foldOpen: foldedView.open } : {}),
+        ...(foldedView && foldedView.unshown.size ? { unshown: foldedView.unshown } : {}),
+        // 一级分支的概括：**只读内容里那一份**（生成时调模型写的，落库、随图走）。
+        // 只在树型上取，与 `foldedView` 同一条判据：鱼骨/流程的产物里根本没有这个
+        // 字段，而它们的"一级"是固定六类 / 阶段序列，概括不出新东西。
+        //
+        // 空表不挂：`undefined` 就是"这些分支没有概括"，渲染层据此退回只显示数字
+        // ——与加这个字段之前的行为一致（旧图、开关关着时生成的图都是这一档）。
+        ...(tree.root && foldedView && content.value.branch_digests
+          && Object.keys(content.value.branch_digests).length
+          ? { digests: content.value.branch_digests }
+          : {}),
       };
     }
     if (agentPreview.value) {
@@ -1663,6 +2007,21 @@ export const useMindMapStore = defineStore('mindmap', () => {
   const flatNodes = computed<FlatNode[]>(() => {
     const source = renderSource.value;
     return source ? flatten(source.root) : [];
+  });
+
+  /**
+   * **未截断**的画布树根（树型时就是 `content.root` 这一个对象）。
+   *
+   * 只服务"测量"这一类读者：读数用例要按**完整的树**算 `fit-all` 字号、重叠与视野外
+   * 节点数，从已经收起的画布上算只会得到"收得刚刚好"的结论。
+   *
+   * 与 `renderSource.root` 分成两个出口，而不是让调用方去判 `kind`：画布那边手上没有
+   * content，它拿到的只有渲染结果。让 store 把"完整的那棵树"直接交出去，调用方就不需要
+   * 知道 `canvasTreeOf` 怎么合成鱼骨与流程的虚拟根。
+   */
+  const canvasRoot = computed<MindNode | null>(() => {
+    if (!content.value) return null;
+    return canvasTreeOf(content.value).root;
   });
 
   /**
@@ -1789,6 +2148,27 @@ export const useMindMapStore = defineStore('mindmap', () => {
     // 只有 `content` 可编辑：预览也能画出来，但点不动、改不了。
     const editable = source.kind === 'content';
 
+    /**
+     * 这张图**能不能拖动改结构**。
+     *
+     * 三条判据，每条都对应一种"拖了会出事"的具体情形：
+     *
+     *  1. `editable`：生成中的预览树不在 `content` 里，拖它没有可以写回的地方；
+     *  2. **容器根不拖**：树的中心主题、鱼骨的一根骨、流程的一个阶段入口。它由
+     *     `content` 的形状决定（`rootsOf`），不能靠 `depth > 0` 判——合成根让鱼骨与
+     *     流程的容器根落在 `depth === 1` 上，那条判据对它们是**放行**的，而拖走一根骨
+     *     的根就是"换掉一个类别"，`planDrop` 会在合成树上把它变成"挂到虚拟根下面"。
+     *     （第二轮之后流程图 / 鱼骨图**也可以拖**了，所以这里是这道 gate 的新责任：
+     *     上一轮"只认树型"那条判据把这两种情形一起挡在外面，现在它必须以"容器根"
+     *     的身份自己站住。跨容器的落点另由 `moveScopeProblem` 拦，见 `previewMove`。）
+     *  3. **根不拖**：`planDrop` 会拒（中心主题不能被挪走），而"让用户先把根拖到
+     *     半空、松手才被告知不行"是没必要的一次失败。树的根 `depth === 0`，与第 2 条
+     *     重合；留着 `depth > 0` 是为了不依赖 `rootsOf` 也能挡住最外那一层。
+     */
+    const containerRoots = new Set<string>();
+    if (content.value) for (const root of rootsOf(content.value)) containerRoots.add(root.id);
+    const movable = editable;
+
     const parentOf = new Map<string, string | null>();
     for (const { node, parentId } of flatNodes.value) parentOf.set(node.id, parentId);
 
@@ -1820,6 +2200,41 @@ export const useMindMapStore = defineStore('mindmap', () => {
 
     return flatNodes.value.map(({ node, depth }) => {
       const point = current.positions.get(node.id) ?? { x: 0, y: 0 };
+      // 这个节点在画布上缺了什么（还有几个直接子节点没画）。见 `canvas/view-collapse.ts`：
+      // `folded` / `foldOpen` 只收树型，鱼骨/流程恒为空表。
+      const fold = source.folded?.get(node.id);
+      /**
+       * **一级分支的概括角标**：「还有 21 个 · 训练与并行」。
+       *
+       * 为什么只在一级分支上（`depth === 1`）：一枚 `+N` 只说得出"这里还有 3 个
+       * 直接孩子"，说不出"这一支一共还有 21 个、说的是什么"。后者只有按支统计才
+       * 答得出来，而一级分支只有几条、位置固定——给每个父节点都挂一枚概括，画布
+       * 会被字糊满（`docs/VIEW-COLLAPSE.md` §七 的结论）。
+       *
+       * 两半各有一个来源，缺任何一半都不画：
+       *   - `branchHidden` 是**渲染层自己数的**（`viewTree` 的 `unshown`，免费）；
+       *   - `branchDigest` 是**生成时调模型写的**（`content.branch_digests`）。
+       *
+       * 没有概括就不画，是刻意的：那时这枚角标只剩一个数字，而"这一支还有 N 个"
+       * 与 `+N`、顶部「显示 40 / 136」说的是同一件事——一枚只会重复别人的角标不值得
+       * 占位置。
+       */
+      const branchHidden = depth === 1 ? source.unshown?.get(node.id) : undefined;
+      const branchDigest = (branchHidden ?? 0) >= MINDMAP_BRANCH_BADGE_MIN_HIDDEN
+        ? source.digests?.[node.id]
+        : undefined;
+      /**
+       * 这个节点的子节点正显示着、而且是**用户要求**显示着的（点开过 / 全部展开）——
+       * 渲染层据此给一枚常驻的「−」：那是"再点一下叠回去"的入口。
+       *
+       * 判据与单击节点那条路**同源**（`foldActionOf`）：两处各判一次，就会在边界上
+       * 分家（角标说能收起、点节点却只选中），而那种不一致用户一眼就能看见。
+       */
+      const foldAction = foldActionOf(node.id, {
+        folded: source.folded ?? NO_FOLDS,
+        open: source.foldOpen ?? NO_FOLD_OPEN,
+      });
+      const foldOpen = foldAction === 'collapse';
       // 合成根（鱼头 / 流程起点）只画不选：它不在 content 里，选中它会让详情面板、
       // 面包屑、`expand` 请求一起对着一个 `findIn()` 找不到的 id 说话。
       const inContent = node.id !== source.syntheticId;
@@ -1867,7 +2282,11 @@ export const useMindMapStore = defineStore('mindmap', () => {
       return {
         id: node.id,
         type: 'mind',
-        draggable: false,
+        // 拖动**只改结构**，不改坐标：松手之后 `content` 换了，`layout` 重算，
+        // 这个节点的 `position` 就落到新结构给的位置上。手拖的那个位置从来不进
+        // `content`（`Node.pos` 至今没有渲染层的读者，这一轮也不给它加）。
+        // 三个 gate 的理由见上面 `movable` / `containerRoots` 那一段。
+        draggable: movable && inContent && depth > 0 && !containerRoots.has(node.id),
         connectable: false,
         // 预览不可选：选中一个只在"提案"里存在的 id，会让详情面板对着
         // 空内容说话，expand 请求也会把后端不认识的 id 发回去。
@@ -1905,6 +2324,18 @@ export const useMindMapStore = defineStore('mindmap', () => {
           role: shape === undefined ? undefined : node.role ?? undefined,
           shape,
           size: shape === undefined ? undefined : size,
+          // 视图层收起：这一屏少画了它几个直接子节点，照实说。`undefined` 表示
+          // "一个都没少画"，渲染层据此连角标都不画（绝大多数节点是这一档）。
+          hiddenChildren: fold?.hidden,
+          hiddenSubtree: fold?.closedSubtree,
+          // 一级分支的概括角标（见上面 `branchDigest` 那一段）。两个都可能是
+          // `undefined`：绝大多数节点是这一档，渲染层连角标都不画。
+          branchDigest,
+          branchHidden,
+          // 画布上这个节点**正显示着几个子节点**。渲染层拿它判"有没有东西可以叠回去"
+          // ——0 就是叶子，「−」角标根本不该出现。
+          visibleChildren: node.children.length,
+          foldOpen,
         },
       } satisfies MindFlowNode;
     });
@@ -2028,6 +2459,17 @@ export const useMindMapStore = defineStore('mindmap', () => {
   const nodeCount = computed(() => (
     content.value ? countNodesIn(content.value) : flatNodes.value.length
   ));
+
+  /**
+   * 这一屏被**收起**了多少个节点（内容总数 − 画布上真画出来的数）。
+   *
+   * 界面必须说出这个数：默认收起之后，屏幕上只有 7 个节点，而顶栏写着「136 个节点」。
+   * 两个数都对，但不解释一句，用户会以为其中一个错了。只数祖先、不数"看得见但没摊开
+   * 的子节点"——那正是差值，也就是被藏起来的那些。
+   *
+   * 鱼骨与流程不收起，这个值恒为 0（合成根使得差值可能是 -1，`Math.max` 兜住）。
+   */
+  const hiddenNodeCount = computed(() => Math.max(0, nodeCount.value - flatNodes.value.length));
 
   /**
    * 详情面板要显示的节点。
@@ -2164,6 +2606,14 @@ export const useMindMapStore = defineStore('mindmap', () => {
   const refIndex = computed(() => buildRefIndex(content.value ? rootsOf(content.value) : null));
 
   /**
+   * 全图的引用覆盖率（多少节点有依据）。
+   *
+   * 与 `refIndex` 同一次遍历口径：只从 `content` 算，不含预览节点。详情面板在
+   * "这个节点没有引用"时把它摆出来——见 `refCoverage` 的说明。
+   */
+  const refCoverageStat = computed(() => refCoverage(content.value ? rootsOf(content.value) : null));
+
+  /**
    * **这次生成改了什么**：生成落地那一刻算好的一份静态快照；没有基线时为 `null`。
    *
    * 为什么是 `ref` 而不是 `computed`：`computed` 要两份实时值（基线树 + 当前树），
@@ -2228,6 +2678,16 @@ export const useMindMapStore = defineStore('mindmap', () => {
    */
   const focusTick = ref(0);
 
+  /**
+   * "把这个节点的引用清单摆出来"的触发计数（点节点右上角的引用角标）。
+   *
+   * 与 `focusTick` 分开两个计数器，因为它们是**两件事**：跳转要动视图，
+   * 摆清单要开面板。`App.vue` 监听这个值来把右抽屉打开，而画布只监听
+   * `focusTick`——合成一个的话，点角标也会触发一次"居中"，把用户刚摆好的视野
+   * 拽走。
+   */
+  const refsTick = ref(0);
+
   /** 从容器根到当前节点的路径，详情面板用来标明"这句话出自哪一支"。 */
   const breadcrumb = computed<MindNode[]>(() => {
     const target = selectedId.value;
@@ -2252,30 +2712,51 @@ export const useMindMapStore = defineStore('mindmap', () => {
    *
    * 至少保留一步：一份快照自身就超过上限时（极端大的树）清空栈会让撤销直接失效，
    * 那比占着这 10MB 更糟。
+   *
+   * **淘汰判据本身在 `mindmap/history-limit.ts::evictCount`**（纯函数，可单测）：
+   * 这里只负责"压栈 + 按它说的份数 shift"。把它抽出去的理由见那个文件头——
+   * 藏在 store 里的时候，这条规则只有一条"造大树、走完整链路"的测法，而在
+   * `LIMITS.nodes = 1000` / `LIMITS.detail = 2000` 的契约下那条链路里步数上限
+   * 先命中，字节上限一次都触发不到（`docs/TEST-COST-3-CASES.md` §6）。
    */
   function recordPast(snap: string) {
-    past.value.push(snap);
-    pastBytes.value += snapshotBytes(snap);
-    while (past.value.length > 1 && (past.value.length > HISTORY_LIMIT || pastBytes.value > HISTORY_BYTES_LIMIT)) {
+    const entry: HistoryEntry = { snap, bytes: snapshotBytes(snap) };
+    past.value.push(entry);
+    pastBytes.value += entry.bytes;
+    const drop = evictCount(past.value.map(item => item.bytes), {
+      count: HISTORY_LIMIT,
+      bytes: HISTORY_BYTES_LIMIT,
+    });
+    for (let i = 0; i < drop; i += 1) {
       const dropped = past.value.shift()!;
-      pastBytes.value -= snapshotBytes(dropped);
+      pastBytes.value -= dropped.bytes;
     }
   }
 
   /**
    * 改动前调用：记一步历史，并让重做栈失效（树从这里长出新的分支了）。
    *
-   * `actor` 决定这次改动记到谁头上：默认 `user`（手工编辑，绝大多数调用点），
-   * `agent` 只有 `commitGenerated()` 传（用户没动手，改动是模型算的）。
+   * `origin` 决定这次改动记到谁头上、以及它是一次什么动作：
+   *
+   *  - 缺省（`{}`）：`actor='user'`、动作名由 `diffEdits` 自己判——手工编辑的绝大多数
+   *    调用点都走这条；
+   *  - `actor: 'agent'`：只有 `commitGenerated()` 传（用户没动手，改动是模型算的）；
+   *  - `kind: 'repair'`：只有 `replaceContent()` 传（一键修复，见那里的注释）。
+   *
    * 区分只能靠参数——`pushHistory()` 返回之后 `content.value` 已经是新树，那时候
-   * 再想看出"谁改的"是不可能的。
+   * 再想看出"谁改的 / 什么动作"是不可能的。
    */
-  function pushHistory(actor: EditActor = 'user', runId?: string) {
+  function pushHistory(origin: EditOrigin = {}) {
     const current = content.value;
     if (!current) return;
     recordPast(JSON.stringify(current));
     future.value = [];
-    editBase = { content: current, actor, ...(runId ? { runId } : {}) };
+    editBase = {
+      content: current,
+      actor: origin.actor ?? 'user',
+      ...(origin.kind ? { kind: origin.kind } : {}),
+      ...(origin.runId ? { runId: origin.runId } : {}),
+    };
   }
 
   /** 还能撤销几步、占了多少字节：界面与测试都靠它确认字节上限真的生效。 */
@@ -2299,6 +2780,10 @@ export const useMindMapStore = defineStore('mindmap', () => {
     pastBytes.value = 0;
     pendingEdits.value = [];
     editBase = null;
+    // 换图/新建/新作品：视图的展开程度一起回到出厂设置。它不是历史的一部分，但它
+    // 与"这一屏画的是哪棵树"绑得比与历史更紧——上一棵树的手动展开照搬到新树上，
+    // 表现出来是"打开另一张图，它莫名其妙多摊开几层"。
+    resetViewCollapse();
   }
 
   /**
@@ -2325,6 +2810,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
     const events = diffEdits(base.content, after, {
       actor: base.actor,
       at,
+      ...(base.kind ? { kind: base.kind } : {}),
       ...(base.runId ? { runId: base.runId } : {}),
     });
     if (!events.length) return;
@@ -2375,7 +2861,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
   function applyContent(
     next: DiagramContent,
     history: boolean,
-    actor: EditActor = 'user',
+    origin: EditOrigin = {},
   ): boolean {
     // **生成期间不再禁止编辑。** 从前锁画布是为了"候选落地"那一步：它要用户点一下，
     // 而那一刻必须比对版本。现在落地是自动的，锁住反而让"这 25 秒我顺手改个标题"
@@ -2383,7 +2869,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
     //
     // 代价由 `commitGenerated` 的冲突判定兜住：期间改过（`clientRevision` 变了）
     // 就**不覆盖**，两棵树都留着让用户选。这里一个字都不用判。
-    if (history) pushHistory(actor);
+    if (history) pushHistory(origin);
     content.value = slot(next);
     dirty.value = true;
     clientRevision.value += 1;
@@ -2391,6 +2877,64 @@ export const useMindMapStore = defineStore('mindmap', () => {
     // `history=false` 时 `editBase` 是空的，这里自动什么都不记——"不记历史"与
     // "不记日志"是同一件事，没有哪条调用路径会只要其中之一。
     collectEdits(next);
+    return true;
+  }
+
+  /**
+   * 一次**整体替换**进撤销栈：`/optimization/repair` 修好的树落地的唯一入口。
+   *
+   * ## 为什么需要它，而不是直接 `content.value = next`
+   *
+   * 一次修复会同时动多处（重名合并要删节点、单子链要把两层压成一层），它**不是**一串
+   * 能逐步重放的编辑：节点 id 会消失、孩子会被搬到别的节点下面、标题会被改写。逐项
+   * 入口（`deleteNode` / `moveNodeTo` / `commitLabel`）描述不了它；而绕过它们手写
+   * `content.value = next` 会同时丢掉四件事——撤销栈、`dirty`、`clientRevision`、
+   * 改动账本（`edit_events`）。
+   *
+   * ## 撤销粒度：**一条**
+   *
+   * `applyContent(next, true)` 只压**一步**快照（`recordPast` 存的是改之前那棵树
+   * 的整份 JSON），所以用户按一次 Ctrl+Z 就回到修复之前，而不是"第 1 处修复之前"。
+   * 这是刻意的，两条理由：
+   *
+   *  - 修复是**一次幂等运算跑到不动点**（`optimization/repair.py::repair`），中途那些
+   *    中间态用户从来没看见过。让他按 N 次才回到原样，等于为一段看不见的历史付账；
+   *  - 后端每步都带 `undo`，理论上能逐步重放，但那要把 `RepairUndo` 的反操作逻辑
+   *    （槽位、摘尾巴、关系线重定向）在前端再实现一遍。两份实现迟早漂移，而漂移的
+   *    表现是"撤销之后图更乱了"。
+   *
+   * 粒度不按"改了几处"分，按"用户按了几次扳机"分：点一次「应用」= 一步。重做
+   * 同样一步——`undo()` 会把整棵树压进 `future`，`redo()` 原样装回来。
+   *
+   * ## 收尾的那两行不是可选的
+   *
+   * 整棵树换掉了，`selectedId` 可能指向一个刚被合并掉的节点，`editingId` 可能指着一个
+   * 已经不存在的输入框。逐项入口各自处理这件事（`deleteNode` 会把选中挪给父节点），
+   * 整体替换得自己收。
+   *
+   * 账本记谁：`actor` 保持 `user`（修复没有调模型，扳机是用户按的；记成 `agent` 会让
+   * "模型改的"这个桶被确定性规则污染），**`kind` 记 `repair`**。
+   *
+   * ## 为什么 `kind` 写死在这里，而不是加一个参数
+   *
+   * 这个函数**只服务一件事**：`/optimization/repair` 修好的树落地（`applyRepair` 是
+   * 唯一调用方，其余都是用例）。既然"这一次是规则批量整理"是它的定义而不是它的选项，
+   * 那就不该由调用方来传——传参意味着某个下一个人用 `replaceContent` 落地一次**不是**
+   * 修复的整体替换时，会静默地把它记成 `repair`，或者反过来忘了传、把修复记成
+   * "用户改的"（这一轮修的正是那个 bug）。
+   *
+   * 写死之后，"哪些事件记成 `repair`"只有这一个答案，改它要改这个函数——而改这个函数
+   * 的人一定读得到这段注释。
+   */
+  function replaceContent(next: DiagramContent): boolean {
+    // 空画布没有"修复前"可退，也没有可修的东西：后端那三条规则都要读 `content.root`。
+    // 返回 false 而不是悄悄装进去——调用方据此能说清"为什么什么都没发生"。
+    if (!content.value) return false;
+    // `kind: 'repair'` 会覆盖这一批事件各自的动作名（add / remove / move / update），
+    // 见 `edit-log.ts::DiffOptions`。`actor` 不传：缺省 `user`，理由见上。
+    applyContent(next, true, { kind: 'repair' });
+    ensureSelection();
+    editingId.value = null;
     return true;
   }
 
@@ -2409,12 +2953,95 @@ export const useMindMapStore = defineStore('mindmap', () => {
 
   function beginEdit(id: string) {
     if (!content.value || !findIn(content.value, id)) return;
+    // 改标题与说意图**互斥**（两个框都吃回车）。双击 / F2 走这条，于是就地框让位。
+    closeIntent();
     setPrimary(id);
+    // 与 `select` 同一条：编辑框长在一个看不见的节点上是纯粹的 bug。
+    revealInView(id);
     editingId.value = id;
   }
 
   function endEdit() {
     editingId.value = null;
+  }
+
+  /**
+   * 就地输入框**能开吗**：只有树型、只有不在跑的时候。
+   *
+   * 两条判据各有具体后果：
+   *
+   *  - **只有树型**：`runGeneration` 的 `edit` 意图要把 `snapshot` 发给后端，而后端
+   *    只收树形状（`AgentRunRequest.snapshot` 上 `extra="forbid"` 会把 `bones` /
+   *    `stages` 拒成 422）。鱼骨与流程图在这个位置上弹出的输入框，按回车只会收到
+   *    一句"还不能让模型改"——那比不弹更糟。
+   *  - **不在跑**：`runGeneration` 一进来就被 `busy` 挡住，输入框开着但提交无效，
+   *    用户会以为"我打完字按了回车，什么都没发生"。
+   */
+  const canEditIntent = computed<boolean>(() => (
+    !!content.value && isTree(content.value) && !busy.value && !agentRunning.value
+  ));
+
+  /**
+   * 就地输入框对着的那个节点（找不到时为 `null`：它刚被删掉了）。
+   *
+   * 走 `findIn(content)` 而不是缓一份节点对象：内容一改（改标题、拖结构、撤销），
+   * 输入框上那行"关于「甲」"必须跟着变，否则它会对着一个已经改名的节点说话。
+   */
+  const intentNode = computed<MindNode | null>(() => (
+    content.value && intentTargetId.value ? findIn(content.value, intentTargetId.value) : null
+  ));
+
+  /**
+   * 打开就地输入框。
+   *
+   * **调它的地方只有一处**：`MindMapCanvas` 的单击节点（`onNodeClick`）。代码里改
+   * 选中（引用列表跳转、加节点、删完跳父节点）**不**弹这个框——那些动作说的是
+   * "我要看这个"，不是"我要改这个"。这一条是"点节点出输入框"与"选中即出输入框"
+   * 的分界，也是它不跟单击之外任何手势抢的原因。
+   */
+  function openIntentFor(id: string): void {
+    if (!canEditIntent.value) return;
+    if (!content.value || !findIn(content.value, id)) return;
+    // 与 `beginEdit` 对称的那一半：同一时刻只允许一个输入框。
+    editingId.value = null;
+    setPrimary(id);
+    intentTargetId.value = id;
+  }
+
+  function closeIntent(): void {
+    intentTargetId.value = null;
+  }
+
+  /**
+   * 就地输入框提交的这句话 → 一次 `edit` 运行。
+   *
+   * **选区显式给这一个节点**（`options.selection`），不读 `selectedIds`：就地框的
+   * 语义就是"改我看见的这一处"，而此刻画布上可能还圈着别的节点（用户按住 Ctrl
+   * 圈过一片之后又点了这一支）。读实时选区会把那一串记在提示词里，模型就会去动
+   * 用户没在看的地方。
+   *
+   * 它**不是**第二个发送管线：`runGeneration` 是唯一入口，撤销栈、`clientRevision`、
+   * 改动账本、冲突裁决、告警全部共用同一条。`ChatDock` 那条路只是入口不同（它带
+   * 材料面板、图型、深度思考这些"整张图"级别的开关），落地路径是同一条。
+   */
+  async function runEditOn(nodeId: string, goal: string): Promise<void> {
+    const text = goal.trim();
+    if (!text || !content.value) return;
+    if (!findIn(content.value, nodeId)) {
+      status.value = '这个节点已经不在了。';
+      return;
+    }
+    // 材料那一侧的闸门在这里再判一次：`ChatDock` 的 `canSubmit` 是它自己的入口判据，
+    // 绕过它（这条新入口）时正在解析 / 解析失败的材料会被请求体静默漏掉，而用户看到
+    // 的是"改了，但新材料没算进去"。
+    const problem = sourcesStore.materialProblem;
+    if (problem) {
+      status.value = problem;
+      return;
+    }
+    await runGeneration(text, 'edit', sourcesStore.readySources, 'default', 'auto', {
+      selection: [nodeId],
+    });
   }
 
   function commitLabel(id: string, label: string) {
@@ -2554,6 +3181,9 @@ export const useMindMapStore = defineStore('mindmap', () => {
     const patched = replaceContainer(content.value, parentId, () => root);
     if (!applyContent(patched, true)) return;
     setPrimary(node.id);
+    // 刚加的子节点必须看得见：默认只展开一层，而新节点通常加在第 2 层以下。
+    // 不加这一句，按 Tab 之后画面毫无变化，用户会以为按键没生效、再按一次。
+    revealInView(node.id);
     editingId.value = node.id;
     status.value = '已加子节点，输入文字后按回车确认。';
   }
@@ -2601,6 +3231,8 @@ export const useMindMapStore = defineStore('mindmap', () => {
     const patched = replaceContainer(content.value, id, () => root);
     if (!applyContent(patched, true)) return;
     setPrimary(node.id);
+    // 同 `addChildTo`：新兄弟必须看得见（它可能长在被收起的那一层上）。
+    revealInView(node.id);
     editingId.value = node.id;
     status.value = '已加兄弟节点，输入文字后按回车确认。';
   }
@@ -2637,6 +3269,275 @@ export const useMindMapStore = defineStore('mindmap', () => {
     setPrimary(parent?.id ?? null);
     editingId.value = null;
     status.value = '已删除该节点及其子节点，可撤销。';
+  }
+
+  /**
+   * **拖动落到画布树上的结果**：结构判完、写回成新内容、并在新内容上算一次布局。
+   *
+   * 抽成一处是因为三个读者必须得到**同一份**答案：预演（幽灵框）、真正落地、
+   * 以及用例。三处各算一次的话，幽灵框与落点会差一个常量（第一轮实测 40px），
+   * 看起来像"差一点没对准"。
+   *
+   * ## 为什么从 `current.root` 换成 `canvasTreeOf(current).root`
+   *
+   * 树型下这两个是**同一个对象**（`canvasTreeOf` 对树原样返回），所以这一句对树的
+   * 行为一个字节都没变。鱼骨与流程的画布树是合成的（虚拟根 + 每个容器一个一级子），
+   * 在合成树上跑 `planDrop` 得到的正是"这一步在这一阶段里换个位次"这种结构改动；
+   * 跨容器的那一类已经在 `moveScopeProblem` 里被拒了，走不到这里。
+   *
+   * 写回也必须成对：合成树的新版本里，虚拟根的 `children` **逐个就是各容器的根**，
+   * 所以 `withRoots` 原样按顺序写回。容器个数不变（容器内的移动不会增删容器），
+   * `withRoots` 的长度校验因此恒过——它挡的是"某次改动偷偷换了容器个数"。
+   */
+  function planCanvasMove(
+    current: DiagramContent,
+    intent: DropIntent,
+  ): { ok: true; next: DiagramContent; plan: DropPlanOk } | { ok: false; preview: MovePreview } {
+    const scope = moveScopeProblem(current, intent.draggedId, intent.targetId);
+    if (scope) {
+      return { ok: false, preview: { ok: false, code: 'cross-container', reason: scope } };
+    }
+
+    const canvas = canvasTreeOf(current);
+    const plan = planDrop(canvas.root, intent);
+    if (!plan.ok) return { ok: false, preview: { ok: false, code: plan.code, reason: plan.reason } };
+
+    const next = isTree(current)
+      ? { ...current, root: plan.root }
+      : withRoots(current, plan.root.children);
+    return { ok: true, next, plan };
+  }
+
+  /**
+   * 拖动过程中的**预演**：这一落会改出什么，以及它落在哪个像素上。
+   *
+   * 为什么要有它——这是这一轮最核心的一个决定。布局是**自动算的**（`layoutDiagram`
+   * 从 content 推所有坐标），拖动是**手动的**；两者只能有一个赢。松手之后节点落在
+   * **布局给的位置**（理由见 `docs/NODE-DRAG.md` §1：坐标的唯一来源不能有两个），
+   * 代价是"拖过去、弹回来"的观感。
+   *
+   * 消掉这个代价的办法不是留住手动坐标，而是**在松手之前就把结果画出来**：
+   * 这里算出的 `rect` 就是松手之后的真实位置（同一个布局分派、同一棵假设树），
+   * 于是"弹回"变成"吸附"——用户看见幽灵框在哪里，节点就落到哪里。
+   *
+   * 它同时是非法情形的第二道出口：`ok=false` 时画布不画幽灵框、改画一句原因，
+   * 于是**禁止发生在松手之前**，而不是松手之后弹一句"操作失败"。
+   *
+   * 落点尺寸取**布局自己报的**外接框（`sizes`）：判定节点的菱形是 220×110，
+   * 按 `NODE_SIZE` 画幽灵框，拖到判定节点旁边时会小一圈——而"幽灵框比落点小"
+   * 正是这一层要避免的那件事。树与鱼骨没有 `sizes`，退回 `NODE_SIZE`，与上一轮
+   * 逐像素相同。
+   */
+  function previewMove(intent: DropIntent): MovePreview {
+    const current = content.value;
+    if (!current) return { ok: false, code: 'missing', reason: '画布上还没有导图' };
+
+    const planned = planCanvasMove(current, intent);
+    if (!planned.ok) return planned.preview;
+
+    // 落点用**与真正落地时同一个**布局分派、同一棵**画布树**算：`canvasTreeOfContent`
+    // 里带着视图层收起，所以"用户点开过某一支"之后预演也不会跑偏。
+    //
+    // 上一轮这里直接调 `layoutTidy`。换成 `layoutDiagram` 之后树型仍然逐像素等于
+    // 它（那条分派对树原样透传 `direction`），而流程图与鱼骨图第一次有了正确的
+    // 落点几何——用 tidy 去排一张鱼骨，幽灵框会落在主骨上方几十像素的空气里。
+    //
+    // **`revealId` 是缺陷修的**（写手册时撞到）：预算截断的树上（默认画 40 个，
+    // 库里有 136 个真图），把节点挂深一层之后它的 BFS 位次后移、可能掉出可见前缀；
+    // 落地时 `moveNodeTo` 里的 `revealInView` 会把它撑出来，而预演这里是"没撑开"
+    // 的视图 —— 拿不到坐标就报 `missing`，画布拿 `preview.ok` 当"能不能落"，
+    // 于是一次结构完全合法的拖动变成死手势（松手什么都不发生，`status` 都不写）。
+    // 现在两侧用同一份选项（`viewOptionsFor` + `revealedOptions`）。
+    const next = planned.next;
+    const canvasRoot = canvasTreeOfContent(next, intent.draggedId).root;
+    const geometry = layoutDiagram({
+      root: canvasRoot,
+      edges: canvasStageEdgesOf(next),
+      diagramType: diagramTypeOf(next),
+      direction: direction.value,
+    });
+    const center = geometry.positions.get(intent.draggedId);
+    if (!center) {
+      // **几何算不出来 ≠ 这个落点不允许。** 这一层只负责"画在哪儿"，而"能不能落"
+      // 是 `planDrop` 的结论（已经在上面给过了）。以前这里返回
+      // `ok:false, code:'missing', reason:'算不出落点'`，界面上就是一句技术文案 +
+      // 松手什么都不发生——用户既不知道该做什么，也不知道刚才那一下算不算操作。
+      //
+      // 所以这条路径现在返回**允许、但没有坐标**：画布不画幽灵框（`dragOverlay`
+      // 的 `ghost` 允许为 null），跟随光标的标签照样说"成为「甲」的子节点"，松手
+      // 之后落点由布局重新算。真要排查几何为什么缺失，看 `store.status` 之外的东西
+      // ——那是布局的事，不该由一次拖动手势替它报错。
+      return { ok: true, parentId: planned.plan.parentId, index: planned.plan.index };
+    }
+    const size = geometry.sizes?.get(intent.draggedId) ?? NODE_SIZE;
+
+    return {
+      ok: true,
+      parentId: planned.plan.parentId,
+      index: planned.plan.index,
+      rect: {
+        x: center.x - size.width / 2,
+        y: center.y - size.height / 2,
+        ...size,
+      },
+    };
+  }
+
+  /**
+   * 松手：把这次拖动落到 `content` 上。
+   *
+   * 它是一次**内容改动**，所以 `applyContent(patched, true)` 一步就把四件事办全：
+   * 压一步撤销（`user` 名下的 `move` 事件）、置脏、递增 `clientRevision`、
+   * 交给 `diffEdits` 记账。拖动**不是**视图操作——这与收起/展开那条线泾渭分明。
+   *
+   * 非法情形不写 `content`，但**也不静默**：`status` 说清为什么。用户拖了一下
+   * 什么都没发生，与拖了一下弹出一句原因，是两种体验；而这条路径上"什么都没发生"
+   * 的成因现在有八种（六种结构 + 跨容器 + 容器根）。
+   */
+  function moveNodeTo(intent: DropIntent): MovePreview {
+    const current = content.value;
+    if (!current) return { ok: false, code: 'missing', reason: '画布上还没有导图' };
+
+    const planned = planCanvasMove(current, intent);
+    if (!planned.ok) {
+      status.value = planned.preview.reason ?? '这次没能移动';
+      return planned.preview;
+    }
+
+    if (!applyContent(planned.next, true)) {
+      return { ok: false, code: 'missing', reason: '这次没能改动内容' };
+    }
+
+    // 落点可能正藏在某个收起来的折叠点后面（结构变了，可见集合也跟着变）。
+    // 不补这一句，用户会看到"拖完之后节点不见了"。
+    revealInView(intent.draggedId);
+    setPrimary(intent.draggedId);
+    // 文案在**画布树**上算（`dropMessage` 要读节点标题与位次）：树型下就是 content
+    // 那棵树，鱼骨/流程下合成树的一级子就是各容器根，标题一致。
+    status.value = dropMessage(canvasTreeOf(current).root, intent, planned.plan);
+    return { ok: true, parentId: planned.plan.parentId, index: planned.plan.index };
+  }
+
+  /**
+   * 拖到**空白处**松手：把节点从它父节点下面断开，挂成一级分支。
+   *
+   * 三档候选（拒绝 / 断开挂根 / 游离节点）选了中间那一档，理由是 `content` 是一棵树
+   * ——树里没有"无父节点"，除了根。所以"它不再属于原来那一支"在这个数据结构里唯一的
+   * 落点就是根的孩子列表。完整论证在 `docs/NODE-EDIT.md` §一。
+   *
+   * 与 `moveNodeTo` 的两处不同，都是刻意的：
+   *
+   *  - **不设"拖动引起的改动"标记**（`contentChangedByDrag` 由画布控制）。普通拖动的
+   *    落点紧挨着用户看得见的目标，所以松手后不重新适配也不会跑出视野；断开的落点在
+   *    **根的最后一位**，可能离原位一整屏——那时不重新适配，用户看到的是"拖到空白处，
+   *    节点不见了"。所以这一档必须让视图跟着走。
+   *  - 仍然 `revealInView`：新位置是根的孩子，但它自己的子孙还在原来的折叠档里。
+   */
+  function previewDetach(nodeId: string): MovePreview {
+    const current = content.value;
+    if (!current || !isTree(current)) {
+      return { ok: false, code: 'not-tree', reason: '这张图还不能断开关系（本轮只做了树型）' };
+    }
+    const plan = planDetach(current.root, nodeId);
+    if (!plan.ok) return { ok: false, code: plan.code, reason: plan.reason };
+
+    // 与 `previewMove` 逐条同一个理由：落点用**真正落地时同一个**布局函数、同一棵画布树。
+    // `revealId` 同样要传：断开之后它挂到根的末尾，可能正好落在预算之外（`detachNode`
+    // 里的 `revealInView` 会把它撑出来，预演必须事先算到同一个答案）。
+    const canvasRoot = canvasTreeOfContent({ ...current, root: plan.root }, nodeId).root;
+    const geometry = layoutTidy(canvasRoot, { direction: direction.value });
+    const center = geometry.positions.get(nodeId);
+    // 同 `previewMove`：几何缺失不是"不允许断开"，`planDetach` 已经答过那一问。
+    if (!center) return { ok: true, parentId: plan.root.id, index: plan.index, detachedFrom: plan.formerParentId };
+
+    return {
+      ok: true,
+      parentId: plan.root.id,
+      index: plan.index,
+      detachedFrom: plan.formerParentId,
+      rect: {
+        x: center.x - NODE_SIZE.width / 2,
+        y: center.y - NODE_SIZE.height / 2,
+        ...NODE_SIZE,
+      },
+    };
+  }
+
+  function detachNode(nodeId: string): MovePreview {
+    const current = content.value;
+    if (!current || !isTree(current)) {
+      return { ok: false, code: 'not-tree', reason: '这张图还不能断开关系（本轮只做了树型）' };
+    }
+    const plan = planDetach(current.root, nodeId);
+    if (!plan.ok) {
+      status.value = plan.reason;
+      return { ok: false, code: plan.code, reason: plan.reason };
+    }
+    if (!applyContent({ ...current, root: plan.root }, true)) {
+      return { ok: false, code: 'missing', reason: '这次没能改动内容' };
+    }
+
+    revealInView(nodeId);
+    setPrimary(nodeId);
+    status.value = detachMessage(current.root, nodeId, plan.formerParentId, plan);
+    return {
+      ok: true,
+      parentId: plan.root.id,
+      index: plan.index,
+      detachedFrom: plan.formerParentId,
+    };
+  }
+
+  /**
+   * **双击空白**：在那个位置挂一个新节点。
+   *
+   * 几何（离谁近、落在哪一侧）由画布算好交进来——store 不读指针、不读矩形，与
+   * `previewMove` 分工相同。这里只做"落法 + 容量 + 写回 + 视图"。
+   *
+   * 三处与 `addChildTo` 不同的地方：
+   *
+   *  1. **位置不是末尾**：`planInsert` 按落点给了 `index`，用 `addChildAt`；
+   *  2. **可能降级**（"新节点当父"→ 兄弟、"根下加兄弟"→ 子），那半句解释拼在
+   *     `status` 最前面，所以用户不会看到一句与他点的方向无关的话；
+   *  3. 新节点 `label` 是 `'新节点'` 而不是空串：契约 `Node.label` 非空（`validateDraft`
+   *     也拦），空串会在保存时 422。编辑框打开时 `MindNode` 会 `select()` 全选，
+   *     于是"按下去直接打字"就是覆盖它，不需要用户先删三个字。
+   */
+  function addNodeAt(intent: InsertIntent): MovePreview {
+    const current = content.value;
+    if (!current) {
+      return { ok: false, code: 'missing', reason: '画布上还没有导图' };
+    }
+    if (countNodesIn(current) >= LIMITS.nodes) {
+      status.value = `导图最多 ${LIMITS.nodes} 个节点`;
+      return { ok: false, code: 'full', reason: `导图最多 ${LIMITS.nodes} 个节点` };
+    }
+    // 三种形状都走同一条：`planInsert` 吃的是**那棵容器子树**，所以鱼骨的一根骨、
+    // 流程的一个阶段与树的一个节点在这里没有分别（与 `addChildTo` 同一个入口）。
+    const container = containerOfNode(current, intent.targetId);
+    if (!container) {
+      return { ok: false, code: 'missing', reason: '落点附近没有可挂的节点' };
+    }
+
+    const plan = planInsert(container.root, intent);
+    if (!plan.ok) {
+      status.value = plan.reason;
+      return { ok: false, code: plan.code, reason: plan.reason };
+    }
+
+    const { root, node } = addChildAt(container.root, plan.parentId, plan.index);
+    const patched = replaceContainer(current, intent.targetId, () => root);
+    if (!applyContent(patched, true)) {
+      return { ok: false, code: 'missing', reason: '这次没能改动内容' };
+    }
+
+    setPrimary(node.id);
+    // 新节点必须看得见：它可能长在被收起的那一层上（视图是数量口径，不是层数口径）。
+    revealInView(node.id);
+    editingId.value = node.id;
+    const target = findIn(patched, intent.targetId);
+    status.value = insertMessage(target?.label ?? '', plan);
+    return { ok: true, parentId: plan.parentId, index: plan.index };
   }
 
   /**
@@ -2724,13 +3625,13 @@ export const useMindMapStore = defineStore('mindmap', () => {
   }
 
   function undo() {
-    const snap = past.value.pop();
-    if (!snap) return;
-    pastBytes.value -= snapshotBytes(snap);
+    const entry = past.value.pop();
+    if (!entry) return;
+    pastBytes.value -= entry.bytes;
     // 当前是空画布时也要压一步 `'null'`，否则「空 → 生成 → 撤销 → 重做 → 撤销」
     // 的最后一步会丢掉：重做那一次不记历史，再撤销就没得可撤，回不到空白。
     future.value.push(snapshot() ?? 'null');
-    restoreSnapshot(snap);
+    restoreSnapshot(entry.snap);
     dirty.value = true;
     // 撤销改的就是画布本身，必须让"这份结果基于哪个版本算出来"的判断看见这一步。
     // 不递增的话，生成期间用户撤销一步、生成结果照样把画布整棵盖掉——那正是
@@ -2787,6 +3688,8 @@ export const useMindMapStore = defineStore('mindmap', () => {
     setPrimary(null);
     editingId.value = null;
     viewAdjusted.value = false;
+    // 上一张图的锚点属于上一棵树，留着它下一次内容变化会按一个不存在的 id 去锚。
+    viewAnchor.value = null;
     resetHistory();
     status.value = `已打开导图，版本 ${record.version}。`;
   }
@@ -2810,6 +3713,8 @@ export const useMindMapStore = defineStore('mindmap', () => {
     dirty.value = false;
     setPrimary(null);
     editingId.value = null;
+    // 画布空了，锚点也就没有意义（同 `loadMap`）。
+    viewAnchor.value = null;
     resetHistory();
     status.value = '新建导图：输入主题生成，或直接在画布上手动编辑。';
   }
@@ -3015,6 +3920,42 @@ export const useMindMapStore = defineStore('mindmap', () => {
     listOpen.value = false;
   }
 
+  /**
+   * **删掉一张已保存的导图。不可恢复**（后端连它的改动账本一起删）。
+   *
+   * 三件事的顺序是有意的：
+   *
+   * 1. **先发请求**。失败了什么都不改——列表、画布、`mapId` 全部原样。反过来（先
+   *    从列表里拿掉再发）会让一次 500 之后那张图从界面上消失、刷新又回来。
+   * 2. **再改列表**：把这一项摘掉，不等下一次 `loadMaps()`。用户点完删除就看着那
+   *    一行，等一次网络往返才消失等于"点了没反应"。
+   * 3. **最后处理画布**：删的正好是当前打开的那张 → 走 `newMap()` 把画布清到空态。
+   *    它同时把 `mapSession` 递增，所以在途的保存回来时会认出"这是上一张图"，
+   *    不会把内容写回一条已经删掉的记录（那会以 404 结束，看起来像保存坏了）。
+   *
+   * 返回值只给界面判断"要不要关掉确认态"：`true` = 真删了。
+   */
+  async function deleteMap(id: string): Promise<boolean> {
+    if (deleting.value) return false;
+    const title = maps.value.find(item => item.id === id)?.content?.title ?? '';
+    deleting.value = id;
+    try {
+      await deleteMindMap(id);
+    } catch (error) {
+      status.value = error instanceof ApiError ? error.message : '删除失败，请重试。';
+      return false;
+    } finally {
+      deleting.value = null;
+    }
+
+    maps.value = maps.value.filter(item => item.id !== id);
+    const wasOpen = mapId.value === id;
+    if (wasOpen) newMap();
+    status.value = `已删除导图${title ? `「${title}」` : ''}，连同它的改动记录，不可恢复。`
+      + (wasOpen ? '画布已清空。' : '');
+    return true;
+  }
+
   async function openMap(id: string) {
     const session = mapSession;
     listBusy.value = true;
@@ -3043,6 +3984,13 @@ export const useMindMapStore = defineStore('mindmap', () => {
   function setPrimary(id: string | null) {
     extraSelectedIds.value = [];
     selectedId.value = id;
+    // 就地输入框跟着主选区走：换选中（点别的节点、从引用列表跳转、删完跳父节点、
+    // 换图）之后，那个框还对着上一个节点说话就是纯粹的错位——里面写着"把这个改成
+    // 那样"，按回车却改到另一处。
+    //
+    // `openIntentFor()` 靠**顺序**避让：它先 `setPrimary(id)` 再回填 `intentTargetId`，
+    // 所以"选中变了"与"框要开在这一个上"不矛盾。
+    intentTargetId.value = null;
   }
 
   /**
@@ -3056,6 +4004,10 @@ export const useMindMapStore = defineStore('mindmap', () => {
   function select(id: string | null) {
     if (id !== null && !(content.value && findIn(content.value, id))) return;
     setPrimary(id);
+    // 选中即可见：从侧栏引用列表、从「改这张图」的改动清单点过来的节点，可能正藏在
+    // 某个折叠点后面。详情面板已经换成了它，画布上却没有任何东西亮起来——那种
+    // "我选了一个看不见的节点"的状态不该存在（见 `revealInView`）。
+    if (id !== null) revealInView(id);
   }
 
   /**
@@ -3104,15 +4056,235 @@ export const useMindMapStore = defineStore('mindmap', () => {
   }
 
   /**
+   * 点了节点右上角那枚引用角标：**选中 + 把详情面板叫出来**。
+   *
+   * 角标原来只是装饰（`pointer-events-none`，`title` 里写一句"N 处来源引用"），
+   * 而它恰恰是"这个节点有依据"唯一的视觉锚点——用户会去点它，而那里什么都没发生。
+   *
+   * 不在这里直接打开抽屉：抽屉在 `App.vue`，而详情面板才是"这个节点有哪几条引用"
+   * 那一层（①）。点角标要的是那个列表，不是某一条引用。
+   *
+   * `refsTick` 与 `focusTick` 分开：那个是"把节点挪到视野中心"，这个是"把面板叫
+   * 出来"。合成一个信号的话，App 只能靠"谁在监听"来猜，而两件事都要发生。
+   */
+  function openRefs(id: string) {
+    locate(id);
+    if (selectedId.value !== id) return;
+    refsTick.value += 1;
+  }
+
+  /**
+   * 画布上点了一个折叠点的「+N」：把它没画出来的子节点放出来。
+   *
+   * 只动视图（`viewExpandedNodes`），不动 `content`——所以它不进撤销栈、不置脏。
+   * 想退回去要点画布顶部的「收起到上限」、或者再点一下这个节点，而不是 Ctrl+Z：
+   * 那一条撤销的是内容，用内容撤销去退视图，用户会发现"撤销一步"把他刚改的字也吃了。
+   */
+  function expandNodeInView(id: string): void {
+    // 两个集合互斥（见 `viewCollapsedNodes`）：展开一个被收起过的节点，它必须真的出现，
+    // 所以两边一起改，而不是只加一边。
+    if (!viewExpandedNodes.value.has(id) || viewCollapsedNodes.value.has(id)) {
+      const next = new Set(viewExpandedNodes.value);
+      next.add(id);
+      viewExpandedNodes.value = next;
+    }
+    if (viewCollapsedNodes.value.has(id)) {
+      const rest = new Set(viewCollapsedNodes.value);
+      rest.delete(id);
+      viewCollapsedNodes.value = rest;
+    }
+  }
+
+  /**
+   * 把某个节点的子节点叠回去（**保持界面清爽**的那一半）。
+   *
+   * 两条完全不同的回程，按"这些子节点当初是被谁放出来的"分：
+   *
+   * - **用户点开的**（`viewExpandedNodes` 里有它）→ 撤销这次展开，回到预算那一档。
+   *   "点开 A 冒出 3 个，再点 A 收回去"必须回到点之前那一屏，而不是比点之前更少
+   *   ——否则用户点两下就丢了本来就看得见的东西。
+   * - **预算给的 / 全部展开给的** → 真的把它藏起来（进 `collapsed`）。这时可见数**会**
+   *   变少，那正是"保持界面清爽"要的效果：收起一支，别的地方不会莫名其妙冒出节点
+   *   （预算是一个固定前缀，不是边走边扣的余额，见 `viewTree` 第一步）。
+   */
+  function collapseNodeInView(id: string): void {
+    const undoExpand = !viewExpandAll.value && viewExpandedNodes.value.has(id);
+    if (undoExpand) {
+      const rest = new Set(viewExpandedNodes.value);
+      rest.delete(id);
+      viewExpandedNodes.value = rest;
+      return;
+    }
+    if (!viewCollapsedNodes.value.has(id)) {
+      const next = new Set(viewCollapsedNodes.value);
+      next.add(id);
+      viewCollapsedNodes.value = next;
+    }
+    if (viewExpandedNodes.value.has(id)) {
+      const rest = new Set(viewExpandedNodes.value);
+      rest.delete(id);
+      viewExpandedNodes.value = rest;
+    }
+  }
+
+  /**
+   * **单击一个节点**：按它此刻的状态决定"展开 / 收起 / 什么都不做"。
+   *
+   * 判据收敛在 `foldActionOf` 一处（与渲染层给不给「−」角标是同一处），所以不会出现
+   * "角标说能收起、点节点却只选中"这种两条路分家。
+   *
+   * `none` 那一档是刻意的：**预算本来就够**的节点看起来没有任何"更多"，用户点它是
+   * 为了看它、选它（右侧详情区块）；让它的子节点突然塌掉是纯粹的伤害。想收这种节点
+   * 有两条明确的路——它头上的「−」（悬停/选中时出现）与顶部的「收起到上限」。
+   *
+   * 返回值是**刚做的那一下**，不是"现在的状态"：画布要按它决定视口怎么动——展开
+   * 之后把这一支留在视野里（`viewAnchor` 那一段注释），收起之后整张图变小、需要
+   * 重新铺满。两边共用同一个判据（`foldActionOf`），所以不会出现"视图以为收起了、
+   * 内容其实摊开了"。
+   */
+  function toggleFoldInView(id: string): 'expand' | 'collapse' | 'none' {
+    const current = content.value;
+    if (!current || !isTree(current)) return 'none';
+    const node = findIn(current, id);
+    if (!node || !node.children.length) return 'none';
+    const view = {
+      folded: renderSource.value?.folded ?? NO_FOLDS,
+      open: renderSource.value?.foldOpen ?? NO_FOLD_OPEN,
+    };
+    const action = foldActionOf(id, view);
+    if (action === 'expand') expandNodeInView(id);
+    else if (action === 'collapse') collapseNodeInView(id);
+    return action;
+  }
+
+  /**
+   * **展开一整支**：一级分支上那枚概括角标点下去走这里。
+   *
+   * 为什么不是 `expandNodeInView(id)`（= `+N` 那一层）：角标上写的是**整支**的
+   * 数字（「还有 21 个」），点下去就该冒出 21 个。写成"只放一层"会得到一个比 `+N`
+   * 更没用的角标——预算铺满时一级分支的孩子通常**已经全在画布上**，再放一次等于
+   * 什么都没发生（`view-collapse.ts` 的 BFS 前三层就是这样）。**数字决定粒度**，
+   * 这条规则 `+N` 与它共用：`+N` 写的是这一处缺几个，所以只放一层。
+   *
+   * 做法是把这一支里**每一个有孩子的节点**都放进 `expanded`（"用户要求看它"那一档），
+   * 同时清掉这一支内部的收起标记。视图层不用新增概念——`expanded` 的语义本来就是
+   * "无视预算，自己的全部子节点一律显示"，逐节点交上去就是整支摊开。
+   *
+   * 代价是这一支里每个有孩子的节点都会挂一枚「−」（叶子不挂，`canCollapse` 判着）：
+   * 一支 22 个节点里通常只有 4 个内部节点，而用户刚刚明确要求了"看这一支"。回程有
+   * 顶部「收起到上限」与逐枚「−」两条。
+   */
+  function expandBranchInView(id: string): void {
+    const current = content.value;
+    if (!current || !isTree(current)) return;
+    const branch = findIn(current, id);
+    if (!branch || !branch.children.length) return;
+    const nextExpanded = new Set(viewExpandedNodes.value);
+    const nextCollapsed = new Set(viewCollapsedNodes.value);
+    const walk = (node: MindNode): void => {
+      nextCollapsed.delete(node.id);
+      if (node.children.length) nextExpanded.add(node.id);
+      for (const child of node.children) walk(child);
+    };
+    walk(branch);
+    viewExpandedNodes.value = nextExpanded;
+    viewCollapsedNodes.value = nextCollapsed;
+  }
+
+  /**
+   * 「全部展开」：一个节点都不收起。
+   *
+   * 这是收起的**逃生舱**，也是"这棵树到底有多大"的唯一诚实答案。两个集合一起清空：
+   * 用户说的是"我全都要看"，那他刚才逐支收起的那几处到这个时刻就该作废。
+   */
+  function expandAllInView(): void {
+    viewExpandAll.value = true;
+    viewExpandedNodes.value = new Set<string>();
+    viewCollapsedNodes.value = new Set<string>();
+  }
+
+  /**
+   * 「收起到上限」：回到上限以内，并清掉所有手动点开/收起。
+   *
+   * 这是**回程路**：全展开之后（字小到看不清）必须有一条一次到位的退路，
+   * 否则「全部展开」就是一次性的、不可撤销的破坏。
+   */
+  function collapseViewToCap(): void {
+    viewExpandAll.value = false;
+    viewExpandedNodes.value = new Set<string>();
+    viewCollapsedNodes.value = new Set<string>();
+  }
+
+  /**
+   * 换了一张图：展开程度回到出厂设置。
+   *
+   * 三个视图状态必须清——那些 id 属于上一棵树。留着不会立刻出错（新树里没有那些
+   * id），但它是每次换图都会长大一点的内存泄漏，而且下一次换到一棵**恰好复用同 id**
+   * 的树时会莫名多露出几处。
+   *
+   * **上限本身不清**：它是"这个人一次想看几个节点"的偏好，与哪棵树无关。
+   */
+  function resetViewCollapse(): void {
+    viewExpandAll.value = false;
+    viewExpandedNodes.value = new Set<string>();
+    viewCollapsedNodes.value = new Set<string>();
+  }
+
+  /**
+   * "选中即可见"：把某个节点的祖先链放出来，直到它在画布上有出口。
+   *
+   * 为什么必须有这一条：收起之后，从引用列表跳到第 4 层的某个节点、或者删掉一个节点
+   * 之后跳回它的父节点，目标完全可能正藏在某个折叠点后面。那时画布上什么都不变、
+   * 详情面板却已经换成了那条内容——用户以为自己点错了。视图不许让"正在编辑一个
+   * 看不见的节点"这种状态存在。
+   *
+   * 判据从"层号"换成了**"它在不在画布上"**（`flatNodes` 就是这一屏画出来的那些）：
+   * 数量口径下没有"层号 ≤ N"这种可算的边界，唯一可靠的问法就是问画布。
+   *
+   * 只对树型生效：鱼骨与流程不收起，往里塞 id 只会让换图时的清理多几个条目。
+   */
+  function revealInView(id: string): void {
+    const current = content.value;
+    if (!current || !isTree(current)) return;
+    // 已经在画布上：什么都不用做。少了这一句，每次点一个可见的深层节点都会把它的
+    // 整条祖先链撑成全展开——点一下，画布上突然多出几十个节点。
+    if (flatNodes.value.some(entry => entry.node.id === id)) return;
+    // 判据与 `previewMove` 共用 `revealedOptions`：那一侧要在**松手之前**算出同一个
+    // 结论（否则预演说"算不出落点"、落地却成功，见 `revealedOptions` 的注释）。
+    const options = viewOptionsFor(current, id);
+    if (options.expanded !== viewExpandedNodes.value) {
+      viewExpandedNodes.value = options.expanded ?? new Set<string>();
+    }
+    if (options.collapsed !== viewCollapsedNodes.value) {
+      viewCollapsedNodes.value = options.collapsed ?? new Set<string>();
+    }
+  }
+
+  /**
    * 换朝向。朝向写在 content 里，所以这是一次可撤销的内容修改：
    * 换了方向之后按 Ctrl+Z 能退回原布局，和改文字是同一套语义。
+   *
+   * **只有树型有朝向。** 鱼骨的骨是几何定死的（主骨横贯、六根骨按类别固定上下交替），
+   * 流程图的分层永远是上下（dagre TB）——两者都忽略这个字段（`layout/fishbone.ts`
+   * 报 `right`、`layout/flow.ts` 报 `down`，与用户选什么无关）。所以在这里挡下它们：
+   * 不挡的话，用户点「向左」，`withDirection` 会把 `theme.direction` 真的改成 `left`、
+   * `applyContent` 记一步撤销并置脏，而**画布一个像素都不动**——一次"点了没反应，
+   * 但内容被改了"的静默写入。那比按钮不可用更糟：它会让"未保存"标记和撤销栈里出现
+   * 用户没有做过的改动。
    */
   function setDirection(next: Direction) {
     if (!content.value) return;
+    if (!isTree(content.value)) {
+      status.value = `${containerNoun(kindOf(content.value))}的排布是固定的：`
+        + '鱼骨的主骨横贯、流程的阶段自上而下，换朝向只对思维导图有效。';
+      return;
+    }
     if (direction.value === next) return;
     if (!applyContent(withDirection(content.value, next), true)) return;
-    // 换方向后整体重排，视图必须重新适配，否则可能停在空白处。
+    // 换方向后整体重排，视图必须重新适配，否则可能停在空白处。锚点同样作废：
+    // 它记的是**旧朝向**下那一支的位置，锚过去只会把视图拽到一片空白。
     viewAdjusted.value = false;
+    viewAnchor.value = null;
   }
 
   /**
@@ -3141,6 +4313,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
     setPrimary(null);
     editingId.value = null;
     viewAdjusted.value = false;
+    viewAnchor.value = null;
     // 示例只是用来看布局的，不算用户的作品，别让它挂上"未保存"的包袱。
     mapId.value = null;
     version.value = 0;
@@ -3827,7 +5000,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
       // `actor` 必须是 `agent`：这条路上用户没动手，改动是模型算出来的。
       // `runId` 带上——统计里"这次生成被改了几处"只能靠它把改动事件与
       // `generate` 那条对上，而它过了 `reportRunSaved()` 就没了。
-      pushHistory('agent', meta.runId);
+      pushHistory({ actor: 'agent', runId: meta.runId });
     }
     content.value = slot(next);
     // 改动与"这次生成"共享同一个 `at`：它是"一次操作产生了几条事件"的唯一分组
@@ -3880,6 +5053,30 @@ export const useMindMapStore = defineStore('mindmap', () => {
     // 告警**不清**：它说的是"这棵树缺了什么"，而树已经在画布上了——用户正需要知道
     // 这件事。清掉就只剩一句"已落到画布"，而某几支是空的。
     ensureSelection();
+    // **「换了一张图」= 上一张图那一屏作废。**
+    //
+    // 这一行是「落地后视图是偏的」的根（验收记录 §四.3：40 个已渲染节点只有 14 个
+    // 在视口内，其余在视口上方 `y=-253/-283`）。`viewAdjusted` 的语义是"用户手动
+    // 调过视口，以后别自动适配"，而它**从来没有在生成开始时复位**：
+    //
+    //   · 生成前随手平移过画布（想看看上一个结果）→ 它已经是 true；
+    //   · 或者生成期间点过一次引用跳转——`focusTick` 那条 watch 无条件置真。
+    //
+    // 于是落地时画布侧 `scheduleFit()` 第一行 `if (store.viewAdjusted) return` 直接
+    // 早退，视口停在旧位置/旧缩放（常常还是 1），新树有一大半在框外。
+    //
+    // `loadMap` / `preview` / `importMap` 三处换图的入口都清它，只有"生成出来一张
+    // 新图"这一处漏了。`edit` / `expand` 不清：那是就地改，用户正看着的那一屏要留着。
+    if (meta.intent === 'create') viewAdjusted.value = false;
+    // 落地之后视口该留在谁周围（见 `viewAnchor` 的注释）。`edit` / `expand` 是就地改，
+    // 用户正看着的那一处必须还在眼前；`create` 是换了一张图，按可读性重新铺满。
+    //
+    // 取落地**之后**的 `selectedId`：`ensureSelection()` 可能因为原节点被删而换了一个，
+    // 锚在那个上比锚在已消失的 id 上正确——画布找不到 id 时会安静地不锚，那也不等于
+    // 跳走（它退回"什么都不动"），但跟着用户视线走更近于意图。
+    viewAnchor.value = meta.intent === 'create'
+      ? null
+      : (selectedId.value ?? generationSelection.value[0] ?? null);
     status.value = finishStatus(mode.value === 'demo'
       ? '已落到画布（演示导图，固定结构，不是 AI 生成）'
       : '模型的结果已落到画布');
@@ -4005,6 +5202,22 @@ export const useMindMapStore = defineStore('mindmap', () => {
     clearSelection,
     direction,
     viewAdjusted,
+    viewAnchor,
+    // 视图层收起：这一屏最多画几个节点、哪些被点开/收起过、这一屏少画了多少个节点。
+    // 全都不进 content（见 `docs/VIEW-COLLAPSE.md` §三）。
+    visibleNodeLimit,
+    viewExpandedNodes,
+    viewCollapsedNodes,
+    viewExpandAll,
+    hiddenNodeCount,
+    canvasRoot,
+    expandNodeInView,
+    collapseNodeInView,
+    toggleFoldInView,
+    expandBranchInView,
+    expandAllInView,
+    collapseViewToCap,
+    revealInView,
     editingId,
     titleDraft,
     setTitleDraft,
@@ -4039,6 +5252,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
     selectedNode,
     selectedRefs,
     refIndex,
+    refCoverageStat,
     // 这次生成改了什么：落地瞬间冻结的一份静态快照（`create` 意图无基线时为 null）
     generatedChanges,
     // 这次落地的规模与改动条数：面板用它说"已落到画布（42 个节点，改了 6 处）"
@@ -4052,6 +5266,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
     canUndoGenerate,
     changedNodeIds,
     focusTick,
+    refsTick,
     breadcrumb,
     canUndo,
     canRedo,
@@ -4070,6 +5285,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
     loadPreset,
     select,
     locate,
+    openRefs,
     setDirection,
     beginEdit,
     endEdit,
@@ -4081,6 +5297,28 @@ export const useMindMapStore = defineStore('mindmap', () => {
     addSiblingTo,
     commitAndAddChild,
     deleteNode,
+    // 拖动改结构：`previewMove` 是拖动中的预演（不写内容），`moveNodeTo` 是松手
+    // 那一下（一次可撤销的内容改动）。两者共用 `planDrop`，所以"看见的落点"与
+    // "真正落下的位置"在结构上是同一份推导。
+    previewMove,
+    moveNodeTo,
+    // 整体替换（修复建议落地的唯一入口）：一次性换掉整棵树，**只压一步撤销**
+    // （见 `replaceContent` 的注释；粒度这一条是这套接线的全部难点）。
+    replaceContent,
+    // 就地输入框：点节点出框、写一句话、交给模型改（`canvas/NodeIntentBox.vue` 的
+    // 全部输入）。`canEditIntent` 是"这一处能不能开框"的唯一判据。
+    intentTargetId,
+    intentNode,
+    canEditIntent,
+    openIntentFor,
+    closeIntent,
+    runEditOn,
+    // 断关系（拖到空白处松手）：`previewDetach` 与 `detachNode` 与上面两条是同一对
+    // 分工，共用的是 `planDetach`。
+    previewDetach,
+    detachNode,
+    // 双击空白加节点：几何在画布，落法与写回在这里，共用 `planInsert`。
+    addNodeAt,
     undo,
     redo,
     loadMap,
@@ -4095,6 +5333,9 @@ export const useMindMapStore = defineStore('mindmap', () => {
     loadMaps,
     closeList,
     openMap,
+    // 删除一张已保存的导图（不可恢复，界面负责二次确认）
+    deleteMap,
+    deleting,
     // agent 路径
     clientRevision,
     agentPreview,

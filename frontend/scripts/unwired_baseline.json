@@ -1,0 +1,13 @@
+{
+  "_comment": "前端版 find_unwired 的棘轮基线：逐条写清「这条为什么可以零引用」。闸门只对基线之外的新增报错；条目里的 evidence 文件不存在也会报错——豁免的理由被删了而豁免还在，那是腐烂的形状。",
+  "entries": {
+    "changePassword": {
+      "status": "intentional",
+      "reason": "有意不接，理由写在界面上：AuthPanel.vue 已登录那一段明写「不再给一个改密码的入口——改密码要旧密码，而且改完所有设备都要重新登录，那是设置页的事」。这一版没有账号设置页，所以入口缺席是决定，不是遗漏。等设置页上线时它会变成第一条「该接」。",
+      "evidence": [
+        "frontend/src/components/AuthPanel.vue",
+        "frontend/src/api/client.ts"
+      ]
+    }
+  }
+}

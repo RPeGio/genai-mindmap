@@ -1,15 +1,17 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 
-import { checkOptimization, suggestOptimization } from '../api/client';
-import type { DiagramContent, Source } from '../api/types';
+import { checkOptimization, repairOptimization, suggestOptimization } from '../api/client';
+import type { DiagramContent, LinkStatus, Source } from '../api/types';
 import {
+  diagnosticLabel,
   normalizeDiagnostics,
   normalizeSuggestions,
   structureCounts,
   type DiagnosticNote,
   type SuggestionNote,
 } from '../mindmap/diagnostics';
+import { repairPlan, repairPlanTotal } from '../mindmap/repair';
 import { findIn, isTree } from '../mindmap/shape';
 import { useMindMapStore } from './mindmap';
 
@@ -28,7 +30,7 @@ const APPLIERS: Record<string, (nodeId: string) => void> = {
 };
 
 /**
- * 结构检查（`/optimization/check` 与 `/optimization/suggest`）的状态。
+ * 「检查与建议」（`/optimization/check` 与 `/optimization/suggest`）的状态。
  *
  * ## 为什么它是独立的 store，而不是塞进 `useMindMapStore`
  *
@@ -41,7 +43,8 @@ const APPLIERS: Record<string, (nodeId: string) => void> = {
  *
  *  - **自动**：生成落地之后跑一次 `check`，**不带 sources**。它只做结构三件套
  *    （单子节点 / 深度上限 / 同级重名），不落库、不调模型，请求体是那棵树。
- *  - **手动**：用户点「检查结构」时跑 `check` + `suggest`，**带上 sources**。带上之后
+ *  - **手动**：用户点「检查与建议」时跑 `suggest`（它的响应对里就带 `check()` 的
+ *    诊断，所以只打这一个接口），**带上 sources**。带上之后
  *    后端会按原文核验每条引用（第三层），那条链是"点引用能跳回原文"的依据；
  *    代价是请求体里有材料全文，所以它不该在用户没点的时候发生。
  *
@@ -84,6 +87,17 @@ export const useStructureStore = defineStore('structure', () => {
 
   /** 这次报告里包不包含 `suggest`（手动路径才包含）。界面据此说清"应用"为什么不在。 */
   const withSuggestions = ref(false);
+
+  /**
+   * 「补关系」那一段这次跑没跑、跑出了什么（`SuggestResponse.link`）。
+   *
+   * 它是"空"与"没接上"的分界线：link 是唯一可能一条建议都不给的类型（要挑目标、
+   * 逐目标一次模型调用），没有这个字段时，界面上"补关系一条都没有"既可能是
+   * "模型认为现在挂得都对"，也可能是"这一层根本没跑"。
+   *
+   * `null` = 这次没跑它（自动路径从不跑、或调用方显式关掉了）。
+   */
+  const linkStatus = ref<LinkStatus | null>(null);
 
   /** 请求令牌：花名册外的响应（用户已经又点了一次 / 换了图）一律丢弃。 */
   let token = 0;
@@ -188,10 +202,11 @@ export const useStructureStore = defineStore('structure', () => {
     if (!isTree(content)) {
       diagnostics.value = [];
       suggestions.value = [];
+      linkStatus.value = null;
       ran.value = true;
       checkedContent.value = content;
       withSuggestions.value = false;
-      error.value = '结构检查现在只支持思维导图：后端的诊断只遍历树的根节点，鱼骨图与流程图还进不去。';
+      error.value = '检查与建议现在只支持思维导图：后端的诊断只遍历树的根节点，鱼骨图与流程图还进不去。';
       return 'unsupported';
     }
 
@@ -205,12 +220,16 @@ export const useStructureStore = defineStore('structure', () => {
         if (mine !== token) return 'ok';
         diagnostics.value = normalizeDiagnostics(result.diagnostics);
         suggestions.value = normalizeSuggestions(result.suggestions);
+        // 「补关系」的结果与建议分开放：它不参与 `counts`（一条都没有时不该显示
+        // "0 条建议"），只在面板底部说一句"这一层怎么了"。
+        linkStatus.value = result.link ?? null;
       } else {
         const result = await checkOptimization(content, options.sources);
         if (mine !== token) return 'ok';
         diagnostics.value = normalizeDiagnostics(result.diagnostics);
         // 自动路径不清建议：用户手动看过的那批候选还在，下一次生成落地时它们才作废
         // （见 `reset`）。这里清掉会让"刚看完的建议"被任意一次自动检查抹去。
+        // link 的状态同理留着：它描述的是上一次手动检查，不该被免费诊断抹掉。
       }
       if (mine !== token) return 'ok';
       withSuggestions.value = withSuggest || withSuggestions.value;
@@ -220,7 +239,7 @@ export const useStructureStore = defineStore('structure', () => {
     } catch (caught) {
       if (mine !== token) return 'ok';
       // 体检失败不改任何既有结论：它是一份附加信息，拿不到就当没拿到。
-      error.value = caught instanceof Error ? caught.message : '结构检查没跑成，请重试。';
+      error.value = caught instanceof Error ? caught.message : '检查与建议没跑成，请重试。';
       return 'failed';
     } finally {
       if (mine === token) busy.value = false;
@@ -232,7 +251,7 @@ export const useStructureStore = defineStore('structure', () => {
     void run();
   }
 
-  /** 手动路径：「检查结构」按钮。带上材料，因此第三层引用核验也会跑。 */
+  /** 手动路径：「检查与建议」按钮。一次 `/suggest`（内含诊断）+ 材料，因此第三层引用核验也会跑。 */
   function runFull(sources?: Source[]): void {
     void run({ withSuggest: true, sources });
   }
@@ -295,6 +314,136 @@ export const useStructureStore = defineStore('structure', () => {
     dismissed.value = next;
   }
 
+  // ---------------------------------------------------------------- 一键修复
+
+  /** 正在修。它只挡按钮的重复点击，不挡画布——修复是一次往返，不该把编辑锁住。 */
+  const repairing = ref(false);
+
+  /**
+   * 修完之后那份"改了什么"的清单。
+   *
+   * `content` 是**这份清单说的是哪一棵树**（引用相等），界面据此说清"你撤销过 / 又改过
+   * 了，下面这些已经不是眼前这张图的样子"。用引用而不是比较序列化，与 `checkedContent`
+   * 同一条口径：`applyContent` 每次整体替换 `content.value`，引用相等恰好等于"一个字
+   * 都没变"。
+   */
+  const repairReport = ref<{
+    content: DiagramContent;
+    steps: number;
+    summary: string;
+    changes: { code: string; label: string; message: string }[];
+    skipped: { code: string; label: string; reason: string }[];
+  } | null>(null);
+
+  /** 那份清单还准不准（`false` = 修完之后又撤销过、或者又改了）。 */
+  const repairReportCurrent = computed(
+    () => !!repairReport.value && repairReport.value.content === map.content,
+  );
+
+  /**
+   * 能自动修的那几处，按码分组。
+   *
+   * 从 `visibleDiagnostics` 算（忽略过的不算），理由见 `mindmap/repair.ts::repairPlan`。
+   * 它是**按钮出不出现**的判据——一份 `check` 就够，不必先跑一次 `suggest`。
+   */
+  const repairablePlan = computed(() => repairPlan(visibleDiagnostics.value));
+  const repairableCount = computed(() => repairPlanTotal(repairablePlan.value));
+
+  /**
+   * 一键修到底（`POST /optimization/repair`），然后把修好的树**整体装进画布**。
+   *
+   * ## 与 `applySuggestion` 的分工
+   *
+   * `applySuggestion` 是"一条建议 → 一个节点的动作"（现在只有删叶子）。这里是"三条
+   * 修法唯一的规则 → 整棵树跑到不动点"。后者只能整体替换，因为一次修复会删节点、搬
+   * 子树、改标题——增量补丁描述不了它（后端 `RepairResponse` 的注释也是这么写的）。
+   *
+   * ## 落地必须走 `map.replaceContent`，不能直接改 `content`
+   *
+   * 那一行是这次接线唯一的难点：整体替换要进撤销栈，而且**只进一步**。绕过它手写
+   * `content = next` 能改，但不可撤销、`dirty` 与 `clientRevision` 不更新、改动账本
+   * 也记不上。粒度为什么是一条，见 `stores/mindmap.ts::replaceContent`。
+   *
+   * ## 在途期间图被改过 → 不落地
+   *
+   * 请求飞出去之后用户可能又改了两笔（画布在修的时候不锁）。拿回来的树是按**旧**那棵
+   * 算的，装进去等于把用户手里的两笔静默丢掉。所以落地前比一次引用：变了就放弃这次
+   * 结果并说清原因，而不是报"应用成功"。
+   *
+   * ## 落地之后
+   *
+   * 后端响应里带着**修完之后重跑的 `check()`**（`diagnostics`），直接拿来用，不再多打
+   * 一次 `/check`：树是我们刚装进去的那一棵，重跑只可能得到同一份结论。建议列表不清空
+   * ——指向已消失节点的那些会被 `stillLive` 滤掉，"还剩几条"仍然是真的。
+   */
+  async function applyRepair(): Promise<
+    'ok' | 'none' | 'empty' | 'unsupported' | 'stale' | 'failed'
+  > {
+    if (repairing.value) return 'none';
+    const content = map.content;
+    if (!content) return 'empty';
+    if (!isTree(content)) {
+      error.value = '自动修复现在只支持思维导图：后端那三条规则读的是树的根节点。';
+      return 'unsupported';
+    }
+
+    repairing.value = true;
+    error.value = '';
+    try {
+      const result = await repairOptimization(content);
+
+      // 在途期间画布被换掉了：这份结果属于旧那棵树。与 `commitGenerated` 的冲突判定
+      // 同一条判据（引用相等），只是这里不保留两棵树——修复可以再点一次。
+      if (map.content !== content) {
+        error.value = '这张图在点了修复之后又改过，这次的结果没有应用。请重新检查再修。';
+        return 'stale';
+      }
+
+      // 一处都没修：不动画布（连历史都不压），只把真相说出来。真图实测 41/58 张属于
+      // 这一类，所以这句话不能写成"修复失败"。
+      if (!result.steps) {
+        diagnostics.value = normalizeDiagnostics(result.diagnostics);
+        ran.value = true;
+        checkedContent.value = content;
+        map.status = result.skipped.length
+          ? `${result.skipped.length} 处没能自动修（超出契约上限或诊断过期）。`
+          : '没有可以自动修的地方。';
+        return 'none';
+      }
+
+      if (!map.replaceContent(result.content)) return 'empty';
+
+      diagnostics.value = normalizeDiagnostics(result.diagnostics);
+      ran.value = true;
+      // 报告说的就是眼前这棵树了：不更新的话面板上会挂一句"这张图在检查之后又改过"，
+      // 而我们刚刚才核对过新树。
+      checkedContent.value = map.content;
+      repairReport.value = {
+        content: map.content,
+        steps: result.steps,
+        summary: result.summary,
+        changes: result.applied.map(item => ({
+          code: item.code,
+          label: diagnosticLabel(item.code),
+          message: item.message,
+        })),
+        skipped: result.skipped.map(item => ({
+          code: item.code,
+          label: diagnosticLabel(item.code),
+          reason: item.reason,
+        })),
+      };
+      map.status = `已自动修复 ${result.steps} 处`
+        + `${result.summary ? `：${result.summary}` : ''}，可撤销。`;
+      return 'ok';
+    } catch (caught) {
+      error.value = caught instanceof Error ? caught.message : '自动修复没跑成，请重试。';
+      return 'failed';
+    } finally {
+      repairing.value = false;
+    }
+  }
+
   /**
    * 报告作废（换了一张图、或者新一轮生成落地）。
    *
@@ -305,12 +454,16 @@ export const useStructureStore = defineStore('structure', () => {
     token += 1;
     diagnostics.value = [];
     suggestions.value = [];
+    linkStatus.value = null;
     dismissed.value = new Set();
     error.value = '';
     ran.value = false;
     busy.value = false;
     withSuggestions.value = false;
     checkedContent.value = null;
+    repairing.value = false;
+    // 换图之后那份"刚修了什么"属于上一棵树：留着它就是在新图上说旧话。
+    repairReport.value = null;
   }
 
   return {
@@ -327,6 +480,8 @@ export const useStructureStore = defineStore('structure', () => {
     withSuggestions,
     counts,
     hasFindings,
+    // 「补关系」这一层这一次的结论（`null` = 这次没跑它）
+    linkStatus,
     // 「有 warn 或 error 吗」：抽屉里 info 折叠区的标题用它决定怎么说
     attentionCount: computed(() => counts.value.attention),
     run,
@@ -334,6 +489,13 @@ export const useStructureStore = defineStore('structure', () => {
     runFull,
     applySuggestion,
     dismiss,
+    // 一键修复：能修几处（`repairablePlan`）、正在修、修完的清单与它是否还准
+    repairing,
+    repairablePlan,
+    repairableCount,
+    repairReport,
+    repairReportCurrent,
+    applyRepair,
     reset,
   };
 });

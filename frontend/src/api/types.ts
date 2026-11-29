@@ -7,6 +7,8 @@
  *  `schema.d.ts` 已由 `openapi-typescript` 从 `backend/openapi.json` 生成，
  *  但本文件**决定保留**：手写镜像读起来比生成的类型省事，两者靠
  *  `contract-check.ts` 的编译期断言保持一致（见 `docs/CONTRACT_V2.md`）。 */
+import type { components } from './schema';
+
 export interface MindNode {
   id: string;
   /** 一句话标题（生成侧 ≤16 字）。画布上只画它；超长的旧图仍按 24 字截断显示。 */
@@ -44,6 +46,26 @@ export interface MindNode {
    * 替它许下一个兑现不了的承诺；当成"到头了"则会把唯一能继续的入口灰掉。
    */
   expandable?: NodeExpandable;
+  /**
+   * 这个节点**是怎么写进来的**。契约字段，三态，缺省 `unknown`。
+   *
+   * 它只服务一句话："这个节点没有引用，是不是问题。"
+   *
+   *  - `generated`：生成链路写出来的（骨架 / 分片展开 / 单节点展开），可能有
+   *    `source_refs`。没有引用的意思是"模型没在材料里找到对应句子"——补材料或
+   *    把主题写得更贴原文，再生成一次就**可能**带上出处；
+   *  - `manual`：**不属于任何一次生成产物**——你在界面里加的、编辑那一轮里模型加的、
+   *    第三方格式导入的图。没有引用不是缺陷：它本来就没有原文可引，**不必处理**；
+   *  - `unknown`：不知道（这个字段之前保存的旧图）。界面据此**不替它归因**。
+   *
+   * 三态而不是布尔，理由与 `expandable` 相同：布尔没有"不知道"，它会把旧图默认成
+   * "生成产出"，而那会让界面替二十几张旧图许下"可以补材料"的承诺。
+   *
+   * **不让模型写、也不进 `UpdateOp`**：它是自证，能被执行方改就等于能被伪造溯源。
+   * 唯一的三处写入方在后端（生成出口、add op 的执行器、导入侧），前端只在
+   * "用户手动加节点"那一个动作里写 `manual`（`mindmap/edits.ts`）。
+   */
+  origin?: NodeOrigin;
   /**
    * 节点级引用，镜像后端 `Node.source_refs`（v1 契约里**已经存在**，不是 v2 预告）。
    *
@@ -111,6 +133,16 @@ export type NodeColor = 'blue' | 'green' | 'amber' | 'red' | 'purple' | 'teal' |
  * 界面上按钮灰着、说明"已经到底了"——用户被一句假话挡住了唯一能继续的入口。
  */
 export type NodeExpandable = 'yes' | 'no' | 'unknown';
+
+/**
+ * 节点的来历。与后端 `Node.origin` / `mindmap.NODE_ORIGINS` 一一对应。
+ *
+ * 没有第四个 `imported`：导入是**通道**，不是作者。我们导出的 JSON 里带着这个值，
+ * 搬回来逐节点不变；第三方格式（FreeMind / OPML / XMind / Markdown）的文件里没有
+ * 这个概念，读出来就是 `unknown`。加一个 `imported` 会让同一个节点因为"被搬过
+ * 一次"而改变取值，而那与"它有没有原文可引"无关。
+ */
+export type NodeOrigin = 'generated' | 'manual' | 'unknown';
 
 /** 节点引用。与 backend/app/contracts/source.py 的 `SourceRef` 对应。 */
 export interface SourceRef {
@@ -256,6 +288,25 @@ export interface MindMapContent {
    * 而在此之前代码里没有任何判断依据，只能一直摆着。
    */
   diagram_type?: DiagramType;
+  /**
+   * 一级分支**这一支讲什么**：`{一级分支节点 id: 8–12 字概括}`。
+   *
+   * 唯一读者是一级分支节点上那枚概括角标（`canvas/MindNode.vue`，
+   * `data.branchDigest`）。数字（这一支还有几个节点没画）是渲染层自己数的，
+   * 这里只装"要调模型才说得出来"的那一半。
+   *
+   * 三个必读性质：
+   *
+   *  - **可选、缺省空**：旧图与开关关着时生成的图都没有这个键（后端那条字段
+   *    带 `exclude_if`，空表根本不序列化）。读到 `undefined` 就是"这一支没有概括"，
+   *    角标退回只显示数字——与加这个字段之前的行为一致。
+   *  - **可能装着一个已经不存在的 id**：契约层不校验键（理由见后端
+   *    `MindMapContent.branch_digests`）。所以取值必须容忍 `undefined`，不能
+   *    用 `!` 断言，也不能拿它的键去遍历树。
+   *  - **不是标题**：它与 `label` 说的是同一件事的另一种说法，两个都画在同一屏上
+   *    时，"看哪个"是一件要用判据决定的事（见 `docs/VIEW-COLLAPSE.md` §七）。
+   */
+  branch_digests?: Record<string, string>;
 }
 
 // ---- 另外两种图型的顶层结构（阶段 2 起后端真的会产出它们）----
@@ -633,15 +684,131 @@ export interface LibrarySource {
   total_chars: number;
 }
 
+/**
+ * 删一份材料的结果。`cited_by` 是**删除前**引用它的已保存导图数。
+ *
+ * 界面用这个数说清后果："删掉了，原来有 2 张导图引用它——那些节点现在显示
+ * 「来源原文不可用」"。只回 `deleted` 的话，用户只能下次打开那张图时自己发现。
+ */
+export interface LibraryDeletion {
+  source_id: string;
+  deleted: boolean;
+  cited_by: number;
+}
+
+/**
+ * 一条已落库的实体别名：`alias` 是 `canonical` 的另一个叫法。
+ *
+ * `source` 是落库时的判定依据（`substring` 构词关系 / `embedding` 余弦兜底），
+ * `similarity` 是当时的相似度。凭子串进去的那批通常最该复查。
+ */
+export interface AliasEntry {
+  alias: string;
+  canonical: string;
+  source: string;
+  similarity: number;
+  created_at: string;
+}
+
+/**
+ * 别名清单。`configured=false` 表示图存储这一层没开——**必须与"没有别名"分开**：
+ * 两条完全不同的建议（去配 Neo4j / 去跑实体消解）。
+ */
+export interface AliasListing {
+  items: AliasEntry[];
+  total: number;
+  configured: boolean;
+}
+
+/** 删一条别名的结果；`deleted` 为 0 时后端其实是 404，界面按"已经不在了"处理。 */
+export interface AliasDeletion {
+  alias: string;
+  deleted: number;
+}
+
+/** 清空别名的结果。与 `AliasDeletion` 分开：清空没有"哪一条"这个字段。 */
+export interface AliasClearance {
+  deleted: number;
+}
+
+export interface AliasEvidence {
+  source_id: string;
+  filename: string;
+  start: number;
+  end: number;
+  quote: string;
+  kind: 'graph_edge' | 'text_match';
+}
+
+export interface AliasCandidate {
+  id: string;
+  alias: string;
+  canonical: string;
+  similarity: number;
+  reason: string;
+  notice: string;
+  alias_evidence: AliasEvidence[];
+  canonical_evidence: AliasEvidence[];
+  selectable: boolean;
+}
+
+export interface AliasPreview {
+  job_id: string;
+  status: 'running' | 'done' | 'failed' | 'cancelled' | 'applying' | 'applied';
+  stage: string;
+  error: string | null;
+  warnings: string[];
+  items: AliasCandidate[];
+}
+
+export interface AliasApplyRequest {
+  job_id: string;
+  candidate_ids: string[];
+}
+
+export interface AliasPair {
+  alias: string;
+  canonical: string;
+}
+
+export interface AliasApplyResult {
+  relationships_created: number;
+  created: AliasPair[];
+  skipped: number;
+}
+
 // ---- agent 运行 ----
 
 /**
- * 图型（镜像后端 `AgentRunRequest.diagram_type` 的 Literal）。
+ * 图型。**值域不在这里定义**——它从生成物 `schema.d.ts` 推导。
  *
  * `tree` 思维导图 / `flowchart` 流程图 / `fishbone` 鱼骨图。三者共用同一条生成
  * 流水线，差别只在骨架那一次要哪份提示词、要不要解析附加边。
+ *
+ * 此前这里是手写的 `'tree' | 'flowchart' | 'fishbone'`，与 `schema.d.ts` 里那条
+ * union 之间**没有任何东西连着**：后端往 `contracts/mindmap.py::DiagramKind` 加一个
+ * 图型，这条手写 union 不会变、前端不报错、用户永远选不到——正是
+ * `docs/WIRING-GAPS.md` 记的那条残留。现在值域的唯一真源是
+ * `backend/openapi.json`（`DiagramKind` 的 Literal），链子是：
+ *
+ *     app/contracts/mindmap.py::DiagramKind
+ *         ↓ scripts/export_openapi.py（提交的快照，test_openapi_snapshot.py 守卫）
+ *     frontend/src/api/schema.d.ts     ← npm run gen:api 生成
+ *         ↓ NonNullable<…>
+ *     api/types.ts::DiagramType
+ *         ↓ Record<DiagramType, …>
+ *     stores/options.ts::DIAGRAM_TYPE_COPY
+ *
+ * 后端加一个图型时，`schema.d.ts` 的 union 变宽 → 这里的类型跟着变 →
+ * `stores/options.ts` 的文案表少一条 → **`npm run type-check` 直接红**。红的时机
+ * 比用例早、也比用例硬：不是"某个断言没通过"，而是"这个类型没有那一项"。
+ *
+ * `NonNullable` 同时去掉 `| null`（后端 `DiagramKind | None`，None = 让模型判断）
+ * 与字段可选带来的 `| undefined`。两者都不是**图型**，不该进这个类型。
  */
-export type DiagramType = 'tree' | 'flowchart' | 'fishbone';
+export type DiagramType = NonNullable<
+  components['schemas']['AgentRunRequest']['diagram_type']
+>;
 
 /**
  * 界面上下拉里可能出现的那四个值。
@@ -880,6 +1047,14 @@ export type AgentEvent =
        */
       model?: string | null;
       /**
+       * 服务端在响应体 `model` 里回报的名字——**它实际跑的是哪个**。
+       *
+       * 与上面那个 `model` 是两件事：那是我们发出去的意图，这是对面的回答。
+       * 实测请求写 `deepseek-chat`、响应回 `deepseek-flash`（同一模型的两个别名，
+       * 区别只在思不思考）。缺字段＝服务端没说，界面写"未知"。
+       */
+      served_model?: string | null;
+      /**
        * 交出来的这棵树**没长完**：预算耗尽、工具超时、连续失败、空转收尾。
        *
        * 从前这些收尾一律发 `error`，前端清掉预览、画布也不动，用户跑了三分钟什么
@@ -897,14 +1072,6 @@ export type AgentEvent =
        * 而"额度用完"与"工具卡死"对用户意味着完全不同的下一步。
        */
       partial_reason?: string | null;
-      /**
-       * 服务端在响应体 `model` 里回报的名字——**它实际跑的是哪个**。
-       *
-       * 与上面那个 `model` 是两件事：那是我们发出去的意图，这是对面的回答。
-       * 两者不同不是异常（别名、路由、灰度都会让它们不同）。缺字段＝服务端没说，
-       * 界面写"未知"，不拿请求名冒充答案。
-       */
-      served_model?: string | null;
     }
   | { type: 'error'; seq: number; code: string; message: string; limit?: string; retry_after?: number };
 
@@ -1159,10 +1326,14 @@ export interface ChangePasswordRequest {
 export interface EditEventPayload {
   actor: 'user' | 'agent';
   /**
-   * `generate` 是"一次生成落到画布"（新数据）；`accept` 是它的前身（候选层还在时
-   * "用户点了应用"），只在历史行里出现。两字样都在，是因为库里既有老行也有新行。
+   * `generate` 是"一次生成落到画布"（新数据）；`repair` 是一键修复（规则批量整理，
+   * 整批事件的 kind 都被它覆盖，动作粒度仍在 field / before / after 上）；
+   * `accept` 是 `generate` 的前身（候选层还在时"用户点了应用"），只在历史行里出现。
+   * 三字样都在，是因为库里既有老行也有新行。
    */
-  kind: 'add' | 'remove' | 'update' | 'move' | 'edge' | 'style' | 'accept' | 'generate';
+  kind:
+    | 'add' | 'remove' | 'update' | 'move' | 'edge' | 'style' | 'accept' | 'generate'
+    | 'repair';
   node_id?: string;
   field?: 'label' | 'title' | 'detail' | 'note' | 'color' | 'icon';
   /** 摘要，不是内容（`detail`/`note` 只存 `"1800字"` 这种长度）。 */
@@ -1205,6 +1376,10 @@ export interface EditEventRow extends EditEventPayload {
  * 两条恒等式让这份数字可以先自校验再读结论：
  *  - `sum(by_actor) === total`；
  *  - `sum(by_field) === by_kind.update + by_kind.style`（只有这两种事件带 field）。
+ *
+ * 第二条不会因为 `kind='repair'` 而失效：`by_field` 只统计 `update` / `style` 的行，
+ * `repair` 那种"规则改的文字"不算进"用户最常改哪个字段"——与 `label_shrunk` 排除
+ * `repair` 是同一条理由（后端 `app/mindmaps/edits.py::FIELD_KINDS`）。
  */
 export interface EditSummary {
   total: number;
@@ -1229,6 +1404,28 @@ export interface EditSummary {
    * `removed_depth`——否则那次"每层都在被删"的污染还在。
    */
   removed_subtree: Record<string, number>;
+  /**
+   * 生成次数：`kind='generate'` 的行数。**分母的次数**。
+   *
+   * 下面这四个字段是后补的：后端 `contracts/edits.py` 加它们的那一轮只改了契约与
+   * 后端，这份镜像没跟——因为编辑日志这几个类型**刻意不在 `contract-check.ts` 的
+   * 断言清单里**（理由见本段上面那段说明：加一个统计字段要改三个文件不划算）。
+   * 代价就是这次：字段悄悄少了一版，直到要给账本界面写"模型给了多少、改了多少"时
+   * 才发现。所以它们三个一组的语义在这里写全，别再靠对后端代码猜。
+   */
+  generated_runs: number;
+  /** **分母**：`SUM(node_count) WHERE kind='generate'`——模型一共交出多少个节点。 */
+  generated_nodes: number;
+  /**
+   * **分子**：`kind IN ('update','remove','add','move','style','repair')` 的条数。
+   *
+   * `edge` 不进（分母数的是节点）；`repair` **进**（一键修复确实改了节点，不算进来
+   * 会让"模型给了 30 个、规则删了 12 个"读成"一字未改"）。集合与 `untouched_runs`
+   * 逐字相同，否则会出现"既不算改动、也不算一字未改"的黑洞。
+   */
+  changed_events: number;
+  /** 那个 `run_id` 下一条改动事件都没有的 generate 行数——"生成完一字未改"。 */
+  untouched_runs: number;
 }
 
 // ---- 结构诊断与建议（`POST /api/optimization/check` / `suggest`）----
@@ -1275,9 +1472,35 @@ export interface CheckResponse {
   diagnostics: Diagnostic[];
 }
 
+/**
+ * `kind="link"` 那一层这一趟的结果（`POST /optimization/suggest` 的 `link`）。
+ *
+ * 为什么它不是可选的"附加信息"：link 是唯一**可能一条都不给**的建议类型——
+ * 不花钱的规则层几乎总有三五条，而 link 要先挑目标、再逐目标调一次模型，任何一环
+ * 不成立结果就是空列表。空列表与"这个功能没接上"在界面上长得一模一样，所以原因
+ * 单独带出来给用户看。
+ *
+ * `status` 的取值：`ok`（至少一条）/ `already_best`（问过，模型认为现在挂得对）/
+ * `no_targets`（没有可问的节点）/ `disabled`（部署方关了）/ `no_choices` /
+ * `no_candidates` / `model_failed` / `failed`。
+ */
+export interface LinkStatus {
+  status: string;
+  /** 被问过"该挂哪儿"的节点 id，按实际调用顺序。 */
+  targets: string[];
+  /** 真的发出去了几次模型调用。0 = 这一层没花钱。 */
+  calls: number;
+  /** 模型说"现在这样最好"因此没有产出建议的条数。 */
+  dropped: number;
+  /** 一句给用户看的话（空串表示不必说）。 */
+  detail: string;
+}
+
 export interface SuggestResponse {
   suggestions: Suggestion[];
   diagnostics: Diagnostic[];
+  /** `null` 表示这次请求**没跑** link 那一层（`link: false` 或自动路径）。 */
+  link?: LinkStatus | null;
 }
 
 /**

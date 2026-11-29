@@ -337,6 +337,40 @@
             }
           }
         }
+      },
+      "delete": {
+        "tags": [
+          "导图管理"
+        ],
+        "summary": "Delete Map",
+        "description": "删掉一张导图。**不可恢复**，所以界面必须二次确认（`HistoryDrawer`）。\n\n为什么现在才有：写手册时实测 `DELETE /api/mindmaps/{id}` 返回 405，而库里有\n24 张图是\"试几个主题\"留下的。没有删除按钮的列表等于让用户攒垃圾数据，而他\n连自己攒了都不知道——列表里没有任何一处提示\"这些删得掉\"。\n\n账本（`edit_events`）跟着一起删，判据在 `repository.delete_map` 的注释里。",
+        "operationId": "delete_map_api_mindmaps__map_id__delete",
+        "parameters": [
+          {
+            "name": "map_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Map Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/mindmaps/{map_id}/edits/summary": {
@@ -530,7 +564,7 @@
           "逻辑优化"
         ],
         "summary": "Suggest For Map",
-        "description": "给出候选修改列表。用户确认后才能应用（当前无自动应用接口）。",
+        "description": "给出候选修改列表。用户确认后才能应用（当前无自动应用接口）。\n\n**`async` 是因为 link 那一层要等模型**：它产出计划书 3.3.2 举例的那类建议\n（\"这两个分支有因果关系，建议连一条线\"）。规则层（expand / dedupe /\nadd_detail）照旧同步算完，等模型的只有最后这一步，产出顺序也是\n\"规则在前、link 在后\"——用户先看到不用等的那些。\n\n一条建议都没给时 `link.status` 会说明是哪一环停的（`no_targets` /\n`already_best` / `model_failed`…）。没有这个字段的话，\"补关系没结果\"与\n\"补关系没接上\"在响应里长得一模一样。",
         "operationId": "suggest_for_map_api_optimization_suggest_post",
         "requestBody": {
           "content": {
@@ -1425,7 +1459,7 @@
           "知识增强"
         ],
         "summary": "Search Knowledge",
-        "description": "知识库检索（F12/F13）。\n\n当前实现返回空结果且 `implemented=false`，前端应据此禁用相关入口，\n不要把它当成\"已经接好了知识库\"。",
+        "description": "知识库检索（F12/F13）：在**用户自己的知识库**里找相关片段。\n\n返回的 `source_id` 是库里的**持久 id**，可以拿它去\n`GET /api/knowledge/library/{source_id}` 取全文（`start` / `end` 是片段在该份\n原文里的码点偏移，用来看\"为什么是这段\"）。\n\n空结果有两种原因，界面必须分开说：`hits` 为空而库里有材料 → \"没检索到\"；\n库本身是空的 → \"先去用一份材料生成一张图\"（入库发生在生成时，见\n`knowledge/remember.py`）。接口不能替调用方猜，所以 `implemented` 只说\n\"这条路接上了没有\"，恒为 true。",
         "operationId": "search_knowledge_api_knowledge_search_post",
         "requestBody": {
           "content": {
@@ -1513,7 +1547,7 @@
           "知识增强"
         ],
         "summary": "Read Library Source",
-        "description": "单份材料的正文预览（前 4000 字，`truncated` 说明是否截断）。",
+        "description": "单份材料的正文，默认前 4000 字（`truncated` 说明是否截断）。\n\n`limit` 给\"点引用跳原文\"用：`SourceRef.start/end` 是全文码点偏移，界面要\n定位到第 N 字就必须能拿到那之前的正文。传 `total_chars`（列表里就有）即可\n拿到整份；上限 `MAX_READ_CHARS` 由 schema 的 `le` 直接挡成 422，而不是在\n服务层悄悄夹一下——一个越界的 `limit` 是调用方的错，静默纠正会让它以为\n自己拿到的是全文。",
         "operationId": "read_library_source_api_knowledge_library__source_id__get",
         "parameters": [
           {
@@ -1523,6 +1557,18 @@
             "schema": {
               "type": "string",
               "title": "Source Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200000,
+              "minimum": 1,
+              "default": 4000,
+              "title": "Limit"
             }
           }
         ],
@@ -1539,6 +1585,68 @@
           },
           "404": {
             "description": "库里没有这份材料（`code=not_found`）"
+          },
+          "503": {
+            "description": "知识库暂时读不出来（`code=library_unavailable`）"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "知识增强"
+        ],
+        "summary": "Delete Library Source",
+        "description": "删掉库里的一份材料。**这是\"传错了材料\"唯一的出口**。\n\n三件事分开说，因为用户的下一步不同：\n\n  - 没这份材料（404）：它已经被删了，刷新列表即可；\n  - 还被 N 张导图引用（409，`detail.cited_by=N`）：先看这句话再决定。删掉之后\n    那几张图**不会坏**，但引用那些材料的节点打开时是\"来源原文不可用\"——\n    `source_refs` 是值对象，没有外键，删材料不会把它们清掉，也没法再回填原文。\n    确认要删就带 `force=true` 再来一次；\n  - 删掉了（200）：`cited_by` 说的是删除前的引用数，界面用它可以如实告诉用户\n    \"有 N 张图受影响\"。\n\n为什么不静默硬删：材料正文是导图证据的最终依据，而这个删除不可逆。为什么不\n\"软删\"（留墓碑 + 清正文）：那是拿一次 schema 迁移和一遍读路径过滤，换一句更好\n的诊断措辞——`SOURCE_TEXT_UNAVAILABLE` 已经把\"删了但引用还在\"表达清楚了。",
+        "operationId": "delete_library_source_api_knowledge_library__source_id__delete",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Source Id"
+            }
+          },
+          {
+            "name": "force",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "已经看到引用后果，仍然删掉（那几张图里的引用会变成「来源原文不可用」）",
+              "default": false,
+              "title": "Force"
+            },
+            "description": "已经看到引用后果，仍然删掉（那几张图里的引用会变成「来源原文不可用」）"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryDeletion"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "库里没有这份材料（`code=not_found`）"
+          },
+          "409": {
+            "description": "这份材料还被导图引用（`code=source_cited`，`detail.cited_by` 是被几张图引用）——加 `?force=true` 才真删"
           },
           "503": {
             "description": "知识库暂时读不出来（`code=library_unavailable`）"
@@ -1590,6 +1698,285 @@
           },
           "502": {
             "description": "抓取失败：地址打不开、正文为空（`code=fetch_failed`）"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/knowledge/aliases/candidates": {
+      "post": {
+        "tags": [
+          "知识增强"
+        ],
+        "summary": "Start Alias Preview",
+        "description": "创建只读候选任务；计算可能消耗向量额度。",
+        "operationId": "start_alias_preview_api_knowledge_aliases_candidates_post",
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AliasPreview"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/knowledge/aliases/candidates/{job_id}": {
+      "get": {
+        "tags": [
+          "知识增强"
+        ],
+        "summary": "Read Alias Preview",
+        "operationId": "read_alias_preview_api_knowledge_aliases_candidates__job_id__get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AliasPreview"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "知识增强"
+        ],
+        "summary": "Cancel Alias Preview",
+        "operationId": "cancel_alias_preview_api_knowledge_aliases_candidates__job_id__delete",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AliasPreview"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/knowledge/aliases/apply": {
+      "post": {
+        "tags": [
+          "知识增强"
+        ],
+        "summary": "Apply Alias Preview",
+        "operationId": "apply_alias_preview_api_knowledge_aliases_apply_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AliasApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AliasApplyResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/knowledge/aliases": {
+      "get": {
+        "tags": [
+          "知识增强"
+        ],
+        "summary": "List Aliases",
+        "description": "库里的实体别名（`alias → canonical`）。**\"模型把两个名字认成一个\"唯一看得见的地方**。\n\n别名是推断出来的：实体消解按构词关系与向量相似度猜\"这两个名字指同一个\n东西\"，产品入口让用户核对出处、逐对确认后才写入。猜错的时候，`neighbors` 会给出几条**有证据、有位置、\n还通得过校验**的假路径——比少一条路难发现得多。所以这一层必须有可读的清单，\n也必须有删掉错的那一条的入口（`DELETE /api/knowledge/aliases/{alias}`）。\n\n读不到图（没配密码 / 连不上）时返回空列表 + `configured=false`，不抛 5xx：\n知识库面板不该因为图存储没开就打不开。",
+        "operationId": "list_aliases_api_knowledge_aliases_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 2000,
+              "minimum": 1,
+              "default": 500,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AliasListing"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "知识增强"
+        ],
+        "summary": "Clear Aliases",
+        "description": "清空全部别名边——**\"这一批合并全错了\"的退路**，不是常规修正手段。\n\n只错一两条时用 `DELETE /api/knowledge/aliases/{alias}`。整体清空之后想恢复只能\n重跑实体消解，而重跑会按同一批阈值重新猜一遍：删掉的那些猜错的会一起回来。\n实体与 `REL` 一条不碰，所以清空之后图就是\"从没合并过\"的样子。",
+        "operationId": "clear_aliases_api_knowledge_aliases_delete",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AliasClearance"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "图谱存储暂时不可用（`code=graph_unavailable`）"
+          }
+        }
+      }
+    },
+    "/api/knowledge/aliases/{alias}": {
+      "delete": {
+        "tags": [
+          "知识增强"
+        ],
+        "summary": "Delete Alias",
+        "description": "删掉一条别名边（`alias → canonical`），实体与证据边一条不碰。\n\n删完之后这两个名字重新是两个实体：挂在它们身上的 `REL` 原样留着，路径从\"被合并\n后的一条\"回到各自的原样——所以这个动作是可逆的语义修正，不需要备份。\n\n`canonical` 可选：同名不同类型的节点上，一个别名可能指向两个主名，给上它只删\n这一对。不给就把这个别名的全部指向都删掉（界面按\"这一对\"删，见\n`GET /api/knowledge/aliases` 的返回项）。\n\n**不要用重跑实体消解来\"修正\"猜错**：它按同一批阈值重新算，删掉的那条会一起回来。",
+        "operationId": "delete_alias_api_knowledge_aliases__alias__delete",
+        "parameters": [
+          {
+            "name": "alias",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Alias"
+            }
+          },
+          {
+            "name": "canonical",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Canonical"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AliasDeletion"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "库里没有这条别名（`code=not_found`）"
+          },
+          "503": {
+            "description": "图谱存储暂时不可用（`code=graph_unavailable`）"
           },
           "422": {
             "description": "Validation Error",
@@ -1936,6 +2323,339 @@
         ],
         "title": "AgentTaskRequest"
       },
+      "AliasApplyRequest": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Job Id"
+          },
+          "candidate_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Candidate Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "job_id",
+          "candidate_ids"
+        ],
+        "title": "AliasApplyRequest"
+      },
+      "AliasApplyResult": {
+        "properties": {
+          "relationships_created": {
+            "type": "integer",
+            "title": "Relationships Created"
+          },
+          "created": {
+            "items": {
+              "$ref": "#/components/schemas/AliasPair"
+            },
+            "type": "array",
+            "title": "Created"
+          },
+          "skipped": {
+            "type": "integer",
+            "title": "Skipped"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "relationships_created",
+          "created",
+          "skipped"
+        ],
+        "title": "AliasApplyResult"
+      },
+      "AliasCandidate": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "alias": {
+            "type": "string",
+            "title": "Alias"
+          },
+          "canonical": {
+            "type": "string",
+            "title": "Canonical"
+          },
+          "similarity": {
+            "type": "number",
+            "title": "Similarity"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "notice": {
+            "type": "string",
+            "title": "Notice",
+            "default": ""
+          },
+          "alias_evidence": {
+            "items": {
+              "$ref": "#/components/schemas/AliasEvidence"
+            },
+            "type": "array",
+            "title": "Alias Evidence"
+          },
+          "canonical_evidence": {
+            "items": {
+              "$ref": "#/components/schemas/AliasEvidence"
+            },
+            "type": "array",
+            "title": "Canonical Evidence"
+          },
+          "selectable": {
+            "type": "boolean",
+            "title": "Selectable"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "alias",
+          "canonical",
+          "similarity",
+          "reason",
+          "alias_evidence",
+          "canonical_evidence",
+          "selectable"
+        ],
+        "title": "AliasCandidate"
+      },
+      "AliasClearance": {
+        "properties": {
+          "deleted": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Deleted"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "deleted"
+        ],
+        "title": "AliasClearance",
+        "description": "清空别名的结果。与 `AliasDeletion` 分开：清空没有\"哪一条\"这个字段。"
+      },
+      "AliasDeletion": {
+        "properties": {
+          "alias": {
+            "type": "string",
+            "title": "Alias"
+          },
+          "deleted": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Deleted"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "alias",
+          "deleted"
+        ],
+        "title": "AliasDeletion"
+      },
+      "AliasEntry": {
+        "properties": {
+          "alias": {
+            "type": "string",
+            "title": "Alias"
+          },
+          "canonical": {
+            "type": "string",
+            "title": "Canonical"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "similarity": {
+            "type": "number",
+            "title": "Similarity"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "alias",
+          "canonical",
+          "source",
+          "similarity",
+          "created_at"
+        ],
+        "title": "AliasEntry",
+        "description": "一条已落库的实体别名：`alias` 是 `canonical` 的另一个叫法。"
+      },
+      "AliasEvidence": {
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "title": "Source Id"
+          },
+          "filename": {
+            "type": "string",
+            "title": "Filename"
+          },
+          "start": {
+            "type": "integer",
+            "title": "Start"
+          },
+          "end": {
+            "type": "integer",
+            "title": "End"
+          },
+          "quote": {
+            "type": "string",
+            "title": "Quote"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "graph_edge",
+              "text_match"
+            ],
+            "title": "Kind"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_id",
+          "filename",
+          "start",
+          "end",
+          "quote",
+          "kind"
+        ],
+        "title": "AliasEvidence"
+      },
+      "AliasListing": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AliasEntry"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total"
+          },
+          "configured": {
+            "type": "boolean",
+            "title": "Configured"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "total",
+          "configured"
+        ],
+        "title": "AliasListing"
+      },
+      "AliasPair": {
+        "properties": {
+          "alias": {
+            "type": "string",
+            "title": "Alias"
+          },
+          "canonical": {
+            "type": "string",
+            "title": "Canonical"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "alias",
+          "canonical"
+        ],
+        "title": "AliasPair"
+      },
+      "AliasPreview": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "done",
+              "failed",
+              "cancelled",
+              "applying",
+              "applied"
+            ],
+            "title": "Status"
+          },
+          "stage": {
+            "type": "string",
+            "title": "Stage"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AliasCandidate"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "job_id",
+          "status",
+          "stage",
+          "error",
+          "warnings",
+          "items"
+        ],
+        "title": "AliasPreview"
+      },
       "AudioSentence": {
         "properties": {
           "text": {
@@ -2059,7 +2779,32 @@
                 "type": "null"
               }
             ],
-            "title": "Sources"
+            "title": "Sources",
+            "description": "按原文核验节点引用时用的来源清单（最多 50 份）。`id` 必须是**生成侧落库之后的持久 id**——生成时材料会入库并换 id，换算结果在 SSE `sources` 帧的 `mapping`（旧→新）与 `sources`（最终清单）里。拿上传应答里的请求内 uuid 传进来，会得到满屏 SOURCE_TEXT_UNAVAILABLE。"
+          },
+          "map_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Map Id"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Link",
+            "description": "是否跑「补关系」层（每个目标一次模型调用，最多 2 个目标）。缺省按 MINDMAP_OPTIMIZATION_LINK，未设时为开。"
           }
         },
         "type": "object",
@@ -2279,7 +3024,8 @@
               "edge",
               "style",
               "accept",
-              "generate"
+              "generate",
+              "repair"
             ],
             "title": "Kind"
           },
@@ -2440,7 +3186,8 @@
               "edge",
               "style",
               "accept",
-              "generate"
+              "generate",
+              "repair"
             ],
             "title": "Kind"
           },
@@ -2716,7 +3463,7 @@
           "removed_subtree"
         ],
         "title": "EditSummary",
-        "description": "`GET /mindmaps/{id}/edits/summary` 的响应。\n\n两条恒等式让数字可以先自校验再读结论：\n\n  - `sum(by_actor) == total`；\n  - `sum(by_field) == by_kind[\"update\"] + by_kind[\"style\"]`。\n\n对不上就说明有写入路径绕过了契约，而不是\"统计有点怪\"。\n\n改动量与\"本来可以不改\"的分母分列四组，全部是原始量（比例让读的人自己除）：\n分母 `generated_nodes`、分子 `changed_events`、以及\"这次生成一处都没被改\"的\n`untouched_runs`。三者必须能对上：`untouched_runs <= generated_runs`，而\n`changed_events == 0` 时 `untouched_runs == generated_runs`。"
+        "description": "`GET /mindmaps/{id}/edits/summary` 的响应。\n\n两条恒等式让数字可以先自校验再读结论：\n\n  - `sum(by_actor) == total`；\n  - `sum(by_field) == by_kind[\"update\"] + by_kind[\"style\"]`。\n\n对不上就说明有写入路径绕过了契约，而不是\"统计有点怪\"。\n\n第二条**不会**因为加了 `kind=\"repair\"` 而失效：`repair` 事件里改文字的确实带\n`field`，但 `by_field` 只统计 `kind in ('update','style')` 的行（与 `label_shrunk`\n排除 `repair` 同一条理由：那不是人写的）。所以 `sum(by_kind) == total` 与\n`sum(by_field) == update + style` 两条都照旧是等式，`by_kind` 只是多了一个桶。\n\n改动量与\"本来可以不改\"的分母分列四组，全部是原始量（比例让读的人自己除）：\n分母 `generated_nodes`、分子 `changed_events`、以及\"这次生成一处都没被改\"的\n`untouched_runs`。三者必须能对上：`untouched_runs <= generated_runs`，而\n`changed_events == 0` 时 `untouched_runs == generated_runs`。"
       },
       "FetchUrlRequest": {
         "properties": {
@@ -3277,6 +4024,10 @@
       "KnowledgeHit": {
         "properties": {
           "source_id": {
+            "type": "string",
+            "title": "Source Id"
+          },
+          "filename": {
             "anyOf": [
               {
                 "type": "string"
@@ -3285,7 +4036,27 @@
                 "type": "null"
               }
             ],
-            "title": "Source Id"
+            "title": "Filename"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "start": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Start"
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "End"
           },
           "snippet": {
             "type": "string",
@@ -3296,11 +4067,59 @@
             "type": "number",
             "title": "Score",
             "default": 0.0
+          },
+          "score_bm25": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score Bm25"
+          },
+          "score_vector": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score Vector"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "lexical",
+              "hybrid"
+            ],
+            "title": "Method",
+            "default": "lexical"
+          },
+          "rerank_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rerank Score"
           }
         },
         "additionalProperties": false,
         "type": "object",
-        "title": "KnowledgeHit"
+        "required": [
+          "source_id",
+          "start",
+          "end"
+        ],
+        "title": "KnowledgeHit",
+        "description": "一条**库内**检索命中：来源身份 + 原文区间 + 片段。\n\n形状与 `EvidenceHit` 刻意分开，不要合并：那个回答\"在这次请求带来的材料里\n哪一段最相关\"，候选集由调用方给定、`source_id` 是请求内 uuid；这个回答\n\"我的知识库里有什么\"，候选集是库、`source_id` 是**持久 id**——拿它可以\n`library.load()` 回查原文，也可以 `GET /api/knowledge/library/{id}` 点开。\n\n`start` / `end` 是 `snippet` 在那份来源全文里的**码点**偏移（与 `SourceRef`\n同口径），前端要定位高亮就靠它，别用 UTF-16 下标。\n\n分数三列与 `EvidenceHit` 同一个意思（`score` 是融合分、只在本次检索内可比；\n`score_bm25` / `score_vector` 是两路原始分，没走那一路时是 None 而不是 0）。"
       },
       "LabelShrunk": {
         "properties": {
@@ -3334,7 +4153,7 @@
         },
         "type": "object",
         "title": "LabelShrunk",
-        "description": "标题被改短的统计，**只统计 `actor=\"user\"`**。\n\n过滤 actor 的理由：`agent` 的改动是\"模型自己又改了一遍\"（生成直接落画布时那批\n改动记在 `agent` 名下），它不反映用户的偏好。混进来时 `count` 会比用户的真实\n条数多（实测 B 图 3 条 user 的缩短被算成 4 条，多出来的那条是 agent 的 13→10\n字），而\"用户的缩短偏好\"正是这个数字要回答的东西。\n\n`avg_before` / `avg_after` 是**字数**（码点），只有 `count` 为 0 时才是 `None`。\n两个平均值的差（18.3 → 9.1）就是\"缩短了多少\"，比只看 count 有信息量得多：\n从 18 缩到 9 是\"太长了\"，从 18 缩到 17 只是\"改了个字\"。"
+        "description": "标题被改短的统计，**只统计 `actor=\"user\"` 且 `kind != \"repair\"`**。\n\n过滤 actor 的理由：`agent` 的改动是\"模型自己又改了一遍\"（生成直接落画布时那批\n改动记在 `agent` 名下），它不反映用户的偏好。混进来时 `count` 会比用户的真实\n条数多（实测 B 图 3 条 user 的缩短被算成 4 条，多出来的那条是 agent 的 13→10\n字），而\"用户的缩短偏好\"正是这个数字要回答的东西。\n\n过滤 `kind` 的理由：一键修复的 `actor` 也是 `user`（扳机是用户按的），而\n`SINGLE_CHILD` 那条修法**是改文字**——\"外层 / 内层\"两层合成一个标题，必然比\n外层原来那个短。不过滤它，\"规则把两层标题拼成一个\"就会被读成\"用户嫌标题太长\"，\n而那条规则本身已经把标题改短过一次：拿它去论证\"生成侧该写短一点\"是循环论证。\n\n两条过滤各挡一样东西：`actor` 挡模型，`kind` 挡规则。\n\n`avg_before` / `avg_after` 是**字数**（码点），只有 `count` 为 0 时才是 `None`。\n两个平均值的差（18.3 → 9.1）就是\"缩短了多少\"，比只看 count 有信息量得多：\n从 18 缩到 9 是\"太长了\"，从 18 缩到 17 只是\"改了个字\"。"
       },
       "LayoutKind": {
         "type": "string",
@@ -3347,6 +4166,32 @@
           "manual"
         ],
         "title": "LayoutKind"
+      },
+      "LibraryDeletion": {
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "title": "Source Id"
+          },
+          "deleted": {
+            "type": "boolean",
+            "title": "Deleted"
+          },
+          "cited_by": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Cited By"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_id",
+          "deleted",
+          "cited_by"
+        ],
+        "title": "LibraryDeletion",
+        "description": "删一份材料的结果。`cited_by` 是**删除前**引用它的已保存导图数。\n\n带上这个数是为了让界面能说清发生了什么：\"删掉了，原来有 2 张导图引用它，\n那些引用现在显示「来源原文不可用」\"。只回一个 `deleted: true` 的话，用户就\n只能在下次打开那张图时自己发现。"
       },
       "LibraryEntry": {
         "properties": {
@@ -3473,6 +4318,43 @@
         ],
         "title": "LibrarySource",
         "description": "单份材料的正文预览。`truncated` 为真时必须让用户看到\"只是前 4000 字\"。"
+      },
+      "LinkStatus": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "ok"
+          },
+          "targets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Targets"
+          },
+          "calls": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Calls",
+            "default": 0
+          },
+          "dropped": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Dropped",
+            "default": 0
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "LinkStatus",
+        "description": "`kind=\"link\"` 这一层**这一趟到底跑没跑、跑出了什么**。\n\n为什么它必须出现在响应里：link 是唯一\"有可能一条都不给\"的建议类型——不花钱\n的规则层几乎总有三五条，而 link 要先挑目标、再逐目标调一次模型，任何一环不\n成立结果都是空列表。空列表与\"这个功能没接上\"在界面上长得一模一样，所以把\n原因单独带出来：`status` 说清是哪一环停的，`targets` 说清问的是哪几个节点。\n\n值域（`no_targets` / `disabled` / `no_choices` / `model_failed` /\n`no_candidates` / `already_best` / `ok`）与 `service.suggest_link` 的判定一一\n对应，新增值时必须同时更新那句话，否则用户会看到\"原因：unknown\"。"
       },
       "MapRecord": {
         "properties": {
@@ -3715,6 +4597,13 @@
             ],
             "title": "Diagram Type",
             "default": "tree"
+          },
+          "branch_digests": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Branch Digests"
           }
         },
         "additionalProperties": false,
@@ -3781,6 +4670,13 @@
             ],
             "title": "Diagram Type",
             "default": "tree"
+          },
+          "branch_digests": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Branch Digests"
           }
         },
         "additionalProperties": false,
@@ -3962,6 +4858,16 @@
             "title": "Expandable",
             "default": "unknown"
           },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "generated",
+              "manual",
+              "unknown"
+            ],
+            "title": "Origin",
+            "default": "unknown"
+          },
           "collapsed": {
             "type": "boolean",
             "title": "Collapsed",
@@ -4110,6 +5016,16 @@
               "unknown"
             ],
             "title": "Expandable",
+            "default": "unknown"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "generated",
+              "manual",
+              "unknown"
+            ],
+            "title": "Origin",
             "default": "unknown"
           },
           "collapsed": {
@@ -5037,7 +5953,7 @@
           "implemented": {
             "type": "boolean",
             "title": "Implemented",
-            "default": false
+            "default": true
           }
         },
         "type": "object",
@@ -5530,6 +6446,16 @@
             },
             "type": "array",
             "title": "Diagnostics"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LinkStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -5544,7 +6470,8 @@
           "fill",
           "drop",
           "expand",
-          "add_detail"
+          "add_detail",
+          "cross_map"
         ],
         "title": "SuggestionKind",
         "description": "建议的**动作**名词，不是诊断码。\n\n用户看到的是\"点一下会发生什么\"，所以值域按动作分，不按诊断分：同一个\n`NEAR_DUPLICATE_LABEL` 与 `DUPLICATE_LABEL` 都是 `dedupe`，因为对用户来说\n要做的是同一件事。`expand` / `add_detail` 是 F15 那一轮补的——`fill` 说的是\n\"整张图缺了哪一块\"（结构级），而\"这一支没展开\"与\"这几个节点没有说明\"是\n节点级的两件事，混进 `fill` 会让按钮文案说不清要点哪里。"

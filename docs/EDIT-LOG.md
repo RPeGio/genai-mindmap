@@ -44,8 +44,9 @@ move。所以 index 变化只有在**该父节点的子 id 集合完全没变**�
 type EditEvent = {
   actor: 'user' | 'agent'
   kind: 'add' | 'remove' | 'update' | 'move' | 'edge' | 'style' | 'accept'
+      | 'generate' | 'repair'
   nodeId?: string          // edge 事件填源节点；title 事件没有节点
-  field?: EditField        // 只在 update / style 上有值
+  field?: EditField        // 只在 update / style 上有值（repair 里改文字的也带）
   before?: string          // 摘要，不是内容
   after?: string
   depth?: number           // 节点层数，根是 1
@@ -58,6 +59,10 @@ type EditEvent = {
 
 `field` 只在 `update` / `style` 上有值，这条规则换来两条恒等式：
 `sum(by_field) == by_kind.update + by_kind.style`、`sum(by_actor) == total`。
+
+`repair` 是唯一的例外形状：它的事件**也带 `field`**（规则改文字时），但 `by_field`
+只统计 `kind in ('update','style')` 的行——所以上面那条恒等式仍是等式，不是不等式。
+理由与 `label_shrunk` 排除 `repair` 相同（见二·七）。
 
 摘要规则：
 
@@ -106,16 +111,19 @@ type EditEvent = {
 
 ```
 分母      generated_nodes  = SUM(node_count) WHERE kind='generate'
-分子      changed_events   = COUNT(*) WHERE kind IN ('update','remove','add','move','style')
+分子      changed_events   = COUNT(*) WHERE kind IN CHANGE_KINDS
+                           CHANGE_KINDS = ('update','remove','add','move','style','repair')
 生成次数  generated_runs   = COUNT(*) WHERE kind='generate'
 零改动    untouched_runs   = 那个 run_id 下一条改动事件都没有的 generate 行数
 ```
 
 `edge` **不进分子**：分母数的是节点，"加了一条关系"算进节点改动会让比例失去意义。
-零改动那边的 kind 集合与分子**逐字相同**——只要一边多认一种，就会出现"既不算改动、
-也不算一字未改"的黑洞，而那条恒等式（`changed_events = 0 ⇒ untouched_runs =
-generated_runs`）正是读这份统计的前提。`run_id` 为空的老 generate 行不算零改动：
-那不是"一字未改"，是"当时没记"。
+`repair` **进分子**：一键修复确实删了/搬了/改了节点，不算进来，"模型给了 30 个节点、
+规则删掉 12 个"会被读成"一字未改"——而 `untouched_runs` 误报的方向恰好是"生成质量
+很好"。零改动那边的 kind 集合与分子**用同一个常量**（后端 `CHANGE_KINDS`）——只要
+一边多认一种，就会出现"既不算改动、也不算一字未改"的黑洞，而那条恒等式
+（`changed_events = 0 ⇒ untouched_runs = generated_runs`）正是读这份统计的前提。
+`run_id` 为空的老 generate 行不算零改动：那不是"一字未改"，是"当时没记"。
 
 `label_shrunk` / `removed_depth` / `removed_subtree` 三个指标没变，只是分母换了人。
 
@@ -129,10 +137,142 @@ generated_runs`）正是读这份统计的前提。`run_id` 为空的老 generat
 是删除规模直方图 `{size_1: 5, size_12: 1, size_unknown: 2}`。加列之前的老数据是
 `NULL`，**不做回填**，只进 `size_unknown`，不进 `removed_depth`——否则那次污染还在。
 
-**③ `label_shrunk` 只看 `user`。** `agent` 的改动是"模型自己又改了一遍"，不是用户的
-偏好。实测 B 图只有 3 条 user 的缩短，不过滤会读成 4 条（多出来的是 agent 的 13→10）。
+**③ `label_shrunk` 只看 `user`，且不看 `repair`。** `agent` 的改动是"模型自己又改了
+一遍"，不是用户的偏好。实测 B 图只有 3 条 user 的缩短，不过滤会读成 4 条（多出来的是
+agent 的 13→10）。`repair` 的 `actor` 是 `user`（扳机是用户按的），所以 `actor` 那条
+过滤拦不住它——见下一节。
 
-## 三、提交时机：并进保存请求，不另开端点
+## 二·七、`repair`：一键修复不是"用户改的"，也不是"模型改的"
+
+一键修复（`POST /optimization/repair`）把整棵树替换掉，diff 出来的是 `remove` /
+`add` / `move` / `update(label)` 那批动作。整批事件的 `actor` 都曾是 `user`，于是**用户
+回看"我改过什么"会看到一堆自己没做过的改动**。
+
+两条路都走不通，所以第三条：
+
+| 记成 | 后果 |
+|---|---|
+| `actor='user'`（旧） | 用户的账被污染；`label_shrunk` 里混进"不是人写的"样本 |
+| `actor='agent'` | 更糟。`agent` 的语义是"模型算的"，而规则修复**一次模型调用都没有**——塞进去等于让"模型改动"这个分母失去意义 |
+| `kind='repair'`（现在） | `actor` 仍是 `user`，但这一批事件的 `kind` 全部换成 `repair` |
+
+分工是这四条的一句话：**`actor` 回答"谁有能动性"，`kind` 回答"这是一次什么动作"**。
+`generate` 早就证明这套分工撑得住（`actor='agent'`，靠 `kind` 与"它带来的那批节点
+改动"分开）。
+
+落地三处，都不大：
+
+| 位置 | 改什么 |
+|---|---|
+| `backend/app/contracts/edits.py` | `EditKind` 加 `"repair"`（一处 Literal，重导 `openapi.json` + `schema.d.ts`） |
+| `frontend/src/mindmap/edit-log.ts` | `DiffOptions.kind`：给了就覆盖每条事件的 `kind`（`emit` 里一行） |
+| `frontend/src/stores/mindmap.ts` | `replaceContent()` 里写死 `{ kind: 'repair' }`——它只有 `applyRepair` 一个调用方 |
+
+统计的连带影响，三条，都处理了：
+
+- **`by_kind` 多一个桶**：一次修复就是一条 `repair`，不再按 `add` / `remove` / `move`
+  分桶。`sum(by_kind) == total` 照旧成立。**动作粒度没丢**——`field` / `before` /
+  `after` / `depth` / `subtreeSize` 都还在事件行上，只是不能再按 `kind` 分组读。
+- **`label_shrunk` 补 `kind != 'repair'`**：`SINGLE_CHILD` 那条修法**就是改文字**
+  （"外层 / 内层"拼成一个，必然更短）。不过滤，"规则把两层标题拼成一个"会被算成
+  "用户把标题改短"——而这个数字唯一的用途是给生成侧定标题长度，拿规则自己造成的
+  缩短去论证它，是循环论证。
+- **`by_field` / `removed_depth` / `removed_subtree` 自动不受影响**：前者的 SQL 只统计
+  `update` / `style`（后端 `FIELD_KINDS`），后两者是 `kind = 'remove'` 的**精确匹配**，
+  而修复的删除事件 `kind` 已经是 `repair`，自然不进——这正是要的（"用户嫌哪一层多余"
+  与"规则把单子链压掉"不是同一件事）。
+
+> **代价，写在这里**：修复删了多少节点没有专门口径，只能到 `GET /edits` 的明细里按
+> `kind='repair'` + `subtree_size` 数。真图上值得补一个 `repaired_nodes`——等"账本
+> 到底有没有读者"定下来再说，那是账本清单第 3 件（读路径今天在界面上没有入口），
+> 见第七节。
+
+## 二·六、`parent_id`：让"新节点挂在哪"从猜变成可判
+
+`edit_events` 跑了几周，攒下 565 条：`update` 559 / `style` 4 / `remove` 2，而
+**`add` 零条**。不是用户从没加过节点，是"加节点"这件事从来没被记成一行——于是
+"用户新加的节点挂在哪"没有任何样本，任何"这个新节点与哪条论证线同源"的判断都只能猜。
+
+补的是两处，它们各自解决一个不同的问题：
+
+| 位置 | 补什么 | 为什么在这里 |
+|---|---|---|
+| 前端 `mindmap/edit-log.ts` | `EditEvent.parentId`，`add` 事件填上 | `indexForest` 的 `Indexed` 里**本来就有** `parentId`（用于判 `move`）。emit 只是没把它带出来，不是缺数据 |
+| 后端 `mindmaps/edits.py` | `edit_events.parent_id` 列，值从**保存的那棵树**算 | 树是权威、事件是它的描述；描述跟着权威算，不会出现"父 id 指向不存在的节点"这种要另写校验才拦得住的状态 |
+
+### 前端：一个已经算好、却没被带出来的字段
+
+`diffEdits` 的 `indexForest()` 给每个节点建 `{node, parentId, depth, index}`，`parentId`
+早在那里——`move` 事件就是靠它判的。`add` 那条 emit 只是没把它写出来：
+
+```ts
+emit({ kind: 'add', nodeId: id, after: clip(...), depth: entry.depth,
+       parentId: entry.parentId })   // ← 只有这一处是新的
+```
+
+**`undefined` 与 `null` 是两件事**：`undefined` 表示这类事件不记父节点
+（`update` / `style` / `remove` / `edge` / `title` / `generate`），`null` 表示它就是
+某棵子树的根。混成一个值，读的人就分不清"根"和"没记"。
+
+### 后端：为什么不把 `parentId` 塞进请求体
+
+`EditEventIn` 是 `extra="forbid"`，给它加字段就要重导 `openapi.json` 与
+`schema.d.ts`——那是另一条线正在改的两个文件。而这一列要回答的事实，在保存那一刻的
+**树**上是唯一确定的，不需要谁把它抄一遍：
+
+```
+保存 → body.content（整棵树）→ edits.parents_of(content) → node_id → 父 id
+     → INSERT ... parent_id
+```
+
+三个好处，都不是"省事"：
+
+- **不会不一致**：前端算的 `parentId` 与后端的 `parents_of` 用同一套口径（见下），
+  但真正进库的是从落库那棵树算出来的那一份，与 `content` 永远对得上；
+- **不动契约**：`openapi.json` / `schema.d.ts` / `EditEventRow` 一个字节没变；
+- **两种图型免费**：`agent/shapes.roots` 已经是三型统一的读侧适配层。
+
+口径（三处必须逐条一致，否则同一条挂载关系会读出两个答案）：
+
+| 图型 | 什么叫"根" |
+|---|---|
+| 树 | 中心主题（`root`） |
+| 鱼骨 | **六根骨各自是根**——它在画布上挂在主骨上，但那是 `FishboneBone` 的关系，不是 `Node` 的父子关系 |
+| 流程 | **各阶段各自是根**，理由同上（`FlowStage`） |
+
+### 列的语义，一句话
+
+> `parent_id` = **保存那一刻 `node_id` 在树上的父节点**。
+
+所以：`add` 有值（"新节点挂在哪"）；`remove` 一定是 `NULL`（那个节点已经不在树上了
+——不是"删除前的父"，要那个得另记一列）；`title` / `generate` 没有节点所以 `NULL`；
+`edge` 的 `node_id` 是边的源节点，它在树上，于是有值（如实记它，不因为"这条事件不改
+节点"就抹掉一个成立的事实）。
+
+### 列加在哪：为什么不是 `repository.py`
+
+那张表的 DDL 确实在 `mindmaps/repository.py`，而它正在被别人改。补列写在了
+`mindmaps/edits.py::ensure_schema`——`edit_events` 从建表到读写全在那个模块（仓储层
+只剩建表语句与一个索引），所以"这张表后来加的列"归它的唯一使用方补齐，是职责收口。
+
+形状照 `knowledge/library.py::ensure_schema` 与 `memory/store.py::ensure_schema`
+（模块自持 DDL、幂等、拿到连接后立刻调），判据照 `repository._ensure_columns`：
+**只吞 `duplicate column name`**，别的错误继续抛——缺列的后果是 `record()` 的 INSERT
+抛 "no such column" 被它自己的 `except` 吞掉，**所有事件静默丢失**，`total` 恒为 0，
+看着和"没人改过"一模一样。
+
+老行上是 `NULL`，不做回填：`NULL` 在这里有确切含义（"当时没记"），比编出来的空串诚实。
+
+### 读路径：先只服务库内读者
+
+`EditEventRow` 是 `GET /mindmaps/{id}/edits` 的响应模型，给它加字段就要重导
+`openapi.json`。所以这一列现在只有一个读入口 `edits.parent_ids(map_id)`，返回
+`(kind, node_id, parent_id)`，缺省只取 `add` / `move`（"放置动作"）。
+
+**这不是将就**：`node_count` 当初也是先落库、后有统计口径的。等这些读数证明它有用，
+再决定要不要进接口。
+
+
 
 `POST` / `PUT /api/mindmaps` 的请求体里带 `events`（可省略）。
 
@@ -239,10 +379,115 @@ last_event_at "2026-11-17T09:35:11.208Z"
 | 位置 | 内容 |
 |---|---|
 | `frontend/src/mindmap/edit-log.ts` | 类型 + `diffEdits` / `acceptEvent` 纯函数（三条判断与两处"分母"都在这里） |
-| `frontend/src/stores/mindmap.ts` | `pendingEdits` / `pushHistory(actor, runId, accept)` / `collectEdits`；`save()` 里分批提交、成功才清 |
+| `frontend/src/stores/mindmap.ts` | `pendingEdits` / `pushHistory(origin)` / `collectEdits`；`save()` 里分批提交、成功才清；`replaceContent()` 是 `kind='repair'` 的唯一产地 |
 | `frontend/src/api/client.ts` | `saveBody`（空数组不发字段）、`getEditSummary`、`listEditEvents`、`getEditHealth` |
+| `frontend/src/stores/ledger.ts` | 账本 store + 纯函数：`foldEvents`（一键修复折叠）、`headlineOf` / `notesOf`（摘要读数）、`healthWarning` |
+| `frontend/src/components/EditLedger.vue` | 右抽屉里那一块「改动记录」，收起时不发请求 |
 | `backend/app/contracts/edits.py` | `EditEventIn` / `EditEventRow` / `EditSummary` / `EditHealth` |
 | `backend/app/mindmaps/edits.py` | `record` / `summary` / `health` / `recent` / `clear` |
 | `backend/app/mindmaps/repository.py` | `edit_events` 表、索引与幂等补列（`_ensure_columns`） |
-| `backend/tests/test_edit_events.py` | 36 条：落库、统计、三个关键指标、两处分母、旧表补列、五个边界 |
+| `backend/tests/test_edit_events.py` | 45 条：落库、统计、三个关键指标（含 `repair` 三条过滤）、两处分母、旧表补列、五个边界 |
 | `frontend/tests/edit-log.spec.ts` | 33 条：diff 正确性、actor 区分、子树规模、accept 三条路、只存长度、500 上限、清空时机、撤销不记 |
+| `frontend/tests/repair-ledger.spec.ts` | 3 条：`repair` 覆盖只动 `kind`、保存请求体里就是 `repair`、手工编辑仍是 `update` |
+| `frontend/tests/ledger.spec.ts` | 11 条：真事件形状读成四行、修复折叠与明细反推、摘要三条读数、健康只在异常时说、只看选中节点、换图清空、读不到时说原因 |
+
+## 七、这个账本今天谁在读
+
+加 `repair` 之前先问一句：**加第 9 种 `kind`，价值在哪？** 三条读路径
+（`GET /edits` 明细、`/edits/summary`、`/edits/health`）当时**在界面上没有入口**——
+`api/client.ts` 里那三个函数零引用。也就是说，这些事件记了但没人看。
+
+（**第 3 件已经把这个缺口补上了**：三条都有了界面入口，见七·五。下面这张表记的是
+当时的查实结果，留着是因为"谁在读"这件事每加一种 `kind` 都要重新查一遍。）
+
+把"谁在读"查实（不是照 docstring 抄），只有三类，而且与注释里的说法不完全一样：
+
+| 消费者 | 读什么 | 现在成立吗 |
+|---|---|---|
+| `scripts/` 的三个报告脚本（`memory_corpus_report.py`、`measure_profile_ab.py`、`build_propositions.py`） | **裸 SQL 直读表**：前者 `GROUP BY kind, actor`，中者数 `kind='remove'`，后者用 `edit_events.id` 回指观测 | **成立**。加 `repair` 之后前者会多出一个正确的桶（而不是把规则干的事混进 `(update, user)`），中者的精确匹配天然不受影响 |
+| `GET /mindmaps/{id}/edits/summary`（`edits.summary()`） | 分母、`label_shrunk`、`removed_*` | **成立**（第 3 件接上）：`EditLedger.vue` 展开时读，标题行那句摘要 + "标题平均从 18.3 字改到 9.1 字"三条读数就是它的全部内容 |
+| `GET /mindmaps/{id}/edits`（`edits.recent()`） | 明细：那 42 条具体是什么 | **成立**（第 3 件接上）：同一个面板的列表，逐条念成人话 |
+| `GET /mindmaps/edits/health`（`edits.health()`） | 跨图的链路读数 | **成立，但只在异常时露面**：`chain_suspect` 为真才显示一行，正常时一个字都没有（理由见七·五） |
+| `edits.parent_ids()` | `add` / `move` 的父样本 | **零产品引用（仍是）**：`tests=6`、`scripts=0`、`app` 内只在注释里出现。第 3 件判的是"不接 `link.py`、改注释"——那半句"服务 link.py 的候选"已删，理由与保留依据都写在函数 docstring 里 |
+
+所以这一轮改的不是"让一个没人看的东西更准"。准的对象是三个裸 SQL 报告脚本：它们
+按 `(kind, actor)` 分组读表，修复事件混成 `(update, user)` 之后，那些报告会把"规则干的"
+读成"用户改的"——而 `docs/` 里几处结论正是从这些报告来的。至于 `summary()` 那两条恒等
+式：今天没有程序化读者，但它是"人 curl 一下"与**以后接界面**的唯一自校验入口。
+
+**"第 3 件（接界面/接消费者）该不该排在这一件之前？"——不该。** 三个理由：
+
+1. **成本差一个量级**：这一轮是"一个枚举值 + 一条过滤 + 一个常量"（十行量级），
+   第 3 件是接线（以天计）。
+2. **记账口径不可回溯**：今天错记成 `user` 的行，界面接上之后没法从历史里分辨"这条是
+   用户改的还是规则改的"——只能靠同一个 `at` 里混着 `remove` 去猜。补一条过滤只要一行，
+   改历史要一次数据手术。
+3. **接线之后第一屏就会读 `label_shrunk`。** 先接界面、后修口径，等于先给用户看一份
+   已知偏高的数字。
+
+顺带说清 `parent_ids` 的结局（清单第 3 件）：docstring 与事实不符（说服务 `link.py`，
+而 `link.py` 的两条父来源都读树、不读事件表），**处理方式是改注释，不是接线**。改完
+之后这一列的身份是"唯一的具名读路径 + 零产品调用方"，保留依据写在函数 docstring 里
+（这一列每次保存都在写；删掉读路径会让它只剩"写"和"测试直查库"两件事）。
+
+## 七·五、界面接上之后：账本回答哪个问题
+
+清单第 3 件把三条读路径接到屏幕上，落点是右抽屉里一块可折叠的「改动记录」
+（`components/EditLedger.vue` + `stores/ledger.ts`）。它是**整图视角**的列表，不是
+节点详情的一部分——判据是数据形状：三条读路径全部以 `map_id` 为键，`summary` 里每
+一个数字（`label_shrunk` / `removed_depth` / `untouched_runs`）都是整图口径。
+
+### 三个用户问题，界面答了哪个
+
+| 问题 | 答了吗 | 在哪 |
+|---|---|---|
+| ① 这张图改过什么（整图审计） | **答了**，这是它唯一的主语 | 列表逐条 + 标题行那句"模型给了 47 个节点 · 图上 6 处改动 · 1 / 2 次生成一字未改" |
+| ② 这个节点为什么变成这样 | **答了一半，而且刻意只答一半** | "改过几次、改成了什么" = 选中节点后勾「只看选中节点」；"为什么"不在账本里（它只有 diff，没有理由），那是 `StructureCheck` 的活 |
+| ③ 模型和规则各改了多少（信任判断） | **答了**，但没做成饼图 | 三种颜色 + 三句人话：`模型生成 · 32 个节点`、`你改短了标题：…`、`规则整理 · 38 处`（下一行：`删了 12 个节点（其中 3 整支）· 改了 21 处文字`） |
+
+② 没答的那一半不是"不需要"，是**账本没有那个数据**。要答"为什么"，缺的是"改之前
+那句话是谁的产物"——`before` 有（`label` 存全文），产物来源没有（`MindNode` 没有
+手动/生成标记，见五、局限）。所以它是"该另做"，落点在诊断与来源引用，不在这块面板：
+把半截答案摆进节点详情，会让人以为那里能归因。
+
+### 三个硬约束
+
+1. **不许出现 `kind` 码。** 文案只从事件行上真有的字段拼：`move` 只有父标签或位次，
+   所以写"换了父节点：主题 → 风险"，不写"把「某节点」移到了「风险」下面"（事件里
+   没有那个节点的名字，硬写就只能从 `node_id` 猜）。认不出的 `kind` 原样显示，与
+   `mindmap/diagnostics.ts` 对未知诊断码的做法一致。
+2. **一次修复折成一条。** 分组键是 `at`（整批替换只取一次时刻），列表按
+   `at DESC, id ASC` 排，所以"同一批"必然相邻。折叠行的摘要从载荷反推
+   （`subtree_size` → 删了子树；有 `field` → 改了那个字段；`"第N位"` → 重排；无
+   `before` 有 `after` → 新增），因为这一批的 `kind` 全被 `repair` 覆盖了——**动作名
+   丢了，载荷还在**，所以能反推，但不能假装读 `kind`。
+3. **`getEditHealth` 只在异常时说话。** `edited_maps` / `saved_maps` 两个跨图数字对
+   "这张图改过什么"没有任何帮助，正常时摆出来只会让人在两个与自己无关的量之间找
+   意义。而 `chain_suspect` 一旦为真，它就是用户唯一能看见的"账本可能没在记"——这张
+   表静默坏过 40 分钟，期间每张图的 `total` 都是 0，看着和"没人改过"一模一样。
+   所以：正常零字，异常一行琥珀。
+
+### 折完之后一张图几行
+
+用五、那组真实跑批换算（37 条事件：`generate` 1 + `update` 20 + `remove` 8 + `add` 4
++ `style` 3 + `move` 1）：**没跑过修复就是 37 行**——一次手工动作一条，本来就该逐条
+读。跑过一次一键修复之后，那一次写进来的几十条折成 **1 行**；一张正常使用的图落在
+10~20 行量级，最上面三行通常是"生成 / 你改了什么 / 规则整理"。
+
+### 那三个裸 SQL 报告该不该也搬上来
+
+`memory_corpus_report.py`（`GROUP BY kind, actor`）、`measure_profile_ab.py`（数
+`kind='remove'`）、`build_propositions.py`（用 `edit_events.id` 回指）——**不搬。
+理由不是"数据同源不该分两处"，而是消费者不在屏幕前**：
+
+- 前两个的产物是**数据集 / 读数文件**，消费者是训练与评测流程；`build_propositions`
+  的产物是命题语料，消费者是另一条构建流水线。界面上没有"我要这份语料"这个动作的
+  位置，搬上来只会多一个点了不知道去哪找产物的导出按钮。
+- 但 `docs/` 里几处结论确实来自它们，所以**它们依赖的那几个数必须能在界面上复算到
+  单图这一层**。这就是 `summary` 那四个字段上界面的原因：`generated_nodes`（分母）、
+  `changed_events`（分子）、`untouched_runs`（"一字未改"）、`label_shrunk`（缩短）；
+  `measure_profile_ab` 那个"删了多少"更已经进了界面（`removed_depth` 那一行）。
+- 差的只有**跨图**那一层（脚本 = 全库之和，界面 = 这张图）。它该有的形态不是"搬
+  脚本"，而是"一个把所有图的 `summary` 求和 / 求分布的只读面板"。它的真消费者现在
+  只有写 docs 的人，频率一周一次——所以判**"该另做，但现在不做"**：等有人第二次要
+  在屏幕前问那个跨图的数，再动。在那之前脚本留在 `scripts/`，输出接 `docs/`。

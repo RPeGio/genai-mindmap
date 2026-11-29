@@ -1,6 +1,17 @@
 # 下一步计划书
 
-> 日期：2026-11-02（周一）｜基线：`main @ 149cc99`｜用途：内部评估，不入库
+> 日期：2026-11-02（周一）｜基线：`main @ 149cc99`
+>
+> **归档（2026-11-28）**：本文是 2026-11-02 的排期评估稿，**整篇过期，只作历史**。
+> 它原来放在仓库根目录——那里是最强的入口位，放一份过期文档等于主动误导；`README.md`
+> 与 `TEAM-GUIDE.md` 早就各自标注过"已过期，只作历史"，那句标注本身就是在承认位置错了。
+> 移到 `docs/archive/` 之后，根目录只剩四份都在生效的文档（`README.md` / `START_HERE.md` /
+> `TEAM-GUIDE.md` / `AGENTS.md`）。
+> 替代物：现状看 [`docs/PROJECT-STATUS.md`](../PROJECT-STATUS.md)，待办看
+> [`docs/BACKLOG.md`](../BACKLOG.md)，计划与实现的逐项核对看
+> [`docs/PLAN-VS-IMPLEMENTATION.md`](../PLAN-VS-IMPLEMENTATION.md)。
+> 原来那句"用途：内部评估，不入库"是当时的计划，**实际从 2026-11-02 起它就在库里**
+> （`git log --follow` 可查），`docs/HANDOFF.md` 引用的"不入库"是照抄这句话。
 >
 > **同步说明（2026-11-07）**：本文是 2026-11-02 的评估快照，第 1 节的数字（14 条路由、3 条 501、只读列表）已被后续提交推翻——现在是 8 组路由 19 个端点、没有 501、画布与编辑闭环可用。第 9 节的裁定回填只覆盖已裁定的两条。现状一律以 [`docs/FEATURES_AND_OWNERS.md`](docs/FEATURES_AND_OWNERS.md) 与 [`docs/API.md`](docs/API.md) 为准。
 >
@@ -20,7 +31,7 @@
 
 | 维度 | 当前状态 |
 |---|---|
-| 后端 | FastAPI，14 条路由。9 条真干活，2 条桩（`knowledge/search`、`agent/tasks` 返回 `implemented:false`），3 条返回 501 |
+| 后端 | FastAPI，14 条路由。9 条真干活，1 条桩（`agent/tasks` 返回 `implemented:false`；`knowledge/search` 已接），3 条返回 501 |
 | 前端 | Vue 3 + Vite + Tailwind，R1 骨架：输入 → 生成 → **只读列表**。编辑、保存、画布都没有 |
 | 数据 | SQLite 单文件 + 版本号乐观锁。节点树走 JSON，契约 `title` / `root` / `source_usage` |
 | 模型 | `demo` 模式返回占位结构；`model` 模式代码写了，**从未在真实 Key 下验收** |
@@ -109,7 +120,7 @@
 |---|---|---|
 | 两人 | 评测：20–30 个样本（三类场景），双人评分，出结构合理性、多模态成功率、P50/P95 延迟 | 有一张能放进验收报告的表 |
 | B | 诊断升级：从三条静态规则扩展到"无依据节点标记"（对照来源文本） | 诊断面板能指出某个节点在原文找不到依据 |
-| A | 导出补全：Markdown / OPML（puml 已有） | 四种格式都能下载 |
+| A | 导出补全：Markdown / OPML（puml 已有） | ~~四种格式都能下载~~ → **已销账**：PUML / Markdown / OPML / **JSON** 四种全在（`backend/app/export/service.py`，JSON 是唯一无损的一种，`tests/test_export.py::ByteIdenticalTest` 钉着旧格式的逐字节回归），三种图型都能导出 |
 | 两人 | 演示脚本走通两遍，记录卡点 | 5 分钟演示不卡壳 |
 
 ### W4 · 11/24 – 11/30：冻结与交付
