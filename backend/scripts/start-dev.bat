@@ -272,10 +272,14 @@ REM   第 2 步装完之后 `.venv` 就在里面（解压后约 1.2 GB、几万�
 REM   要先把这棵树走一遍才开始监听——`cold-start.spec` 在一份 clone 出来的新 venv 上
 REM   量到：默认写法 **240 秒还没就绪**，加上这一个参数之后 **2.2 秒**。
 REM   开发时要重载的只有 `app\`（改了它才需要重启），`.venv` 里没有任何东西值得被 watch。
-REM   不加这个参数的症状特别像"后端坏了"：窗口里没有报错、CPU 几乎不动、端口一直不监听。
+REM
+REM 后端输出同时落一份到 %BACKEND_LOG%，理由只有一个：**窗口里的报错滚掉就没了，关掉更没**。
+REM 这一步现在是"建表"唯一的判据（见 :backend_timeout），判据必须能在失败时指出原因，
+REM 而"去看那个窗口"在下一个人手上等于没有信息。日志放 %TEMP%，不进仓库。
+set "BACKEND_LOG=%TEMP%\mindmap-backend.log"
 echo.
-echo [1/2] 后端  http://127.0.0.1:%BACKEND_PORT%
-start "genai-mindmap · backend" /D "%BACKEND_DIR%" cmd /k ""%PY%" -m uvicorn app.main:app --reload --reload-dir app --host 127.0.0.1 --port %BACKEND_PORT%"
+echo [1/2] 后端  http://127.0.0.1:%BACKEND_PORT%    （日志 %BACKEND_LOG%）
+start "genai-mindmap · backend" /D "%BACKEND_DIR%" cmd /k ""%PY%" -m uvicorn app.main:app --reload --reload-dir app --host 127.0.0.1 --port %BACKEND_PORT% > "%BACKEND_LOG%" 2>&1"
 
 REM ---- 等后端健康 -----------------------------------------------
 REM 用 curl 而不是 netstat：端口 LISTENING 只说明进程起来了，不代表能处理请求
@@ -311,9 +315,11 @@ REM 就蕴含表建完了），所以它必须能中止：把失败留在"警告
 REM 没建表的后端去开页面，然后在前端看到一堆 502。
 echo       [错误] 等了 %HEALTH_WAIT_SECONDS% 秒后端还没响应。
 echo              这一步同时也是"建表"的判据：表由后端启动时建，后端没起来
-echo              就等于表没建。去看 "backend" 那个窗口的第一条报错——
+echo              就等于表没建。后面是 %BACKEND_LOG% 的最后 25 行——
 echo              最常见的两条是"连不上库"与"没有 CREATE 权限"。
-echo              （那个窗口留着没关，就是为了让你看到它。）
+echo.
+if exist "%BACKEND_LOG%" powershell -NoProfile -Command "Get-Content -Tail 25 -LiteralPath '%BACKEND_LOG%'"
+echo.
 goto :fail
 
 :backend_done
