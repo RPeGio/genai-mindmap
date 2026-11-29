@@ -230,6 +230,31 @@ jobs:
       - name: 每条闸都有 rejects 用例
         run: python scripts/check_gate_rejects.py --gate
 
+      # 「DDL 与补列表说的是不是同一件事」这一类。2026-11-28 合并 PG 那一版时，对方的
+      # `schema.py` 是从四天前的 base 抄的：没有本仓新增的 `edit_events.parent_id`，
+      # 于是 `edits.record()` 的 INSERT 抛 `no such column`、被它自己的 `except` 吞成
+      # 一条 warning——**编辑事件静默丢失**，现象只是"改动统计一直是 0"。当时只有
+      # "读代码 + 对照 `_ensure_columns`"找得到，没有闸。
+      #
+      # 判据四条，全静态、不连库（机制与取舍在 `scripts/check_schema_columns.py` 的
+      # docstring 里）：补列表的表名 ∈ DDL、补列表的列名 ∈ 该表、方向单向
+      # `INCREMENTAL ⊆ DDL`、以及 `ensure_columns(...)` 的每处字面量补列也在 DDL 里。
+      #
+      # 第五条判据是这一轮从全仓扫描里挑出来真做成闸的那条：**同一个表名在 ≥2 处
+      # `CREATE TABLE` 时列集合必须相同**。实测 16 张表各被建两遍（`schema.py` 一份、
+      # 各模块 `ensure_schema` 一份），而生产的表只由前者建——另一份从来不被执行，
+      # 改它不会让任何用例变红。`schema.py` 的注释写着"改列时两处一起改"，而那句
+      # 注释守了它很久，直到合并那天没人读到它。
+      #
+      # 为什么它是确定性的：判据是 `app/**/*.py` 的**语法树 + SQL 字符串文本**（f-string
+      # 里的表名由模块级常量解析），不 import `app`、不连库、不发请求、不读 git 状态；
+      # 路径一律以 `__file__` 为锚。所以干净 checkout 上与本地结论相同。
+      #
+      # 放在「每条闸都有 rejects 用例」之后：那一步保证这道新闸自带反例用例
+      # （`tests/test_rejects_schema_columns.py` 四条 reject + 两条正例）。
+      - name: DDL 与补列表一致
+        run: python scripts/check_schema_columns.py --gate
+
       # env 里的 DSN 必须显式给：conftest 的默认值指向开发机的
       # postgresql://postgres@127.0.0.1:55433/mindmap_test（那是本机自定义端口，
       # 为了不跟系统装的 PG 抢 5432），CI 的 service 映射在标准 5432 上、且要求
