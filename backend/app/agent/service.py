@@ -137,12 +137,31 @@ _INTENT_RULES = {
 # （"别让它先查"）成立于 `full` 形态——那时正文就在 prompt 里，先查纯属浪费；
 # 形态一换，前提没了，结论就得跟着翻。
 #
-# 只覆盖 `create`：`expand` / `edit` 的指令里没有"不要检索"这句话，也就没有
-# 矛盾要消除，多写一句反而会诱导它们在本不需要材料时也去查。
+# **三条都写，而且 `create` 这条与"先查一遍"相反了**（实测，2026-11-26）：
+# 旧版这里写"先调用 rag_query 检索"，而库里存着 81 份来源时模型真的会在外层先查
+# 两次（`tool_start rag_query` ×2，各 3.3–3.5 秒，合计 **6.8 秒**），然后才调
+# `mindmap_generate`——而生成工具内部**自己**会按章切分/按支检索
+# （`_intake` → `_retrieve_branches`）。外层查到的片段进不了生成工具的任何参数，
+# 模型只能在文字里复述一遍。注册表那一侧已经把 create 的 `rag_query` 摘掉了
+# （`tools.build_registry`），这句指令必须跟着改，否则"系统叫它查、工具列表里没有"
+# 会让它白试一轮。
+#
+# `expand` / `edit` 那两条是**收窄**，不是禁止：用户说「把这一支按材料补充一下」
+# 「引文要和原文对上」时确实该查，而"改短一点""换个颜色""把这两个合并"不该查。
+# 一刀切成"编辑不许检索"会挡掉前一半真实用法。
 _RAG_INTENT_RULES = {
-    "create": "这次是新建导图。材料正文不在上下文里，先调用 rag_query 检索，"
-              "再按检索到的片段生成；检索不到的部分如实留空，不要编造。",
+    "create": "这次是新建导图。材料正文不在上下文里，但**生成工具自己会在内部检索**"
+              "（骨架之后按支各查一次）；你只需要把主题交给它。不要再自己调检索工具——"
+              "查到的东西进不了它的参数，只是白等几秒。",
+    "expand": "这次是展开某个已选中的节点。**默认不要检索**：材料由 node_expand 按"
+              "这一支的标题链自己查，你只需要给出节点 id 与要几个子节点。"
+              "只有用户这句话明确要求「按材料补充」「核对原文」时，才先调 rag_query。",
+    "edit": "这次是精确修改已有导图。**默认不要检索**：改措辞、改颜色、调整层级、"
+            "合并或拆分节点，依据都是「现有这棵树 + 用户这句话」，查材料与这些改动无关，"
+            "只会让用户多等几秒。只有用户明确说「按材料补充」「查一下原文再改」"
+            "「引用要和原文对上」时，才先调 rag_query，并只查他提到的那一份。",
 }
+
 
 
 # 「用户选中了哪些节点」那一段的表头与规矩。两条都是**稳定字符串常量**：
@@ -730,7 +749,7 @@ def _deliver_or_fail(
 
     `model` / `served_model` / `reasoning` 只在成功分支带（与"模型自己收尾"那一帧
     同形）：同一份产出，不该因为停的原因不同，一次看得到模型名与思考过程、另一次
-    什么都没有。`served_model` 是服务端回报的那个名字，与请求名分开。
+    什么都没有。`served_model` 与 `model` 是两件事，两个都要带（见 `DoneEvent`）。
 
     `log_code` 只在**日志**与出站 `code` 不一致时才传（现在只有工具超时这一条：
     帧上仍是 `budget_exhausted`/`max_seconds`，而日志要写 `tool_timeout`）。把它
@@ -785,8 +804,8 @@ def _budget_stop(
         code="budget_exhausted",
         message=message,
         limit=limit,
-        tool_calls=tool_calls, call=call, model=model, served_model=served_model,
-        reasoning=reasoning,
+        tool_calls=tool_calls, call=call,
+        model=model, served_model=served_model, reasoning=reasoning,
     )
 
 
@@ -1394,7 +1413,7 @@ async def _loop(
             yield _deliver_or_fail(
                 ctx, seq, usage_total,
                 code="model_not_configured", message=str(exc),
-                tool_calls=tool_calls, model=model_name, reasoning=last_reasoning,
+                tool_calls=tool_calls, model=model_name, served_model=served_model, reasoning=last_reasoning,
             )
             return
         except FreeQuotaExhausted as exc:
@@ -1416,7 +1435,7 @@ async def _loop(
             yield _deliver_or_fail(
                 ctx, seq, usage_total,
                 code="generation_failed", message=str(exc),
-                tool_calls=tool_calls, model=model_name, reasoning=last_reasoning,
+                tool_calls=tool_calls, model=model_name, served_model=served_model, reasoning=last_reasoning,
             )
             return
         except Exception as exc:  # noqa: BLE001 — 留下摘要后仍交给路由处理，不改变异常语义
@@ -1505,7 +1524,7 @@ async def _loop(
                 yield _deliver_or_fail(
                     ctx, seq, usage_total,
                     code="unexpected_finish", message=message,
-                    tool_calls=tool_calls, model=model_name, reasoning=last_reasoning,
+                    tool_calls=tool_calls, model=model_name, served_model=served_model, reasoning=last_reasoning,
                 )
             return
 
@@ -1517,7 +1536,7 @@ async def _loop(
                     code="budget_exhausted", message=_BUDGET_HINT["max_tool_calls"],
                     limit="max_tool_calls",
                     tool_calls=tool_calls, call=call,
-                    model=model_name, reasoning=last_reasoning,
+                    model=model_name, served_model=served_model, reasoning=last_reasoning,
                 )
                 return
 
@@ -1567,7 +1586,7 @@ async def _loop(
                     code="budget_exhausted", message=timeout_message,
                     limit="max_seconds",
                     tool_calls=tool_calls, call=call,
-                    model=model_name, reasoning=last_reasoning,
+                    model=model_name, served_model=served_model, reasoning=last_reasoning,
                     log_code="tool_timeout",
                 )
                 return
@@ -1598,7 +1617,8 @@ async def _loop(
                         code=code,
                         message=str(outcome.error),
                         tool_calls=tool_calls, call=call,
-                        model=model_name, reasoning=last_reasoning,
+                        model=model_name, served_model=served_model,
+                        reasoning=last_reasoning,
                         retry_after=(
                             outcome.error.retry_after
                             if isinstance(outcome.error, FreeQuotaExhausted) else None
@@ -1668,7 +1688,7 @@ async def _loop(
                             code="too_many_failures", message=message,
                             limit="max_repairs",
                             tool_calls=tool_calls, call=call,
-                            model=model_name, reasoning=last_reasoning,
+                            model=model_name, served_model=served_model, reasoning=last_reasoning,
                         )
                         return
 

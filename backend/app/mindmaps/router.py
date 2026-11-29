@@ -50,11 +50,17 @@ def _record_edits(body: SaveRequest, map_id: str) -> None:
 
     `truncated` 只进日志，不落表：往行为事件表里插一条"我截断了"的假事件，会让每个
     统计口径的 `total` 都变脏。它不是丢弃——前端把超出的部分留在队列里等下次保存。
+
+    `parent_id` 从**这次保存的那棵树**算（`edits.parents_of`），不从请求体读一个
+    前端算好的值：树是权威，事件是它的描述，描述跟着权威算就不会出现"父 id 指向
+    一个不存在的节点"。这也让这一列不需要动契约（`EditEventIn` 是
+    `extra="forbid"`，加字段就要重导 `openapi.json` 与 `schema.d.ts`）。
     """
     if body.truncated:
         logger.warning("编辑事件分批：map_id=%s 本次提交 %d 条，另有 %d 条留到下次保存",
                        map_id, len(body.events), body.truncated)
-    edits.record(map_id, body.events, owner=owner_module.current_owner())
+    edits.record(map_id, body.events, parents=edits.parents_of(body.content),
+                 owner=owner_module.current_owner())
 
 
 @router.get("", response_model=list[MapRecord])
@@ -114,6 +120,32 @@ def update_map(map_id: str, body: UpdateRequest):
         raise HTTPException(status_code=409, detail="导图已被修改，请重新打开后再保存")
     _record_edits(body, map_id)
     return repository.get_map(map_id)
+
+
+@router.delete("/{map_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_map(map_id: str):
+    """删掉一张导图。**不可恢复**，所以界面必须二次确认（`HistoryDrawer`）。
+
+    为什么现在才有：写手册时实测 `DELETE /api/mindmaps/{id}` 返回 405，而库里有
+    24 张图是"试几个主题"留下的。没有删除按钮的列表等于让用户攒垃圾数据，而他
+    连自己攒了都不知道——列表里没有任何一处提示"这些删得掉"。
+
+    账本（`edit_events`）跟着一起删，判据在 `repository.delete_map` 的注释里。
+    """
+    result = repository.delete_map(map_id, allow_unowned=_deployer())
+    if result == "missing":
+        raise HTTPException(status_code=404, detail="导图不存在")
+    if result == "forbidden":
+        # 403 而不是 404，与 `update_map` 逐字同一条理由：这张图你**看得见**（读是
+        # 共享的），所以"假装它不存在"只会让人以为自己的图丢了。
+        raise AppError(
+            code="map_forbidden",
+            message="这张导图不是你创建的，只有创建者能删。想留住它的内容，"
+                    "可以先「导出」或「另存为」一份再离开。",
+            status=403,
+        )
+    # 204 不写 body：删掉的东西没有可回报的形状，返回 `{"deleted": true}` 只会让
+    # 前端多一种"成功但字段为假"的可能。
 
 
 # `/{map_id}/edits/summary` 必须排在 `/{map_id}/edits` **之前**：两条路径段数不同，

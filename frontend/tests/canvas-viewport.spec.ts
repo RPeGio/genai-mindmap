@@ -42,6 +42,8 @@ const setViewport = vi.fn(
 );
 const getViewport = vi.fn(() => currentViewport);
 const dimensions = ref({ width: 1600, height: 852 });
+/** 拖动指示层读的是**响应式**的 `viewport`（不读 `getViewport()`，见画布那边的注释）。 */
+const viewport = ref({ x: 0, y: 0, zoom: 1 });
 
 /** 最近一次真正写进画布的变换。 */
 function lastViewport(): { x: number; y: number; zoom: number } {
@@ -55,6 +57,7 @@ vi.mock('@vue-flow/core', () => ({
   Position: { Left: 'left', Right: 'right', Top: 'top', Bottom: 'bottom' },
   useVueFlow: () => ({
     dimensions,
+    viewport,
     setViewport,
     getViewport,
     setCenter: vi.fn(),
@@ -63,6 +66,15 @@ vi.mock('@vue-flow/core', () => ({
     onPaneClick: vi.fn(),
     onMoveEnd: vi.fn(),
     updateNodeInternals: vi.fn(),
+    // 拖动改结构那一套。这个用例不拖，但组件在 setup 阶段就要注册它们——
+    // 少一个就是 `undefined is not a function`，整块画布挂不掉。
+    onNodeDragStart: vi.fn(),
+    onNodeDrag: vi.fn(),
+    onNodeDragStop: vi.fn(),
+    screenToFlowCoordinate: (point: { x: number; y: number }) => point,
+    flowToScreenCoordinate: (point: { x: number; y: number }) => point,
+    findNode: () => undefined,
+    updateNode: vi.fn(),
   }),
 }));
 
@@ -93,7 +105,13 @@ async function mountWith(content: MindMapContent): Promise<VueWrapper> {
   setActivePinia(pinia);
   const wrapper = mount(MindMapCanvas, { global: { plugins: [pinia] } });
   wrappers.push(wrapper);
-  useMindMapStore().preview(content, 'right');
+  const store = useMindMapStore();
+  store.preview(content, 'right');
+  // **全展开**：这一组用例钉的是视口算术与两档切换——"装不下的时候怎么办"。它的
+  // 前提是画布上画着整张图；视图层默认只摊开一层（`canvas/view-collapse.ts`）会让
+  // 竖长的图变得装得下，于是这组断言测的就不再是它要测的东西。收起的读数在
+  // `tests/view-collapse.spec.ts` 里，两边互不遮蔽。
+  store.expandAllInView();
   // 两拍：`nodeCount` 的 watch 在微任务里跑，它排那一枪 150ms 的节流；
   // 定时器要等它排上之后才推得动。
   await flushPromises();

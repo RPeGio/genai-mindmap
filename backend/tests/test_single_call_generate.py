@@ -29,6 +29,7 @@ from app.agent.tools import (
     DETAIL_SPLIT_MIN,
     INITIAL_MAX_DEPTH,
     INITIAL_MAX_NODES,
+    NO_BRANCH_CAP_RULE,
     OUTLINE_HEADER,
     PLAN_PROMPT,
     build_registry,
@@ -200,6 +201,35 @@ def test_skeleton_uses_the_material_outline():
     assert "K-means 与层次聚类" not in plan_user
 
 
+def test_skeleton_sees_the_material_inventory():
+    """有材料时骨架还看得见**清单**：几份、每份多长（正文仍然一行都不进）。
+
+    这条与上一条不重复：目录说"有哪几块"，清单说"有几份东西、各多长"。16 份独立
+    摘要抽不出章节，旧行为下骨架对"有 16 份"这件事一无所知，于是按主题猜出 3 支
+    （实测见 `docs/GRAPH-SCALE.md` 第 4 节）。清单是让那个数进入骨架那一次调用的
+    唯一入口，所以它必须在**整树这条路上**也被接线到（分片那条有 `test_outline.py`）。
+    """
+    seen: list[tuple[str, str]] = []
+    source = _material()
+    chars = len((source.text or "").strip())
+    result = _run(_ctx([source]), _chat(_three_branches(), seen=seen))
+
+    assert result.ok, result.content
+    plan_user = seen[0][1]
+    # 表头只报字数、不报份数（`docs/GRAPH-SCALE.md` 第 11 节：那个数字在薄批上会被
+    # 读成"该切几条分支"，两份摘要 → 两条分支 → `MIN_BRANCHES` 判废）。
+    assert f"这次的材料（合计 {chars:,} 字" in plan_user
+    assert "份，" not in plan_user.split("这次的材料", 1)[1].split("\n", 1)[0]
+    assert "1. 机器学习讲义.md" in plan_user
+    # 清单在主题之后、收尾判据之前（顺序即权重），并且带上了"怎么用这个数"那句。
+    # 收尾那一端原先锚在"最多 3 条"上：条数不再由代码给（`tools.NO_BRANCH_CAP_RULE`），
+    # 那句已经不进提示词，所以改锚判据——位置不变，钉的还是"清单在前、收尾在后"。
+    assert (plan_user.index(TOPIC) < plan_user.index("这次的材料")
+            < plan_user.index(NO_BRANCH_CAP_RULE))
+    # 只有结构：正文里那些句子一句都不在
+    assert "K-means" not in plan_user
+
+
 def test_skeleton_falls_back_to_the_topic_without_material():
     """无材料 → 没有目录可拼，骨架由模型从主题定；这条路一次生成照常跑完。"""
     seen: list[tuple[str, str]] = []
@@ -207,6 +237,8 @@ def test_skeleton_falls_back_to_the_topic_without_material():
 
     assert result.ok, result.content
     assert OUTLINE_HEADER not in seen[0][1]
+    # 没有材料时连清单都没有：骨架那一次的 user 与加清单之前逐字节相同
+    assert "这次的材料" not in seen[0][1]
     assert TOPIC in seen[0][1]
     # 没有材料时骨架的 system 里有那两句纯文本契约（别写引用、可以自由展开）
     assert "不要写 source_refs" in seen[0][0]
@@ -415,11 +447,21 @@ def test_initial_limits_are_unchanged():
     assert result.data["partial"] is False
 
 
-def test_over_the_node_limit_is_clipped_and_marked_partial():
-    """超过 80 个节点 → 裁到 80、记一条 `TREE_CLIPPED_TO_INITIAL`、标 `partial`。
+def test_over_the_readability_limit_keeps_every_node():
+    """超过 80 → **一个节点都不动**：不折也不裁，只记一条 info。
 
-    裁剪而不是判失败：这次调用已经花掉了，前 80 个节点是一棵合法的、父在子前的
-    树；判失败就什么都没有，而下一轮大概率还是给这么多。
+    这条用例钉过三代行为，每一代都是被真实材料推翻的：
+
+        裁（`_clip_tree(content, 80)`）      后 12 支整条消失，`TREE_CLIPPED_TO_INITIAL`
+        折（`_fold_tree`）                   12 支并成一个「其他 12 项」，`partial=True`
+        不折、不裁（现在）                   141 个节点原样落树
+
+    为什么最后一条才是对的：141 个节点对契约（1000）是小事，对画布只是"要缩一档看"；
+    而折/裁拿走的都是**用户要的东西**，且不可逆——被折掉的子树不在树里，`node_expand`
+    是让模型重新生成，拿不回原来那几个（`docs/FOLD-RETIRED.md` 有三组真实对照：
+    85/8 支 → 47/5 支、88/7 → 54/5、98/9 → 49/5）。
+
+    可读性只在诊断里说一句，让用户自己决定要不要删几支。
     """
     wide = _tree([
         _branch(index, f"分支{index}", [
@@ -427,17 +469,55 @@ def test_over_the_node_limit_is_clipped_and_marked_partial():
         ])
         for index in range(20)
     ])  # 1 + 20 + 120 = 141 个节点
-    result = _run(_ctx(), _chat(wide))
+    ctx = _ctx()
+    result = _run(ctx, _chat(wide))
 
     assert result.ok, result.content
-    assert result.data["node_count"] == INITIAL_MAX_NODES
-    assert result.data["cut_nodes"] > 0
-    assert result.data["partial"] is True
-    assert "TREE_CLIPPED_TO_INITIAL" in _codes(result)
+    assert result.data["node_count"] == 141       # 一个都没少
+    assert result.data["cut_nodes"] == 0
+    assert result.data["partial"] is False        # 什么都没丢，就不是"半棵树"
+    assert "TREE_OVER_READABILITY" in _codes(result)
+    assert "TREE_CLIPPED_TO_CONTRACT" not in _codes(result)
+
+    top = ctx.candidate.root.children
+    assert len(top) == 20                          # 20 条一级分支一条不少
+    assert [child.label for child in top] == [f"分支{index}" for index in range(20)]
+    assert all(len(child.children) == 6 for child in top)
+    # 树上没有任何聚合节点：label 里不会凭空出现「其他 N 项」
+    labels, stack = [], [ctx.candidate.root]
+    while stack:
+        node = stack.pop()
+        labels.append(node.label)
+        stack.extend(node.children)
+    assert not [label for label in labels if label.startswith("其他 ")]
+
+
+def test_a_tree_over_the_contract_ceiling_is_rejected_not_trimmed():
+    """越过**契约上限**（1000）时整棵树被拒，不会被偷偷裁成一个"合法"的残树。
+
+    这条以前钉"裁到 80"。裁剪撤掉之后有人会问"那超过 1000 呢"——答案是：那一步不属于
+    生成链路，契约在校验那一刻就把它拒了（`invalid_map`）。这也说明 `INITIAL_MAX_NODES`
+    从头到尾只是可读性口味，从来不是承载能力。
+
+    钉住"拒"而不是"裁"很重要：偷偷裁出来的树**看起来是完整成功的**（`ok=true`、
+    节点数合规），而用户失去的是最后几十个节点且毫无提示——那正是 `_clip_tree` 的老毛病。
+    """
+    wide = _tree([
+        _branch(index, f"分支{index}", [
+            (f"要点{index}-{position}", "一句具体的说明。") for position in range(50)
+        ])
+        for index in range(20)
+    ])  # 1 + 20 + 20×50 = 1021 个节点
+    result = _run(_ctx(), _chat(wide))
+
+    assert result.ok is False
+    assert result.data["code"] == "invalid_map"
+    assert "不合法" in result.content
 
 
 @pytest.mark.parametrize("branches", [3, 6])
 def test_branch_count_only_changes_the_skeleton_size(branches):
+
     """分支数变化只影响骨架规模，不改变"骨架 + 结构 + 说明"这条结构。
 
     "说明"那一段在节点够多时拆成**两次并发**（`DETAIL_SPLIT_MIN`）：3 支的树 10 个

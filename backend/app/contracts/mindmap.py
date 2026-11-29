@@ -85,9 +85,28 @@ MAX_NODE_LABEL_CHARS = 200
 # `agent.tools` 的归一化都读它），不是契约校验：把 `Field(max_length=200)` 直接
 # 改成 16，等于让所有旧图在下一次保存时 422——用户什么都没改，图却存不回去。
 #
-# 16 这个数的依据是画布：`180px` 宽的圆角框里放 14px 字，一行约 12 个字、两行
-# 24 个字，16 字是"缩到能看见全貌"之后仍读得出的长度。超过它的内容属于详情
-# （`detail`），不属于标题。
+# 16 的来历，说准一点：**它是提出 `detail` 那一次的取舍，不是量出来的。**
+# 它跟着 `3918366 feat: 节点概括化，初次限额，预算自洽` 一起来，那一次同时定下
+# "超出标题的内容归 detail"；16 是这条决定的副产品。**没有做 A/B 对照**——
+# "16 而不是 14 或 18"没有任何实测支持（`docs/LABEL-CLIP-VERDICT.md` §7.1 是
+# 这条问法的原始账）。
+#
+# 这里曾经写着"180px 宽 14px 字，一行约 12、两行 24，16 是缩到能看见全貌之后仍
+# 读得出的长度"。那句话是**事后补的理由**：它读起来像结论，实际是先有 16 再往回
+# 找的依据。留着它会让下一个人以为这个数测过，而它没测过。所以改成现在这样。
+#
+# **要改这个数，得重跑生成对照（约 20 次模型调用）**，不是改一个常量再改测试。
+# 在没有那批对照之前，它就该待在这儿——不是因为它对，是因为换一个数同样没有依据。
+#
+# **它是一个上界，不是目标长度。** 切点会往前退，退到能读的地方为止（见
+# `clip_label`）：16 字里正好切在半个 token 上时（`issue #21` ← `#218`），那半个
+# token 不是缩写，是**另一个东西**，比短 2 个字严重得多。所以实际落库的 label
+# 可能短于 16——账在 `docs/LABEL-CLIP-VERDICT.md`。
+#
+# 能说的只有两个方向性事实：24 是画布两行的理论值，16 比它保守；而可读是验收里
+# 唯一下降的维度（3.30 → 3.15，见 `ACCEPTANCE-REPORT` §6.1），在这条维度上把上限
+# 抬高，方向是反的。同一个 24 在前端还有另一个身份
+# （`stores/mindmap.ts::TRUNCATE_CHARS`，显示层兜底），两者不是一回事。
 GENERATED_LABEL_MAX_CHARS = 16
 
 # 节点详情上限。与 `note` 同为 2000：同一块文字在界面上占同一块地方，两个字段
@@ -112,6 +131,23 @@ MAX_NODE_DETAIL_CHARS = 2000
 # 而这张图看起来是完整的。反过来把真的到头的节点记成 `yes`，用户点了只有"没
 # 有更多内容"可选，白花一次调用。
 NODE_EXPANDABLE = ("yes", "no", "unknown")
+
+# 这个节点**是怎么写进来的**。它只服务一句话："没有引用是不是问题。"
+#
+# 判据写在取值上，而不是留给界面去猜（取值表见 `Node.origin` 的注释）：
+#
+#   - `generated`：生成链路写出来的（骨架 / 分片展开 / 单节点展开），可能有 `source_refs`；
+#   - `manual`   ：**不属于任何一次生成产物**——用户在界面里加的、编辑轮里 agent 的
+#                  `add_node` 加的、第三方格式导入的图。这是一条**定义**（判据是"它有没有
+#                  被某一次生成写出来"），不是"没有走过生成链路"那种排除法式的说法：
+#                  排除法会让人追问"那排除完还剩什么"，而定义不需要再解释；
+#   - `unknown`  ：不知道（这个字段之前保存的旧图）。
+#
+# **没有第四个 `imported`**：导入是通道，不是作者。我们自己导出的 JSON 里有 `origin`，
+# 搬回来应当逐节点不变（`tests/test_node_origin.py` 钉着）；第三方格式的文件里
+# 根本没有这个概念，读出来就是 `unknown`。加一个 `imported` 会让同一个节点因为
+# "被搬过一次"而改变取值，而那与"它有没有原文可引"毫无关系。
+NODE_ORIGINS = ("generated", "manual", "unknown")
 
 # 节点颜色的**调色板**。`Node.color` 只能取这八个键之一，不接受任意 hex。
 #
@@ -139,6 +175,10 @@ NODE_COLOR_CSS_PREFIX = "--mind-color-"
 MAX_NODE_ICON_CHARS = 16
 
 NodeColor = Literal["blue", "green", "amber", "red", "purple", "teal", "pink", "gray"]
+
+# 节点来历的取值类型。字面量与上面的 `NODE_ORIGINS` 是同一份值域的两种写法：
+# 契约层用它做校验（非法值直接 422），导入侧用它做"文件里写的算不算数"。
+NodeOrigin = Literal["generated", "manual", "unknown"]
 
 # 图型。三个值同时是 `AgentRunRequest.diagram_type`（请求：用户要画什么）与
 # `MindMapContent.diagram_type`（产物：画成了什么）的取值集合——一处定义，两处
@@ -229,6 +269,24 @@ def normalize_icon(value: object) -> str | None:
     return text[:MAX_NODE_ICON_CHARS]
 
 
+#: `clip_label` 认作"一个不可切开的 token"的字符集：拉丁字母、数字，以及本身
+#: 就属于标识符 / 版本号 / 单位 / 数值的符号。`#21` 与 `#218` 是两个 issue 号，
+#: `21` 与 `21ms` 是两个数——切在这套字符中间，得到的不是缩写，是另一个东西。
+_IDENT_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._+#%<>=-"
+)
+
+#: 退到 token 之前以后，末尾可能悬着的分隔符。只收"后面必然还接着东西"的符号：
+#: 空白、`/`、`+`、`|`。顿号、逗号、冒号**不在这里**——它们留在末尾是"这里还有
+#: 下文"的可见标记（`(user_id,` 比 `(user_id` 更像一张被截的参数表）。
+_TRAILING_SEPARATORS = frozenset(" \t\u3000/+|")
+
+#: 退到 token 之前以后，末尾可能悬着的**非词内**符号：`精确完成率≥90%` 的"≥"。
+#: 与 `_`/`.`/`#`/`-` 的区别是后者两侧仍属同一个词（`ensure_finish_reason` 的
+#: 下划线），抹它们会把整条 token 退光；`≥`/`=`/`<` 单独挂在末尾则什么也不表达。
+_TRAILING_OPERATORS = frozenset("≥≤=+<>")
+
+
 def clip_label(text: str, limit: int = GENERATED_LABEL_MAX_CHARS) -> str:
     """按**码点**截断标题，返回不超过 `limit` 个码点的字符串。
 
@@ -238,11 +296,56 @@ def clip_label(text: str, limit: int = GENERATED_LABEL_MAX_CHARS) -> str:
 
     省略号**不**追加：它是 1 个码点，加上去会让"16 字"变成 17 字，于是再截一次、
     再判一次，最后谁也不知道上限到底是几。要显示省略号的地方（画布）自己加。
+
+    **切点不落在半个 token 上**（`_clip_index`）。这是 16 这个上界之下的第二条
+    约束：长度是"排不排得进盒子"，切点是"切开之后还是不是同一个东西"。
+    `issue #21`（原文 `#218`）与 `21`（原文 `21ms`）不是短了两个字符的标题，是
+    **说了一件错事**——这两个数字指的不是同一件事。所以那一类切口往前退，退到
+    token 之前，代价是标题可能短几个字。
     """
     if limit <= 0:
         return ""
     chars = list(text or "")
-    return "".join(chars[:limit])
+    return "".join(chars[:_clip_index(chars, limit)])
+
+
+def _clip_index(chars: list[str], limit: int) -> int:
+    """`limit` 落在半个 token 上时，往前退到 token 之前；否则原样返回 `limit`。
+
+    只处理**有客观边界**的那一类：拉丁字母、数字，以及 `#`/`.`/`+`/`%`/`=` 这些
+    本身就属于标识符、版本号、单位、数值的字符（`#218`、`Node.js`、`C++`、`35%`）。
+    判据是切口两侧都在这套字符里——那说明它们本来是一个 token，被刀切成了两半。
+
+    退到 token 之前以后，再抹掉末尾悬着的空白与 `/+|`（`导出 PNG / PDF /` 不能
+    留着那个斜杠）。**抹完不再动汉字**：中文单字构词太自由，`降到` 的"到"、
+    `增加` 的"加"、"总和"的"和"与真正的连接词在字面上不可区分，去它们会把
+    `180ms 降到` 变成 `180ms 降`——那是拿一个新错误换一个旧错误。
+
+    **不处理中文词内切**：中文没有词边界符，`与归一`（原文"归一化"）与
+    `服务器`（本来就是完整词）在机制上不可区分，要判它就得引一张词表，而词表
+    会把模型新造的术语判错——为了少几个不好看的切点引入一个新故障，方向是反的。
+    账在 `docs/LABEL-CLIP-VERDICT.md`。
+
+    **不处理引用配平**（`《》`/`（）` 里切）：`Silberschatz《操作系` 退到开符号
+    之前会整块丢掉书名（`Silberschatz`），而 `(user_id, created_at)` 这种开符号
+    就在第 0 个码点的，退无可退。两个方向的代价都比"留着半个括号"大——半个
+    括号至少还读得出原意，还给了"这里被截过"的可见提示。
+
+    退到 0 时放弃回退（整条就是一个 token，比如 17 个字母的单词）：把标题清空比
+    切一刀更糟。
+    """
+    if limit <= 0 or limit >= len(chars):
+        return max(limit, 0)
+    if not (chars[limit - 1] in _IDENT_CHARS and chars[limit] in _IDENT_CHARS):
+        return limit
+    cut = limit
+    while cut > 0 and chars[cut - 1] in _IDENT_CHARS:
+        cut -= 1
+    while cut > 0 and chars[cut - 1] in _TRAILING_OPERATORS:
+        cut -= 1
+    while cut > 0 and chars[cut - 1] in _TRAILING_SEPARATORS:
+        cut -= 1
+    return cut or limit
 
 
 def _fold(text: str) -> str:
@@ -505,6 +608,28 @@ class Node(BaseModel):
     # 缺省取 `unknown` 而不是 `yes`：库里那些 v1/v2 记录从来没被问过这件事，
     # 把没问过的记成"还能展开"会让界面替旧图许下一个它兑现不了的承诺。
     expandable: Literal["yes", "no", "unknown"] = "unknown"
+    # 这个节点是**怎么写进来的**。它服务一句话："没有引用是不是问题。"
+    #
+    #   - `generated`：生成链路写出来的（整树 / 分片 / 单节点展开），可能有 `source_refs`；
+    #   - `manual`   ：**不属于任何一次生成产物**——用户加的、第三方格式导入的图、agent 在
+    #                  **编辑轮**里 `add_node` 加的；
+    #   - `unknown`  ：不知道（这个字段之前保存的旧图）。
+    #
+    # 三态而不是布尔，理由与 `expandable` 逐字相同：布尔没有"不知道"，它会把旧图默认成
+    # `false` = 生成产出——老图里几乎全是手动节点，报成生成产出比不报更糟。
+    #
+    # `manual` 是**定义**，不是排除法，也不是"人手打的"的别名。判据只有一条："这个节点
+    # 有没有被某一次生成写出来？"没有就是 `manual`，无论那次写入是用户按的还是 agent 在
+    # 编辑轮里按的。若把它定义成"用户加的"，agent 的 `add_node` 就没有位置（它既不是生成
+    # 产出也不是人加的），而界面只能跟着撒谎；定义成"不属于任何一次生成产物"，那句文案
+    # 就永远成立，无论那个按钮是谁按的。
+    #
+    # **不让模型写这个字段**：它是自证（"我是谁加的"），而模型没有任何办法知道。写入方
+    # 只有三处：生成链路的出口统一刷 `generated`（`tools._stamp_origin`）、`add` op 的
+    # 执行器刷 `manual`（`ops._apply_add`）、导入侧读文件里的原值。
+    #
+    # 它**不进 `UpdateOp`**：描述来源，不描述内容；能被 op 改就等于能被伪造溯源。
+    origin: NodeOrigin = "unknown"
     collapsed: bool = False
     # 视觉元素：语义色 + 图标。**两个都可选、缺省 None**，所以库里所有旧图
     # 不需要迁移脚本就能读进来（与 `note` / `detail` / `expandable` 同一条规矩：
@@ -762,6 +887,34 @@ class MindMapContent(ContentBase):
     # `tree`——**零迁移**，与 `edges` 同一条规矩（不改库、不升 `schema_version`）。
     # 而"旧图本来就是思维导图"这句是真的：它们全部由 `tree` 那条提示词生成。
     diagram_type: DiagramKind = "tree"
+    # 一级分支**这一支讲什么**：`{一级分支节点 id: 8–12 字概括}`。
+    #
+    # 为什么它是**契约字段**、而不是"生成那一次顺手塞进 `ToolResult.data`"：`data`
+    # 是一次运行的读数（`verify` / `input` / `material` 那几块都走它），它**不落库、
+    # 也不进 `done` 帧的 `content`**。走那条路的话，用户刷新一次页面、或者从库里
+    # 重新打开这张图，概括就没了——而"这一支有多少节点、讲的是什么"是**这张图的
+    # 属性**，不是这一次运行的属性。让它每次重开都再调一次模型（实测 1.87 秒 / 5 组）
+    # 是拿钱买一个本来就在手里的答案。
+    #
+    # 为什么不塞进 `Node` 的既有文本槽：那三个槽**都已经有主**。
+    #   - `label` 是标题（概括与它并列写在一起，就再也说不清哪个是标题——这也正是
+    #     它该挂在节点**旁边**而不是写进节点里的原因）；
+    #   - `detail` 归生成侧的说明（逐节点写"这个节点讲什么"，一级分支自己那段也有）；
+    #   - `note` 归用户（他在界面上敲的批注，重新生成一次就会被整段盖掉）。
+    # `style` / `role` / `icon` / `pos` 各有语义，同样不能借用。
+    #
+    # 为什么是 `id → 文案` 而不是 `list[{id, label, summary}]`：键就是节点 id，重复
+    # 在结构上不存在；多一层对象只会让渲染层每次重画都多解一层，而它要的只是
+    # "按 id 查一句"。
+    #
+    # **不做键校验**（这一条是刻意的）：键指向一个已经不存在的节点（用户删了那一支、
+    # 导入时改了 id、模型给了个对不上号的 id）时这里不报错。读者是渲染层，它按 id
+    # 查不到就不画；而"删节点要顺手清理另一张表"要在编辑、撤销、`ops`、导入四条路上
+    # 各写一遍，漏一条就是用户什么都没干却保存 422——与 `Node.collapsed` 那条判断
+    # 同一个方向。
+    branch_digests: Annotated[
+        dict[str, str], Field(default_factory=dict, exclude_if=lambda value: not value),
+    ]
 
     @field_validator("edges")
     @classmethod
