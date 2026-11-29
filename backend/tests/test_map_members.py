@@ -184,22 +184,32 @@ def test_a_writer_cannot_grant_members():
     assert {item["name"] for item in body["members"]} == {"mem_grant_a", "mem_grant_b"}
 
 
-def test_read_role_is_recorded_but_does_not_gate_reading():
-    """`read` 档能存下来，而**它不改变读的可达性**：非成员本来就能读。
+def test_read_role_decides_who_sees_the_row_but_not_who_can_open_it():
+    """`read` 档现在**有**行为差异：它决定这张图出不出现在你的「我的历史」里。
 
-    这条用例是诚实的代价登记：三档里只有两档有行为差异，`read` 记的是意图。
-    第 ③ 环（CRDT）之后它才会有对象（谁能订阅这个频道、谁的输入喂给 AI）。
+    单图读仍然共享（B 拿 id 就打得开），所以这一档管的不是"能不能打开"，而是"列不列
+    出来"。这条分叉是 2026-11 的列表隔离带来的：在此之前 `read` 与"完全没被授权"在
+    任何路径上都一样，那样一张成员表里有一档是空的。
+
+    三件事一起断言，因为它们的方向必须同时成立，只测一条会掩盖另一条：
+      ① 被授 `read` → 他的列表里有这张；
+      ② 没被授权的游客 → 列表里**没有**，但拿着 id 打 `GET /mindmaps/{id}` 是 200；
+      ③ `read` 不能写。
     """
     alice, bob = _register("mem_read_a"), _register("mem_read_b")
     created = _create(alice)
 
     assert _grant(alice, created["id"], "mem_read_b", "read").status_code == 200
 
-    # 成员：读得通。
+    # ② 没被授权的人：列表里没有它。
+    stranger = guest_client()
+    assert created["id"] not in {item["id"] for item in stranger.get("/api/mindmaps").json()}
+    # 但拿着 id 读得到——单图读共享，这一档没有收紧它。
+    assert stranger.get(f"/api/mindmaps/{created['id']}").status_code == 200
+    # ① 被授 read 的人：列表里有它。
+    assert created["id"] in {item["id"] for item in bob.get("/api/mindmaps").json()}
     assert bob.get(f"/api/mindmaps/{created['id']}").status_code == 200
-    # 非成员（游客）：也读得通——读是共享的，这一档没有收紧它。
-    assert guest_client().get(f"/api/mindmaps/{created['id']}").status_code == 200
-    # 但 read 不能写。
+    # ③ 但 read 不能写。
     assert bob.put(f"/api/mindmaps/{created['id']}",
                    json={"content": _tree("不该成功"), "version": 1}).status_code == 403
 

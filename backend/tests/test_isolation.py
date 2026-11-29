@@ -1,11 +1,16 @@
-"""最小数据隔离：导图**读共享、写限主**，运行记录**只本人可见**。
+"""最小数据隔离：导图**列表按成员、单图读共享、写限主**，运行记录**只本人可见**。
 
 口径来自产品决定（不是实现顺手）：
-- 导图是团队产物，登录之后能看别人的图才谈得上协作；改别人的图则必须是创建者。
+- 导图是团队产物，**拿到 id 就能看**别人的图才谈得上协作（分享链接）；而"我的历史"是
+  一个**陈列**，里面出现别人的图是明文的数据问题——所以列表按成员判，单图读不判。
+  这条分叉（unlisted 而不是 private）写在 `router.get_map` 与 `router.list_maps` 上。
+- 改别人的图则必须是创建者，或者被授了 `write` 档。
 - `runs` 是过程记录（还没保存的树、模型的思考、失败原因），属于发起者本人。
   它的可见性口径与导图**刻意不同**，两处放在一起看才不会以为哪个写错了。
 
-这两条合起来的效果：`GET /api/mindmaps` 对所有人一样，`PUT` 只对创建者成功。
+这三条合起来的效果：`PUT` 只对创建者/`write` 成员成功、`GET /api/mindmaps` 只列自己的、
+`GET /api/mindmaps/{id}` 对任何有身份的人都是 200。**列表隔离的详细用例在
+`tests/test_map_isolation.py`**——这里只有"读共享"的那一半，因为它是本文件原有的口径。
 """
 from __future__ import annotations
 
@@ -61,11 +66,16 @@ def _create(client: TestClient, title: str = "共享的图") -> dict:
     return response.json()
 
 
-# ---------------------------------------------------------------- 读共享
+# ---------------------------------------------------------------- 单图读共享
 
 
-def test_anyone_with_an_identity_can_read_someone_elses_map():
-    """读共享：B 能打开 A 的图。团队协作的前提。"""
+def test_anyone_with_an_identity_can_read_someone_elses_map_by_id():
+    """单图读共享：B **拿着 id** 能打开 A 的图。团队协作/分享链接的前提。
+
+    它与"列表按成员过滤"不矛盾：列表是陈列，寻址是"我知道这个 id"。把这条也收紧，
+    "把链接发给同事看一眼"就不成立了——那是 unlisted 变成 private 的差别。
+    列表那一侧见 `tests/test_map_isolation.py`。
+    """
     alice, bob = _register("iso_alice"), _register("iso_bob")
     created = _create(alice)
     response = bob.get(f"/api/mindmaps/{created['id']}")
@@ -73,15 +83,18 @@ def test_anyone_with_an_identity_can_read_someone_elses_map():
     assert response.json()["content"]["title"] == "共享的图"
 
 
-def test_the_list_is_the_same_for_everyone():
-    """列表不做过滤：过滤了，"能看别人的图"就只对拿到链接的人成立。"""
+def test_the_list_shows_only_what_i_can_read():
+    """列表按成员判：A 与 B 各建一张，各自的「我的历史」里只有自己那张。
+
+    这条用例原来的断言方向是**反的**（"两个人拿到同一份 id 集合"），2026-11 的隔离把
+    它翻掉了：真库实测 29 张图 / 6 个 owner，一个游客打开抽屉能看到 24 张无主 + 5 张
+    别人的游客图。列表隔离的详细用例在 `tests/test_map_isolation.py`。
+    """
     alice, bob = _register("list_alice"), _register("list_bob")
-    _create(alice, "甲")
-    _create(bob, "乙")
-    ids_alice = {item["id"] for item in alice.get("/api/mindmaps").json()}
-    ids_bob = {item["id"] for item in bob.get("/api/mindmaps").json()}
-    assert ids_alice == ids_bob
-    assert len(ids_alice) == 2
+    mine_a = _create(alice, "甲")
+    mine_b = _create(bob, "乙")
+    assert {item["id"] for item in alice.get("/api/mindmaps").json()} == {mine_a["id"]}
+    assert {item["id"] for item in bob.get("/api/mindmaps").json()} == {mine_b["id"]}
 
 
 # ---------------------------------------------------------------- 写限主
