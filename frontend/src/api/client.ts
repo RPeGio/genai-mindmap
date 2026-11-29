@@ -33,6 +33,7 @@ import type {
   RunSummary,
   SaveModelSettingsRequest,
   SaveModelSettingsResponse,
+  SaveReceipt,
   SavedPref,
   Source,
   SuggestResponse,
@@ -200,8 +201,12 @@ export function createMindMap(
 }
 
 /**
- * 覆盖保存已有导图。`version` 是"我打开时看到的版本"：
- * 服务端发现不是最新就返回 409，不会用旧内容盖掉别人的修改。
+ * 保存已有导图。`version` 是"我打开时看到的版本"。
+ *
+ * **`version` 过期不再等于失败**（协作五环第 ③ 环）：服务端拿你基于的那一版当 `base`
+ * 做三方合并，两处改动都留下，回执上的 `merge` 说明这次合了什么、丢了什么。只有
+ * "找不到你基于的那一版"（版本太老、快照已被清理）才回 409，那时界面上仍然是
+ * 覆盖 / 放弃 / 另存三选——**人肉合并是兜底，不是常态**。
  *
  * `events` 与内容同一次请求提交，理由见 `stores/mindmap.ts::save()`：
  * 第一次保存前没有 `map_id`，独立端点根本发不出去。
@@ -212,8 +217,8 @@ export function updateMindMap(
   version: number,
   events: readonly EditEvent[] = [],
   truncated = 0,
-): Promise<MapRecord> {
-  return request<MapRecord>(`/mindmaps/${encodeURIComponent(id)}`, {
+): Promise<SaveReceipt> {
+  return request<SaveReceipt>(`/mindmaps/${encodeURIComponent(id)}`, {
     method: 'PUT',
     body: JSON.stringify({ ...saveBody(content, events, truncated), version }),
   });

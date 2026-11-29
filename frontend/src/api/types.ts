@@ -535,6 +535,30 @@ export interface MapRecord {
   updated_at: string;
 }
 
+/**
+ * 一处**没能两全**的改动（协作五环第 ③ 环，镜像后端 `contracts/merge.py`）。
+ *
+ * 三样东西缺一不可：哪儿、活了谁的（`kept`）、**没了谁的（`lost`）**。第三样是这一整个
+ * 契约的存在理由——没有它，一次自动合并与一次静默覆盖在用户眼里没有任何区别。
+ *
+ * 这两个类型（连同 `MergeReport`）**直接从生成结果取**，不在本文件手写第二份：
+ * 它们是合并回执的机械镜像，手写 50 行字段声明只会多一处能漂的地方，而
+ * `contract-check.ts` 那套"手写镜像 vs 生成类型"的断言本来就是为了防这件事——
+ * 直接引用生成类型等于天然一致。
+ */
+export type MergeConflict = components['schemas']['MergeConflict'];
+
+/** 一次自动合并的读数（镜像后端 `MergeReport`）。只在**真的合并过**的那一次保存上有。 */
+export type MergeReport = components['schemas']['MergeReport'];
+
+/**
+ * `PUT /mindmaps/{id}` 的响应：一条落库的导图 + 这一次是不是合并出来的。
+ *
+ * `merge` 缺省缺席，所以"没有冲突的普通保存"这条响应与加第 ③ 环之前**逐字段相同**
+ * ——读它的老代码（`markSaved` 只看 `id` / `version` / `updated_at`）一个字都不用改。
+ */
+export type SaveReceipt = MapRecord & { merge?: MergeReport | null };
+
 // ---- 成员（`/api/mindmaps/{id}/members`，协作五环的第 ② 环）----
 
 /**

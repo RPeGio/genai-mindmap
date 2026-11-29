@@ -9,6 +9,7 @@ import ChatDock from './components/ChatDock.vue';
 import EditLedger from './components/EditLedger.vue';
 import HistoryDrawer from './components/HistoryDrawer.vue';
 import MapMembers from './components/MapMembers.vue';
+import MergeNotice from './components/MergeNotice.vue';
 import MessageFab from './components/MessageFab.vue';
 import NodeToolbar from './components/NodeToolbar.vue';
 import SettingsPanel from './components/SettingsPanel.vue';
@@ -2308,6 +2309,19 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
         </ul>
       </div>
     </div>
+
+    <!--
+      自动合并的回执（协作五环第 ③ 环）。样式与文案都在 `components/MergeNotice.vue`：
+      它只依赖一份 `MergeReport`，不依赖画布，所以能被单独挂载断言。
+
+      `v-if` 在这里而不是组件内：`mergeNotice` 是"上一次保存发生过合并"这件事本身，
+      没有它就没有回执可画（组件的 props 是必填的）。
+    -->
+    <MergeNotice
+      v-if="store.mergeNotice"
+      :report="store.mergeNotice"
+      @dismiss="store.dismissMergeNotice()"
+    />
 
     <div
       v-if="store.conflict"

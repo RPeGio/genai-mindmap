@@ -3,7 +3,7 @@ import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 
 import { ApiError, createMindMap, deleteMindMap, getMindMap, getRun, listMindMaps, listRuns, markRunSaved, runAgentStream, updateMindMap } from '../api/client';
-import type { AgentEvent, AgentRunRequest, DiagramContent, DiagramTypeChoice, EdgeKind, MapRecord, MindEdge, MindMapContent, MindNode, MindRelation, NodeColor, OpBatch, RunSummary, Source, SourceRef } from '../api/types';
+import type { AgentEvent, AgentRunRequest, DiagramContent, DiagramTypeChoice, EdgeKind, MapRecord, MergeReport, MindEdge, MindMapContent, MindNode, MindRelation, NodeColor, OpBatch, RunSummary, SaveReceipt, Source, SourceRef } from '../api/types';
 import { directionOf, withDirection } from '../mindmap/direction';
 import {
   detachMessage,
@@ -156,7 +156,7 @@ export const HISTORY_LIMIT = 50;/**
 export const HISTORY_BYTES_LIMIT = 10 * 1024 * 1024;
 
 /** 保存的结果分类：界面据此决定提示什么，而不是把所有失败都说成"保存失败"。 */
-export type SaveResult = 'saved' | 'conflict' | 'invalid' | 'empty' | 'busy' | 'failed';
+export type SaveResult = 'saved' | 'merged' | 'conflict' | 'invalid' | 'empty' | 'busy' | 'failed';
 
 /** 节点上显示的短标题：按码点截断，超出加省略号。
  *
@@ -1859,8 +1859,22 @@ export const useMindMapStore = defineStore('mindmap', () => {
     return `${base}，记得保存。`;
   }
 
-  /** 保存撞上 409 时置位，由界面弹窗让用户选"重新加载 / 另存为新导图 / 取消"。 */
+  /**
+   * 保存撞上 409 时置位，由界面弹窗让用户选"重新加载 / 另存为新导图 / 取消"。
+   *
+   * **第 ③ 环之后它是兜底而不是常态**：版本过期现在会走服务端的三方合并（见
+   * `applyMerged`），只有"服务端找不到你基于的那一版"才回 409。这条三选一个字都没改
+   * ——它是自动合并拿不到共同的祖先时唯一诚实的选择。
+   */
   const conflict = ref<{ message: string } | null>(null);
+  /**
+   * 上一次保存被服务端**自动合并**时的回执（协作五环的第 ③ 环）。
+   *
+   * 为什么它不能只写进 `status`：那一行是"一句话"，而合并要说的是一件结构化的事——
+   * 哪几处没能两全、活下来的是谁的、没了的是谁的。压成一句人话（`MergeReport.note`）
+   * 之后，用户看不见"我改的字被抵掉了"这件事，而那正是这一环承诺过不许静默的东西。
+   */
+  const mergeNotice = ref<MergeReport | null>(null);
   /** 打开列表用的缓存。 */
   const maps = ref<MapRecord[]>([]);
   const listOpen = ref(false);
@@ -3795,6 +3809,8 @@ export const useMindMapStore = defineStore('mindmap', () => {
     generatedChanges.value = null;
     generatedSummary.value = null;
     conflictDraft.value = null;
+    // 合并回执说的是"上一次保存怎么合的"，换了一张图它就没有对象了。
+    mergeNotice.value = null;
     saving.value = false;
     titleDraft.value = null;
     content.value = slot(next);
@@ -3825,6 +3841,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
     generatedChanges.value = null;
     generatedSummary.value = null;
     conflictDraft.value = null;
+    mergeNotice.value = null;
     saving.value = false;
     titleDraft.value = null;
     content.value = null;
@@ -3851,6 +3868,53 @@ export const useMindMapStore = defineStore('mindmap', () => {
     dirty.value = false;
     mode.value = 'saved';
     status.value = `已保存，版本 ${record.version}。`;
+  }
+
+  /**
+   * 服务端**自动合并**了这一次保存（第 ③ 环）：把合并结果换到画布上，并把丢了什么说出来。
+   *
+   * ## 为什么必须换内容
+   *
+   * 合并的意义是"两处改动都在"，而用户手上那棵树只有自己那一处。不换的话，画布上
+   * 显示的仍是"我这一份"，下一次保存又会把对方的改动当成差异提交一次——那正是这一环
+   * 要消灭的那个循环（人肉三选之所以烦人，就是因为它每次都回来）。
+   *
+   * ## 为什么清撤销栈、换记账基线
+   *
+   * 撤销栈里每一步都是相对"我保存前那棵树"的逆操作，而现在是服务端合出来的**第三棵
+   * 树**，那些逆操作对不上（与 `reloadFromServer` 同一条理由）。`editBase` 更要换：
+   * 不换的话，下一次 diff 会拿旧基线比新内容，把**对方**的改动当成我改的记进账本，
+   * 而账本是这一环之外唯一能回答"谁改了什么"的东西。
+   *
+   * 不动 `mapSession`（与 `loadMap` 的区别）：这是**同一次保存**的结果，不是换图；
+   * 动了它，`save()` 的 `finally` 就不会清 `saving`，下一次保存永远返回 `busy`。
+   */
+  function applyMerged(record: SaveReceipt, changedDuringSave: boolean): void {
+    const merged = record.merge;
+    if (!merged) return;
+    content.value = slot(record.content);
+    mapId.value = record.id;
+    version.value = record.version;
+    savedAt.value = record.updated_at;
+    mode.value = 'saved';
+    setPrimary(null);
+    editingId.value = null;
+    past.value = [];
+    future.value = [];
+    pastBytes.value = 0;
+    editBase = { content: record.content, actor: 'user' };
+    mergeNotice.value = merged;
+    dirty.value = changedDuringSave;
+    // 保存途中又改的那几处**没有**包含进合并结果（合并用的是点保存那一刻的树）。
+    // 这是这一环唯一一处会丢东西的窗口，所以必须说出来，而不是让它静默消失。
+    status.value = changedDuringSave
+      ? `${merged.note} 保存途中你又改了几处，那几处没有包含进合并结果，请再保存一次。`
+      : merged.note;
+  }
+
+  /** 关掉合并回执。冲突明细已经落在这条回执里，读过了就收起来。 */
+  function dismissMergeNotice(): void {
+    mergeNotice.value = null;
   }
 
   /**
@@ -3894,7 +3958,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
     const batch = pendingEdits.value.slice(0, EDIT_EVENT_LIMIT);
     const truncated = pendingEdits.value.length - batch.length;
     try {
-      const record = mapId.value
+      const record: SaveReceipt = mapId.value
         ? await updateMindMap(mapId.value, payload, version.value, batch, truncated)
         : await createMindMap(payload, batch, truncated);
 
@@ -3917,15 +3981,21 @@ export const useMindMapStore = defineStore('mindmap', () => {
       // markSaved() 无条件把它清成 false，那样后改的内容会被误标成"已保存"，
       // 而请求体里发出去的只是点保存那一刻的树，刷新即丢。
       const changedDuringSave = content.value !== current;
-      markSaved(record);
+      // 服务端把对方的改动并进来了：画布要换成合并结果（三处改动都在的那一棵），
+      // 不能只是"标记已保存"——那会让界面显示一份服务端已经没有的树。
+      if (record.merge) {
+        applyMerged(record as SaveReceipt, changedDuringSave);
+      } else {
+        markSaved(record);
+      }
       // 内容与事件都落库了 → 这次生成的结果算"存下来了"，服务端那条台账到此为止
       // （下次进页面不再问"要不要捡回上次的结果"）。
       reportRunSaved();
-      if (changedDuringSave) {
+      if (changedDuringSave && !record.merge) {
         dirty.value = true;
         status.value = `已保存版本 ${record.version}，但保存期间又有修改，请再次保存。`;
       }
-      return 'saved';
+      return record.merge ? 'merged' : 'saved';
     } catch (error) {
       if (session !== mapSession) {
         return 'saved';
@@ -5401,6 +5471,9 @@ export const useMindMapStore = defineStore('mindmap', () => {
     pendingEdits,
     saving,
     conflict,
+    // 第 ③ 环：上一次保存被服务端自动合并时的回执（冲突明细在它里面）
+    mergeNotice,
+    dismissMergeNotice,
     maps,
     listOpen,
     listBusy,
