@@ -73,6 +73,7 @@ from app.contracts.mindmap import (
     MAX_FISHBONE_PROBLEM_CHARS,
     MAX_NODE_DETAIL_CHARS,
     MAX_NODE_ICON_CHARS,
+    MAX_NODE_IMAGE_ALT_CHARS,
     MAX_TREE_NODES,
     NODE_COLORS,
     RELATION_KIND_VALUES,
@@ -85,6 +86,7 @@ from app.contracts.mindmap import (
     Node,
     Relation,
     clip_label,
+    is_external_image_ref,
     normalize_color,
     normalize_icon,
 )
@@ -2583,6 +2585,11 @@ class _Slot:
     两者对用户的意思相反：`yes` 是"还能展开"，`unknown` 是"没展开完，要不要
     再点一次由用户决定"——把被截断的那批记成 `yes` 也没错，但记成 `no` 就是
     谎报"到头了"，而那正是这次要分开的那件事。
+
+    `image` 是模型为这个节点配的那张图（`{"ref": …, "alt": …}`，见
+    `_image_from`）。它跟着 slot 一路走到 `emit`，在那里按"本次认哪些来源"筛一遍，
+    最后由 `_stamp_images` 写进树——**不进 `AddOp`**：op 契约是协作那一轮的地盘，
+    而且 `origin` / `expandable` 已经是"落树之后统一刷字段"的同一条先例。
     """
 
     label: str
@@ -2592,6 +2599,7 @@ class _Slot:
     expandable_declared: bool = False
     truncated: bool = False
     source_refs: list[dict[str, Any]] = field(default_factory=list)
+    image: dict[str, Any] | None = None
 
 
 def _candidate_slots(
@@ -2673,6 +2681,9 @@ def _slot_from(
         expandable=flag if declared else True,
         expandable_declared=declared,
         source_refs=_refs_from(item, evidence),
+        # 配图与 `source_refs` 同一条路：这里只清洗形状，归属在 `emit` 里按
+        # "本次认哪些来源"筛（见 `_image_from` 的最后一段）。
+        image=_image_from(item.get("image")),
     )
     nested = item.get("children")
     if depth_left > 0 and isinstance(nested, list):
@@ -3227,6 +3238,117 @@ MATERIAL_AS_OBJECT_RULES = (
     "不要把材料归成「定义与作用 / 内容要素 / 写作要求 / 格式规范 / 整理与发布」"
     "这类通用知识；只有材料本身就在讨论「怎么写这类文档」时，才写这些。"
 )
+
+
+# ------------------------------------------------------------ 给节点配图
+#
+# 「多模态混合生成」在这个仓库里的现实形态：**模型判断某个节点该配材料里的哪张图，
+# 并给出引用 + alt**。它不是"模型画一张图"——那条路需要文生图，而这里没有。
+# 收窄成立的三条依据（账在 `docs/MULTIMODAL-MIX.md`）：
+#
+#   1. 生成模型**看不到像素**。图片与 PDF 的视觉识别发生在 `ingestion` 阶段，
+#      出来的是文本（`vision_pdf.describe_image`）。所以"配图"能依靠的信息本来
+#      就只有"这张图的文字描述 + 文件名 + 它属于哪份材料"——与下面这份清单同构。
+#   2. 图**必须真的存在**。引用指向 `Source.kind == "image"` 的一份材料的
+#      `source_id`，字节在媒体仓里（`ingestion/media.py`）；契约 `_scan_tree`
+#      按"它是不是本次输入里的一份图片材料"硬判。模型编不出图，只能编 id，而编的
+#      id 过不了校验。
+#   3. `alt` 是必填的。它是这张图在导出、读屏、以及"图没存下来"三种情形下唯一还在
+#      的东西，也是唯一能被**人评**的东西（对齐评估的人评那一半就评它，见
+#      `scripts/measure_multimodal_mix.py`）。
+#
+# **没有材料里的图片时，这一段一个字都不拼**——纯主题生成与"材料里没有图"的两次
+# 调用，提示词与加这个能力之前逐字节相同（既有 prompt 用例钉着这件事）。
+
+
+def _image_materials(sources: Sequence[Source]) -> list[Source]:
+    """本次材料里**可被引用的图片**：`kind == image` 且解析出了正文。
+
+    两个条件都不能少：
+
+      - `kind` 是模态的自述。**不判 `media_ref`**：那个字段为空只说明字节没存下来
+        （磁盘满、目录只读，见 `ingestion/media.py`），而"这份材料是一张图"在那时
+        依然成立。用 `media_ref` 当判据，会让存储故障升级成"整张图的配图引用全被
+        判成非法"。
+      - 正文非空。图片的正文是视觉模型写的那段描述，它是"这张图讲了什么"的**唯一**
+        文字依据。没有它，模型只能凭文件名猜——而那正是"张冠李戴"的来源，也是
+        "为什么不让模型自己描述一张图"的答案。
+    """
+    return [source for source in sources
+            if source.kind is SourceKind.image and (source.text or "").strip()]
+
+
+#: 清单里每张图带多少字的描述。600 是"够模型判断这张图讲的是不是这一支"的量级：
+#: 一份图片材料的正文（视觉模型写的描述）实测 100–400 字，600 让它整段进来而不
+#: 是把清单撑大；20 支分片各带一次时，这份清单就是 20 × 600 字的上界。
+IMAGE_DIGEST_CHARS = 600
+
+
+def _image_rules(materials: Sequence[Source]) -> str:
+    """配图那一段提示词。`materials` 为空时**不要调用**（调用方用 `if image_materials`）。
+
+    为什么清单要带描述、而不是只给 id：模型要靠"这张图讲什么"判断该不该配给某一支。
+    只给 id 时它面对的是一串看不出差别的字符串，唯一能做的事是把第一张图挂到第一个
+    节点上——那是"看起来配了图"，而 `alt` 会立刻暴露它是编的。
+    """
+    lines: list[str] = []
+    for source in materials:
+        text = " ".join((source.text or "").split())
+        name = (source.filename or "图片").strip()
+        lines.append(f"- {source.id}（{name}）：{text[:IMAGE_DIGEST_CHARS]}")
+    return (
+        "\n\n## 给节点配图（本次材料里有图片）\n"
+        "下面的图片是本次材料的一部分。**你不要画图、也不要描述图片**——你能做的只是"
+        "让某个节点**指向**其中一张，并写一句话说清这张图里有什么。\n\n"
+        "可用的图片（`source_id`（文件名）：这张图讲什么）：\n"
+        + "\n".join(lines)
+        + "\n\n某一支讲的**正是**这张图里画的东西时，在**那个节点**上多写一个 `image`：\n"
+        '{"label": "…", "detail": "…", "image": {"ref": "' + materials[0].id + '", '
+        '"alt": "这张图里画的是……"}}\n'
+        "\n三条硬规矩：\n"
+        f"1. `ref` 必须是上面清单里的某个 id，**不许自造**（自造的会被丢掉，那个节点就没有图）。\n"
+        f"2. `alt` 必填、不超过 {MAX_NODE_IMAGE_ALT_CHARS} 字：一句话说清这张图里有什么。"
+        "它会替代图片本身出现在导出文件与读屏里，写成「示意图」「图1」等于没写。\n"
+        "3. **只给真的相关的那几个节点配图。** 讲的事与图无关就不要配——配错一张图比"
+        "不配更糟；同一张图在确实需要的两处各挂一次可以，但不必给每个相关节点都挂。\n"
+        "不要为配图改变节点的层级、条数或文字。"
+    )
+
+
+def _image_from(raw: Any) -> dict[str, Any] | None:
+    """模型给的一个 `image` → 能落树的形状；收不下返回 `None`。
+
+    逐条清洗都是**必要**的，不是防御性编程：`NodeImage` 是 `extra="forbid"`、
+    `alt` 必填、`ref` 要么在本次材料里、要么是 http(s) 地址。任何一条漏过去都会让
+    `model_validate` 在**整棵树上**炸掉，用户拿到的是一次 `invalid_tree`——为了一个
+    配图字段把整张图判失败，代价方向完全错了。
+
+    三个细节：
+
+      - **`ref` 优先、`source` 兜底**。提示词里的字段名就是 `ref`（与契约同名，
+        少一层归一化），但模型照着"source_id"这个概念写 `{"source": ...}` 是常态，
+        白丢一条本来正确的引用没有意义。
+      - **`alt` 为空就整条丢**。没有 alt 的图在导出里是 `![](...)`——那比没有图更糟，
+        因为它看起来配了图。
+      - **这里只判形状，不判归属**。"这条引用指的那份来源是不是本次的一张图"由
+        调用方按"本次认哪些来源"统一筛（`emit` 里那一句，与 `source_refs` 逐字
+        同一条路）。理由相同：只有那里拿得到 `verify_sources`，把归属判据写在这里
+        等于让每一层都塞一份来源清单。
+    """
+    if not isinstance(raw, dict):
+        return None
+    ref = raw.get("ref")
+    if not isinstance(ref, str) or not ref.strip():
+        ref = raw.get("source")
+    if not isinstance(ref, str) or not ref.strip():
+        return None
+    alt = raw.get("alt")
+    if not isinstance(alt, str):
+        return None
+    folded = " ".join(alt.split())
+    if not folded:
+        return None
+    return {"ref": ref.strip(), "alt": folded[:MAX_NODE_IMAGE_ALT_CHARS]}
 
 
 # 骨架少于 `MIN_BRANCHES` 条时的重问提示。**只在有材料时用**（纯主题没有"材料的
@@ -10280,7 +10402,8 @@ def _note_verify_sources(content: MindMapContent, sources: Sequence[Source]) -> 
             continue
         content.source_usage.append(SourceUsage(
             source_id=source.id, kind=source.kind, filename=source.filename,
-            char_count=len(text), url=source.metadata.url))
+            char_count=len(text), url=source.metadata.url,
+            media_ref=source.media_ref))
         allowance -= 1
 
 
@@ -11159,6 +11282,18 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
             # 与 `GRAPH_RELATION_RULES` 互斥：两段式已经有六类 kind 那一份了，再加这一份
             # 会让同一个 `relations` 字段收到两套规矩（上限 30 与 8、六值与前两个值）。
             system += CROSS_REFERENCE_RULES
+
+        # 配图那一段排在**最后**（紧挨输出位置，理由同上面两句），而且只在本次材料里
+        # 真的有图片时拼。这条 `if` 是"纯主题生成与加这个能力之前逐字节相同"的全部
+        # 实现：没有图片材料的每一次生成，system 里一个字符都没多。
+        #
+        # 为什么这条路上不需要额外的归一化：模型直接给出 `Node` 的 JSON，`image` 的
+        # 字段名与契约同名（`ref` / `alt`），`MindMapContent.model_validate` 自己认得
+        # 它；而"这条引用指的那份来源是不是本次的一张图"由 `_scan_tree` 在契约层硬判
+        # （见 `generation.service.validate_generated_content` 里那段剔除）。
+        image_materials = _image_materials(sources)
+        if image_materials:
+            system += _image_rules(image_materials)
 
         if not ctx.reserve_model_call():
             return _fail("budget_exhausted", "本次运行的模型调用额度已用完，无法生成导图内容。")
@@ -12648,6 +12783,11 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
     # 它同时是 `retrieval.expanded_branches` 的来源，两处共用一个变量才不会有半开状态。
     expansions: dict[str, list[str]] = {}
 
+    # 本次能配的图（见 `_image_materials`）。**在 `prompt_for` 之前算好**：那一段
+    # 提示词按它决定拼不拼，而"拼不拼"必须一次定死——在 prompt_for 里现算会让同一次
+    # 运行的不同调用拿到不同清单（材料在运行中不变，但重复计算给了它漂移的机会）。
+    image_materials = _image_materials(sources)
+
     async def safe_search(title: str, index: int) -> list[EvidenceHit] | None:
         """按支检索：**永不把异常抛进流水线**。
 
@@ -12725,13 +12865,22 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
             `source_usage` 是空的，模型凭习惯写出的引用会让整棵树被判 `tree_invalid`。
             前面那句 `CONTENT_FREEDOM_CONTRACT` 是**内容**契约（可以自由展开、
             不要留空节点），与"引用留空"是一对，缺一句模型就退回"没依据就不写"。
+
+        **配图那一段拼在最后、且只在本次材料里有图片时才拼**：它对三支一视同仁
+        （图属于整份材料，不属于某一支的检索结果），而位置在末尾是因为模型对紧挨着
+        输出位置的那段话最敏感——与 `GRAPH_RELATION_RULES` 同一条理由。没有图片时
+        返回的字符串与加这个能力之前逐字节相同。
         """
         if evidence is not None:
-            return base + "\n" + BRANCH_EVIDENCE_RULES + (
+            text = base + "\n" + BRANCH_EVIDENCE_RULES + (
                 EXTERNAL_TRUST_RULES if _has_external_source(sources) else "")
-        if slicing:
-            return base + "\n" + BRANCH_NO_EVIDENCE_RULES
-        return base + "\n" + CONTENT_FREEDOM_CONTRACT + DETAIL_NO_SOURCE_RULES
+        elif slicing:
+            text = base + "\n" + BRANCH_NO_EVIDENCE_RULES
+        else:
+            text = base + "\n" + CONTENT_FREEDOM_CONTRACT + DETAIL_NO_SOURCE_RULES
+        if image_materials:
+            text += _image_rules(image_materials)
+        return text
 
     def evidence_suffix(evidence: _BranchEvidence | None) -> str:
         """把这一支的命中拼在 user 消息末尾。`None` 时一个字符都不加。"""
@@ -13265,7 +13414,11 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
         source_usage=[
             SourceUsage(source_id=source.id, kind=source.kind,
                         filename=source.filename,
-                        char_count=len((source.text or "").strip()))
+                        char_count=len((source.text or "").strip()),
+                        # 图片材料的字节位置：`Node.image` 的契约校验会按这里列的
+                        # `kind` 判"这条配图引用指的那份来源是不是一张图"，缺了这一项
+                        # 会让分片路的配图在整树校验时被判成"不是本次输入里的图片材料"。
+                        media_ref=source.media_ref)
             for source in verify_sources
         ],
         # `tree` / `fishbone` 到这里是空列表：上面那段只在 flowchart 时填它。
@@ -13280,13 +13433,35 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
     # 临时 id -> 这个节点落树时的 `expandable`（判定见 `_expandable_for_slot`）。
     # 用临时 id 记是因为真实 id 由 `normalize_ops` 分配；映射在它之后才有。
     slot_states: dict[str, str] = {}
+    # 临时 id -> 配图。同上：`apply_ops` 之后才拿得到真实 id，所以与 `slot_states`
+    # 走同一套 `id_map` 换算（`_stamp_images` 那一步）。
+    slot_images: dict[str, dict[str, Any]] = {}
+    # 被丢掉的配图条数。只用于产出那条聚合诊断——静默丢一张图会让用户以为
+    # "这次材料里的图没用上"，而真正的原因是模型写了个不在清单里的 id。
+    images_dropped = 0
+    # 本次**认**的图片来源。与 `allowed_source_ids` 分开的一个集合：判据是
+    # `kind`（模态自述），不是"有没有 media_ref"（那是存储状态，见
+    # `_image_materials` 的第二段）。
+    allowed_image_ids = {source.id for source in verify_sources
+                         if source.kind is SourceKind.image}
 
     def emit(parent_id: str, key: str, slots: list[_Slot]) -> None:
         """把候选子树摊平成 add 草案：父节点一定排在自己子节点前面。"""
+        nonlocal images_dropped
         for position, slot in enumerate(slots):
             child_key = f"{key}-{position}"
             child_id = f"{TEMP_ID_PREFIX}d{child_key}"
             slot_states[child_id] = _expandable_for_slot(slot)
+            if slot.image is not None:
+                # 归属过滤：材料引用必须指向本次的一份**图片**来源；http(s) 外部
+                # 地址放行（它不依赖我们的来源体系）。与下面 `source_refs` 的过滤
+                # 是同一条判据的两个使用者——不过滤的话，契约会在整树校验时把
+                # 整批 op 判成 `invalid_tree`，这次调用白跑。
+                ref = slot.image["ref"]
+                if is_external_image_ref(ref) or ref in allowed_image_ids:
+                    slot_images[child_id] = slot.image
+                else:
+                    images_dropped += 1
             drafts.append({
                 "op": "add",
                 "id": child_id,
@@ -13340,6 +13515,27 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
         {id_map.get(raw_id, raw_id): state for raw_id, state in slot_states.items()},
         max_depth=mindmap_contract.MAX_TREE_DEPTH,
     )
+
+    # 配图与 `expandable` 同一套换算（临时 id → 真实 id）：它同样是"落树之后才
+    # 知道节点叫什么"的字段，所以只能在这里刷。`stamps` 为空时一次遍历都不做。
+    images_attached = _stamp_images(
+        content,
+        {id_map.get(raw_id, raw_id): stamp for raw_id, stamp in slot_images.items()},
+    )
+    if images_attached:
+        diagnostics.append(Diagnostic(
+            level=DiagnosticLevel.info, code="IMAGE_ATTACHED",
+            message=(f"{images_attached} 个节点配了材料里的图（引用 + alt），"
+                     "导出时会变成图片链接；图本身留在材料里，没有复制"),
+        ))
+    if images_dropped:
+        # 丢掉的必须说出来：静默丢一张图，用户看到的是一张"该配图却没配"的导图，
+        # 而原因（模型写了个不在本次清单里的 id）没有任何地方会显现。
+        diagnostics.append(Diagnostic(
+            level=DiagnosticLevel.warn, code="IMAGE_DROPPED",
+            message=(f"{images_dropped} 处配图被丢弃：引用的不是本次输入里的图片"
+                     "（只接受本次材料中的图片 source_id，或 http(s) 地址）"),
+        ))
 
     # `origin` 同理，而且**必须**在这里刷：这条路把节点做成 `add` 草案交给
     # `apply_ops` 落树，而 op 执行器把所有 add 出来的节点记成 `manual`（那是编辑轮
@@ -14175,6 +14371,42 @@ def _stamp_origin(content: DiagramContent) -> None:
         node.origin = "generated"
 
 
+def _stamp_images(
+    content: DiagramContent, stamps: dict[str, dict[str, Any]],
+) -> int:
+    """把配图写进树里，返回实际挂上去的节点数。
+
+    与 `_stamp_origin` / `_stamp_expandable` 同一个位置、同一条理由：**配图不进
+    `AddOp`**，落树之后按节点 id 统一刷。三个好处，每一个都是具体的：
+
+      - `contracts/edits.py`（`AddOp` 的地盘）一个字节都不用改。那是协作那一轮的
+        共享文件，为一个生成侧的字段去动它，冲突面远大于收益。
+      - 三条生成路（`_generate` 的整树、分片路的 `emit`、`node_expand` 的展开）
+        里只有一条需要这段代码——另外两条的模型输出直接就是 `Node` 的形状，契约
+        自己认得 `image`，所以它们**零改动**就支持配图。
+      - 校验只有一处：写完之后那次整树 `model_validate` 会跑 `_scan_tree`，
+        "这条引用指的那份来源不是本次的一张图"在那里被硬拒——不需要在这里再判一遍。
+
+    查不到的节点（`stamps` 里没有它）保持 `None`：这是绝大多数节点，而它们的
+    `image` 一个字节都没动。
+    """
+    if not stamps:
+        return 0
+    attached = 0
+    for node, _depth in shapes.walk_depths(content):
+        stamp = stamps.get(node.id)
+        if stamp is None:
+            continue
+        # `NodeImage` 而不是裸 dict：契约层的校验（alt 非空、ref 长度）在这里跑一次，
+        # 而不是等到整树 `model_validate` 时把原因混进一句 "导图不合法" 里。
+        try:
+            node.image = mindmap_contract.NodeImage(**stamp)
+        except ValidationError:
+            continue
+        attached += 1
+    return attached
+
+
 def _walk_depths(root: Node):
     """`(节点, 层号)`，root 为 1。与 `_depth_of` 同一口径。"""
     stack: list[tuple[Node, int]] = [(root, 1)]
@@ -14551,7 +14783,8 @@ def _verify_expand_refs(nodes: list[Node], sources: list[Source],
         return 0
     usage = [
         SourceUsage(source_id=source.id, kind=source.kind, filename=source.filename,
-                    char_count=len((source.text or "").strip()))
+                    char_count=len((source.text or "").strip()),
+                    media_ref=source.media_ref)
         for source in sources
     ]
     probe = MindMapContent(
@@ -14729,7 +14962,8 @@ async def _expand(args: ExpandArgs, ctx: RunContext) -> ToolResult:
             *base.source_usage,
             *[SourceUsage(source_id=source.id, kind=source.kind,
                           filename=source.filename,
-                          char_count=len((source.text or "").strip()))
+                          char_count=len((source.text or "").strip()),
+                          media_ref=source.media_ref)
               for source in missing_usage],
         ]
 

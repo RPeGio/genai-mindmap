@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from app.contracts.diagnostic import Diagnostic, DiagnosticLevel
 from app.contracts.mindmap import (
     GENERATED_LABEL_MAX_CHARS,
+    MAX_NODE_IMAGE_ALT_CHARS,
     MAX_TREE_DEPTH,
     MAX_TREE_NODES,
     DiagramContent,
@@ -30,8 +31,9 @@ from app.contracts.mindmap import (
     MindMapContent,
     Node,
     clip_label,
+    is_external_image_ref,
 )
-from app.contracts.source import Source, SourceUsage
+from app.contracts.source import Source, SourceKind, SourceUsage
 from app.generation import free_models
 from app.generation.budget import INITIAL_MAX_DEPTH, INITIAL_MAX_NODES
 from app.optimization.source_refs import EvidenceSpan, verify_source_refs
@@ -1687,6 +1689,10 @@ def _usage_entry(source: Source) -> dict[str, Any]:
     entry = SourceUsage(
         source_id=source.id, kind=source.kind, filename=source.filename,
         char_count=len((source.text or "").strip()), url=source.metadata.url,
+        # 图片材料的字节位置。与 `url` 同一条理由：摘要必须能让只看摘要的人走完
+        # `source_id → 字节` 这一步，否则 `Node.image.ref` 在重新打开一张图之后就
+        # 成了一个谁也解不开的 id。
+        media_ref=source.media_ref,
     ).model_dump()
     if entry.get("url") is None:
         entry.pop("url", None)
@@ -1705,6 +1711,68 @@ def _branch_shortfall(count: int) -> GenerationError:
     return GenerationError(
         f"模型只给了 {count} 条一级分支，少于要求的 {MIN_BRANCHES} 条；"
         "请换一种说法，或补充更多材料后重试")
+
+
+def _clean_image(
+    node: dict[str, Any], allowed_image_ids: set[str],
+) -> str | None:
+    """把模型写的一个 `image` 清成契约收得下的形状；收不下就把它从节点上摘掉。
+
+    返回 `None`（干净或已删）或一句话的原因（给聚合诊断用）。
+
+    **为什么必须在这里做，而不是只靠契约校验**：`MindMapContent.model_validate`
+    对 `Node.image` 的错误会变成一次 `GenerationError("模型返回内容不是符合约定
+    的导图 JSON")`——整张图作废。为一个配图字段把已经花掉的全部调用判失败，代价
+    方向完全错了。`source_refs` 早就走这条路（下面那段 `UNKNOWN_SOURCE_REF`），
+    图片只是同一件事的第二个字段。
+
+    四件事一起做，缺一件都会漏成 422：
+
+      1. **`source` → `ref` 归一**。提示词教的是 `ref`，但模型按"source_id"这个
+         概念写 `{"source": ...}` 是常态；两个键同时存在时 `ref` 赢。
+      2. **只留 `ref` / `alt`**。`NodeImage` 是 `extra="forbid"`，多一个 `width`
+         就整棵树不合法。
+      3. **`alt` 截到契约上限**（不是丢掉这条：一句话被截短仍然可用，而没有图更糟）。
+      4. **`ref` 必须是本次的一张图片材料**（或 http(s) 地址）。这一条与契约层
+         `_scan_tree` 的判据**同一份**——这里先剔是为了给用户一句能懂的话，那里
+         仍然会拒（"两条路都不让脏数据活下来"，与 `_validate_edges` 的 dangling
+         同一套做法）。
+    """
+    raw = node.get("image")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        node.pop("image", None)
+        return "配图不是一个对象"
+    ref = raw.get("ref")
+    if not isinstance(ref, str) or not ref.strip():
+        ref = raw.get("source")
+    if not isinstance(ref, str) or not ref.strip():
+        node.pop("image", None)
+        return "配图没有给出 ref"
+    ref = ref.strip()
+    alt = raw.get("alt")
+    if not isinstance(alt, str) or not alt.strip():
+        # alt 必填：一张没有 alt 的图在导出里是 `![](...)`，那比没有图更糟。
+        node.pop("image", None)
+        return "配图没有给出 alt"
+    if not is_external_image_ref(ref) and ref not in allowed_image_ids:
+        node.pop("image", None)
+        return f"配图引用的 {ref} 不是本次输入里的图片"
+    node["image"] = {"ref": ref, "alt": " ".join(alt.split())[:MAX_NODE_IMAGE_ALT_CHARS]}
+    return None
+
+
+def _count_images(root: Node) -> int:
+    """整棵树里挂了图的节点数。只用于那条 info 诊断的数字。"""
+    total = 0
+    stack: list[Node] = [root]
+    while stack:
+        node = stack.pop()
+        if node.image is not None:
+            total += 1
+        stack.extend(node.children)
+    return total
 
 
 def validate_generated_content(
@@ -1745,6 +1813,14 @@ def validate_generated_content(
     raw = deepcopy(result)
     diagnostics: list[Diagnostic] = []
     allowed_ids = {source.id for source in sources or []}
+    # 本次能配的图（见 `tools._image_materials` 的判据：`kind` + 有正文）。判据与
+    # 生成侧那一段提示词**同一份**，否则"提示词里列了、校验却不认"会让每次配图
+    # 都被静默剔掉。
+    allowed_image_ids = {
+        source.id for source in sources or []
+        if source.kind is SourceKind.image and (source.text or "").strip()
+    }
+    images_dropped: list[str] = []
     # 生成侧的标题上限（16 码点）。整树生成时模型直接给整棵树，这条归一化就是
     # "AI 生成路径的 label 一定不超过 16 字"的唯一实现点——分片那条路在
     # `tools._slot_from` 里裁，两条路各裁一次，但用的是同一个契约常量。
@@ -1777,6 +1853,13 @@ def validate_generated_content(
                     else:
                         kept.append(ref)
                 node["source_refs"] = kept
+            # 配图与引用同一条规矩：剔掉指向本次之外的那一条，但**不整树判废**
+            # （理由见 `_clean_image`）。`sources is None` 时一张图都不认——那是
+            # "这次没有材料"，而一张图不可能凭空存在于无材料的一轮里。
+            if isinstance(node, dict) and "image" in node:
+                reason = _clean_image(node, allowed_image_ids if sources is not None else set())
+                if reason is not None:
+                    images_dropped.append(reason)
             children = node.get("children")
             if isinstance(children, list):
                 stack.extend(reversed(children))
@@ -1793,6 +1876,23 @@ def validate_generated_content(
                 f"{clipped_labels} 个节点的标题超过 {GENERATED_LABEL_MAX_CHARS} 字，已截短；"
                 "画布上只显示标题，长内容应该在 detail 里"
             ),
+        ))
+    attached_images = _count_images(content.root)
+    if attached_images:
+        diagnostics.append(Diagnostic(
+            level=DiagnosticLevel.info, code="IMAGE_ATTACHED",
+            message=(f"{attached_images} 个节点配了材料里的图（引用 + alt），"
+                     "导出时会变成图片链接；图本身留在材料里，没有复制"),
+        ))
+    if images_dropped:
+        # 与 `UNKNOWN_SOURCE_REF` 同一档（warn）但**聚合**成一条：一次 80 节点的
+        # 生成里模型可能写坏十几条配图，逐条报会把别的诊断淹掉，而用户要做的事只有
+        # 一件——看看材料里到底有没有那张图。
+        sample = "；".join(dict.fromkeys(images_dropped))[:200]
+        diagnostics.append(Diagnostic(
+            level=DiagnosticLevel.warn, code="IMAGE_DROPPED",
+            message=(f"{len(images_dropped)} 处配图已丢弃（{sample}）；"
+                     "只接受本次材料中图片来源的 id 或 http(s) 地址"),
         ))
     if enforce_min_branches and len(content.root.children) < MIN_BRANCHES:
         raise _branch_shortfall(len(content.root.children))
