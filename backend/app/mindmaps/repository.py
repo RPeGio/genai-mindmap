@@ -31,6 +31,7 @@ from typing import Any
 from uuid import uuid4
 
 from app.contracts.mindmap import DiagramContent, MapRecord, migrate_content
+from app.contracts.mindmaps import MEMBER_ROLES, MapMember, MapMembers
 from app.db import pool as pool_module
 from app.db.conn import Conn
 
@@ -153,25 +154,214 @@ def create_map(content: DiagramContent, *, owner: str | None = None) -> MapRecor
     return get_map(map_id)  # type: ignore[return-value]
 
 
-def _write_verdict(
-    conn: Conn, map_id: str, owner: str, allow_unowned: bool,
-) -> str:
-    """这张图能不能被 `owner` 写：`"mine"` / `"missing"` / `"forbidden"`。
+# ---------------------------------------------------------------- 权限（成员表）
+#
+# **权限判据只有这一处。** 这一节存在的理由，是第 ② 环之前那句"写限主"：`owner` 不是
+# 创建者就 403。现在它变成"查 `map_members` + 特判创建者"，而**改法只有一种能长期成立**
+# ——把判据收在一个函数里，让两条写路径（保存 / 删除）与三条管理路径（列 / 加 / 删成员）
+# 都调它、只换 `need` 那一档。分散成五份的话，某天给保存加一档（比如"write 也能改标题"）
+# 就会漏掉删除，"改不了但删得掉"那个方向的失配比两条都拒掉糟糕得多——这句话原先是
+# `_write_verdict` 的注释，现在它管着五条路径，所以是硬要求而不是偏好。
 
-    **判据顺序是刻意的**：先看存在、再看归属。反过来会出现"不是你的"与"这张图不存在"
-    混在一起，而前者不该向非创建者透露"这个 id 存在"——那本身就是一条信息。
+#: 档位高低。**这是唯一的比较表**，它从 `MEMBER_ROLES` 的声明顺序生成，不按字符串排序
+#: （`manage` < `read` < `write` 按字典序是错的，而那种错会让 `read` 比 `manage` 大）。
+ROLE_RANK: dict[str, int] = {role: rank + 1 for rank, role in enumerate(MEMBER_ROLES)}
 
-    抽成一处是因为**写路径现在有两条**（`update_map` 改内容、`delete_map` 删整张）。
-    两份各写一遍的话，某一天给保存加一条豁免（比如协作编辑）就会漏掉删除，于是
-    "改不了但删得掉"——那个方向的失配比两条都拒掉糟糕得多。
+
+def rank_of(role: str | None) -> int:
+    """角色 → 档位数字。`None` 与不认识的串都是 0（等于没有任何权限）。
+
+    不认识的串返回 0 而不是抛：判据的答案应该是"没权限"，不是 500。让它在写入端被
+    DDL 的 `CHECK` 挡住，比在这里猜一个档位正确。
     """
+    return ROLE_RANK.get(role or "", 0)
+
+
+def _member_role(conn: Conn, map_id: str, owner: str) -> str | None:
+    """这张图上 `owner` **被显式授予**的档位；没有那一行就是 `None`。
+
+    只取一行：主键是 `(map_id, owner_id)`，而 `grant_member` 是 upsert——一个人在一张
+    图上只能有一个档位。刻意不写 `MAX(role)`：那会把"同一个人两条记录"（只会由手工 SQL
+    造成）变成一个看起来正常的答案，而那种状态该被看见，不该被聚合掉。
+    """
+    if not owner:
+        return None
+    row = conn.execute(
+        "SELECT role FROM map_members WHERE map_id = ? AND owner_id = ?",
+        (map_id, owner)).fetchone()
+    return row["role"] if row else None
+
+
+def _access_verdict(
+    conn: Conn, map_id: str, owner: str, allow_unowned: bool, need: str = "write",
+) -> str:
+    """`owner` 在这张图上够不够 `need` 那一档：`"mine"` / `"missing"` / `"forbidden"`。
+
+    ## 判据的顺序（每一处都不能换）
+
+    1. **先看存在**。反过来会出现"不是你的"与"这张图不存在"混在一起，而前者不该向
+       非创建者透露"这个 id 存在"——那本身就是一条信息。
+    2. **`read` 档到此为止**：本仓的读是**共享**的（`GET /mindmaps` 对任何有身份的人
+       返回全部图，`GET /mindmaps/{id}` 也不判归属）。所以 `read` 档不额外拦人，
+       它记的是意图——见 `contracts/mindmaps.py` 开头那段"哪一档现在不产生行为差异"。
+       把读收紧成"只有成员能读"是另一件事，那会一次改掉列表页与 7 条既有用例，
+       而它不在这一环的判据里。
+    3. **创建者隐式 `manage`**，不入表。`holder == owner` 就是那一句，而 `holder` 是
+       `mindmaps.owner`——"我的图"这个语义因此只有一个来源。
+    4. **无主历史行**（`owner == ''`）：`allow_unowned` 时放行。这一档只给部署方
+       （`mindmaps/router.py::_deployer`），把迁移前的老内容交给这台机器上第一个注册
+       的人，是唯一能自洽的归属答案。
+    5. 其余查成员表，**档位比较**（`rank_of(granted) >= ROLE_RANK[need]`）。`write`
+       的人能写、**不能删也不能管成员**；`manage` 的人三样都能。
+
+    ## `allow_unowned` 为什么不是第五档角色
+
+    它判的是"这张图没有主人"这种**数据形态**，不是"这个人是谁"。混进角色阶梯之后，
+    "接管无主图"会变成一种可以授予的权限，而那种权限没有任何界面能合理地表达。
+    """
+    if need not in ROLE_RANK:
+        raise ValueError(f"未知的权限档位：{need}")
     row = conn.execute("SELECT owner FROM mindmaps WHERE id = ?", (map_id,)).fetchone()
     if row is None:
         return "missing"
+    if need == "read":
+        return "mine"
     holder = row["owner"] or ""
-    if holder != owner and not (allow_unowned and holder == ""):
-        return "forbidden"
-    return "mine"
+    if holder == owner:
+        # 创建者（以及"两边都是空串"那条历史路径——门禁挡掉了匿名写，所以它在生产上
+        # 不可达；留着它是因为改判据不该顺手改一条与本次无关的行为）。
+        return "mine"
+    if allow_unowned and holder == "":
+        return "mine"
+    if rank_of(_member_role(conn, map_id, owner)) >= ROLE_RANK[need]:
+        return "mine"
+    return "forbidden"
+
+
+def _actor(owner: str | None) -> str:
+    """`owner` 缺省时按当前身份算。与 `create_map` 里那段同一个口径、同一段 import。"""
+    if owner is not None:
+        return owner
+    from app.auth.identity import current_identity
+    from app.settings.store import owner_of
+
+    return owner_of(current_identity())
+
+
+def list_members(
+    map_id: str, *, owner: str | None = None, allow_unowned: bool = False,
+) -> tuple[str, MapMembers | None]:
+    """这张图的成员视图：`(判据结论, 视图)`。结论不是 `"mine"` 时视图是 `None`。
+
+    **创建者与被授权者在同一个列表里**，创建者那一项 `is_owner=True`、`created_at=None`
+    ——它不是表里的一行，是从 `mindmaps.owner` 推出来的。这样界面一次渲染就把"谁能读 /
+    写 / 管"说全，而服务端仍然只有一个真相（`contracts/mindmaps.py` 最后一节）。
+
+    排序固定（先创建者，再按 `created_at`、`owner_id`）：同一个库两次调用给出同一份顺序，
+    两次截图之间不会抖动。
+    """
+    me = _actor(owner)
+    with closing(connect()) as conn, conn:
+        verdict = _access_verdict(conn, map_id, me, allow_unowned, need="read")
+        if verdict != "mine":
+            return verdict, None
+        holder = conn.execute(
+            "SELECT owner FROM mindmaps WHERE id = ?", (map_id,)).fetchone()["owner"] or ""
+        rows = conn.execute(
+            """SELECT m.owner_id AS owner_id, m.role AS role, m.created_at AS created_at,
+                      u.username AS name
+                 FROM map_members AS m
+                 LEFT JOIN users AS u ON 'user:' || u.id = m.owner_id
+                WHERE m.map_id = ?
+                ORDER BY m.created_at, m.owner_id""",
+            (map_id,)).fetchall()
+        owner_name: str | None = None
+        if holder.startswith("user:"):
+            found = conn.execute(
+                "SELECT username FROM users WHERE id = ?", (holder[5:],)).fetchone()
+            owner_name = found["username"] if found else None
+    entries: list[MapMember] = []
+    if holder:
+        entries.append(MapMember(owner_id=holder, role="manage", name=owner_name,
+                                 is_me=holder == me, is_owner=True))
+    entries.extend(
+        MapMember(owner_id=row["owner_id"], role=row["role"], name=row["name"],
+                  is_me=row["owner_id"] == me, is_owner=False, created_at=row["created_at"])
+        for row in rows)
+    return verdict, MapMembers(map_id=map_id, owner=holder, owner_name=owner_name,
+                               members=entries)
+
+
+def grant_member(
+    map_id: str,
+    member: str,
+    role: str,
+    *,
+    owner: str | None = None,
+    allow_unowned: bool = False,
+) -> str:
+    """给 `member`（owner 串）授 `role`。返回 `"granted"` / `"missing"` / `"forbidden"` /
+    `"is_owner"` / `"bad_role"`。
+
+    **upsert**：同一个端点兼"加一个人"与"改他的角色"，因为界面上它们是同一个动作。
+    `created_at` 只在第一次插入时写（`ON CONFLICT ... DO UPDATE` 不动它）——那一列回答
+    的是"这个人是什么时候被拉进来的"，改一次角色就把它抹成"刚刚"，会让"最近授权了谁"
+    这条问法失去意义。
+
+    判据走 `_access_verdict(need="manage")`：能管成员的人只有创建者与 `manage` 成员。
+    `write` 的人**不能**给自己开权限——否则 write 就悄悄等于 manage。
+    """
+    me = _actor(owner)
+    if role not in ROLE_RANK:
+        return "bad_role"
+    with closing(connect()) as conn, conn:
+        verdict = _access_verdict(conn, map_id, me, allow_unowned, need="manage")
+        if verdict != "mine":
+            return verdict
+        holder = conn.execute(
+            "SELECT owner FROM mindmaps WHERE id = ?", (map_id,)).fetchone()["owner"] or ""
+        if holder and holder == member:
+            # 创建者已经是 manage（隐式）。落一行进去不会改变任何判据，只会让"谁能管"
+            # 多出第二个来源——那正是这一环要避免的东西。
+            return "is_owner"
+        conn.execute(
+            """INSERT INTO map_members (map_id, owner_id, role, created_at)
+               VALUES (?, ?, ?, nowstamp())
+               ON CONFLICT (map_id, owner_id) DO UPDATE SET role = EXCLUDED.role""",
+            (map_id, member, role))
+    logger.info("授权导图成员：map_id=%s member=%s role=%s", map_id, member, role)
+    return "granted"
+
+
+def revoke_member(
+    map_id: str, member: str, *, owner: str | None = None, allow_unowned: bool = False,
+) -> str:
+    """收回 `member` 的授权。返回 `"revoked"` / `"missing"` / `"forbidden"` /
+    `"is_owner"` / `"absent"`。
+
+    `"absent"` 与 `"revoked"` 分开：重复撤回是调用方弄错了（界面没刷新），把它报成成功
+    会让"我撤了他怎么还能改"这种排查变得无从下手。与 `delete_map` 第二次返回 404 同一个
+    取向。
+
+    创建者的授权收不掉（`"is_owner"`）：他的 manage 来自 `mindmaps.owner`，不从表里来。
+    真要换人，那是"转让一张图"，属于另一件事（要同时改 `mindmaps.owner` 与历史归属）。
+    """
+    me = _actor(owner)
+    with closing(connect()) as conn, conn:
+        verdict = _access_verdict(conn, map_id, me, allow_unowned, need="manage")
+        if verdict != "mine":
+            return verdict
+        holder = conn.execute(
+            "SELECT owner FROM mindmaps WHERE id = ?", (map_id,)).fetchone()["owner"] or ""
+        if holder and holder == member:
+            return "is_owner"
+        result = conn.execute(
+            "DELETE FROM map_members WHERE map_id = ? AND owner_id = ?",
+            (map_id, member))
+    if not result.rowcount:
+        return "absent"
+    logger.info("收回导图成员：map_id=%s member=%s", map_id, member)
+    return "revoked"
 
 
 def update_map(
@@ -182,21 +372,21 @@ def update_map(
     owner: str | None = None,
     allow_unowned: bool = False,
 ) -> str:
-    """保存。返回值多了一个 `"forbidden"`：这张图不是你的。
+    """保存。返回值可能是 `"forbidden"`：这张图上你没有 `write` 档。
 
-    归属判据在 `_write_verdict`（与删除共用），版本比较在它之后：非创建者连"这张图
-    现在是什么版本"都不该知道。
+    归属判据在 `_access_verdict(need="write")`（与删除、成员管理共用同一个函数），版本
+    比较在它之后：连"这张图现在是什么版本"都不该给一个没有写权限的人。
+
+    **这一环唯一的语义变化就在这一行**：`owner` 不再是"必须等于创建者"，而是"必须至少
+    有 `write` 档"——要么是创建者，要么被创建者（或 `manage` 成员）显式授权过。于是
+    "两个人各改一次"第一次发得出去（`docs/SCOPE.md` §3.1.5）。
 
     `allow_unowned` 只给部署方：`owner = ''` 是迁移前的老行（那时还没有账号这件事），
     把无主的历史内容交给这台机器上第一个注册的人，是唯一能自洽的归属答案。
     """
-    if owner is None:
-        from app.auth.identity import current_identity
-        from app.settings.store import owner_of
-
-        owner = owner_of(current_identity())
+    owner = _actor(owner)
     with closing(connect()) as conn, conn:
-        verdict = _write_verdict(conn, map_id, owner, allow_unowned)
+        verdict = _access_verdict(conn, map_id, owner, allow_unowned, need="write")
         if verdict != "mine":
             return verdict
         result = conn.execute("""UPDATE mindmaps SET content = ?, version = version + 1,
@@ -237,26 +427,32 @@ def delete_map(
 
     ## 权限
 
-    与保存同一条判据（`_write_verdict`）：`owner` 不是创建者 → `"forbidden"`。
+    `_access_verdict(need="manage")`：创建者、`manage` 成员、以及无主行上的部署方能删。
+    **`write` 成员不能删**——写内容与毁掉整张图是两档（`write` 那一档存在的全部意义是
+    "两个人能各改一次"，不包括"其中一个人能把图删掉"）。
     **路由层把它翻成 403 而不是 404**——读是共享的，非创建者看得见这张图，假装它
     不存在只会让他以为自己的图丢了。
 
     删除是不可逆的：没有软删、没有回收站。理由与"不提供回收站"这件事一致——
     需要留住的东西应该先"另存为"或导出（`POST /mindmaps/export`），而不是靠库里
     躺着一份用户以为已经删掉的副本。
-    """
-    if owner is None:
-        from app.auth.identity import current_identity
-        from app.settings.store import owner_of
 
-        owner = owner_of(current_identity())
+    ## 成员行一起删
+
+    与账本同一个方向（上一条的三段判据全都适用）：`map_members` 的每一行都是"这张图上
+    某个人能做什么"，图没了它就指向一个不存在的 `map_id`。而剩下的成员行更糟——它们
+    不是"读不到的数据"，是**看起来仍然有效的授权**：哪天同 id 的图被重新建出来（导入
+    一份旧 JSON 就可能），那几个陌生人立刻拿回了写权限，而没有人做过这一次授权。
+    """
+    owner = _actor(owner)
     with closing(connect()) as conn, conn:
-        verdict = _write_verdict(conn, map_id, owner, allow_unowned)
+        verdict = _access_verdict(conn, map_id, owner, allow_unowned, need="manage")
         if verdict != "mine":
             return verdict
         conn.execute("DELETE FROM edit_events WHERE map_id = ?", (map_id,))
+        conn.execute("DELETE FROM map_members WHERE map_id = ?", (map_id,))
         conn.execute("DELETE FROM mindmaps WHERE id = ?", (map_id,))
-    # 先删账本、再删图：两条在同一个事务里（`with conn` 提交），顺序本身不影响结果，
+    # 先删账本、再删图：三条在同一个事务里（`with conn` 提交），顺序本身不影响结果，
     # 但反过来会让"图已删、账本还在"这个中间态在日志/断点里看起来像一次成功的删除。
-    logger.info("删除导图：id=%s（连带它的编辑账本）", map_id)
+    logger.info("删除导图：id=%s（连带它的编辑账本与成员表）", map_id)
     return "deleted"
