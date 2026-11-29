@@ -52,6 +52,69 @@ def test_the_gate_passes_on_the_real_checkout() -> None:
     assert claims.main(["--gate"]) == 0
 
 
+# ---------------------------------------------------------------- E 族：缺 key 的反例
+#
+# 2026-11-30 那次事故的形状：文档写"本机没有可用 LLM key"，而 `MINDMAP_LLM_API_KEY`
+# 就躺在 `run-backend.bat` 里。这两条用例钉的正是那个形状。
+
+def _fake_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """造一套"环境里有值"的 env 来源，并让探针只看它。
+
+    为什么不读真仓库：这条判据在 CI 与本机读到的 env 来源不同（`run-backend.bat` 是
+    gitignore 的本机文件），用例要是依赖真文件，两边会得出不同结论。
+    """
+    (tmp_path / "backend").mkdir(exist_ok=True)
+    (tmp_path / "backend" / ".env.example").write_text("DEMO_GATE_KEY=\n", encoding="utf-8")
+    bat = tmp_path / "run-backend.bat"
+    bat.write_text("set DEMO_GATE_KEY=sk-demo-value\n", encoding="utf-8")
+    monkeypatch.setattr(claims, "ENV_SOURCES",
+                        (("backend/.env.example", "tracked"), ("run-backend.bat", "local")))
+    monkeypatch.setattr(claims, "REPO_DIR", tmp_path)
+    return bat
+
+
+def test_the_gate_rejects_a_doc_claiming_a_key_the_environment_has(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """判据本身：文档说"未验，缺 X"，而 X 在 env 来源里有值 → 必须命中且是硬命中。
+
+    这是**最便宜**的一条反例，也正是这次事故的成因：那句话从来没有技术阻塞，只是没人
+    去确认前提。
+    """
+    _fake_env(tmp_path, monkeypatch)
+    document = tmp_path / "MISSING.md"
+    document.write_text("语音这一项未验：缺 `DEMO_GATE_KEY`，等有 key 再测。\n",
+                        encoding="utf-8")
+
+    facts = claims.Facts()
+    claims.probe_env_values(facts)          # 只看 `_fake_env` 造的那两处
+    assert facts.env_values == {"DEMO_GATE_KEY": ("run-backend.bat",)}
+
+    rules = claims._env_claim_rules(facts)
+    assert [rule.name for rule in rules] == ["env_claim:DEMO_GATE_KEY"]
+
+    violations = [item for item in claims.scan(facts, rules, [document]) if not item.excused]
+    assert len(violations) == 1
+    assert violations[0].rule.name == "env_claim:DEMO_GATE_KEY"
+    assert "DEMO_GATE_KEY" in violations[0].sentence
+
+
+def test_the_gate_rejects_that_doc_end_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """端到端：同一条反例喂给 `--gate`，它必须以非零退出。
+
+    这里用的是**两个环境都有值**的变量（`MINDMAP_LLM_MODE` 在两份模板里都有值），
+    所以 CI 与本机的结论一致；上一条用例负责证明"是 E 族抓到的"，这一条只负责退出码。
+    """
+    document = tmp_path / "MISSING.md"
+    document.write_text("本项未验：环境里缺 `MINDMAP_LLM_MODE`，所以没有真跑。\n",
+                        encoding="utf-8")
+    monkeypatch.setattr(claims, "doc_files", lambda: ([document], []))
+
+    assert claims.main(["--gate"]) == 1
+
+
 # ---------------------------------------------------------------- 判据自己的脆性
 
 #: 一份"用例存在"的样本，专门把旧判据的两个方向都摆进去：
