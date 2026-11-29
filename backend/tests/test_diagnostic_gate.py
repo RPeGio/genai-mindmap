@@ -133,7 +133,7 @@ def test_a_row_with_too_few_columns_is_red():
 
 @pytest.fixture(scope="module")
 def other_only() -> list[str]:
-    static = _static()
+    static, _dynamic, _fields = _static()
     return sorted(code for code, where in static.items() if not where & set(CHECK_SIDE))
 
 
@@ -144,7 +144,8 @@ def test_the_real_document_passes(other_only):
     会被人绕过（`--require-documented` 一旦长期红，就会有人把它从 CI 里删掉）。
     """
     text = DOC.read_text(encoding="utf-8")
-    assert position_problems(text, set(_static())) == []
+    static, _dynamic, _fields = _static()
+    assert position_problems(text, set(static)) == []
 
 
 def test_every_code_the_real_document_judges_is_still_in_the_table(other_only):
@@ -160,5 +161,6 @@ def test_every_code_the_real_document_judges_is_still_in_the_table(other_only):
     # 而"真表被认出来了"由下面这条钉：把判定表表头改坏 → 那些码就该在非判定表里
     # 报不出来（它们不在任何表里了），所以直接断言判定表可被定位。
     broken = text.replace("| 判据 | 生成时能发现 |", "| 判据 | 生成时 **能** 发现 |")
-    problems = position_problems(broken, set(_static()))
+    static, _dynamic, _fields = _static()
+    problems = position_problems(broken, set(static))
     assert problems, "表头被改坏后判据应当报出来——否则它没认出那张表"
