@@ -78,3 +78,23 @@ AI 模型：claude-sonnet-4-5
 - **不要 `grep` / `cat` 整个大文件找东西。** `backend/app/agent/tools.py`（6700+ 行）、`backend/app/knowledge/service.py`（2762 行）、`frontend/src/stores/mindmap.ts`（3000+ 行）。先按符号定位（`grep -n` 找 `def` / `export` 行），再按行号精读。
 - **不要用 `python -c` / 内联脚本批量改文件。** 要改就逐处编辑，一次一处。
 - **不要跑 `npm run build` 验证前端改动**（它 = `vue-tsc --noEmit && vite build`，慢，且 build 期报错会盖掉类型错误）。用 `npm run type-check` + `npm test`；build 交给 CI。
+
+---
+
+## 并行会话：提交要在**一次 git 调用**里完成
+
+多个 agent 共用同一个 worktree 时，**暂存区是共享的**。`git add` 之后、`git commit`
+之前，别的会话一次**无路径**的 `git commit` 会把你的暂存区一起提交 —— 于是你的产物
+被记到了别人的提交上。2026-11-29 发生过三次（`d58fad9` / `3a1ce66` 等）。
+
+**正解不是 `add && commit`（PowerShell 5.1 还不认 `&&`），而是让 git 自己原子完成：**
+
+```
+git commit -F 消息文件 -- 具体文件1 具体文件2
+```
+
+`git commit` 带 `-- <paths>` 时只提交这些路径的改动，**不碰暂存区里别人的东西**。
+一次调用、原子、且不依赖 shell 的运算符。
+
+而 `git add -A` / `git add .` 本来就不能用（会吞掉所有人未提交的工作）：
+提交必须**点名文件**。
