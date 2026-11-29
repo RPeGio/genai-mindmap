@@ -1179,6 +1179,90 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/mindmaps/{map_id}/languages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Languages
+         * @description 逐节点的语言检测。**这是"翻译之前先看一眼"的那条路**。
+         *
+         *     它不花一分钱：纯码点统计，一千个节点是毫秒级。存在的理由是"检测错了用户要能
+         *     看见"——纯汉字的短标题在中文与日文之间分不开（判据见 `translate/detect.py`），
+         *     而用户点翻译之前，应当能先看到"这条被当成了什么语言"。
+         */
+        get: operations["list_languages_api_mindmaps__map_id__languages_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mindmaps/{map_id}/translations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Translations
+         * @description 这张图在某条语向下的译文全貌。`stale` 是**读时算的**，不落库。
+         *
+         *     `missing` 一起给：界面要显示的是"还有多少条是中文"，而它自己数不出来——译文表
+         *     里没有的那些节点，正是它手里没有的东西。
+         */
+        get: operations["get_translations_api_mindmaps__map_id__translations_get"];
+        put?: never;
+        /**
+         * Translate Map
+         * @description 译一次。**幂等**：没过期的译文不会被重译（`force=true` 才重来一遍）。
+         *
+         *     ## 为什么是 `async def`
+         *
+         *     `service.translate_map` 里每一次模型调用都是 await 出去的，而读库那几步走
+         *     `asyncio.to_thread`。写成同步函数的话，一次翻译会占住线程池几十秒——而线程池
+         *     与生成本身共享，那会让"同时有人翻译"变成"别人都生成不动"。
+         */
+        post: operations["translate_map_api_mindmaps__map_id__translations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mindmaps/{map_id}/glossary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Glossary
+         * @description 这张图这条语向的术语表。空的 `terms` 是合法状态：这张图没有术语表。
+         */
+        get: operations["get_glossary_api_mindmaps__map_id__glossary_get"];
+        /**
+         * Put Glossary
+         * @description 整体替换一条语向的术语表。**空列表是合法请求**，等于清空。
+         *
+         *     同步函数（不调模型、只写两张表的几行）：让它与 `get_glossary` 一样跑在线程池里，
+         *     而不是占住事件循环——术语表可能有两百条，逐条 INSERT 是两百次往返。
+         */
+        put: operations["put_glossary_api_mindmaps__map_id__glossary_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -2078,6 +2162,57 @@ export interface components {
             /** Edges */
             edges?: components["schemas"]["Edge"][];
         };
+        /**
+         * GlossaryRequest
+         * @description `PUT /mindmaps/{id}/glossary` 的请求体：**整体替换**一种语向的术语表。
+         *
+         *     整体替换而不是逐条增删，判据是"术语表是一份声明"：`mind map → 思维导图` 改成
+         *     `mind map → 心智图` 时，用户改的是一件**决议**，不是一条记录。逐条 PUT 会让
+         *     "删掉一条"与"改成另一条"变成两个动作，中间那一刻的术语表是不完整的，而翻译
+         *     可能正好跑在那一刻。
+         *
+         *     空的 `terms` 是合法请求，等于**清空**这张图这条语向的术语表（用户会说"这张图
+         *     不需要术语表"）。
+         */
+        GlossaryRequest: {
+            /**
+             * Lang
+             * @enum {string}
+             */
+            lang: "zh" | "en" | "ja" | "ko" | "fr" | "de" | "es" | "ru";
+            /** Terms */
+            terms?: components["schemas"]["GlossaryTerm"][];
+        };
+        /**
+         * GlossaryTerm
+         * @description 术语表的一条：源语言的词 → 目标语言里**必须**用的那个词。
+         */
+        GlossaryTerm: {
+            /** Source Term */
+            source_term: string;
+            /** Target Term */
+            target_term: string;
+            /** Note */
+            note?: string | null;
+        };
+        /**
+         * GlossaryView
+         * @description `GET /mindmaps/{id}/glossary` 的响应。一条语向一份，`langs` 里没有的语向
+         *     就是"这张图那条语向没有术语表"。
+         */
+        GlossaryView: {
+            /** Map Id */
+            map_id: string;
+            /**
+             * Lang
+             * @enum {string}
+             */
+            lang: "zh" | "en" | "ja" | "ko" | "fr" | "de" | "es" | "ru";
+            /** Lang Label */
+            lang_label: string;
+            /** Terms */
+            terms?: components["schemas"]["GlossaryTerm"][];
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -2204,6 +2339,30 @@ export interface components {
             avg_before?: number | null;
             /** Avg After */
             avg_after?: number | null;
+        };
+        /**
+         * LanguageGuess
+         * @description 语言检测的单条结果。**它是要显示给用户的**，这是契约的一部分。
+         *
+         *     为什么必须能显示：短文本的语言检测本身不可靠（节点是短标题，生成侧的上限
+         *     甚至是十几个字），而它错了的失效形态很具体——把中文当日文，翻出来的东西
+         *     用户一眼看去是一片乱码，却没有任何地方能告诉他"这一条被当成了日文"。
+         *     所以检测结果逐条回，且 `confidence` 低的时候候选里带着另一个可能性。
+         */
+        LanguageGuess: {
+            /** Node Id */
+            node_id: string;
+            /** Lang */
+            lang: string;
+            /** Script */
+            script: string;
+            /**
+             * Confidence
+             * @default 0
+             */
+            confidence: number;
+            /** Alternatives */
+            alternatives?: string[];
         };
         /**
          * LayoutKind
@@ -2773,6 +2932,40 @@ export interface components {
              * @enum {string}
              */
             shape: "rounded" | "rect" | "pill";
+        };
+        /**
+         * NodeTranslation
+         * @description 一个节点在一种目标语言下的译文，以及它绑定的那个源版本。
+         */
+        NodeTranslation: {
+            /** Node Id */
+            node_id: string;
+            /** Label */
+            label: string;
+            /** Detail */
+            detail?: string | null;
+            /** Source Hash */
+            source_hash: string;
+            /**
+             * Stale
+             * @default false
+             */
+            stale: boolean;
+            /**
+             * Source Lang
+             * @default
+             */
+            source_lang: string;
+            /**
+             * Confidence
+             * @default 0
+             */
+            confidence: number;
+            /**
+             * Updated At
+             * @default
+             */
+            updated_at: string;
         };
         /**
          * Position
@@ -3446,6 +3639,149 @@ export interface components {
              * @enum {string}
              */
             direction: "right" | "left" | "both";
+        };
+        /**
+         * TranslateFailure
+         * @description 一批没译成的原因。**逐批报，不逐条**：模型一次给的是一批，整批不合规时
+         *     "哪几条错了"没有意义（错的是那一次输出，不是某一条源文案）。
+         */
+        TranslateFailure: {
+            /** Node Ids */
+            node_ids?: string[];
+            /** Reason */
+            reason: string;
+        };
+        /**
+         * TranslateReport
+         * @description 一次翻译的读数。它是**交付物的一半**：没有它，"这次到底译了什么"只能靠
+         *     界面猜（而界面在下一轮才接）。
+         *
+         *     `skipped` 与 `translated` 分开：跳过有两种（已经是目标语言 / 译文没过期），
+         *     合起来报一个数会让"为什么这次一条都没动"读不出来。
+         */
+        TranslateReport: {
+            /** Map Id */
+            map_id: string;
+            /**
+             * Lang
+             * @enum {string}
+             */
+            lang: "zh" | "en" | "ja" | "ko" | "fr" | "de" | "es" | "ru";
+            /** Lang Label */
+            lang_label: string;
+            /**
+             * Translated
+             * @default 0
+             */
+            translated: number;
+            /**
+             * Skipped
+             * @default 0
+             */
+            skipped: number;
+            /**
+             * Considered
+             * @default 0
+             */
+            considered: number;
+            /**
+             * Glossary Used
+             * @default 0
+             */
+            glossary_used: number;
+            /** Glossary Missed */
+            glossary_missed?: string[];
+            /** Rewritten Tokens */
+            rewritten_tokens?: string[];
+            /**
+             * Detail Deferred
+             * @default 0
+             */
+            detail_deferred: number;
+            /** Failures */
+            failures?: components["schemas"]["TranslateFailure"][];
+            /**
+             * Batches
+             * @default 0
+             */
+            batches: number;
+            /**
+             * Calls
+             * @default 0
+             */
+            calls: number;
+        };
+        /**
+         * TranslateRequest
+         * @description `POST /mindmaps/{id}/translations` 的请求体。
+         *
+         *     `node_ids` 是**可选子集**：一张图可能有一千个节点，而用户常常只改了一支。
+         *     不给就是"这张图的全部节点"。
+         *
+         *     `force` 的语义只有一条：**连没过期的也重译**。它不给 `stale` 开任何后门——
+         *     过期译文本来就是"默认要重译"的那一批。
+         */
+        TranslateRequest: {
+            /**
+             * Lang
+             * @enum {string}
+             */
+            lang: "zh" | "en" | "ja" | "ko" | "fr" | "de" | "es" | "ru";
+            /** Node Ids */
+            node_ids?: string[] | null;
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
+        };
+        /**
+         * TranslationView
+         * @description `GET /mindmaps/{id}/translations` 的响应：这张图在一种语言下的全貌。
+         *
+         *     `total` / `stale` / `missing` 三个数在这里而不是让界面自己数：界面要显示的
+         *     恰恰是"还有几条没译、几条过期了"，而它手里那份 `nodes` 可能是旧的（翻译是
+         *     异步长任务，回执与视图之间隔着一次保存）。
+         */
+        TranslationView: {
+            /** Map Id */
+            map_id: string;
+            /** Map Version */
+            map_version: number;
+            /**
+             * Lang
+             * @enum {string}
+             */
+            lang: "zh" | "en" | "ja" | "ko" | "fr" | "de" | "es" | "ru";
+            /** Lang Label */
+            lang_label: string;
+            /** Nodes */
+            nodes?: components["schemas"]["NodeTranslation"][];
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
+            /**
+             * Translated
+             * @default 0
+             */
+            translated: number;
+            /**
+             * Stale
+             * @default 0
+             */
+            stale: number;
+            /**
+             * Missing
+             * @default 0
+             */
+            missing: number;
+            /**
+             * Glossary Terms
+             * @default 0
+             */
+            glossary_terms: number;
         };
         /** UpdateRequest */
         UpdateRequest: {
@@ -5309,6 +5645,173 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TestModelSettingsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_languages_api_mindmaps__map_id__languages_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                map_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LanguageGuess"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_translations_api_mindmaps__map_id__translations_get: {
+        parameters: {
+            query: {
+                lang: "zh" | "en" | "ja" | "ko" | "fr" | "de" | "es" | "ru";
+            };
+            header?: never;
+            path: {
+                map_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TranslationView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    translate_map_api_mindmaps__map_id__translations_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                map_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TranslateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TranslateReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_glossary_api_mindmaps__map_id__glossary_get: {
+        parameters: {
+            query: {
+                lang: "zh" | "en" | "ja" | "ko" | "fr" | "de" | "es" | "ru";
+            };
+            header?: never;
+            path: {
+                map_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GlossaryView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_glossary_api_mindmaps__map_id__glossary_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                map_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GlossaryRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GlossaryView"];
                 };
             };
             /** @description Validation Error */

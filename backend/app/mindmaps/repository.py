@@ -338,6 +338,27 @@ def _actor(owner: str | None) -> str:
     return owner_of(current_identity())
 
 
+def may_write(
+    map_id: str, *, owner: str | None = None, allow_unowned: bool = False,
+) -> bool:
+    """这个人在这张图上够不够 `write` 档。**只给"不是保存"的那几条写路径用**。
+
+    为什么需要它：保存（`update_map`）、删除、成员管理三条路径自带判据，而"写译文"
+    与"改术语表"也是改这张图的内容——它们不经过 `update_map`，所以要么在这里补一个
+    薄封装，要么在 `translate/router.py` 里再写一份判据。后者是不允许的：
+    "权限判据只有一处"是这一节开头那条硬要求，而第二份判据的典型失效形态是"能改
+    译文但改不了标题"这种谁都说不清的半档。
+
+    返回布尔而不是判据字符串：调用方只有 `True`/`False` 两个分支（403 或继续），
+    而三种结论（`missing`/`forbidden`/`mine`）里的前两种在这里**同等对待**——存在
+    性由调用方先判（`get_map`），判完之后"不是你的"与"它没了"在保存那条路径上也
+    都翻成 403（见 `router._deny` 的注释）。
+    """
+    me = _actor(owner)
+    with closing(connect()) as conn, conn:
+        return _access_verdict(conn, map_id, me, allow_unowned, need="write") == "mine"
+
+
 def list_members(
     map_id: str, *, owner: str | None = None, allow_unowned: bool = False,
 ) -> tuple[str, MapMembers | None]:
@@ -647,6 +668,17 @@ def delete_map(
         conn.execute("DELETE FROM edit_events WHERE map_id = ?", (map_id,))
         conn.execute("DELETE FROM map_members WHERE map_id = ?", (map_id,))
         conn.execute("DELETE FROM mindmap_versions WHERE map_id = ?", (map_id,))
+        # 译文与术语表一起删。**两条 SQL 内联在这里，不 import `translate.store`**：
+        # 那个模块在模块级 import 本模块（它要 `connect`），在函数里 import 它会在
+        # 本模块初始化到一半时被拉起来——而成环的后果是"删图偶尔 500"，只在某些
+        # 导入顺序下出现。表名与列名在这里多写一次，代价远小于那个形状的故障；
+        # `tests/test_translate_store.py` 里有一条用例钉着删图之后这两张表为空。
+        #
+        # 不删的后果与成员行、版本快照同一类：同一个 `map_id` 被重新建出来（导入
+        # 一份旧 JSON、从备份恢复）时，这些译文会挂在一张**不属于它们**的图上——
+        # 它们通得过所有校验、画得出来、看起来完全正常。
+        conn.execute("DELETE FROM node_translations WHERE map_id = ?", (map_id,))
+        conn.execute("DELETE FROM translation_glossary WHERE map_id = ?", (map_id,))
         conn.execute("DELETE FROM mindmaps WHERE id = ?", (map_id,))
     # 先删账本、再删图：四条在同一个事务里（`with conn` 提交），顺序本身不影响结果，
     # 但反过来会让"图已删、账本还在"这个中间态在日志/断点里看起来像一次成功的删除。

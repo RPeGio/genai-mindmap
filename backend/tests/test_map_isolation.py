@@ -301,6 +301,11 @@ LIST_ENDPOINTS: dict[str, str] = {
         "按 owner 过滤：`service.rows()` 的 WHERE 里有 owner",
     "app/prefs/router.py::list_suggestions":
         "按 owner 过滤：`service.suggestions()` 读的是自己那几行的历史运行",
+    "app/translate/router.py::list_languages":
+        "系统的：它回答的是「这张图的每个节点被检测成什么语言」，而那是**这张图的属性**，"
+        "不是某个人的数据——与 `list_edits` 同一条口径（寻址路径：先判存在，可见性与单图读"
+        "相同）。**它连 `read` 档都不查**，因为检测结果里没有任何比单图内容更多的信息："
+        "整棵树本来就凭 id 可读，检测只是对它的一次纯函数换算",
 }
 
 

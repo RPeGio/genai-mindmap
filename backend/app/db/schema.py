@@ -208,6 +208,50 @@ DDL: tuple[str, ...] = (
         recorded_at  TEXT NOT NULL
     )""",
     "CREATE INDEX IF NOT EXISTS idx_edit_events_map ON edit_events(map_id, at)",
+    # 译文（`docs/SCOPE.md` §3.2 的「双语存储」）。**粒度是每节点每语言一行**，
+    # 不是"一个语言一份 JSON"：后者任何一处 stale 都要整份重写，而前者只写变化的
+    # 那几行。判据与取舍见 `app/contracts/translate.py` 的模块 docstring。
+    #
+    # `source_hash` 是**译那一刻源文案的指纹**，也是防漂移的全部机制：读的时候拿它
+    # 与当前的 `label`/`detail` 比一次，对不上就是 stale。**stale 不落库**——落库就
+    # 会多出"状态忘了改"这类没有征兆的故障，而算出来的值在源文案改回去时会自动
+    # 重新对上（它确实又对应上了）。
+    #
+    # 没有外键指向 `mindmaps`：删图时由 `repository.delete_map` 在它自己的事务里
+    # 一起删（与 `edit_events` / `map_members` / `mindmap_versions` 同一条路）。
+    # 用外键 `ON DELETE CASCADE` 看着更省事，但那张图的存在性判据只有一处
+    # （`repository._holder`），让数据库再判一次就是在两处维护同一件事。
+    """CREATE TABLE IF NOT EXISTS node_translations (
+        map_id      TEXT NOT NULL,
+        node_id     TEXT NOT NULL,
+        lang        TEXT NOT NULL,
+        label       TEXT NOT NULL,
+        detail      TEXT,
+        source_hash TEXT NOT NULL,
+        source_lang TEXT NOT NULL DEFAULT '',
+        confidence  double precision NOT NULL DEFAULT 0,
+        created_at  TEXT NOT NULL,
+        updated_at  TEXT NOT NULL,
+        PRIMARY KEY (map_id, node_id, lang)
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_node_translations_map ON node_translations(map_id, lang)",
+    # 术语表：同一张图里同一个概念必须译成同一个词，否则分支名会分裂成好几套
+    # （`docs/SCOPE.md` §3.2 那条判词的原文）。作用域是**每图每语向**：
+    # `(map_id, lang, source_term)` 是主键，"一种语言里一个源词只有一个译法"因此
+    # 在结构上成立，不靠应用层判重。
+    #
+    # 不做 owner 级的全局术语表：那会引入"同一张图里全局与图内两条规则冲突谁赢"的
+    # 裁决，而本轮 SCOPE 要的是"整张图里一致"。
+    """CREATE TABLE IF NOT EXISTS translation_glossary (
+        map_id      TEXT NOT NULL,
+        lang        TEXT NOT NULL,
+        source_term TEXT NOT NULL,
+        target_term TEXT NOT NULL,
+        note        TEXT,
+        created_at  TEXT NOT NULL,
+        updated_at  TEXT NOT NULL,
+        PRIMARY KEY (map_id, lang, source_term)
+    )""",
     # ---------------------------------------------------------------- 身份
     # `username` 的大小写无关判据：SQLite 用 `COLLATE NOCASE` 建列，PG 没有这个
     # collation 修饰符。改成"列存原样 + 表达式唯一索引"，查询侧写
@@ -429,6 +473,8 @@ TABLES_IN_CLEAR_ORDER: tuple[str, ...] = (
     "memory_sessions",
     "style_profile",
     "profile_vectors",
+    "node_translations",
+    "translation_glossary",
     "mindmap_versions",
     "map_members",
     "edit_events",
@@ -505,6 +551,11 @@ def clear_all(conn: Conn | None = None) -> None:
     ## 为什么是 `DELETE FROM` 而不是 `TRUNCATE`
 
     在当前这 17 张表上实测（全部含 commit，中位数）：
+
+    **那 17 张是测的那天的表数**：译文那两张（`node_translations` /
+    `translation_glossary`）是之后加的，它们的清场代价没有重测——`DELETE` 是空表上的
+    元组扫描，代价与"表里有没有行"几乎无关，加两张空表量级不变。把 17.4 改成"现在
+    是 19 张"而不重测，等于把一次没做过的测量写成结论。
 
     | 做法 | p50 |
     |---|---|

@@ -80,6 +80,51 @@
         "backend/app/memory/router.py",
         "backend/app/memory/store.py"
       ]
+    },
+    "GET /mindmaps/{}/languages": {
+      "status": "gap",
+      "reason": "该接而没接。它是『翻译之前先看一眼』的那只眼睛：逐节点的语言检测，不花钱、不落库，纯码点统计（`backend/app/translate/detect.py`）。纯汉字的短标题在中文与日文之间分不开，所以这一档的结论带着候选与可信度——界面要显示的正是这两个数。**这一轮只做后端**：前端那一半（画布上的双语切换、译为哪一档的选择器）归下一轮，而 `frontend/src/stores/mindmap.ts` 此刻正在被另一个改动占着（实时通道那一环），现在去接会与那份改动撞在同一份文件上。判据写在这里而不是留在印象里：这条从 gap 变成已接的唯一条件，是画布上真的出现了第二种语言的标题。",
+      "evidence": [
+        "backend/app/translate/router.py",
+        "backend/app/translate/service.py",
+        "docs/SCOPE.md"
+      ]
+    },
+    "GET /mindmaps/{}/translations": {
+      "status": "gap",
+      "reason": "该接而没接。返回一张图在某条语向下的译文全貌，含 `stale` / `missing` 两个数。`stale` 是**读的时候算的**（`source_hash` 与当前源文案比一次），要显示它的正是界面：『这张图有几条译文对应的源已经改过了』这件事，服务端算得出来，界面数不出来。**这一轮只做后端**：前端那一半（画布上的双语切换、译为哪一档的选择器）归下一轮，而 `frontend/src/stores/mindmap.ts` 此刻正在被另一个改动占着（实时通道那一环），现在去接会与那份改动撞在同一份文件上。判据写在这里而不是留在印象里：这条从 gap 变成已接的唯一条件，是画布上真的出现了第二种语言的标题。",
+      "evidence": [
+        "backend/app/translate/router.py",
+        "backend/app/translate/service.py",
+        "docs/SCOPE.md"
+      ]
+    },
+    "POST /mindmaps/{}/translations": {
+      "status": "gap",
+      "reason": "该接而没接。这是花钱的那一条（模型调用），幂等：没过期的译文不会被重译。它需要界面给两点输入——目标语言、以及『要不要连没过期的也重来』。**这一轮只做后端**：前端那一半（画布上的双语切换、译为哪一档的选择器）归下一轮，而 `frontend/src/stores/mindmap.ts` 此刻正在被另一个改动占着（实时通道那一环），现在去接会与那份改动撞在同一份文件上。判据写在这里而不是留在印象里：这条从 gap 变成已接的唯一条件，是画布上真的出现了第二种语言的标题。",
+      "evidence": [
+        "backend/app/translate/router.py",
+        "backend/app/translate/service.py",
+        "docs/SCOPE.md"
+      ]
+    },
+    "GET /mindmaps/{}/glossary": {
+      "status": "gap",
+      "reason": "该接而没接。术语表是一条语向一份，界面要能看见它才知道『这条为什么这么译』。**这一轮只做后端**：前端那一半（画布上的双语切换、译为哪一档的选择器）归下一轮，而 `frontend/src/stores/mindmap.ts` 此刻正在被另一个改动占着（实时通道那一环），现在去接会与那份改动撞在同一份文件上。判据写在这里而不是留在印象里：这条从 gap 变成已接的唯一条件，是画布上真的出现了第二种语言的标题。",
+      "evidence": [
+        "backend/app/translate/router.py",
+        "backend/app/translate/service.py",
+        "docs/SCOPE.md"
+      ]
+    },
+    "PUT /mindmaps/{}/glossary": {
+      "status": "gap",
+      "reason": "该接而没接。整体替换一条语向的术语表（空列表 = 清空）。整体替换而不是逐条增删，是因为术语表是一份**决议**：改一个译法是换一个结论，不是改一条记录。**这一轮只做后端**：前端那一半（画布上的双语切换、译为哪一档的选择器）归下一轮，而 `frontend/src/stores/mindmap.ts` 此刻正在被另一个改动占着（实时通道那一环），现在去接会与那份改动撞在同一份文件上。判据写在这里而不是留在印象里：这条从 gap 变成已接的唯一条件，是画布上真的出现了第二种语言的标题。",
+      "evidence": [
+        "backend/app/translate/router.py",
+        "backend/app/translate/service.py",
+        "docs/SCOPE.md"
+      ]
     }
   },
   "whitelist": {

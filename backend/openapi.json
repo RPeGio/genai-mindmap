@@ -2331,6 +2331,279 @@
         }
       }
     },
+    "/api/mindmaps/{map_id}/languages": {
+      "get": {
+        "tags": [
+          "多语言翻译"
+        ],
+        "summary": "List Languages",
+        "description": "逐节点的语言检测。**这是\"翻译之前先看一眼\"的那条路**。\n\n它不花一分钱：纯码点统计，一千个节点是毫秒级。存在的理由是\"检测错了用户要能\n看见\"——纯汉字的短标题在中文与日文之间分不开（判据见 `translate/detect.py`），\n而用户点翻译之前，应当能先看到\"这条被当成了什么语言\"。",
+        "operationId": "list_languages_api_mindmaps__map_id__languages_get",
+        "parameters": [
+          {
+            "name": "map_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Map Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/LanguageGuess"
+                  },
+                  "title": "Response List Languages Api Mindmaps  Map Id  Languages Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mindmaps/{map_id}/translations": {
+      "get": {
+        "tags": [
+          "多语言翻译"
+        ],
+        "summary": "Get Translations",
+        "description": "这张图在某条语向下的译文全貌。`stale` 是**读时算的**，不落库。\n\n`missing` 一起给：界面要显示的是\"还有多少条是中文\"，而它自己数不出来——译文表\n里没有的那些节点，正是它手里没有的东西。",
+        "operationId": "get_translations_api_mindmaps__map_id__translations_get",
+        "parameters": [
+          {
+            "name": "map_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Map Id"
+            }
+          },
+          {
+            "name": "lang",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "enum": [
+                "zh",
+                "en",
+                "ja",
+                "ko",
+                "fr",
+                "de",
+                "es",
+                "ru"
+              ],
+              "type": "string",
+              "title": "Lang"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranslationView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "多语言翻译"
+        ],
+        "summary": "Translate Map",
+        "description": "译一次。**幂等**：没过期的译文不会被重译（`force=true` 才重来一遍）。\n\n## 为什么是 `async def`\n\n`service.translate_map` 里每一次模型调用都是 await 出去的，而读库那几步走\n`asyncio.to_thread`。写成同步函数的话，一次翻译会占住线程池几十秒——而线程池\n与生成本身共享，那会让\"同时有人翻译\"变成\"别人都生成不动\"。",
+        "operationId": "translate_map_api_mindmaps__map_id__translations_post",
+        "parameters": [
+          {
+            "name": "map_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Map Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TranslateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranslateReport"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mindmaps/{map_id}/glossary": {
+      "get": {
+        "tags": [
+          "多语言翻译"
+        ],
+        "summary": "Get Glossary",
+        "description": "这张图这条语向的术语表。空的 `terms` 是合法状态：这张图没有术语表。",
+        "operationId": "get_glossary_api_mindmaps__map_id__glossary_get",
+        "parameters": [
+          {
+            "name": "map_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Map Id"
+            }
+          },
+          {
+            "name": "lang",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "enum": [
+                "zh",
+                "en",
+                "ja",
+                "ko",
+                "fr",
+                "de",
+                "es",
+                "ru"
+              ],
+              "type": "string",
+              "title": "Lang"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GlossaryView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "多语言翻译"
+        ],
+        "summary": "Put Glossary",
+        "description": "整体替换一条语向的术语表。**空列表是合法请求**，等于清空。\n\n同步函数（不调模型、只写两张表的几行）：让它与 `get_glossary` 一样跑在线程池里，\n而不是占住事件循环——术语表可能有两百条，逐条 INSERT 是两百次往返。",
+        "operationId": "put_glossary_api_mindmaps__map_id__glossary_put",
+        "parameters": [
+          {
+            "name": "map_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Map Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GlossaryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GlossaryView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/health": {
       "get": {
         "tags": [
@@ -4160,6 +4433,117 @@
         "title": "FlowStage",
         "description": "流程里的一个阶段：一个 id + 一棵步骤树 + **阶段内部**的附加边。\n\n`root: Node` 而不是 `steps: list[Node]`：与 `FishboneBone.root` 同一条理由——\n`Node` 带的东西（`detail` / `source_refs` / `expandable` / 颜色图标）一样都不少，\n而第一层\"步骤\"与第 N 层\"步骤\"在数据里本来就该是同一个东西。`steps` 就是\n`root.children`。\n\n## 两个数组、两个命名空间（这一节是这个结构最容易串的地方）\n\n模块里有**两处** `edges`，端点属于**两个互不相通的命名空间**：\n\n  - `FlowContent.edges` —— **阶段之间**的跳转（提交 → 审查、付款 → 提交驳回）。\n    端点必须是**阶段 id**（`stages[i].id`），拿一个真实存在的步骤 id 当端点会被\n    硬拒（`test_edge_endpoints_are_stages_not_nodes` 钉着）。它画出来是画布上的\n    那根**主轴**。\n  - `FlowStage.edges`（就是本字段）—— **这个阶段内部**的边：判定节点的「是 / 否」\n    两条出边、以及步骤之间的顺序跳转。端点必须是**该阶段自己的节点 id**，\n    拿另一个阶段的节点、或者拿阶段 id，都会被硬拒。它画出来是阶段内部的一条\n    **细线**。\n\n为什么必须分成两个数组（而不是给端点加 `stage:` / `node:` 前缀，把边都塞进\n`FlowContent.edges`）：命名空间靠**位置**隔离时，校验是\"每条边的两个端点都在\n这个集合里\"——一次集合查表，且它天然排除了\"阶段内的边连到另一个阶段\"这种错；\n前缀方案要把每个端点都解析一遍，还会给 id 引入一个转义问题（节点 id 允许任意\n字符，写 `node:x` 的节点 id 和\"前缀表示法\"就分不开了）。代价是消费者要遍历\n`stages[i].edges`——而它本来就要遍历 `stages[i].root`。\n\n为什么要有这个字段（阶段 1 契约的真实空洞）：`role=\"decision\"` 的节点在阶段\n**内部**，而原来的 `FlowContent.edges` 端点只有阶段 → 模型标出来的判定节点，\n它的两条「是 / 否」出边**无处可写**。实测一份流程图 5 个判定节点、`branch_edges`\n恒为 0：不是模型没标，是契约没有位置。\n\n`id` 与节点的 id 是**两个命名空间**：阶段 id 只被 `FlowContent.edges` 的端点\n引用（那是阶段之间的跳转），节点 id 只被 `relations` 与这两个阶段内数组引用。\n不合并是因为合并之后\"这条边连的是阶段还是步骤\"要靠形状猜，而两者在画布上画\n出来的东西完全不同（一条主轴 vs 一条细线）。"
       },
+      "GlossaryRequest": {
+        "properties": {
+          "lang": {
+            "type": "string",
+            "enum": [
+              "zh",
+              "en",
+              "ja",
+              "ko",
+              "fr",
+              "de",
+              "es",
+              "ru"
+            ],
+            "title": "Lang"
+          },
+          "terms": {
+            "items": {
+              "$ref": "#/components/schemas/GlossaryTerm"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Terms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "lang"
+        ],
+        "title": "GlossaryRequest",
+        "description": "`PUT /mindmaps/{id}/glossary` 的请求体：**整体替换**一种语向的术语表。\n\n整体替换而不是逐条增删，判据是\"术语表是一份声明\"：`mind map → 思维导图` 改成\n`mind map → 心智图` 时，用户改的是一件**决议**，不是一条记录。逐条 PUT 会让\n\"删掉一条\"与\"改成另一条\"变成两个动作，中间那一刻的术语表是不完整的，而翻译\n可能正好跑在那一刻。\n\n空的 `terms` 是合法请求，等于**清空**这张图这条语向的术语表（用户会说\"这张图\n不需要术语表\"）。"
+      },
+      "GlossaryTerm": {
+        "properties": {
+          "source_term": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Source Term"
+          },
+          "target_term": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Target Term"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_term",
+          "target_term"
+        ],
+        "title": "GlossaryTerm",
+        "description": "术语表的一条：源语言的词 → 目标语言里**必须**用的那个词。"
+      },
+      "GlossaryView": {
+        "properties": {
+          "map_id": {
+            "type": "string",
+            "title": "Map Id"
+          },
+          "lang": {
+            "type": "string",
+            "enum": [
+              "zh",
+              "en",
+              "ja",
+              "ko",
+              "fr",
+              "de",
+              "es",
+              "ru"
+            ],
+            "title": "Lang"
+          },
+          "lang_label": {
+            "type": "string",
+            "title": "Lang Label"
+          },
+          "terms": {
+            "items": {
+              "$ref": "#/components/schemas/GlossaryTerm"
+            },
+            "type": "array",
+            "title": "Terms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "map_id",
+          "lang",
+          "lang_label"
+        ],
+        "title": "GlossaryView",
+        "description": "`GET /mindmaps/{id}/glossary` 的响应。一条语向一份，`langs` 里没有的语向\n就是\"这张图那条语向没有术语表\"。"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -4412,6 +4796,43 @@
         "type": "object",
         "title": "LabelShrunk",
         "description": "标题被改短的统计，**只统计 `actor=\"user\"` 且 `kind != \"repair\"`**。\n\n过滤 actor 的理由：`agent` 的改动是\"模型自己又改了一遍\"（生成直接落画布时那批\n改动记在 `agent` 名下），它不反映用户的偏好。混进来时 `count` 会比用户的真实\n条数多（实测 B 图 3 条 user 的缩短被算成 4 条，多出来的那条是 agent 的 13→10\n字），而\"用户的缩短偏好\"正是这个数字要回答的东西。\n\n过滤 `kind` 的理由：一键修复的 `actor` 也是 `user`（扳机是用户按的），而\n`SINGLE_CHILD` 那条修法**是改文字**——\"外层 / 内层\"两层合成一个标题，必然比\n外层原来那个短。不过滤它，\"规则把两层标题拼成一个\"就会被读成\"用户嫌标题太长\"，\n而那条规则本身已经把标题改短过一次：拿它去论证\"生成侧该写短一点\"是循环论证。\n\n两条过滤各挡一样东西：`actor` 挡模型，`kind` 挡规则。\n\n`avg_before` / `avg_after` 是**字数**（码点），只有 `count` 为 0 时才是 `None`。\n两个平均值的差（18.3 → 9.1）就是\"缩短了多少\"，比只看 count 有信息量得多：\n从 18 缩到 9 是\"太长了\"，从 18 缩到 17 只是\"改了个字\"。"
+      },
+      "LanguageGuess": {
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "title": "Node Id"
+          },
+          "lang": {
+            "type": "string",
+            "title": "Lang"
+          },
+          "script": {
+            "type": "string",
+            "title": "Script"
+          },
+          "confidence": {
+            "type": "number",
+            "title": "Confidence",
+            "default": 0.0
+          },
+          "alternatives": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Alternatives"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "node_id",
+          "lang",
+          "script"
+        ],
+        "title": "LanguageGuess",
+        "description": "语言检测的单条结果。**它是要显示给用户的**，这是契约的一部分。\n\n为什么必须能显示：短文本的语言检测本身不可靠（节点是短标题，生成侧的上限\n甚至是十几个字），而它错了的失效形态很具体——把中文当日文，翻出来的东西\n用户一眼看去是一片乱码，却没有任何地方能告诉他\"这一条被当成了日文\"。\n所以检测结果逐条回，且 `confidence` 低的时候候选里带着另一个可能性。"
       },
       "LayoutKind": {
         "type": "string",
@@ -5733,6 +6154,69 @@
         "type": "object",
         "title": "NodeStyle",
         "description": "节点样式（v2 预留字段，界面对它只做透传保存）。\n\n`style.color` 与 `Node.color` **不是同一个东西**，两者的关系必须写清楚，\n否则下一个人会以为它们是\"新旧两版\"而随手改坏一处：\n\n  - `NodeStyle.color` 是 `#RRGGBB`，来源是导入/将来的取色器，**界面不渲染**。\n    它是\"用户画的那个色\"，逐像素还原用。\n  - `Node.color` 是**调色板键**（`blue`/`green`/…），界面按它渲染，能跟着\n    主题（暗色/亮色）自动适配。\n\n两个字段同时存在时 **`Node.color` 优先**：语义色是渲染意图，hex 是历史值。\n`Node.color` 为 `None` 时才回落到…也不回落——`style.color` 仍然不渲染，\n它只是被保留下来，免得用户点一次保存就把导入的颜色丢掉。"
+      },
+      "NodeTranslation": {
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Node Id"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 400,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "source_hash": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Source Hash"
+          },
+          "stale": {
+            "type": "boolean",
+            "title": "Stale",
+            "default": false
+          },
+          "source_lang": {
+            "type": "string",
+            "title": "Source Lang",
+            "default": ""
+          },
+          "confidence": {
+            "type": "number",
+            "title": "Confidence",
+            "default": 0.0
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "node_id",
+          "label",
+          "source_hash"
+        ],
+        "title": "NodeTranslation",
+        "description": "一个节点在一种目标语言下的译文，以及它绑定的那个源版本。"
       },
       "Position": {
         "properties": {
@@ -7239,6 +7723,236 @@
         "additionalProperties": false,
         "type": "object",
         "title": "Theme"
+      },
+      "TranslateFailure": {
+        "properties": {
+          "node_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Node Ids"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "TranslateFailure",
+        "description": "一批没译成的原因。**逐批报，不逐条**：模型一次给的是一批，整批不合规时\n\"哪几条错了\"没有意义（错的是那一次输出，不是某一条源文案）。"
+      },
+      "TranslateReport": {
+        "properties": {
+          "map_id": {
+            "type": "string",
+            "title": "Map Id"
+          },
+          "lang": {
+            "type": "string",
+            "enum": [
+              "zh",
+              "en",
+              "ja",
+              "ko",
+              "fr",
+              "de",
+              "es",
+              "ru"
+            ],
+            "title": "Lang"
+          },
+          "lang_label": {
+            "type": "string",
+            "title": "Lang Label"
+          },
+          "translated": {
+            "type": "integer",
+            "title": "Translated",
+            "default": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "title": "Skipped",
+            "default": 0
+          },
+          "considered": {
+            "type": "integer",
+            "title": "Considered",
+            "default": 0
+          },
+          "glossary_used": {
+            "type": "integer",
+            "title": "Glossary Used",
+            "default": 0
+          },
+          "glossary_missed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Glossary Missed"
+          },
+          "rewritten_tokens": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Rewritten Tokens"
+          },
+          "detail_deferred": {
+            "type": "integer",
+            "title": "Detail Deferred",
+            "default": 0
+          },
+          "failures": {
+            "items": {
+              "$ref": "#/components/schemas/TranslateFailure"
+            },
+            "type": "array",
+            "title": "Failures"
+          },
+          "batches": {
+            "type": "integer",
+            "title": "Batches",
+            "default": 0
+          },
+          "calls": {
+            "type": "integer",
+            "title": "Calls",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "map_id",
+          "lang",
+          "lang_label"
+        ],
+        "title": "TranslateReport",
+        "description": "一次翻译的读数。它是**交付物的一半**：没有它，\"这次到底译了什么\"只能靠\n界面猜（而界面在下一轮才接）。\n\n`skipped` 与 `translated` 分开：跳过有两种（已经是目标语言 / 译文没过期），\n合起来报一个数会让\"为什么这次一条都没动\"读不出来。"
+      },
+      "TranslateRequest": {
+        "properties": {
+          "lang": {
+            "type": "string",
+            "enum": [
+              "zh",
+              "en",
+              "ja",
+              "ko",
+              "fr",
+              "de",
+              "es",
+              "ru"
+            ],
+            "title": "Lang"
+          },
+          "node_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Node Ids"
+          },
+          "force": {
+            "type": "boolean",
+            "title": "Force",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "lang"
+        ],
+        "title": "TranslateRequest",
+        "description": "`POST /mindmaps/{id}/translations` 的请求体。\n\n`node_ids` 是**可选子集**：一张图可能有一千个节点，而用户常常只改了一支。\n不给就是\"这张图的全部节点\"。\n\n`force` 的语义只有一条：**连没过期的也重译**。它不给 `stale` 开任何后门——\n过期译文本来就是\"默认要重译\"的那一批。"
+      },
+      "TranslationView": {
+        "properties": {
+          "map_id": {
+            "type": "string",
+            "title": "Map Id"
+          },
+          "map_version": {
+            "type": "integer",
+            "title": "Map Version"
+          },
+          "lang": {
+            "type": "string",
+            "enum": [
+              "zh",
+              "en",
+              "ja",
+              "ko",
+              "fr",
+              "de",
+              "es",
+              "ru"
+            ],
+            "title": "Lang"
+          },
+          "lang_label": {
+            "type": "string",
+            "title": "Lang Label"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/NodeTranslation"
+            },
+            "type": "array",
+            "title": "Nodes"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "default": 0
+          },
+          "translated": {
+            "type": "integer",
+            "title": "Translated",
+            "default": 0
+          },
+          "stale": {
+            "type": "integer",
+            "title": "Stale",
+            "default": 0
+          },
+          "missing": {
+            "type": "integer",
+            "title": "Missing",
+            "default": 0
+          },
+          "glossary_terms": {
+            "type": "integer",
+            "title": "Glossary Terms",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "map_id",
+          "map_version",
+          "lang",
+          "lang_label"
+        ],
+        "title": "TranslationView",
+        "description": "`GET /mindmaps/{id}/translations` 的响应：这张图在一种语言下的全貌。\n\n`total` / `stale` / `missing` 三个数在这里而不是让界面自己数：界面要显示的\n恰恰是\"还有几条没译、几条过期了\"，而它手里那份 `nodes` 可能是旧的（翻译是\n异步长任务，回执与视图之间隔着一次保存）。"
       },
       "UpdateRequest": {
         "properties": {

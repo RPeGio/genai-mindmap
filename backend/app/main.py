@@ -18,6 +18,7 @@ from app.mindmaps.router import router as mindmap_router
 from app.optimization.router import router as optimization_router
 from app.prefs.router import router as prefs_router
 from app.settings.router import router as settings_router
+from app.translate.router import router as translate_router
 
 
 @asynccontextmanager
@@ -117,6 +118,12 @@ app.include_router(knowledge_router, prefix="/api")    # 知识检索（返回�
 # 三个模型出口每次都重新解析（见 `app/settings/store.py` 的回落顺序），没有进程内
 # 缓存，所以不需要重启，也就不会打断正在跑的长图。
 app.include_router(settings_router, prefix="/api")
+# 多语言翻译：语言检测 / 译文 / 术语表（`docs/SCOPE.md` §3.2）。
+#
+# **它挂在 `/api/mindmaps/{id}/...` 下而不是自己一套前缀**：这一件翻译的是**图的
+# 节点**，路径应当说出"这是哪张图的译文"。译文与术语表写库要 `write` 档（它们改的是
+# 这张图在另一种语言里长什么样），读与单图读同口径（拿到 id 就能读）。
+app.include_router(translate_router, prefix="/api")
 
 # 生成只留 agent 这一条出口。旧的 `POST /api/generations`（同步、单段文本）与
 # `POST /api/pipeline/generate`（多来源、返回阶段轨迹）已删除：前端默认走 agent，
