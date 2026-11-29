@@ -109,6 +109,27 @@ DDL: tuple[str, ...] = (
         updated_at TEXT NOT NULL,
         owner      TEXT NOT NULL DEFAULT ''
     )""",
+    # 成员表（协作五环的第 ② 环）：**显式授权**，创建者不在这里——他是隐式 `manage`，
+    # 判据在 `mindmaps/repository.py::_access_verdict` 里特判。为什么这么切，见
+    # `contracts/mindmaps.py` 的模块 docstring 最后一节：`mindmaps.owner` 是"谁的图"那
+    # 唯一一处真相，再往这里写一条创建者记录就等于同一件事两个来源。
+    #
+    # `owner_id` 存的是 **owner 串**（`user:<uuid>`），不是 `users.id`：与
+    # `mindmaps.owner` / `edit_events.owner` 同一口径，判据因此是一次等值比较。
+    #
+    # `CHECK (role IN ...)` 是第三份值域（另外两份是 `MEMBER_ROLES` 与 `MemberRole`）。
+    # SQL 里躲不开这一份，所以让它可对账：`tests/test_map_members.py` 的
+    # `test_the_three_role_sources_agree` 从这条 DDL 的文本里把三个值抠出来，与
+    # `contracts.mindmaps.MEMBER_ROLES` 逐字比。不加 CHECK 的后果是"写错一个角色词"
+    # 会落成一行**永远不匹配任何档位**的授权——它看起来是条正常记录，而那个人什么
+    # 权限都没有。
+    """CREATE TABLE IF NOT EXISTS map_members (
+        map_id     TEXT NOT NULL,
+        owner_id   TEXT NOT NULL,
+        role       TEXT NOT NULL CHECK (role IN ('read', 'write', 'manage')),
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (map_id, owner_id)
+    )""",
     """CREATE TABLE IF NOT EXISTS runs (
         run_id        TEXT PRIMARY KEY,
         status        TEXT NOT NULL,
@@ -385,6 +406,7 @@ TABLES_IN_CLEAR_ORDER: tuple[str, ...] = (
     "memory_sessions",
     "style_profile",
     "profile_vectors",
+    "map_members",
     "edit_events",
     "runs",
     "mindmaps",
@@ -407,6 +429,11 @@ SEQUENCES: tuple[str, ...] = ("edit_events_id_seq", "library_chunks_id_seq")
 #: 什么都不做，所以"老库升上来"永远长不出新列——PG 迁移那一版建出来的库就是这种
 #: 老库，而它正是 PR#33 合进来时要面对的形状。DDL 管新库、这张表管老库，
 #: 两处必须同时写；`ADD COLUMN IF NOT EXISTS` 让新库上是空操作，重复执行也安全。
+#:
+#: **它只管"列"，不管"表"**：新加的表（`map_members` 就是第一张）老库靠 DDL 里那条
+#: `CREATE TABLE IF NOT EXISTS` 自己就建出来了——`IF NOT EXISTS` 对"表不存在"是**建**，
+#: 只对"表存在"才是空操作。所以加表**不要**往这里加一行（加了它也不起作用，因为这张
+#: 字典被 `ensure_columns()` 消费，那是一串 `ALTER TABLE`，对不存在的表直接报错）。
 INCREMENTAL_COLUMNS: dict[str, dict[str, str]] = {
     "model_settings": {
         "reasoning_effort": "TEXT NOT NULL DEFAULT ''",
