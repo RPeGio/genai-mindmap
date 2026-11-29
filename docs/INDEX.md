@@ -111,9 +111,11 @@
 | reference | `docs/GENERATE-REPAIR-SELFCHECK.md` | 生成收尾的两件便宜事：确定性修复 + 结构自检 | — |
 | reference | `docs/GENERATION-PIPELINE-NOTES.md` | 生成链路的边界与流式：一轮修复记录 | — |
 | reference | `docs/GENERATION-VERIFY.md` | 生成之后的核对：一次搜索能核对到什么程度 | — |
+| reference | `docs/GRAPH-ENTITY-MATCH.md` | 图检索的 query→实体：从泛称到专名，以及重测 | — |
 | reference | `docs/GRAPH-OUTLINE.md` | 第三档骨架：目录不可用时，用图谱定骨架 | — |
 | reference | `docs/GRAPH-SCALE.md` | 图该多大：节点数要不要随材料量伸缩 | — |
 | reference | `docs/GRAPH-TWO-PASS.md` | 图谱两段式：用知识图谱定节点，而不是章节骨架 | — |
+| reference | `docs/GRAPH-ZERO-VERDICT.md` | 「图检索零收益」的复现与真相 | — |
 | reference | `docs/HANDOFF.md` | 交接文档（需要对方知悉或确认的决策） | — |
 | reference | `docs/IMPORT.md` | 导入：把别人的导图变成我们的三种图型之一 | — |
 | entry | `docs/INDEX.md` | 文档索引：人读前两节，机器读第三节 | — |
@@ -130,6 +132,7 @@
 | reference | `docs/LLM-OUTLINE-ACCURACY.md` | PDF 纯文本交给 LLM 分层：准确率实测 | — |
 | reference | `docs/MEMORY-PROPOSITION.md` | 观察 → 命题：两级压缩（只做"记"，不做"学"） | — |
 | reference | `docs/MIXED-SKELETON.md` | 混合材料的骨架：有章节的走章节、没章节的走图谱 | — |
+| reference | `docs/MULTIMODAL-MIX.md` | 多模态混合生成：做到哪、判据是什么 | — |
 | reference | `docs/NEO4J-LOCAL.md` | 这台机器上的 Neo4j：怎么起、怎么确认活着 | — |
 | reference | `docs/NODE-DRAG.md` | 拖动改结构：坐标仍然只有布局一个来源，拖动只表达"关系" | — |
 | reference | `docs/NODE-EDIT.md` | 断关系 / 删除 / 新增节点：三个动作各自的判据 | — |

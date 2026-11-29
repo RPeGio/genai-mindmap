@@ -9,6 +9,15 @@
         "frontend/src/sources/input.ts"
       ]
     },
+    "GET /ingestion/media/{}": {
+      "status": "gap",
+      "reason": "该接而没接，而且**这一轮刻意不接**。它是节点配图的字节出口（`Node.image.ref` → 媒体仓里那张图），消费方现在有两个：导出（markdown 里写 `![alt](/api/ingestion/media/<digest>)`，对方浏览器直接取）与将来的画布。画布那一半要的不只是这个 GET，而是一个「节点带图」的渲染决定——图放在标题上方还是右侧、和 16 字标题盒子怎么共处、缩略图多大、点开是预览还是跳原图、20 张图同时在画布上的懒加载。那是独立的一轮设计（与 `docs/NODE-DRAG.md` 那种「一个手势一轮」同量级），塞进数据层那一轮只会得到一个没有位置的 <img>。判据写在这里而不是留在印象里：**这条从 gap 变成 intentional 的唯一条件，是画布上真的画出了图**；在那之前它就是一个用户看不见的功能——后端能存、导出能看、界面不能。",
+      "evidence": [
+        "backend/app/ingestion/router.py",
+        "backend/app/ingestion/media.py",
+        "docs/MULTIMODAL-MIX.md"
+      ]
+    },
     "POST /knowledge/search": {
       "status": "gap",
       "reason": "该接而没接。知识库面板已经接了三条（listLibrary / readLibrarySource / deleteLibrarySource：看清单、点开正文、删），唯独没有『在库里找』——而这条端点的 docstring 明确写着它是给界面用的（『空结果有两种原因，界面必须分开说：hits 为空而库里有材料 → 没检索到；库本身是空的 → 先去用一份材料生成一张图』）。也就是说『没检索到』与『库里没东西』这两句文案的判据就在调用方，而调用方至今不存在。库小的时候列表能替代它，库一大（prune 的口径是 90 天 / 200 条）就只能翻。",
