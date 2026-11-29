@@ -801,6 +801,15 @@ onNodeDragStart(() => {
  *    画红框 + 一句原因，**松手也不改内容**——与 `move` 的非法处理是同一条路。
  */
 onNodeDrag(({ node, event }) => {
+  // 自由摆放：这一拖**不表达结构**，所以没有任何可预演的东西——不命中测试、不画
+  // 幽灵框、不写那句原因。指针底下是哪个节点都不重要，因为谁也不会被挂到谁下面。
+  // Node Flow 自己负责让那个节点跟着手走（`:nodes-draggable="true"`），松手时
+  // `onNodeDragStop` 把落点写成坐标。
+  if (store.freeLayout) {
+    if (dragHint.value) dragHint.value = null;
+    return;
+  }
+
   const pointer = pointerOf(event);
   const flow = screenToFlowCoordinate(pointer);
   const hit = findDropTarget(flow, node.id);
@@ -864,10 +873,49 @@ function settleDraggedNode(id: string): void {
   updateNode(id, { position: { x: wanted.position.x, y: wanted.position.y } });
 }
 
+/**
+ * 自由摆放模式下松手：把这一格写进 `content`（契约 `Node.pos`）。
+ *
+ * ## 换算为什么在这里、而不在 store
+ *
+ * Vue Flow 的 `node.position` 是**左上角**，而布局层的 `positions` 是**节点中心**
+ * （`LayoutResult`）。尺寸只有渲染层知道——流程图里判定节点是 220×110，其余是
+ * `NODE_SIZE`，而"哪个节点多大"是 `data.size` 的事（`stores/mindmap` 只在流程图里
+ * 发它）。所以半个尺寸在这边加，store 收到的永远是中心。
+ *
+ * ## 为什么坐标能"共享"
+ *
+ * 写进去之后 `store.nodes` 重算，`layout/index.ts::withPinnedPositions` 把中心盖回
+ * 布局结果，于是这台机器上看到的落点就是别的客户端打开时会算出来的那一格。位置
+ * 从"这台机器的视图私有物"变成"这张图的数据"——这就是这一环的全部。
+ */
+function pinDraggedNode(node: {
+  id: string;
+  position: { x: number; y: number };
+  data?: { size?: { width: number; height: number } };
+}): void {
+  const size = node.data?.size ?? NODE_SIZE;
+  store.commitNodePosition(node.id, {
+    x: node.position.x + size.width / 2,
+    y: node.position.y + size.height / 2,
+  });
+}
+
 onNodeDragStop(({ node }) => {
   const hint = dragHint.value;
   dragHint.value = null;
   dragEndedAt = performance.now();
+
+  // 自由摆放：**不 settle**。
+  //
+  // 上面那条 `settleDraggedNode` 是结构模式下"把节点放回布局给的位置"（吸附的最后一
+  // 帧）。在摆位置模式下，手放的位置**就是**目标位置，把它写回布局给的旧位置等于
+  // 把这次操作抹掉——而写进 `content.pos` 之后 `store.nodes` 本来就会算出同一格，
+  // 所以这里连一次 `updateNode` 都不需要。
+  if (store.freeLayout) {
+    pinDraggedNode(node);
+    return;
+  }
 
   // `preview.ok` 只有**结构**含义（落点允不允许），不含"几何算不算得出"。
   // 它曾经混着两件事：预演拿不到坐标就报 `ok:false`，于是这里直接 return、
@@ -1079,6 +1127,37 @@ onBeforeUnmount(() => {
         <FishboneEdge v-bind="edgeProps" />
       </template>
     </VueFlow>
+
+    <!--
+      自由摆放：拖动落点是**坐标**还是**结构**的开关（`store.freeLayout`）。
+
+      它必须是一个看得见的按钮，而不是一个修饰键：同一个拖动手势在两个模式下的结果
+      完全不同（一边换父子关系、一边摆位置），只有一个明示的状态能让用户知道自己
+      现在在改哪一种。这也是"`pos` 只在用户亲手摆时才写"在界面上的唯一出口——自动
+      布局永远不会点这个按钮。
+
+      摆在画布而不是顶栏：它与"这一张图现在怎么排"有关，与全局设置无关。也只对树型
+      出现（`isTreeContent`）——流程图的阶段主轴与鱼骨图的主骨都是算出来的线，节点
+      被挪走而线不跟着走，画出来是断的。
+
+      `@pointerdown.stop`：它是浮在画布上的，不挡节点拖动；而画布本身有"点空白处
+      取消选中"的行为，不清掉冒泡会让点这个按钮顺手把选中清空。
+    -->
+    <button
+      v-if="store.content && store.isTreeContent"
+      type="button"
+      data-test="free-layout"
+      class="absolute right-4 top-4 z-20 rounded-md border px-2.5 py-1 text-xs shadow-sm"
+      :class="store.freeLayout
+        ? 'border-slate-900 bg-slate-900 text-white'
+        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'"
+      :aria-pressed="store.freeLayout"
+      title="自由摆放：开启后拖动节点是移动位置（坐标随图保存，别人打开看到同一格）；关闭后拖动是改父子关系"
+      @pointerdown.stop
+      @click="store.setFreeLayout(!store.freeLayout)"
+    >
+      自由摆放
+    </button>
 
     <!--
       拖动落点指示。**这是"拖动改结构"能被看懂的唯一原因**，不是可选装饰：

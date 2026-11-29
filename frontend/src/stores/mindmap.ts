@@ -74,6 +74,7 @@ import {
   addEdge as addEdgeToContent,
   addSibling,
   charLength,
+  clearNodePositions,
   dropDanglingEdges,
   edgesOf,
   findNode,
@@ -83,6 +84,7 @@ import {
   removeNode,
   renameNode,
   setNodeNote,
+  setNodePosition,
   setNodeVisual,
   subtreeIds,
   validateDraft,
@@ -3133,6 +3135,122 @@ export const useMindMapStore = defineStore('mindmap', () => {
     status.value = '已修改样式，记得保存。';
   }
 
+  /**
+   * 自由摆放模式：**拖动落点是坐标，不是结构**。
+   *
+   * 这是这一环唯一的新增界面状态，也是"自动布局"与"用户亲手摆"在**手势**上的分界。
+   * 两条拖动此前只有一条语义（改父子关系，落点由布局给），那是 `docs/NODE-DRAG.md`
+   * §一的决定；而协作要求"我拖到左边，你看到左边"。两件事不能共用同一个手势——
+   * 同一个拖动作既改结构又改坐标，用户无法表达"我只是想把它摆这儿"。
+   *
+   * 所以分成两个模式，**默认仍是结构模式**（既有行为逐像素不变）：
+   *
+   *  - 结构模式：拖动换父子关系，坐标全由布局算，`pos` 一个都不写；
+   *  - 自由摆放：拖动写 `pos`，结构不动，落点就是手放的位置。
+   *
+   * ## 为什么 `pos` 才是"摆过"的标记，而不是这个 ref
+   *
+   * `freeLayoutMode` 是**界面态**（不落库、不共享）：它回答"我现在这把手势是哪种"。
+   * 而"这一格是不是人摆的"是**数据态**，答案只有一个——`Node.pos` 在不在。两者
+   * 不能互换：拿 ref 当判据，别人打开这张图时它永远是 `false`，坐标就只能当视图
+   * 私有物；拿 `pos` 当判据，谁打开都看得见同一格。
+   *
+   * 打开一张已经存着坐标的图（`layout === 'manual'`）时自动进来，所以"我拖过的那
+   * 两个节点，你打开就在那儿"这件事不需要任何人再点一次开关。
+   */
+  const freeLayoutMode = ref(false);
+
+  /**
+   * 这张图的数据里有没有"人摆过的格子"。
+   *
+   * 判据是 `layout === 'manual'` 而不是"遍历一遍找 `pos`"：两者在契约层是**等价**
+   * 的（`validate_tree` 两条硬拒——manual 必须至少一个坐标，非 manual 不许有坐标），
+   * 而 `layout` 是 O(1) 的那个。写入侧保持这个等价：`commitNodePosition` 把坐标与
+   * `manual` 在同一次 `applyContent` 里写，`setFreeLayout(false)` 把两者一起清掉。
+   */
+  const manualLayout = computed(() => {
+    const current = content.value;
+    return !!current && isTree(current) && current.layout === 'manual';
+  });
+
+  /**
+   * 画布该按哪种拖动解释：**摆位置** 还是 **改结构**。
+   *
+   * 两个来源取或，因为它们答的是不同的问题：`freeLayoutMode` 是"我刚点了那个开关"，
+   * `manualLayout` 是"这张图里有坐标"。任何一边成立都得按摆位置解释——否则打开一张
+   * 别人摆过的图时，拖动会去改结构、把那些坐标顶掉，而那正是协作要避免的事。
+   */
+  const freeLayout = computed(() => freeLayoutMode.value || manualLayout.value);
+
+  /**
+   * 当前这张图是不是树型。自由摆放只对它开放。
+   *
+   * 理由在几何里，不在权限里：流程图的一级结构是**阶段主轴**、鱼骨图的是**主骨**，
+   * 两条线都是算出来的（`layoutFlow` / `layoutFishbone`）。把节点挪走而线不跟着走，
+   * 画出来是断的——那比"不能摆"更糟。所以按钮在流程 / 鱼骨图上根本不出现。
+   */
+  const isTreeContent = computed(() => {
+    const current = content.value;
+    return !!current && isTree(current);
+  });
+
+  /**
+   * 切换自由摆放。**开启时不改 `content`**：契约要求 `layout === 'manual'` 的图
+   * 至少有一个坐标（`validate_tree`），而用户可能开了模式一个都没拖。所以 `layout`
+   * 的提升放在第一次真正落点的时候（`commitNodePosition`），而不是这里。
+   *
+   * 关闭时**清掉这张图所有坐标并回落 `tree`**：那是"我不要手工布局了"的完整含义，
+   * 半个状态（模式关了、坐标还在）会让下一次打开又回到手动，而用户以为自己关掉了。
+   */
+  function setFreeLayout(on: boolean) {
+    const current = content.value;
+    if (!current || !isTree(current)) return;
+    freeLayoutMode.value = on;
+    if (on) {
+      status.value = '自由摆放：拖动节点就是摆位置，不再改父子关系。';
+      return;
+    }
+    if (!manualLayout.value) {
+      status.value = '已回到自动布局。';
+      return;
+    }
+    const cleared = clearNodePositions(current.root);
+    if (!applyContent({ ...current, root: cleared, layout: 'tree' }, true)) return;
+    status.value = '已丢掉手工位置，整张图回到自动布局。';
+  }
+
+  /**
+   * 把某个节点落在这一格（自由摆放模式下松手调它）。
+   *
+   * `center` 是**节点中心**，与 `LayoutResult.positions` 同一口径——画布那边把
+   * Vue Flow 的左上角加半个尺寸换算过来（尺寸只有渲染层知道，见 `layout/index.ts`）。
+   *
+   * 第一次落点顺手把 `layout` 提到 `manual`：那是契约的准入门（"非 manual 不许带
+   * 坐标"），也是"这张图从此有一格是人摆的"这件事在数据里的唯一记号。这个提升与
+   * 坐标写入在**同一次** `applyContent` 里，所以不存在"坐标写了、layout 没跟"的
+   * 半截状态——那半截会让保存直接 422。
+   */
+  function commitNodePosition(id: string, center: { x: number; y: number }): boolean {
+    const current = content.value;
+    if (!current || !isTree(current)) return false;
+    const node = findIn(current, id);
+    if (!node) return false;
+
+    const before = node.pos;
+    // 亚像素差不算改动：缩放会让同一格在两处带上浮点尾数，而"松手了但没动"不该
+    // 记一步撤销（与 `settleDraggedNode` 的容忍度同一口径）。
+    if (before && Math.abs(before.x - center.x) < 0.5 && Math.abs(before.y - center.y) < 0.5) {
+      return false;
+    }
+
+    const patched = replaceContainer(current, id, root => setNodePosition(root, id, center));
+    if (!isTree(patched)) return false;
+    const raised = patched.layout === 'manual' ? patched : { ...patched, layout: 'manual' as const };
+    if (!applyContent(raised, true)) return false;
+    status.value = '已移动节点位置，记得保存。';
+    return true;
+  }
+
   function renameTitle(title: string) {
     if (!content.value) return;
     const next = title.trim();
@@ -3691,6 +3809,10 @@ export const useMindMapStore = defineStore('mindmap', () => {
     // 上一张图的锚点属于上一棵树，留着它下一次内容变化会按一个不存在的 id 去锚。
     viewAnchor.value = null;
     resetHistory();
+    // 换图时把手势模式归零：它是界面态，不是这张图的属性。紧接着 `freeLayout` 会按
+    // 新图自己的 `layout` 重新回答"要不要摆位置"（`manualLayout` 那一半），所以打开
+    // 一张别人摆过的图仍然直接进摆位置模式。
+    freeLayoutMode.value = false;
     status.value = `已打开导图，版本 ${record.version}。`;
   }
 
@@ -3716,6 +3838,9 @@ export const useMindMapStore = defineStore('mindmap', () => {
     // 画布空了，锚点也就没有意义（同 `loadMap`）。
     viewAnchor.value = null;
     resetHistory();
+    // 空画布没有"摆位置"可言：留在那个模式里，用户第一张图拖的第一个节点会变成
+    // 一个坐标而不是一条父子关系（同 `loadMap` 的理由，那里有完整说明）。
+    freeLayoutMode.value = false;
     status.value = '新建导图：输入主题生成，或直接在画布上手动编辑。';
   }
 
@@ -5292,6 +5417,15 @@ export const useMindMapStore = defineStore('mindmap', () => {
     commitLabel,
     commitNote,
     setNodeVisualById,
+    // 坐标归属：`freeLayoutMode` 是界面态（这把手势是哪种），`manualLayout` 是数据态
+    // （这张图里有没有人摆过的格子）。`commitNodePosition` 是**唯一**写 `pos` 的入口，
+    // `setFreeLayout(false)` 把整张图还给自动布局。
+    freeLayoutMode,
+    manualLayout,
+    freeLayout,
+    isTreeContent,
+    setFreeLayout,
+    commitNodePosition,
     renameTitle,
     addChildTo,
     addSiblingTo,

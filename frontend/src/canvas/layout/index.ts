@@ -4,6 +4,54 @@ import { layoutFlow, type NodeSize } from './flow';
 import { layoutTidy, type Direction, type LayoutResult } from './tidy';
 
 /**
+ * 用户亲手摆过的那几格（`Node.pos`）盖回布局结果上。
+ *
+ * ## 为什么覆盖在**这一层**，而不是画布组件里
+ *
+ * 布局是坐标的**唯一**产出点（`docs/NODE-DRAG.md` §一），所以"某人摆过这一格"这条
+ * 信息只能在产出点被消费。放到组件里就变成第二个产出点：`edges` 的连线句柄是按坐标
+ * 反推的（`childSide`），坐标分家之后线会从一个位置连到另一个位置。
+ *
+ * ## 判据：有 `pos` 用 `pos`，没有就算
+ *
+ * `Node.pos` 的**存在性**就是"这一格是人摆的还是算的"这个问题的答案——它是契约里
+ * 唯一的那个标记，不需要"手动布局"这种整图级开关来背书。没带 `pos` 的节点一律走
+ * 布局，所以"保存过一次"不会把没拖过的节点固化成旧位置（而那正是自动布局存在的
+ * 理由）。带 `pos` 的节点则在**任何**客户端、任何窗口尺寸下都落在同一格——"两个人
+ * 看到同一张图"在坐标这一项上就成立。
+ *
+ * ## 零 `pos` 时**必须**原样返回同一个对象
+ *
+ * 没有节点带坐标时这里一个字节都不动（连 `positions` 都不复制）。树型布局有大量用例
+ * 逐像素钉着 `layoutTidy` 的产出，任何"顺手包一层"都会让它们全部失去意义——而它们
+ * 是"自动布局没被这次改动碰到"的唯一证据。
+ *
+ * 坐标口径：`positions` 是**节点中心**（见 `LayoutResult`），所以 `Node.pos` 也存中心。
+ * 存左上角会要求这里知道每种图型的节点尺寸（流程图的判定节点比 `NODE_SIZE` 大），
+ * 而尺寸是渲染层的知识，不该在布局层再写一遍。
+ */
+function withPinnedPositions(layout: DiagramLayout, root: MindNode): DiagramLayout {
+  const pinned = new Map<string, { x: number; y: number }>();
+  const stack: MindNode[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    const pos = node.pos;
+    if (pos) pinned.set(node.id, { x: pos.x, y: pos.y });
+    for (const child of node.children) stack.push(child);
+  }
+  if (pinned.size === 0) return layout;
+
+  const positions = new Map(layout.positions);
+  for (const [id, point] of pinned) {
+    // 只覆盖布局算出来的那些 id：`pos` 指向一个已经不在树上的节点（用户删了那一支）
+    // 时静默略过。这与 `branch_digests` 不做键校验是同一条取舍——多出来的键不是
+    // 错误，只是没有意义，而它不该让整张图打不开。
+    if (positions.has(id)) positions.set(id, point);
+  }
+  return { ...layout, positions };
+}
+
+/**
  * 图型 → 布局的分派点。
  *
  * 为什么分派落在**布局层**而不是 `MindMapCanvas.vue`：
@@ -62,11 +110,20 @@ export function diagramTypeOf(content: { diagram_type?: DiagramType } | null | u
  * `tree` 这条分支必须**逐像素**等于 `layoutTidy(root, { direction })`：树布局有
  * 大量用例钉着坐标，任何参数换值、任何中间层归一都会让它们一起变。所以这里对它
  * 不做任何加工，原样透传（`direction` 没给就什么都不传，与旧调用的入参一字不差）。
+ *
+ * 收尾那道 `withPinnedPositions` 不破坏这条承诺：没有任何节点带 `pos` 时它返回的是
+ * **同一个** `LayoutResult` 对象（连 `positions` 都不复制），既有用例仍然逐像素相等。
+ * 换句话说，"这次改动有没有碰到自动布局"由"那张图有没有用户摆过的节点"决定，
+ * 而不是由代码路径决定。
  */
 export function layoutDiagram(input: DiagramInput): DiagramLayout {
   const { root, edges = [], diagramType = 'tree', direction } = input;
 
-  if (diagramType === 'fishbone') return layoutFishbone(root);
-  if (diagramType === 'flowchart') return layoutFlow(root, edges);
-  return layoutTidy(root, direction === undefined ? {} : { direction });
+  const layout = diagramType === 'fishbone'
+    ? layoutFishbone(root)
+    : diagramType === 'flowchart'
+      ? layoutFlow(root, edges)
+      : layoutTidy(root, direction === undefined ? {} : { direction });
+
+  return withPinnedPositions(layout, root);
 }
