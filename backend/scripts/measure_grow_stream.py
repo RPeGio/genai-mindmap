@@ -27,7 +27,6 @@ SOURCE_NAME = "1706.03762v1.pdf"
 # 与 run-backend.bat 同一套（只是把库换成副本，避免真跑污染 data/mindmaps.db）
 os.environ.setdefault("MINDMAP_LLM_MODE", "model")
 os.environ.setdefault("MINDMAP_LLM_BASE_URL", "https://api.deepseek.com")
-os.environ.setdefault("MINDMAP_LLM_API_KEY", "sk-7961cf33c9c94110b749e800adfb067d")
 os.environ.setdefault("MINDMAP_LLM_MODEL", "deepseek-chat")
 os.environ.setdefault("MINDMAP_LLM_MODEL_DEEP", "deepseek-reasoner")
 os.environ.setdefault("MINDMAP_EMBEDDING_PROTOCOL", "openai")

@@ -33,7 +33,8 @@ DATA = BACKEND / "data"
 BLIND = DATA / "blind"
 SAMPLES = Path(__file__).with_name("acc_samples.json")
 BASE_URL = os.environ.get("MINDMAP_LLM_BASE_URL", "https://api.deepseek.com")
-API_KEY = os.environ.get("MINDMAP_LLM_API_KEY", "sk-7961cf33c9c94110b749e800adfb067d")
+# 密钥只从环境变量来（run-backend.bat 设，那个文件不进 git）。
+API_KEY = os.environ["MINDMAP_LLM_API_KEY"]
 MODEL = os.environ.get("MINDMAP_LLM_MODEL", "deepseek-chat")
 
 PAIRS = ["S08", "S09", "S10", "S14"]      # 上一轮判为"跑题"的四条

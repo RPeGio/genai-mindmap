@@ -29,7 +29,8 @@ if str(BACKEND) not in sys.path:
 
 BLIND = BACKEND / "data" / "blind"
 BASE_URL = os.environ.get("MINDMAP_LLM_BASE_URL", "https://api.deepseek.com")
-API_KEY = os.environ.get("MINDMAP_LLM_API_KEY", "sk-7961cf33c9c94110b749e800adfb067d")
+# 密钥只从环境变量来（run-backend.bat 设，那个文件不进 git）。
+API_KEY = os.environ["MINDMAP_LLM_API_KEY"]
 MODEL = os.environ.get("MINDMAP_LLM_MODEL", "deepseek-chat")
 
 RUBRIC = """你是第三方验收评分员。下面给出一份【材料】和一张据它生成的思维导图（缩进大纲
