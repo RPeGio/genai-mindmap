@@ -52,6 +52,7 @@
 | 生成链路为什么切四步、为什么删了又恢复整树 | [ONE-CALL.md](ONE-CALL.md) → [ONE-PATH.md](ONE-PATH.md) | 当前主路径的实测与红线判定，以及那次删除的决策与订正 |
 | 哪份属于哪一档、为什么 | 本文件第三节 + `check_doc_map.py` 的 docstring | 四档的定义与"不设 `dead`"的理由都在那个 docstring 里 |
 | 要给 AI / agent 立规矩 | [AGENTS.md](../AGENTS.md)、[PROMPT-IMPERATIVES.md](PROMPT-IMPERATIVES.md)、`.agents/skills/*/SKILL.md` | 仓库级规范、提示词里的祈使句、三个可复用的改代码套路 |
+| 要重写前端界面、加页面、改布局 | [FRONTEND-REWRITE-PLAN.md](FRONTEND-REWRITE-PLAN.md) → [FRONTEND-REWRITE-HANDOFF.md](FRONTEND-REWRITE-HANDOFF.md) → [USER-GUIDE-DELTA-2026-11-28.md](USER-GUIDE-DELTA-2026-11-28.md) | 先是施工图（令牌 / 路由 / 下沉时序 / 阶段判据），再是现状盘点到行号，最后是真机逐条核出来的需求清单 |
 
 ---
 
@@ -79,6 +80,7 @@
 | reference | `docs/API.md` | API 与数据契约 | — |
 | reference | `docs/ARCHITECTURE.md` | 系统架构设计 | — |
 | reference | `docs/ARCHITECTURE_ADDENDUM.md` | 架构增量附录 | — |
+| reference | `docs/BACKEND-HANDOFF-2026-11-29.md` | 后端配合交接（2026-11-29） | — |
 | entry | `docs/BACKLOG.md` | 待办台账 | — |
 | reference | `docs/BLIND-SCORING.md` | 四维盲评：修复之后重打（20 条 × 4 维） | — |
 | reference | `docs/BRANCH-CAP.md` | 一级分支条数：不设限的来龙去脉，与"按偏好"那套的设计留档 | — |
@@ -108,6 +110,7 @@
 | archive | `docs/FOLD-RETIRED.md` | 折叠退休：为什么"折而不裁"最后还是把内容拿走了 | [VIEW-COLLAPSE.md](VIEW-COLLAPSE.md) |
 | reference | `docs/FREE-MODELS.md` | 免费的模型档：为什么是动态的，以及实测到的东西 | — |
 | reference | `docs/FRONTEND-REWRITE-HANDOFF.md` | 前端全面重写的交接材料（2026-11-29） | — |
+| reference | `docs/FRONTEND-REWRITE-PLAN.md` | 前端重写方案（2026-11-29） | — |
 | reference | `docs/FULL-CONTEXT.md` | 全塞还是按支检索：一次实测与一条被改掉的提示词 | — |
 | reference | `docs/GENERATE-REPAIR-SELFCHECK.md` | 生成收尾的两件便宜事：确定性修复 + 结构自检 | — |
 | reference | `docs/GENERATION-PIPELINE-NOTES.md` | 生成链路的边界与流式：一轮修复记录 | — |
