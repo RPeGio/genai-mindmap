@@ -9,13 +9,11 @@
 from __future__ import annotations
 
 import ast
-import importlib
 import sys
 from pathlib import Path
 
 import pytest
 
-from app.core import textfold
 from app.core.textfold import KEPT_CONTROLS, fold_control_chars
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
