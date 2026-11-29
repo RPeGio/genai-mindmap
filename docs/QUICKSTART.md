@@ -10,6 +10,13 @@
 > 这份文档的形态抄的是 `docs/acceptance-scripts/journey.spec.mjs`：那道闸只回答
 > "一个新用户照着手册走，能不能拿到一张能用的图"。区别是它用真浏览器跑，
 > 这里用你。
+>
+> 而**这份文档本身现在也有一道闸**：`docs/acceptance-scripts/cold-start.spec.mjs`
+> 从一个空目录照这五步做一遍（连 `git clone` 一起），最后在浏览器里拿到一张图。
+> 它不许知道你我知道的事——`git clone`、`pip install -r requirements.txt`、
+> `backend\scripts\start-dev.bat` 这些命令都是**逐字**从本文里取的，开跑前先核一遍；
+> 改了这里的写法而没改它，它会红。所以改这份文档时顺手跑一次它，理由与判据见
+> `docs/COLD-START.md`。
 
 ---
 
@@ -96,7 +103,7 @@ backend\scripts\start-dev.bat
 2. 找 `psql`（PATH 优先，退回到 `C:\Program Files\PostgreSQL\*\bin`——Windows
    安装包默认不把 bin 加进 PATH，这是最常见的"装了我以为有"）
 3. 定连接串：环境变量 `MINDMAP_PG_DSN` > `backend\.env` > 内置本地约定
-4. **库里没有 `mindmaps` 就建一个**，然后跑 `init_schema`（20 张表建到终态）
+4. **库里没有 `mindmaps` 就建一个**。**表不在这建**——见下一小节
 5. 没有 `backend\.env` 就从 `backend\.env.example` 拷一份，**然后起后端和前端**
 
 **怎么知道这步过了**：脚本自己会等 `/api/health` 真的返回 200，并打印
@@ -112,6 +119,37 @@ backend\scripts\start-dev.bat
 ```
 
 脚本退出码 0 = 过了。**不设任何密钥也能走到这里**——这就是这一步的设计判据。
+
+### 常见误解：表不用你建
+
+**不要手工跑 `init_schema`，也不要照任何旧笔记里的 `python -c "from app.db.schema
+import init_schema; init_schema()"` 做一次。** 不需要，而且更慢。
+
+事实只有一条，位置是 `backend/app/main.py:42`：**后端的 lifespan 每次启动都跑
+`init_schema()`**，把 20 张表与索引建到终态。它自身幂等（`CREATE TABLE IF NOT
+EXISTS` + `ADD COLUMN IF NOT EXISTS`，都是服务端原子判据），多 worker 同时启动也
+安全。所以：
+
+> `/api/health` 回 200 ⟹ 表已经建好了。
+
+这个蕴含不是巧合：uvicorn 在 lifespan 的 startup 返回之前**不接受请求**，而
+`init_schema()` 就在 startup 里、且是同步调用——它没跑完，`/api/health` 就不会有
+响应。第 4 步等的那 200，本来就是建表的判据。
+
+三种你可能会想"那我手工建一次"的场合，逐个说清为什么都不该：
+
+| 你想的理由 | 实际 |
+|---|---|
+| "后端起来之前，总得有人先把表建好" | 起后端之前脚本只做两件事：psql 探测、建库。**两者都不读表**。没有"表还没建"的时间窗 |
+| "手工跑一次更快" | 更慢。那条命令是另起一个 python 进程，实测 **20.4 秒**，其中约 20 秒在等它自己打开的连接池关不掉（`couldn't stop thread 'mindmap-worker-N' within 5.0 seconds` ×4）。真正的 DDL 是零点几秒 |
+| "我想把表更新到新版本" | 重启后端就是。加列写在 `app/db/schema.py` 的终态清单里，每次启动补齐 |
+
+**为什么这一小节必须存在**：删掉一个步骤而不解释，下一个人会从别处把它学回来
+（旧笔记、旧群聊、某个脚本的注释）。所以它写在这里，而不是只写进那次提交说明。
+
+配套的行为变化：如果表真建不出来（库连不上、角色没有 `CREATE` 权限），现象是
+后端窗口里一条报错 + `/api/health` 90 秒不响应 → **脚本中止并返回 1**，不再是
+"打个警告继续起前端"。判据从"单独跑一次建表"搬到了"健康检查"，没有丢。
 
 口令不是默认值、或者库在别的机器上时：
 
@@ -200,6 +238,10 @@ docker compose up -d --build
 这份 QUICKSTART 保证的是"能跑起来、能出一张图"。它**不**保证这张图好用，
 也不保证改了代码没有回归——那是另外两类问题，各有各的闸：
 
+- **"明天交给他能不能用"**：`node docs/acceptance-scripts/cold-start.spec.mjs`。
+  它从一个空目录照**这份手册**走一遍——clone、装依赖、起服务、出第一张图——并把每一步
+  的耗时记下来。它答不了"图好不好用"（那是下一条），但它答得了"这五步有没有漏"。
+  红了先判是"文档漏了"还是"产品坏了"，见 `docs/COLD-START.md`。
 - **"这版能不能发布"**：`node docs/acceptance-scripts/journey.spec.mjs --repeat=1`，
   真浏览器、真后端、真模型。判据与它答不了什么，见 [JOURNEY-SPEC.md](JOURNEY-SPEC.md)。
 - **"改的这个函数有没有回归"**：`cd backend && pytest`，以及 CI 里那十七道静态闸

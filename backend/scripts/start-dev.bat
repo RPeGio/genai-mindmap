@@ -15,20 +15,39 @@ REM    1. 找 Python（backend\.venv 优先，退回到 PATH 上的 python）
 REM    2. 找 PostgreSQL 客户端（PATH 优先，退回到标准安装目录）
 REM    3. 确定连接串：环境变量 MINDMAP_PG_DSN > backend\.env > 内置本地约定
 REM    4. 库里没有 mindmaps 就建一个（幂等）
-REM    5. 跑 init_schema（幂等，20 张表 + 索引建到终态）
-REM    6. 没有 backend\.env 就从 .env.example 拷一份
-REM    7. 起后端，等 /api/health 真的返回 200
-REM    8. 起前端（/backend-only 时跳过）
+REM    5. 没有 backend\.env 就从 .env.example 拷一份
+REM    6. 起后端，等 /api/health 真的返回 200
+REM    7. 起前端（/backend-only 时跳过）
+REM
+REM  ★ 注意这里**没有**"跑 init_schema"那一步了。表由后端自己在 lifespan 里建
+REM    （`app/main.py:42`，每次启动都跑，幂等）。以前本脚本多跑一遍，理由是
+REM    "起服务之前先把表建好"，但那件事有三处站不住：
+REM      · 顺序上没有任何东西需要它：本脚本在起后端之前的动作只有 psql 探测与
+REM        建库，两者都不读表；
+REM      · 判据上它是重复的：uvicorn 在 lifespan startup 返回之前不接受请求，
+REM        所以 `/api/health` 回 200 就已经蕴含"表建完了"——健康等待本来就是
+REM        建表的判据；
+REM      · 代价是真的：那一遍是另起一个 python 进程，它经 `init_schema()` 打开
+REM        连接池却没人关池，退出时打印四条
+REM        "couldn't stop thread 'mindmap-worker-N' within 5.0 seconds"，
+REM        每次启动白等约 20 秒并往输出里塞噪音（本机实测）。
+REM    代价要说清：删掉它之后，"建表失败"不再由本脚本单独报一句，而由第 6 步的
+REM    健康等待承担。所以那一步的失败**不再是警告而是中止**（见 :backend_timeout）
+REM    ——判据从这一处搬到了那一处，不是丢了。
 REM
 REM  ★ 判据：**一个密钥都不设也能起。** 生成会走 demo 模式（占位图），
 REM    要真出图才需要 MINDMAP_LLM_API_KEY。这条判据是用例之外的人在验的：
 REM    "双击能不能起"曾经是唯一一条没进仓库的路——旧的那份 run-backend.bat
 REM    带着真实 key，被 .gitignore 挡在仓库外面。
 REM
-REM  为什么 4 和 5 要写进脚本，而不是留在文档里：
-REM    迁到 PostgreSQL 之后，"起服务"这件事从"双击"变成了"装 PG、建库、
-REM    跑 init_schema、再起"。这四步里前三步全是幂等的，幂等的活就该由脚本
-REM    做——人做幂等的事，迟早会做成非幂等（改错库、跑两遍、忘了跑）。
+REM  为什么"建库"留在脚本里，而"建表"被删掉了——两条都是幂等的活，判据却不同：
+REM    建库：幂等，**代码替不了你**（连一个不存在的库必然失败），而且它需要知道
+REM          库名/主机/口令，只有本脚本知道。留在脚本里。
+REM    建表：幂等，**代码每次都做**（lifespan 里的 init_schema）。本脚本再做一遍
+REM          就是同一件事做两次，第二遍还得多开一个进程。
+REM    一句话：幂等的活该由脚本做，**代码已经做过的幂等活不该由脚本再做**。
+REM    人做幂等的事迟早做成非幂等（改错库、跑两遍、忘了跑），脚本做也不行——
+REM    同一个动作有两个主人，迟早有一个是旧的。
 REM
 REM  为什么两个服务各占一个窗口：
 REM    放同一个窗口后台跑的话，Ctrl+C 只停得了一个；另一个（uvicorn --reload
@@ -46,8 +65,14 @@ set "BACKEND_PORT=8000"
 if defined MINDMAP_DEV_PORT set "BACKEND_PORT=%MINDMAP_DEV_PORT%"
 REM 前端端口只是 vite 的默认值。被占用时 vite 会自己换一个，末尾会提示看窗口。
 set "FRONTEND_PORT=5173"
-REM 等后端就绪的秒数。首次启动要 import 全部模块并建表，冷启动约 5-20 秒。
-set "HEALTH_WAIT_SECONDS=90"
+REM 等后端就绪的秒数。
+REM **240 秒不是拍出来的**：`cold-start.spec` 在一份 clone 出来的新 venv 上第一次跑
+REM 时，90 秒没等到 `/api/health`（后端最终是起来了，痕迹是它后来能应答、端口一直在听）。
+REM 那次是"依赖刚装完第一次 import"：torch + docling 首次加载在这台 Windows 上是分钟级
+REM （杀软还在扫刚解压的 1.2 GB），第二次起就回到 2–3 秒。所以这个数要按**首次**留量，
+REM 不能按稳态写。原来写 90 秒的后果很具体：超时后脚本只是打个警告继续起前端，
+REM 退出码 0——照着手册的人看到"全绿"，实际后端没起。
+set "HEALTH_WAIT_SECONDS=240"
 
 REM ---- 本地开发约定（唯一一处把口令写进仓库的地方）----------------
 REM 口令 postgres/postgres 是 PostgreSQL 官方安装包与官方镜像的默认口令，
@@ -175,7 +200,7 @@ if defined MINDMAP_PG_DSN (
     set "DSN_SOURCE=内置本地约定"
 )
 
-REM ---- 4/5. 建库 + init_schema（都幂等）---------------------------
+REM ---- 4. 建库（幂等）---------------------------------------------
 REM 只有"内置本地约定"这一条路会自动建库：那条路里 db 名、host、口令都是本脚本
 REM 自己定的，它知道该建什么。人给了自己的 DSN 时不去猜库名，只验它通不通。
 echo.
@@ -219,16 +244,9 @@ if "%DSN_SOURCE%"=="内置本地约定" (
     echo 建库        跳过（DSN 是你给的，库应当已存在）
 )
 
-echo 建表        init_schema（幂等）
-pushd "%BACKEND_DIR%"
-"%PY%" -c "from app.db.schema import init_schema; init_schema()"
-set "SCHEMA_RC=%errorlevel%"
-popd
-if not "%SCHEMA_RC%"=="0" (
-    echo [错误] init_schema 失败，退出码 %SCHEMA_RC%。库连得上但建表不行，
-    echo        通常是权限问题：这个角色没有 CREATE 权限。
-    goto :fail
-)
+REM 表不在这里建：后端进程启动时（lifespan）自己建，幂等，每次都补齐到终态。
+REM 这一行只是告诉人"为什么没有那一步"，不要求人做任何事。
+echo 建表        由后端启动时建（本脚本不再单独跑一遍）
 
 REM ---- 端口检查：已经在跑了就别再开一份 ----------------------------
 call :port_busy %BACKEND_PORT%
@@ -274,8 +292,16 @@ echo       后端已就绪（等了 %WAITED% 秒）
 goto :backend_done
 
 :backend_timeout
-echo       [警告] 等了 %HEALTH_WAIT_SECONDS% 秒后端还没响应。
-echo              去看 "backend" 那个窗口的报错。
+REM 以前这里是"警告 + 继续起前端"。删掉脚本里那次 init_schema 之后，这一步成了
+REM **建表唯一的判据**（uvicorn 在 lifespan startup 返回前不接受请求，所以 200
+REM 就蕴含表建完了），所以它必须能中止：把失败留在"警告"里，等于让人带着一个
+REM 没建表的后端去开页面，然后在前端看到一堆 502。
+echo       [错误] 等了 %HEALTH_WAIT_SECONDS% 秒后端还没响应。
+echo              这一步同时也是"建表"的判据：表由后端启动时建，后端没起来
+echo              就等于表没建。去看 "backend" 那个窗口的第一条报错——
+echo              最常见的两条是"连不上库"与"没有 CREATE 权限"。
+echo              （那个窗口留着没关，就是为了让你看到它。）
+goto :fail
 
 :backend_done
 
