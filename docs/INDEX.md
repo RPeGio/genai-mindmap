@@ -171,6 +171,7 @@
 | reference | `docs/TEST-LOAD-SENSITIVITY-TABLE.md` | 负载敏感性实测表（脚本生成，勿手改） | — |
 | reference | `docs/TEST-LOAD-SENSITIVITY.md` | 负载敏感用例的系统性治理：实测表、可算判据、以及该改的是验证口径 | — |
 | reference | `docs/THIN-MATERIAL-BRANCHES.md` | 薄材料上骨架只给两条：现在怎么处置、复跑到了什么 | — |
+| reference | `docs/TRAINING-SAMPLES.md` | 训练样本：edit_events 能变成什么、现在还差多少 | — |
 | reference | `docs/TWO-ARCH-COMPARISON.md` | 同条件对比：整树一次生成 vs 逐支分片 | — |
 | reference | `docs/USER-GUIDE-DELTA-2026-11-28.md` | 用户手册 × 实际界面：差异清单（2026-11-28） | — |
 | entry | `docs/USER-GUIDE.md` | 用户手册：从装好到做出一张有用的图 | — |
