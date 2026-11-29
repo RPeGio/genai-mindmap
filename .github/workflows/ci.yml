@@ -67,6 +67,98 @@ jobs:
           pip install -r requirements.txt
           pip install pytest pytest-cov
 
+      # ruff 一直没有进 CI，代价是三类 lint 漏了三次，每次都是一行、每次都让
+      # `ruff check .` 红过一段时间（`tests/test_few_branches.py` 的 F401、
+      # `scripts/_blind_pack.py:83` 的 F541、`scripts/_probe_join_rule.py` 的 F401）。
+      # n 次里没有一次是难改，全是"没人跑"。
+      #
+      # 版本必须钉死：ruff 的默认规则集随版本变宽，浮动版本会让一次无关的升级把
+      # 历史代码判红，然后人们学会无视这条检查。升级版本应当是独立的一次提交，
+      # 顺带把新增的告警清干净。本地同样是 0.9.10（`python -m ruff --version`）。
+      - name: Lint（ruff）
+        run: |
+          pip install "ruff==0.9.10"
+          python -m ruff check .
+
+      # 探针脚本的另一半保护。`ruff` 管"文件名内"的问题（未使用的导入、空 f-string），
+      # 但它不核对 `from app.x import 名字` 里那个名字还在不在——那是探针脚本跟着
+      # `app/**` 重构漂掉的主要形态。这里补上"能不能加载"与"import 目标还在不在"，
+      # 外加"docs 引用的脚本是否存在""临时产物有没有悄悄落库""部署文档里的开关还有
+      # 没有人在读"。六档的机制与取舍都在 `scripts/check_script_hygiene.py` 的 docstring 里。
+      #
+      # **`load` 档自己物化一棵干净树再跑**（`git ls-files` 复制到临时目录）：它问的是
+      # "这台 CI 上能不能加载"，而开发机上有 `.gitignore` 覆盖的 `backend/data/`。
+      # 2026-11 这里连红五次（7ac8400 / f8bbc0a / b540fd8 / 00a623b / 157f0b5），六条
+      # 违规全是 `_two_arch_*.py` 在模块顶层读 `data/two_arch.json`——本地有那个文件、
+      # 干净 checkout 没有。所以这道闸的结论必须在干净树上取，本地与 CI 才会一致。
+      #
+      # 副作用值得知道：**这一步红，它下面的每一步都不会执行**。五连红期间「文档断言」
+      # 「文档分级」「诊断码两侧」「Test」「零引用棘轮」「OpenAPI 快照」在 CI 上从来没跑过，
+      # 而本地一直绿——"本地全绿"从来没有覆盖到它们。
+      #
+      # 确定性与上面那条棘轮同一标准：判据是 `scripts/`、`docs/`、`.env.example` 的
+      # 树形内容，只有 artifacts 一档读 `git check-ignore`（用来确认产物被忽略而不是游离）。
+      - name: 探针脚本卫生
+        run: python scripts/check_script_hygiene.py --gate
+
+      # 「文档说的事与代码对不对」这一类，一天之内撞了五次（`mindmap_generate` 被写成
+      # "已删除"、`knowledge/search` 被写成"仍是桩"、写成"没有登录/权限"、"开发骨架"、
+      # "画布只有一套布局"）。它们不会让任何用例变红：用例钉的是**代码**，错的是
+      # **关于代码的话**。机制与取舍都在 `scripts/check_doc_claims.py` 的 docstring 里。
+      #
+      # 它是**双向**的：每行是 (事实探针, 事实为真时禁止的句子, 事实为假时禁止的句子)。
+      # 代码一翻回去，闸门自动换掉它禁止的说法——所以它禁的不是"某句话"，
+      # 而是"一句话与代码现在做的事不一致"。
+      #
+      # 为什么它在这里是确定性的：判据是 `app/**`、`tests/conftest.py`、`openapi.json`、
+      # `deploy/`、`tidy.ts` 与 `git ls-files '*.md'` 的**文本与 AST**；路径一律以
+      # `__file__` 为锚，不读数据库、不发网络请求、不读 git 状态或工作区差异。
+      # 唯一"跑代码"的地方是一个受控子进程：它 `import app.agent.tools` 调
+      # `build_registry(...)`（`has_library=False`，不去问库）与各模块的 `*_enabled()`，
+      # 环境按 `tests/conftest.py` 的隔离清单清空。所以在干净 checkout 上与本地读数一致。
+      #
+      # 放在 Test 之前：它和上面那条「探针脚本卫生」同为静态文本判据，失败信息也比
+      # pytest 的更有指向性（直接指出哪句话、与哪条事实冲突、凭什么）。
+      - name: 文档断言与代码一致
+        run: python scripts/check_doc_claims.py --gate
+
+      # 「哪份文档该看、哪份已经过期」这一类。上面那道闸判的是"文档说的与代码做的是不是
+      # 同一件事"，它判不了"读者会不会先读到一份过期的文档"——而本轮撞的就是这个：
+      # 一分钟之内三次在几十份文档里翻原始判断，而两份本该当前门的入口（根目录的
+      # `NEXT-PLAN.md`、`docs/TODO.md`）都过期了。
+      #
+      # 判据是 `docs/INDEX.md` 第三节那张登记表，八条写在 `scripts/check_doc_map.py`
+      # 的 docstring 里：一份不漏、没有死链、`entry` 从 `README.md` 出发两跳可达、
+      # `archive` 必须写清替代物、登记段与 `--write` 的现算结果逐字节一致。
+      #
+      # 为什么它是确定性的：判据是 `git ls-files '*.md'` 的清单、每份文件的首行标题、
+      # `README.md` 与 `INDEX.md` 里的链接文本；不读运行时、不读数据库、不发请求。
+      # `git log` 只在打印归档日期时调用，不参与判据（日期是会漂的数，写进文件就等于
+      # 给自己排一个每轮手抄一遍的活，见 `docs/BACKLOG.md` 第 12 条）。
+      #
+      # 放在「文档断言」之后：两条都是静态文档判据，且这一条的失败信息比 pytest 的贴题
+      # （它直接说哪一份没登记、哪条链接断了、哪份 entry 两跳内到不了）。
+      - name: 文档分级
+        run: python scripts/check_doc_map.py --gate
+
+      # 「这个诊断码有没有事后出口」这一类，机制与取舍在
+      # `scripts/check_diagnostic_sides.py` 的 docstring 里。它把 `app/**/*.py` 里所有
+      # `Diagnostic(code=...)` 按文件分区，凡是**只在 `check()` 之外**产生的码（生成侧
+      # 写得出来、用户点「检查结构」时看不见），都必须在
+      # `docs/DIAGNOSTIC-TWO-SIDES.md` 里有一份判定，否则红。
+      #
+      # 为什么这里**不需要额外依赖、也不 import `app`**：那一半是运行期的（把
+      # `backend/data/acc_trees*` 下 72 棵真树跑一遍 `check()`），而 `data/` 不进 git
+      # （`.gitignore` 里 `data/`），CI 的干净 checkout 上一个真树都没有。脚本因此
+      # 先看有没有树、没有就**声明"运行期未测量"**而不是打印"产出 0 个码"，并且整段
+      # 不 import `app`——判据只剩 `app/**/*.py` 的字面量与 `docs/` 的文本，纯标准库。
+      # 要跑运行期那一半在本机跑（有真树时它自己就会跑）。
+      #
+      # 放在「文档断言」之后：两条都是静态文本/文档判据，也都是"关于代码的话"与代码
+      # 对不对得上；读数是本地与干净 checkout 逐行一致（72 条 other_only 两侧相同）。
+      - name: 诊断码两侧覆盖
+        run: python scripts/check_diagnostic_sides.py --require-documented
+
       # env 里的 DSN 必须显式给：conftest 的默认值指向开发机的
       # postgresql://postgres@127.0.0.1:55433/mindmap_test（那是本机自定义端口，
       # 为了不跟系统装的 PG 抢 5432），CI 的 service 映射在标准 5432 上、且要求
@@ -75,6 +167,22 @@ jobs:
         env:
           MINDMAP_TEST_DSN: postgresql://postgres:postgres@localhost:5432/mindmap_test
         run: pytest -q --cov=app --cov-report=term-missing --cov-fail-under=0
+
+      # 「用例测了函数、没测接线」这一类的静态闸门，机制与理由都在
+      # `scripts/acc3/find_unwired.py` 的 docstring 里。它是**棘轮**不是绝对零：
+      # 基线（`scripts/acc3/unwired_baseline.json`）之外的零引用公开函数才红，
+      # 每条基线都要写理由与 `evidence`，凭据文件被删而条目还在也红。
+      #
+      # 为什么这里不需要额外依赖：脚本只 import 标准库（`ast` / `json` /
+      # `pathlib` / `re` / `collections` / `dataclasses`），上面那条 Install 装的
+      # 东西已经够了。
+      #
+      # 为什么它在这里是确定性的：判据是**三棵源码树的文本**（`app/`、`tests/`、
+      # `scripts/`），不读运行中的服务、不读数据库、不读 git 状态或工作区差异；
+      # 路径一律以 `__file__` 为锚。所以在 CI 的干净 checkout 上与本地逐行一致
+      # （已用一个干净 worktree 对过：515 / 66 / 11 / 5 四个读数相同）。
+      - name: 零引用函数棘轮
+        run: python scripts/acc3/find_unwired.py --gate
 
       # 前端的契约类型由这份快照生成。忘了重新导出时，本地那条 pytest
       # （tests/test_openapi_snapshot.py）会红；这里再多一层：即便快照更新了，
@@ -99,6 +207,18 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
+      # 十六道闸里**唯一需要联网**的一步是下面的 `gen:api`：它走
+      # `npx --yes --prefer-offline openapi-typescript@7.13.0`。为什么没提进
+      # devDependencies：那个版本的 peer 是 `typescript: ^5.x`，而本仓库钉
+      # `typescript ^6.0.3`（2026-11-28 实测：`npm install -D` 直接 ERESOLVE，
+      # 硬装要 `--legacy-peer-deps`，等于在不受支持的组合上跑生成器）。所以改为
+      # 缓存 npx 的包目录：常态下命中缓存不联网，未命中时照旧去拉。
+      - name: 缓存 npx（`gen:api` 的生成器）
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm/_npx
+          key: npx-openapi-typescript-7.13.0
+
       - name: Install
         run: npm ci
 
@@ -111,6 +231,104 @@ jobs:
 
       - name: Test
         run: npm test
+
+      # 用例的成本棘轮：核对每条"贵用例"的超时上限是否还压在满载耗时的 1.5 倍以内
+      # （红线）、2 倍以内（黄线）。三次在负载上翻车（`docs/TEST-LOAD-SENSITIVITY.md`）
+      # 的共同形态是"这一条加宽"，而 CI 只会在下一次 push 时才知道——这里把"哪条其实
+      # 没有余量"提前变成一次静态比对。
+      #
+      # 为什么它是确定性的：判据是 `tests/**/*.spec.ts` 的**文本**（解析 `{ timeout }`）
+      # 加一份落库的基线 `scripts/test-cost-baseline.json`（本机满载实测），
+      # 不跑测试、不读运行时、不读 git 状态；路径以 `import.meta.url` 为锚。
+      # 与后端 job 的 `find_unwired.py --gate` 同一套棘轮语义：基线之外的用例不阻断。
+      #
+      # 放在 `npm test` 之后：先看真实的红，再看"它迟早会红"。
+      - name: 用例成本闸门
+        run: npm run test:cost:gate
+
+      # 「后端加了路由 → client.ts 加了函数 → 没有任何界面代码调用它」这一类静态缺口，
+      # 机器与理由都写在 `scripts/find_unwired.mjs` 的 docstring 里。它是**棘轮**不是
+      # 绝对零：基线（`scripts/unwired_baseline.json`）里的四条各自写着为什么可以零引用，
+      # 闸门只对基线之外的新增报错；基线里的 `evidence` 文件被删掉也会红（豁免的理由
+      # 没了而豁免还在）。
+      #
+      # 为什么这里不需要额外依赖：脚本只 import 标准库（`node:fs` / `node:path` /
+      # `node:url`）加 `typescript`——后者是 devDependencies 里已有的（`vue-tsc` 也靠它），
+      # `npm ci` 之后就在 `frontend/node_modules` 里。`npx` 之类会联网的东西一概没有。
+      #
+      # 为什么它在 CI 上是确定性的：判据是 `src/**`、`tests/**` 与基线 JSON 的**文本**，
+      # 用 `ts.createSourceFile` 数语法树里的标识符（注释里提到函数名不算引用）；不读
+      # 运行时、不读数据库、不读 git 状态或工作区差异，路径一律以 `import.meta.url` 为锚。
+      # 所以在干净 checkout 上与本地逐字节一致（已用一个干净 worktree 对过读数）。
+      #
+      # 顺序：放在 `npm test` 之后、`npm run build` 之前。它比 build 快得多，而失败信息
+      # 比 build 的 TS 报错更贴题（build 只会说"某某没有导出"，说不出"没人调用"）。
+      - name: 零引用棘轮
+        run: node scripts/find_unwired.mjs --gate
+
+      # 第三档静态缺口：**后端有路由、`client.ts` 一行都没有**。
+      #
+      # 上面那道闸看的是"client.ts 的函数没人调用"，它看不见"函数根本不存在"这一档；
+      # 后端 `find_unwired.py` 看的是"路由没人调"，同样看不见。撞出来的五处
+      # （`/knowledge/search` 桩、`link.suggest`、账本三条、实体消解、relations 生成端，
+      # 外加 `memory` 整块 4 个操作）全是人工发现的——这一道把弯折处变成机器判据。
+      #
+      # 判据是两份**文本**求双向差集：`backend/openapi.json` 的 path+method，与
+      # `src/api/client.ts` 语法树里所有请求路径（`request()` / `fetch()` / `postSse()`
+      # 的第 0 个实参）的归一化形式。归一化的全部规则、以及为什么不让 `{}` 通配字面段，
+      # 写在 `scripts/check_route_coverage.mjs` 的 docstring 里。
+      #
+      # 为什么它在 CI 上是确定性的：只读两个已提交的文件加一份基线 JSON，不读运行时、
+      # 不读数据库、不读 git 状态，路径一律以 `import.meta.url` 为锚；唯一的外部依赖是
+      # `typescript`（devDependencies 里已有，`npm ci` 之后就在）。
+      #
+      # 为什么是棘轮而不是绝对零：第一天就有 9 条断链，绝对判据会立刻红、然后被关掉。
+      # 基线（`scripts/route_coverage_baseline.json`）逐条写着这条断链属于哪一类
+      # （gap 该接没接 / stub 桩 / intentional 有意不接 / observability 运维面）以及
+      # 为什么，闸门只对基线之外的新增报错；条目里的 `evidence` 文件被删掉也会红。
+      #
+      # 放在 `契约类型` 之后：那一步保证快照与后端一致，这一步才有意义。
+      # 放在 `Build` 之前：它比 build 快得多，而失败信息比 TS 报错更贴题
+      # （build 只会说"某某没有导出"，说不出"这个端点从来没人请求"）。
+      - name: 断链棘轮（路由 → client）
+        run: node scripts/check_route_coverage.mjs --gate
+
+      # 第四档静态缺口：**函数被调用了，但那个组件从入口到不了**。
+      #
+      # 上面三道闸（后端 `find_unwired.py`、前端 `find_unwired.mjs`、断链）都从
+      # 「有没有人引用」这一侧出发，所以共同缺一层：引用链在某个没接上的地方就断了。
+      # 一个 `.vue` 里写着完整界面（按钮、事件、调 client 函数），只要没被任何可达
+      # 组件 import，用户就永远看不到——而上一道闸会因为那个 client 函数「被调用了」
+      # 而全绿。今天撞过的五处缺口共同的形态就是这一层：代码全在、调用链全通、
+      # 就是没有入口。
+      #
+      # 判据：`@vue/compiler-sfc` 切出 `<script>` / `<script setup>`，`ts.createSourceFile`
+      # 建 import 图，从 `src/main.ts`（`index.html` 的 module 入口；`--root=app` 可换成
+      # 只从 `App.vue` 起做对照）沿**值边**做 BFS——`import type` 编译后整条消失，
+      # 不构成运行时可达。走不到的按 a–e 五档分级（a 真不可达 / b 只经动态 import /
+      # c 纯类型 / d 只在 tests 里被 import / e 死代码），每档的判据写在
+      # `scripts/check_reachability.mjs` 的 docstring 里。
+      #
+      # 为什么它在 CI 上是确定性的：只读 `src/**`、`tests/**` 的**文本**与基线 JSON，
+      # 不读运行时、不读数据库、不读 git 状态或工作区差异，路径一律以 `import.meta.url`
+      # 为锚。两个外部依赖都是 devDependency（`typescript`、`@vue/compiler-sfc`），
+      # `npm ci` 之后就在 `frontend/node_modules` 里，不联网。已用一个干净 worktree
+      # 对过读数：69 个节点 / 66 可达 / 3 不可达，逐行相同。
+      #
+      # 为什么是棘轮：现在 3 条不可达全是 c 档（镜像类型 `types.ts`、生成的
+      # `schema.d.ts`、编译期断言 `contract-check.ts`），它们是**设计上**不该被
+      # import 的，闸门比的是基线。a 档条目除 `reason` 外还要 `ack` 署名：把「完整
+      # 界面但谁都不 import」写进基线等于承认那个界面此刻真的看不见，那比别的豁免
+      # 更该留下痕迹。
+      #
+      # 它看不见什么：算的是 import 图，不是**渲染条件**。被 `v-if` 恒假包着、
+      # 按钮 `:disabled` 恒真、折叠区从未展开的组件在这张图上一律「可达」。这条
+      # 局限与可能的补法写在 `docs/REACHABILITY.md` 的最后一节。
+      #
+      # 顺序：放在「断链棘轮」之后、`Build` 之前。它比 build 快得多，而失败信息比
+      # TS 报错更贴题（build 只会说「某某没有导出」，说不出「这个组件没有入口」）。
+      - name: 可达性棘轮（组件 → 入口）
+        run: node scripts/check_reachability.mjs --gate
 
       - name: Build
         run: npm run build

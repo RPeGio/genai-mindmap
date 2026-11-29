@@ -273,6 +273,30 @@ def _table_defaults(conn, carried: list[str], target: list[dict[str, Any]],
 # ---------------------------------------------------------------- 搬运
 
 
+#: NUL 字节。**SQLite 允许 TEXT 里含它，PostgreSQL 直接拒收**
+#: （`psycopg.DataError: PostgreSQL text fields cannot contain NUL (0x00) bytes`）。
+#: 实测本机库就有（`runs` 表里的老记录），而一条脏值会把整张表的导入打断——
+#: 报错只说"有 NUL"，不说是哪一行哪一列。
+_NUL = "\x00"
+
+
+def _scrub(rows: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+    """把 TEXT 值里的 NUL 剥掉。
+
+    **为什么是剥掉而不是中止**：`\x00` 在文本里没有语义（不可显示，JSON 里也必须
+    转义成 `\\u0000` 才合法），搬过来只是少一两个字节，而读它的代码按字符切分、
+    不依赖它的存在。宁可搬进来少两个不可见字节，也不要为了一条脏值把 220 条运行
+    记录挡在门外——**这条路径的全部价值就是"数据别丢"**。
+
+    只动 `str` 值：`bytes` 列（`chunk_vectors.vector` 这类）里的 0x00 是正常数据。
+    """
+    return [
+        tuple(value.replace(_NUL, "") if isinstance(value, str) and _NUL in value else value
+              for value in row)
+        for row in rows
+    ]
+
+
 def _insert_rows(conn, table: str, columns: list[str], rows: list[tuple[Any, ...]]) -> None:
     """分批 `INSERT ... ON CONFLICT DO NOTHING`。
 
@@ -292,7 +316,7 @@ def _insert_rows(conn, table: str, columns: list[str], rows: list[tuple[Any, ...
     sql = (f"INSERT INTO {_quote(table)} ({names}) VALUES ({placeholders}) "
            "ON CONFLICT DO NOTHING")
     for start in range(0, len(rows), BATCH):
-        conn.executemany(sql, rows[start:start + BATCH])
+        conn.executemany(sql, _scrub(rows[start:start + BATCH]))
 
 
 def _migrate_table(conn, legacy: sqlite3.Connection,

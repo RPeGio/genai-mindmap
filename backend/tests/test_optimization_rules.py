@@ -24,6 +24,7 @@ from app.contracts.diagnostic import DiagnosticLevel, SuggestionKind
 from app.contracts.mindmap import MindMapContent
 from app.contracts.source import Source, SourceKind
 from app.optimization import service
+from app.optimization.repair import READABLE_LABEL_CHARS
 from app.optimization.service import (
     NOT_SUGGESTED,
     _SUGGESTION_OF_CODE,
@@ -116,10 +117,22 @@ def _closure_codes() -> set[str]:
             _leaf("e", "重复项"),
             _leaf("f", "没有说明的叶子"),
         ])),
+        # 标题超过画布的一行两列（`READABLE_LABEL_CHARS`）——渲染口径那条
+        _map(_node("r", "根", [_leaf("g", "字" * (READABLE_LABEL_CHARS + 1))])),
         # 深度上限
         _chain(8),
         # 同级近义
         _map(_node("r", "根", [_leaf("a", "数据处理"), _leaf("b", "数据预处理")])),
+        # 跨支同核但没被 relations 指认
+        _map(_node("r", "根", [
+            _node("s1", "课程内容", [_leaf("s11", "第二部分 进程与线程（8 学时）")]),
+            _node("s2", "学时分配", [_leaf("s21", "进程与线程 8 学时")]),
+        ])),
+        # 跨支逐字同名（只差空白）—— 它也在 `check()` 里，不再是生成链路的私产
+        _map(_node("r", "根", [
+            _node("t1", "实验安排", [_leaf("t11", "内核模块编写 4 次")]),
+            _node("t2", "实验考核", [_leaf("t21", "内核模块编写4次")]),
+        ])),
     ]
     codes: set[str] = set()
     for content in contents:
@@ -141,6 +154,8 @@ def test_every_emitted_code_is_mapped_or_has_a_written_reason():
     explicit = {
         "HEADING_ONLY_BRANCH", "SINGLE_CHILD", "DUPLICATE_LABEL",
         "SHALLOW_BRANCH", "MISSING_DETAIL", "NEAR_DUPLICATE_LABEL", "DEPTH_LIMIT",
+        "CROSS_BRANCH_UNLINKED", "CROSS_BRANCH_DUPLICATE",
+        "LABEL_OVERLONG_IN_DELIVERY",
     }
     assert explicit <= codes, codes
 
@@ -157,6 +172,52 @@ def test_suggestion_kinds_are_action_words():
     assert SuggestionKind.add_detail.value == "add_detail"
     used = set(_SUGGESTION_OF_CODE.values())
     assert {SuggestionKind.dedupe, SuggestionKind.expand, SuggestionKind.add_detail} <= used
+
+
+# ------------------------------------------------- 1.5 渲染口径：标题在画布上会不会被截
+#
+# 这条判据原先只在生成收尾报（`agent/tools.py::_generate` 的最后一段），用户点
+# 「检查与建议」时一条都看不见。它搬进 `check()` 的依据与前一轮的跨支那条是同一条：
+# 纯函数（`overlong_labels`）、产物可判（只量 label 字数）、而且用户从画布上**看不出**
+# 这件事——他看到的是"标题被截成半句"，看不出"那半句本可以不断"。
+#
+# 三个数各有各的活，搬的时候最容易拿错：
+#   `READABLE_LABEL_CHARS` = 24 = 前端 `stores/mindmap.ts::TRUNCATE_CHARS`
+#        画布截断口径。这条码量的是它：超了就会被 `line-clamp-2` 截成半句。
+#   `GENERATED_LABEL_MAX_CHARS` = 16
+#        生成侧硬切。16 < 24，所以正常生成的标题在画布上**不会被截**；而"切点落在
+#        半个词上"是生成那一刻的事——事后树上只剩切短的标题，判不到。那正是
+#        `LABEL_CLIPPED_TO_GENERATED` 不搬的理由，与这条不是一回事。
+
+
+def test_a_label_too_long_for_the_canvas_is_reported_by_check():
+    """超了截断口径就报 warn，没超不报——边界取 `READABLE_LABEL_CHARS`。"""
+    at_limit = "字" * READABLE_LABEL_CHARS
+    over = "字" * (READABLE_LABEL_CHARS + 1)
+
+    assert _of_code(check(_map(_node("r", "根", [_leaf("a", at_limit)]))),
+                    "LABEL_OVERLONG_IN_DELIVERY") == []
+
+    reported = _of_code(check(_map(_node("r", "根", [_leaf("a", over)]))),
+                        "LABEL_OVERLONG_IN_DELIVERY")
+    assert len(reported) == 1, "一条说清整棵树，不逐节点刷屏"
+    assert reported[0].level is DiagnosticLevel.warn
+    assert str(READABLE_LABEL_CHARS) in reported[0].message
+    assert "截成半句" in reported[0].message
+    # 预览里要有原文：只说「有 1 个节点超长」等于让用户自己在全树上找。
+    assert over in reported[0].message
+
+
+def test_the_overlong_judgement_has_exactly_one_implementation():
+    """生成侧与事后侧是**同一个函数对象**，不是两份凑出同样的结果。
+
+    这条码原先由 `agent/tools.py` 自己量、`check()` 不量。搬过来时若两边各留一份
+    实现，"结果一致"能靠凑，"同一个对象"凑不出来——前一轮跨支那条已经把这条规矩
+    钉过一次（`test_cross_branch_judgement_has_exactly_one_implementation`）。
+    """
+    from app.optimization import repair
+
+    assert service.overlong_labels is repair.overlong_labels
 
 
 # ---------------------------------------------------------------- 2. 近义（规则层）
@@ -384,6 +445,161 @@ def test_note_counts_as_a_body_so_a_user_written_note_is_not_called_empty():
     missing = _of_code(check(content), "MISSING_DETAIL")
     assert len(missing) == 1
     assert missing[0].evidence.split() == ["d", "e", "f"]
+
+
+# ------------------------------------------------ 3.5 跨支同核（未指认）
+
+# 这一节的来历：`docs/CROSS-BRANCH-DUPLICATES.md` §八 的三次真跑里，加了交叉指认
+# 规则之后 red 从 6 降到 0 —— 而 red 归零**不是**因为第二处消失了，是模型把 label
+# 改写成近义再补一条 relations。逐字判据当场失明，"成功"于是成立。这一节的用例钉的
+# 就是那个空洞：`CROSS_BRANCH_UNLINKED` 只在"改写过、且没指认"这一档说话。
+
+
+def _rels(*pairs: tuple[str, str]) -> list[dict]:
+    return [
+        {"id": f"rel_{index}", "source": source, "target": target,
+         "kind": "references", "why": "这两处是同一件事", "provenance": "ai"}
+        for index, (source, target) in enumerate(pairs, start=1)
+    ]
+
+
+def _map_with_rels(root: dict, pairs: tuple[tuple[str, str], ...] = ()) -> MindMapContent:
+    return MindMapContent.model_validate(
+        {"title": "图", "root": root, "relations": _rels(*pairs)})
+
+
+def test_cross_branch_same_thing_without_relation_is_reported():
+    """同一件事写成近义两处、又没有一条关系指认 → 一条 warn 汇总。"""
+    content = _map(_node("r", "根", [
+        _node("a", "课程内容", [_leaf("a1", "第一部分 概述（4 学时）")]),
+        _node("b", "学时分配", [_leaf("b1", "概述 4 学时")]),
+    ]))
+    found = _of_code(check(content), "CROSS_BRANCH_UNLINKED")
+    assert len(found) == 1
+    assert found[0].level is DiagnosticLevel.warn
+    assert found[0].node_id is None            # 汇总一条，不落单个节点
+    assert "1 处" in found[0].message
+    assert "概述" in found[0].message
+    assert found[0].evidence.split() == ["a1", "b1"]
+
+
+def test_a_declared_relation_silences_it_in_both_directions():
+    """有 relations 就是"指认过了"，方向无关 —— 反向那条也算。"""
+    root = _node("r", "根", [
+        _node("a", "课程内容", [_leaf("a1", "第二部分 进程与线程（8 学时）")]),
+        _node("b", "学时分配", [_leaf("b1", "进程与线程 8 学时")]),
+    ])
+    assert _of_code(check(_map_with_rels(root, (("a1", "b1"),))), "CROSS_BRANCH_UNLINKED") == []
+    assert _of_code(check(_map_with_rels(root, (("b1", "a1"),))), "CROSS_BRANCH_UNLINKED") == []
+
+
+def test_verbatim_cross_branch_names_stay_with_the_other_code():
+    """逐字同名（只差空白）归 `CROSS_BRANCH_DUPLICATE`，两条码不许落在同一对上。
+
+    两个检查器分工：那条说"这句话出现了两遍"，这条说"这两处你打算怎么处理，图上
+    读不出来"。同报一次等于让用户看两条说同一件事的诊断。
+    """
+    content = _map(_node("r", "根", [
+        _node("a", "实验安排", [_leaf("a1", "内核模块编写 4 次")]),
+        _node("b", "实验考核", [_leaf("b1", "内核模块编写4次")]),
+    ]))
+    assert _of_code(check(content), "CROSS_BRANCH_UNLINKED") == []
+    # 让位不能变成"两边都不报"：逐字那一档必须由另一条码接住，而那条码现在也在
+    # `check()` 里（见下面那条用例）。
+    assert len(_of_code(check(content), "CROSS_BRANCH_DUPLICATE")) == 1
+
+
+def test_verbatim_cross_branch_names_are_visible_from_check():
+    """逐字同名（只差空白）跨两支 → **`check()` 自己**要报得出来。
+
+    它原先只在生成链路里报：`agent/tools.py` 的 `_cross_branch_duplicates` 算好、
+    由 `_generate` 追加一条诊断。于是同一张图，生成时能发现的问题，用户点
+    「检查与建议」（`/optimization/suggest` → `check()`）时**一点都看不见**——
+    而那个按钮是他唯一能主动点的自查入口。
+
+    判据搬家的唯一验收点就是这一条：`check()` 得把它说出来。
+    """
+    content = _map(_node("r", "根", [
+        _node("a", "实验安排", [_leaf("a1", "内核模块编写 4 次")]),
+        _node("b", "实验考核", [_leaf("b1", "内核模块编写4次")]),
+    ]))
+    found = _of_code(check(content), "CROSS_BRANCH_DUPLICATE")
+    assert len(found) == 1
+    assert found[0].level is DiagnosticLevel.warn
+    # 汇总一条（与 `MISSING_DETAIL` 同一条取舍），不落单个节点：跨支这一对没有
+    # "哪一个节点错了"这回事。
+    assert found[0].node_id is None
+    # message 里的名字是**折叠空白之后**的那个说法（判据的 key），不是节点上的原文
+    # ——两者差一个空格，是同一条判据的既有写法，搬家时不动它。
+    assert "内核模块编写4次" in found[0].message
+    assert "重复的节点没有被删" in found[0].message
+
+
+def test_cross_branch_judgement_has_exactly_one_implementation():
+    """跨支逐字判据**只有一份**：生成链路与事后检查调的是同一个函数对象。
+
+    没有这条，"两套判据分居两处"会安静地回来——而它回来时的表现就是
+    「生成时能发现、事后检查看不见」，正是这条账要修的东西。`is` 断言比"两边
+    结果一致"硬：结果一致可以用两份实现凑出来，同一个对象不能。
+    """
+    from app.agent import tools
+    from app.optimization import cross_branch
+
+    assert tools._cross_branch_duplicates is cross_branch.cross_branch_duplicates
+
+
+def test_same_parent_and_ancestor_chain_are_not_cross_branch():
+    """同父是 DUPLICATE/NEAR 的地盘；同一条祖先链是层级问题。两者都不算跨支。"""
+    same_parent = _map(_node("r", "根", [
+        _leaf("a", "第一部分 概述"), _leaf("b", "概述 4 学时"),
+    ]))
+    assert _of_code(check(same_parent), "CROSS_BRANCH_UNLINKED") == []
+
+    # 父子同名（S07 的「力矩与转动定律」）：父既当条目又当分组
+    chain = _map(_node("r", "根", [
+        _node("a", "第二部分 刚体转动", [
+            _node("a1", "力矩与转动定律", [_leaf("a11", "转动惯量")]),
+        ]),
+        _node("b", "另一支", [_leaf("b1", "力矩与转动定律")]),
+    ]))
+    assert _of_code(check(chain), "CROSS_BRANCH_UNLINKED") == []
+
+
+def test_unlinked_is_one_summary_not_one_per_pair():
+    """3 对 → 1 条诊断，message 里带对数与样本（S02 一次能出 8 对，逐对报会淹掉面板）。"""
+    content = _map(_node("r", "根", [
+        _node("x", "课程内容", [
+            _leaf("x1", "第一部分 概述（4 学时）"),
+            _leaf("x2", "第二部分 进程与线程（8 学时）"),
+            _leaf("x3", "第三部分 调度与并发（6 学时）"),
+        ]),
+        _node("y", "学时分配", [
+            _leaf("y1", "概述 4 学时"),
+            _leaf("y2", "进程与线程 8 学时"),
+            _leaf("y3", "调度与并发 6 学时"),
+        ]),
+    ]))
+    found = _of_code(check(content), "CROSS_BRANCH_UNLINKED")
+    assert len(found) == 1
+    assert "3 处" in found[0].message
+
+
+def test_core_label_strips_numbering_and_quantity_but_keeps_ordinary_words():
+    """剥前缀/尾缀的边界：只剥序号与"数量+单位"，不碰正文。
+
+    这一条是判据精度的全部——阈值版（2-gram Dice ≥ 0.5）在库里 28 棵树上假阳性
+    210 对：「第二章 8 学时」与「第五章 6 学时」、「WebSocket」与「Socket 编程」都
+    被判成同一件事。所以"剥什么"要逐个钉住。
+    """
+    core = service._core_label
+    assert core("第一部分 概述（4 学时）") == core("概述 4 学时") == "概述"
+    assert core("第二部分 进程与线程（8 学时）") == core("进程与线程8学时") == "进程与线程"
+    assert core("一、本次评审范围") == "本次评审范围"
+    assert core("M2：术语库与机译接入") == "术语库与机译接入"
+    # 编号不同 → 核心词不同（这一档最容易被相似度判据误判）
+    assert core("第二章 8 学时") != core("第五章 6 学时")
+    # 裸"一"开头的正文不能被当成序号剥掉
+    assert core("一般原理") == "一般原理"
 
 
 # ---------------------------------------------------------------- 4. 模型层

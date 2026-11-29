@@ -38,7 +38,9 @@ import re
 import time
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
-from typing import Any, Callable, Collection, Iterator, Literal, Protocol, Sequence, TypeVar
+from typing import (
+    Any, Callable, Collection, Iterator, Literal, Mapping, Protocol, Sequence, TypeVar,
+)
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -87,17 +89,23 @@ from app.contracts.mindmap import (
     normalize_icon,
 )
 from app.contracts.ops import OpBatch, OpError
-from app.contracts.source import Source, SourceKind, SourceMetadata, SourceUsage
+from app.contracts.source import (
+    Source,
+    SourceKind,
+    SourceMetadata,
+    SourceUsage,
+)
 from app.generation import budget
 from app.generation.service import (
     CONTENT_FREEDOM_CONTRACT,
     CONTEXT_TOKEN_LIMIT,
     DETAIL_NO_SOURCE_RULES,
-    DETAIL_PROMPT,
     EXTERNAL_TRUST_RULES,
+    MIN_BRANCHES,
     GenerationError,
     apply_free_tier_ceiling,
     chat_async,
+    detail_prompt,
     estimate_input_tokens,
     max_tokens_cap,
     thinking_block,
@@ -105,6 +113,8 @@ from app.generation.service import (
 )
 from app.generation.stream_partial import collect_new_nodes, parse_partial
 from app.knowledge import external as external_knowledge
+from app.knowledge import graph_extract
+from app.knowledge import graph_ingest
 from app.knowledge import graph_store
 from app.knowledge import library as knowledge_library
 from app.knowledge.query_plan import _material_snippets, plan_branches, plan_query
@@ -112,15 +122,30 @@ from app.mindmaps.edges import UNRESOLVED_ENDPOINT, clean_edges
 from app.knowledge.service import (
     EXTERNAL_SOURCE_KINDS,
     LEAF_MAX_CHARS,
+    OUTLINE_MAX_ITEMS,
+    OUTLINE_MIN_TITLE_CHARS,
     EvidenceHit,
+    KeepPolicy,
     SourceFilter,
     filter_sources,
     heading_outline,
+    heading_outline_by_source,
     outline_coverage,
+    search_exact_blocks,
     search_multi,
     search_parent,
 )
 from app.optimization import nli
+from app.optimization import verify as verify_step
+# 跨支逐字同名的判据**只有一份**，在 `optimization/cross_branch.py`。这里保留
+# `_cross_branch_duplicates` 这个名字是因为十几个测量脚本与用例按
+# `from app.agent.tools import _cross_branch_duplicates` 取它——但取到的是**同一个
+# 函数对象**，不是第二份实现（`test_cross_branch_judgement_has_exactly_one_
+# implementation` 用 `is` 钉住）。它原先只活在生成链路里，于是「检查与建议」
+# （`/optimization/suggest` -> `check()`）看不见这一档，那是这条账要修的东西。
+from app.optimization.cross_branch import cross_branch_duplicates as _cross_branch_duplicates
+from app.optimization.repair import AUTO_REPAIRABLE_CODES
+from app.optimization.repair import repair as repair_structure
 from app.optimization.service import check
 from app.prefs import profile as profile_rank
 from app.prefs import service as prefs
@@ -182,9 +207,10 @@ DEEP_CONCURRENCY = 10
 DEEP_DEFAULT_DEPTH = mindmap_contract.MAX_TREE_DEPTH
 DEEP_MAX_DEPTH = mindmap_contract.MAX_TREE_DEPTH
 
-# 二级及以下每个父节点最多几个子节点。一级分支由 `GenerateDeepArgs.branches`
-# 控制（上限 `DEEP_MAX_BRANCHES`），往下的每一层必须收窄：20 × 5 × 5 × 5 连 1000
-# 节点的契约都装不下，而且每层 5 个正是"一屏能扫完"的量。
+# 二级及以下每个父节点最多几个子节点。**一级分支的条数由内容决定**（无上限，见
+# `NO_BRANCH_CAP_RULE`；`GenerateDeepArgs.branches` 是无效字段），只由 `DEEP_MAX_BRANCHES`
+# 兜住画布承载。往下的每一层必须收窄：20 × 5 × 5 × 5 连 1000 节点的契约都装不下，
+# 而且每层 5 个正是"一屏能扫完"的量。
 DEEP_FANOUT = 5
 
 # 一级分支的硬上限。参数模型用 `le=DEEP_MAX_BRANCHES` 引用它，骨架那里也用它截断，
@@ -193,12 +219,14 @@ DEEP_MAX_BRANCHES = 20
 
 # ---------------------------------------------------------------- 两级骨架
 #
-# 一级分支多到二十条时，图宽得没法看：`branches` 只把上限从 8 提到 20，把"塞进一支"
-# 换成了"图很宽"，问题没解决。所以骨架阶段先归成几组：**一级是组，二级才是那二十节**。
+# 一级分支多到二十条时，图宽得没法看：当年把 `branches` 的上限从 8 提到 20 只是把
+# "塞进一支"换成了"图很宽"，问题没解决。所以骨架阶段先归成几组：**一级是组，二级才是
+# 那二十节**。
 #
 # `SKELETON_GROUP_THRESHOLD`（N）：**超过它才分两级**。它必须是一个"再看就数不清"的位置，
-# 不是"比默认值大就分"——`branches` 默认 5，若在 6 就分组，普通主题会被硬拆出 2-3 个
-# 分组，而那种主题本来就没有可归纳的上一层。
+# 不是"比某个默认值大就分"——在 6 就分组，普通主题会被硬拆出 2-3 个分组，而那种主题
+# 本来就没有可归纳的上一层。判据读的是**材料的宽度**（目录行数 / 章数 / 图谱补条），
+# 不读任何模型在读到材料之前填的数（`branches` 已不参与，见 §5.1②）。
 #   10 的依据：调色板是 8 色（`NODE_COLORS`），一级色靠"一色一组"分组，8 色刚好一屏；
 #   而画布横向能扫完的一行也在 10 条上下。<=10 条时扁平已经能读，分组只是多一层点击。
 SKELETON_GROUP_THRESHOLD = 10
@@ -231,7 +259,75 @@ DEEP_MIN_BREADTH = 2
 # 88 条文本。**不预热**时是 20 × 69 = 1380 条（56 批），17 倍——所以
 # `_generate_deep` 里第一支仍然串行检索（预热闸见 `run_branch`），那不是保守，
 # 是成本闸。`_retrieve_branches` 是同一策略的批量实现。
-DEEP_BRANCH_TOP_K = 3
+#
+# **条数不再是 3，而是"分数差不多的都留着"**（`keep=DEEP_BRANCH_KEEP`）：固定取前
+# 3 条在实测里会砍掉大量同分证据——`scripts/measure_topk_threshold.py`（五组真实
+# 材料 × 真实小节标题，`top_k=60` 拿全量）记了三个数：第 3→4 条的跌幅中位只有
+# 0.026（hybrid）/ 0.047（纯 BM25）；被砍掉的第 4–10 条里 **131/140（94%）落在
+# 不同的父块**上，也就是"多给几条"是真的多给信息，不是同一段换个开头。
+# 于是 3 变成**下界**，上界是 `DEEP_BRANCH_KEEP.max_k = 6`。
+#
+# `max_k=6` 而不是 10 是成本闸，不是口味：20 支 × 6 = 120 条父块 ≈ 6 万字，已是
+# 按支检索那一次 prompt 的极限（`docs/RETRIEVAL-KEEP.md` 有真生成的 token 实测）。
+# **`DEEP_BRANCH_TOP_K` 这个名字留着**：它仍是"一支至少几块"的口径，六个测试文件
+# 与 `measu*` 脚本都拿它当锚，改个名字换不来任何信息。
+DEEP_BRANCH_KEEP = KeepPolicy(min_k=3, max_k=6, rel=0.85)
+DEEP_BRANCH_TOP_K = DEEP_BRANCH_KEEP.min_k
+
+# 按分数取数的总开关（`MINDMAP_KEEP_BY_SCORE`，**默认关**）。
+#
+# ## 为什么默认是 0（不是"懒得开"，是量完之后翻回来的）
+#
+# 这个改动的初衷成立：固定 `top_k=3` 会砍掉同分的证据（第 3→4 条跌幅中位 0.026、
+# 被砍掉的 94% 落在不同父块），代码与 `tests/test_keep_by_score.py` 都留着——那是
+# 证据，删了就没人知道量过什么。但**它没有拿到"有收益"的证据**，而当时是默认开的：
+#
+#   1. **首轮那个 +5.9pp 是低端样本造成的假象**。`repeat=3` 之后厚批 on 91.0%、
+#      off 92.1%（方向还偏向 off）——两臂分布完全重叠，**off 不动任何代码也能到
+#      98.9%**。首轮 off 那次 74.8% 落在它自己的低端。
+#   2. **样本间波动是 20–30pp 量级**：厚批两臂各自极差 20.6pp / 19.3pp；薄批（673 字
+#      全塞、**不经过检索**）的 3.7pp 臂间差配 33.6pp 极差，是独立的量级参照。
+#      小于它的臂间差读不出来。
+#   3. **有一条负向信号没量测**：厚批 on 臂 6 次尝试 2 次失败（模型返回非 JSON，
+#      33%），off 臂 3 次 0 失败。方向与"keep 让 prompt 变长（材料字数 1.42–1.68x）"
+#      一致。那是**交不出树**，代价比覆盖率低 1.1pp 高一个量级。
+#
+# 一个默认开的功能让用户承担"收益未证实 + 可能交不出树"的组合，不成立。所以默认翻成 0：
+# 代码、测试、量测脚本都保留，想开的人显式写 `MINDMAP_KEEP_BY_SCORE=1`。
+# 下一个想翻回来的人，先把上面三条推翻——判它需要每臂 5–10 轮 + **与树规模无关**的
+# 指标（`node_count` 臂内极差就有 16–64，覆盖率的分母自己会漂）。
+#
+# 三条口径：
+#
+#   - `0`（缺省）→ 四个调用点都传 `keep=None`，**逐字节回到"取排序后前 N 条"**；
+#   - `1` → 按 `KeepPolicy` 取，条数落在 `[min_k, max_k]`；
+#   - 真生成的 A/B（`scripts/measure_generation_strategy.py --keep on|off`）就是靠它跑。
+KEEP_BY_SCORE_ENV = "MINDMAP_KEEP_BY_SCORE"
+
+
+def keep_by_score_enabled() -> bool:
+    """按分数取数是否生效。**默认关**；显式 `1/on/true/yes` 才开。
+
+    正列举真值而不是"不在假值集合里"：默认关时两种写法等价，而正列举让"改默认值"这件
+    事只需要改一个字面——与实际行为一致，也免得空串被当成开。
+    """
+    return os.getenv(KEEP_BY_SCORE_ENV, "0").strip().lower() in {
+        "1", "on", "true", "yes"}
+
+
+def branch_keep() -> KeepPolicy | None:
+    """按支检索用的 policy；总开关关着时返回 `None`（= 旧口径）。"""
+    return DEEP_BRANCH_KEEP if keep_by_score_enabled() else None
+
+
+def detail_keep() -> KeepPolicy | None:
+    """章内检索用的 policy；总开关关着时返回 `None`。"""
+    return DETAIL_RETRIEVAL_KEEP if keep_by_score_enabled() else None
+
+
+def rag_keep() -> KeepPolicy | None:
+    """`rag_query` 用的 policy；总开关关着时返回 `None`。"""
+    return RAG_QUERY_KEEP if keep_by_score_enabled() else None
 
 # 一支最多发几路查询：标题 + 2 条同义问法（`query_plan.plan_branches`）。
 #
@@ -377,6 +473,90 @@ def library_available() -> bool:
             and library_source_count(drop_external=library_drop_external()) > 0)
 
 
+# ---------------------------------------------------------------- 库参与生成
+#
+# 知识库此前只有**一条**入口：模型自己想起来调 `rag_query`。`_generate` 的三步
+# （骨架 / 结构 / 说明）一次都不碰库，于是"库里有 1265 块切好的原文"这件事对
+# "什么都没上传、只给一个主题"的生成完全没有影响——用户看到的是纯模型知识。
+#
+# 这一段把同一个检索（`search_parent(..., library=True)`，与 `rag_query` 逐字段相同）
+# 挪到 `_intake` 里：**生成之前由代码主动查一次库**，过门的父块作为一节证据拼进
+# prompt。
+#
+# ## 三源优先级
+#
+#   ① `request.sources`（用户这次传的）→ ② 库检索（本地、免费、0.1–1 秒）→
+#   ③ 外部检索（联网、6 秒、会失败）。
+#
+# "补足"的判据是**已有材料字数**：`_intake` 在外部检索之后算一次
+# `len(sources)` 的合计，低于 `LIBRARY_SUPPLEMENT_CHARS`（3000）才查库。三条依据：
+#
+#   - 3000 字 ≈ 6 个父块（450–700 字/块），是一棵 20 节点树"每节点一条引用"的
+#     下限（20 × ~100 字引文 + 冗余）。低于它，用户那批材料撑不起这棵树；
+#   - 实测库能提供的量就在这个量级：10 个主题过门后合计 424 / 467 / 2566 / 4286 /
+#     4700 字（见 `docs/LIBRARY-IN-GENERATE.md` 第 1 节）。用户自己给到 3000 字以上
+#     时，库的边际贡献已被材料覆盖，而**库里没有一份是用户上传的**——两份不同主题的
+#     材料混在一起只会让"按支检索"面对一堆无关候选；
+#   - 不用 `SHORT_MATERIAL_CHARS`（300）当这道闸：那个数管的是"材料太短、切不出可
+#     检索单元"，与"库能不能补"是两件事。300–3000 字之间恰恰是最需要补的区间。
+#
+# ## 为什么门用 reranker 的分，而不是 BM25 / 余弦
+#
+# 这是本能力能不能成立的全部。实测量了三档（`docs/LIBRARY-IN-GENERATE.md` 第 1 节）：
+#
+#   - `score` 是 RRF 名次分（第 1 名恒 0.0164、第 8 名恒 0.0147），**没有绝对含义**，
+#     任何阈值都筛不了；
+#   - `score_bm25` **方向是反的**：库里真相关但用词泛的主题（「海绵城市建设」，8 条
+#     全部相关）BM25 只有 1.31–1.89，而库里没有的主题（「量子计算的基本原理」）撞上
+#     课程大纲里的"基本/原理/计算"拿到 6.11–9.94。按 BM25≥5 过门 = 挡掉 8 条真证据、
+#     放进 4 条噪声；
+#   - `score_vector` 区分度不够：噪声能到 0.571（量子计算），真相关能低到 0.562
+#     （碳中和那两篇摘要），两个分布重叠。
+#
+# `rerank_score`（[0,1] 的 cross-encoder 概率）在两档上分得开：8 个主题里真相关
+# 0.584–0.890、无关 0.191–0.294，中间空着 0.29→0.58。所以门取 0.6。
+#
+# **代价是每次生成多 0.9–1.4 秒**（rerank 一次往返；不开重排时库检索本身 18–200ms）。
+#
+# **重排不可用时 fail-closed**：`MINDMAP_RERANK=0` 或 reranker 挂了时 `rerank_score`
+# 全是 None，门就没有判据。这时**不用库**并报一条诊断——上面那三档数字说明，没有
+# rerank 的库命中一半以上是跑题块，宁可不补。
+LIBRARY_IN_GENERATE_ENV = "MINDMAP_LIBRARY_IN_GENERATE"
+# 已有材料合计到这个字数就不查库（依据见上面那段）。
+LIBRARY_SUPPLEMENT_CHARS = 3000
+# 一次库检索取几条父块。与 `rag_query` 的缺省 top_k 同量级：8 条父块 ≈ 4000–5600 字，
+# 再多也只是把 prompt 撑长，而模型能用的引用数由节点数决定。
+LIBRARY_GENERATE_TOP_K = 8
+# 过门线。实测真相关最低 0.584、无关最高 0.294（8 个主题）。
+LIBRARY_RELEVANCE_GATE = 0.6
+# 过门的命中少于这个数就不补：一条命中撑不起一节证据，只会在 prompt 里留一句
+# 与其它材料对不上的孤证，而它占掉的仍是"每个节点都要引用"的额度。
+LIBRARY_MIN_HITS = 2
+
+
+def library_in_generate_enabled() -> bool:
+    """生成时是否主动查库。默认**关**，显式写 `1/on/true/yes` 才算开。
+
+    判定方式与 `library_search_enabled` / `external_knowledge_enabled` 同一套
+    （正列举真值），缺省值不同是刻意的：这个能力会改变"有材料/没材料"这条主分支
+    的形状（库命中会让 `sources` 变成非空，于是模型被要求每个节点都写引用），
+    要由数字与用户选择决定，不由默认值决定。
+    """
+    return (os.getenv(LIBRARY_IN_GENERATE_ENV, "0").strip().lower()
+            in LIBRARY_SEARCH_TRUTHY)
+
+
+# 库检索没补上时的原因。取值与 `_library_supplement` 的出口一一对应，
+# `_library_supplement_diagnostic` 每种给一句不同的话——"这次没用库"有五种来路，
+# 折成一句"没命中"会让"重排没开"与"库里确实没有"看起来一模一样。
+LIBRARY_SKIP_NO_LIBRARY = "no_library"
+LIBRARY_SKIP_ENOUGH_MATERIAL = "enough_material"
+LIBRARY_SKIP_NO_HIT = "no_hit"
+LIBRARY_SKIP_NO_RERANK = "no_rerank"
+LIBRARY_SKIP_FEW_HITS = "few_hits"
+LIBRARY_SKIP_ERROR = "error"
+
+
 # ---------------------------------------------------------------- 外部知识检索开关
 #
 # 用户只输一个主题时（`request.sources` 为空，或材料太短被降级），这条链路原先
@@ -450,6 +630,196 @@ EXTERNAL_OFF_NOTE = "你在设置里关掉了联网检索"
 # 看到的是"树长完了，然后卡住半分钟"。帧形状与外部检索完全一样（开始一帧没有
 # `count`、结束一帧带条数），所以前端不用为它分叉。
 DETAIL_STAGE = "detail"
+
+# 「按章切」那条路的结构 `stage` 帧标识。它与 `DETAIL_STAGE` 是**两段不同的等待**：
+# 这条路把结构那一次调用换成了 N 次（实测 12 章 15–25 秒）。这一段里现在**也有**
+# `node_grow`（每章的结构调用各自边收增量边报，见 `_slice_one`），所以这个标识
+# 不再表示"一个节点都不长"，只用于区分"卡在按章写结构"还是"卡在写说明"。
+# 文案由 `detail` 承载，这个标识只用于前端与日志。
+SECTION_SLICE_STAGE = "section_slice"
+
+# 一条引文的上限。与 `SourceRef.quote` 的 `max_length=300` 同源（那边是硬边界）：
+# 模型偶尔会抄一整段，超过 300 时**截断**而不是整条丢掉——截断留下的是真原文，
+# 丢掉留下的是零引用。提示词里写的也是这个数（`SECTION_SLICE_REF_RULES`）。
+SECTION_SLICE_QUOTE_CHARS = 300
+
+# ---------------------------------------------------------------- 一级分支概括
+#
+# 画布默认只画 40 个节点（`canvas/view-collapse.ts`），被截断的父节点上有一枚 `+N`
+# ——它证明"这里还有 N 个直接孩子"，证明不了"这一支一共还有多少、讲的是什么"。
+# 后者只有在一级分支上才答得出来，而一级分支只有几条、位置固定。
+#
+# 数字是免费的（前端 `countSubtree` 自己数），**文案要调模型**：这是本轮唯一新增的
+# 一次调用，所以它有独立开关，且默认关。
+BRANCH_DIGEST_ENV = "MINDMAP_BRANCH_DIGEST"
+
+# 一次调用要概括几条一级分支的上限与输出预算。
+#
+# 上限与 `MAX_NODE_CHILDREN`（50，`Node.children` 的契约上限）**同一个数**：超过它的
+# 一级分支根本存不进契约，所以 50 就是"所有合法树都能一次覆盖"的那个界。取 20 会让
+# 库里那棵 50 支的探针树有 30 支永远没有概括——而"为什么这 30 支没有角标"在界面上
+# 查不出来（`docs/VIEW-COLLAPSE.md` §九 记着那棵树）。
+#
+# 一条概括 8–12 字，50 条约 600 字 ≈ 900 token；给 2000 是给 JSON 骨架与模型偶尔
+# 多写一句留的余量。**不给 `_max_tokens(ctx)`**：那条口径是"这一次要写多少个节点的
+# 正文"，与"写几十句短标题"差两个数量级，照它发包只会让模型以为自己该长篇大论。
+BRANCH_DIGEST_MAX_BRANCHES = 50
+BRANCH_DIGEST_MAX_TOKENS = 2_000
+
+# 每条一级分支往下看几个子节点的 label。3 个足够定性（"训练与并行"这种概括来自
+# 下面那三个子节点叫什么），而**不塞 `detail`**：一段 80–150 字的说明 ×6 支会把
+# 这一节的输入从两百字撑到一千字，而概括恰恰是"只看目录"比"读完正文"更准的任务。
+BRANCH_DIGEST_CHILD_SAMPLES = 3
+
+
+def branch_digest_enabled() -> bool:
+    """是否在一级分支上写概括。默认**关**，显式写 `1/on/true/yes` 才算开。
+
+    判定与 `library_in_generate_enabled` / `external_knowledge_enabled` 同一套。
+    默认关的理由与这几天所有新功能一致：它多一次模型调用（实测 1.87 秒 / 5 组），
+    而"这一支还有多少节点"这条信息在没有概括的情况下由 `+N` 与顶部「显示 N / M」
+    已经说了一部分——要不要为剩下的那一半付这笔钱，由数字决定，不由默认值决定。
+    """
+    return (os.getenv(BRANCH_DIGEST_ENV, "0").strip().lower()
+            in LIBRARY_SEARCH_TRUTHY)
+
+
+# ---------------------------------------------------------------- 结构自检回路
+
+
+# 这条回路是"检查"那一步，不是"生成"那一步——`docs/SUBAGENT-VS-SELFCHECK.md`
+# 第六节那句话的落地：**该分的是检查，不是生成**。生成分片会失去全局视野
+# （跨支重复 31% vs 12%），检查分项不会（它本来就是在全局视野下做的）。
+#
+# 它买到的是现状唯一给自己定义过的缺陷：`CROSS_BRANCH_DUPLICATE` 那条诊断存在、
+# 15% 的图命中、且明写着"只报不删"，而**逐字判据看不见的那一类**（同义不同词的
+# 跨支重复）在七条规则里没有任何一条管。实测两张真图各 +1 次调用：跨支重复
+# 6→0 / 4→0（逐字召回 100%），另抓到 8 条语义重复与 2 条内容跑题；精度 22/25。
+#
+# **产出是清单，不是动作**：88% 的精度意味着自动改会伤到那 12%，而"可指认"正好
+# 对上用户真正要的东西（哪一支错了能定位）。所以这条回路一个节点都不删。
+SELF_CHECK_ENV = "MINDMAP_SELF_CHECK"
+
+# 一次审查调用的输出预算。一条 `{node_id, kind, problem, fix}` 约 60–90 字，实测
+# 两张真图报 15 / 10 条。给 4000 token 是给"问题多、每条要说清"留的余量，同时
+# 不让它有机会把清单写成一篇报告——`_detail_ask` 那边的教训同源。
+SELF_CHECK_MAX_TOKENS = 4_000
+
+# 一份清单最多留几条。真实产物 10–15 条，30 条已经过了"一屏看不过来"的线；
+# 超出的部分**丢掉尾部并记数**（`dropped`），不静默截断。
+SELF_CHECK_MAX_ISSUES = 30
+
+# 每条问题的两个自由文本各自的上限。它们要显示在诊断/面板上，不是文章：
+# `problem` 说清"是什么问题"，`fix` 说清"怎么改"，各 80 字足够。
+SELF_CHECK_TEXT_CHARS = 80
+
+#: 只认这四类。**值域写死而不是让模型自由发挥**：一个"其他问题"桶会让清单变成
+#: 谁都能往里丢东西的地方，而界面上要按 kind 分组计数（`data.self_check.counts`）。
+SELF_CHECK_KINDS = (
+    "cross_branch_duplicate",
+    "semantic_duplicate",
+    "off_topic",
+    "level_odd",
+)
+
+#: kind 的中文名（诊断文案用）。与 `_AUTO_REPAIR_RULE_NAMES` 同一条规矩：诊断里
+#: 说人话，`data` 里留机器值。
+_SELF_CHECK_KIND_NAMES = {
+    "cross_branch_duplicate": "跨支重复",
+    "semantic_duplicate": "语义重复",
+    "off_topic": "内容跑题",
+    "level_odd": "层级异常",
+}
+
+SELF_CHECK_PROMPT = """你是思维导图的审稿人。别人已经写好了一张导图，你要找出**结构性问题**。
+
+你只会看到**目录**：一级分支、缩进的下级节点、每个节点后面的 id。看不到说明文字，
+所以只报"靠标题与位置就能判定"的问题。
+
+只报下面四类，每条都要给出**清单里那个 id**（`(id=…)` 括号里的一串）：
+
+1. `cross_branch_duplicate` —— 同一个说法挂在**两条不同的一级分支**下，字面相同。
+2. `semantic_duplicate` —— 同一件事换了说法，在同一张图里出现不止一次（同父或跨支
+   都算）。例：「监督学习：依赖标注信号」与「监督学习：从标注数据学映射」。
+3. `off_topic` —— 这个节点与它所在的一级分支、以及整张图的主题都不是一回事。
+4. `level_odd` —— 层级异常：父子其实是同一层的两种说法（白占一层），或者节点挂错
+   了层（本该在别的分支下）。
+
+判据要严：**宁少不滥**。这份清单会原样交给用户去核对，报错一条的代价比漏掉一条大。
+拿不准就不报。
+
+不要报下面这几类（它们不是问题）：
+- 「某个节点只有一个孩子」——父子可能本来就是两层不同的内容；
+- 标题长短、用词风格、有没有编号前缀；
+- 缺失的细节（你看不到正文，判断不了）。
+
+只返回一个 JSON 对象，不要别的话：
+
+{"issues":[{"node_id":"a1","kind":"semantic_duplicate","problem":"一句话说清问题","fix":"一句话说清怎么改"}]}
+
+没有问题时返回 {"issues":[]}。"""
+
+
+def self_check_enabled() -> bool:
+    """是否在结构写完之后再跑一次自检。默认**关**，显式写 `1/on/true/yes` 才算开。
+
+    默认关的理由与这几天所有新增模型调用一致（`branch_digest_enabled` 同一套判定）：
+    它是 **+1 次调用、3–5 秒、约 1.2 k 输入 token**，而一次生成已经有 3–5 次要等。
+    收益是真的（上面对比度那一段），但"要不要为它多等五秒"该由数字决定，不由默认值
+    决定——这条默认值本身也是数字：实测一次调用买到 22/25 条站得住的问题。
+
+    `tests/test_agent_self_check.py::test_without_the_switch_there_is_no_self_check_call_and_no_key`
+    钉着"关着时产出与没有这个功能时逐字节相同"（连 `data` 的键集都不多一个）。
+    """
+    return (os.getenv(SELF_CHECK_ENV, "").strip().lower()
+            in GRAPH_SKELETON_TRUTHY)
+
+
+# ---------------------------------------------------------------- 收尾的确定性修复
+#
+# `optimization/service.check()` 报七种结构码，其中**三条的修法唯一**
+# （`optimization/repair.AUTO_REPAIRABLE_CODES`）：合并同级重名永远并进第一个、
+# 压单子链永远外层并进内层，结果与"分段跑还是一趟跑"无关。那三条可以在生成收尾
+# 顺手做掉，**零模型调用**。
+#
+# 收益是实测的（`docs/SUBAGENT-VS-SELFCHECK.md` 第五节）：79 张真实产物里 37 张
+# 存在"一个节点只有一个孩子"的冗余层，共命中 116 次——那是模型一口气写完整棵树
+# 时的典型形状。这些图今天要用户自己点一次「一键修复」才拿到同样的结果。
+AUTO_REPAIR_ENV = "MINDMAP_AUTO_REPAIR"
+
+#: 关掉它的三个写法。用 `_FALSY` 而不用 `_TRUTHY`：这条**默认开**，与
+#: `graph_outline_enabled` / `mixed_skeleton_enabled` 同一套判定。
+_AUTO_REPAIR_FALSY = frozenset({"0", "off", "false", "no"})
+
+
+def auto_repair_enabled() -> bool:
+    """生成收尾是否顺手跑一遍确定性修复。默认**开**。
+
+    默认开而其余新功能默认关，唯一理由是这笔账的方向相反：它一次模型调用都不花
+    （`optimization/repair.py` 里没有任何网络调用），买到的是 37/79 张图的冗余层。
+    一个零成本、结果可撤销、只动"修法唯一"那三条的动作，默认关等于让它永远不发生。
+
+    留着开关不是为了"要不要省这次调用"（没有调用可省），是为了**能复现接线之前
+    的产物**：那份报告里所有数字都取自那条路，而"这棵树被自动修过"与"模型本来就
+    这么写"在产出上必须分得开——分得开的唯一办法是能把它关掉重跑。
+    """
+    return (os.getenv(AUTO_REPAIR_ENV, "1").strip().lower()
+            not in _AUTO_REPAIR_FALSY)
+
+
+#: 修复动作的中文名（诊断里用）。与 `RepairKind` 是两个值域：这里按**规则**说，
+#: 因为用户读诊断时问的是"哪条规则动手了"。
+_AUTO_REPAIR_RULE_NAMES = {
+    "DUPLICATE_LABEL": "合并同级重名",
+    "SINGLE_CHILD": "压掉单子链",
+    "HEADING_ONLY_BRANCH": "把只是标题的一级分支并进它唯一的子节点",
+}
+
+#: `data["auto_repair"]["items"]` 最多列几条。实测真实产物单张最多 74 步（190 节点
+#: 那张「碳中和的主要方面」），30 条已经覆盖了"一张正常的图会被改多少"的量级；
+#: 超出的报 `items_truncated`，不静默截断。
+AUTO_REPAIR_MAX_ITEMS = 30
+
 
 # 用户**自己把联网检索关掉**时的那句话。单独提成常量有两个理由：
 #
@@ -710,21 +1080,26 @@ class ToolRegistry:
 class GenerateDeepArgs(BaseModel):
     """分片生成的入参。
 
-    `branches` 与 `points_per_branch` 是**期望值**而不是硬约束：骨架给多给少一条
-    都继续，展开不足只补那一支。把它们写成严格契约，等于把模型的一次抖动
-    升级成整次失败。
+    `branches` 是**历史遗留的无效字段**（填了不影响产出，见下面那段注释）；
+    `points_per_branch` 是**期望值**而不是硬约束：骨架给多给少一条都继续，
+    展开不足只补那一支。把它写成严格契约，等于把模型的一次抖动升级成整次失败。
     """
 
     model_config = ConfigDict(extra="forbid")
     topic: str = Field(min_length=1, max_length=1000, description="中心主题，用用户的语言")
-    # 上限 20 是按契约反推的，不是拍的：最少每支 2 个要点，一个分支占 3 个节点，
-    # 1000 节点理论能放 333 支；真正限制它的是可读性——超过二十条一级分支，
-    # 图会宽到没法看。原来的 8 没有任何依据，长材料（比如二十几节的讲义）
-    # 天然会有更多一级节点，卡在 8 等于逼模型把不相关的东西塞进同一支。
-    # 下限曾经 ge=3：模型不能请求更少的骨架。`MIN_BRANCHES` 删掉之后它成了
-    # 同一道门槛的另一半（模型"自己要求自己给 3 条"），同样放开——条数按需定，
-    # 这个参数只保留"上限"那半个语义。
-    branches: int = Field(default=5, ge=1, le=DEEP_MAX_BRANCHES, description="一级分支数量上限")
+    # **不删字段，只把 description 改成它现在真正的用途（= 没有用途）**。
+    # `docs/BRANCH-CAP.md` §5.1① 记的就是这个字段：一级分支条数改成由内容决定
+    # （`NO_BRANCH_CAP_RULE`）之后，`app/` 里已经没有一处读它（`test_branches_arg_is_inert`
+    # 钉着"填 3 与填 20 产出逐字节相同"）。
+    #
+    # 为什么不是删掉字段（那一节说两种处置都可以）：本模型的 `model_config` 是
+    # `extra="forbid"`，删字段等于**模型凭旧记忆传 `branches` 时整次工具调用校验失败**
+    # ——把"参数是噪音"升级成"参数是故障"。而仓库里四十余处用例与五个度量脚本仍在显式
+    # 传它（它们钉的是别的行为，不读这个值），删字段还要连它们一起改。工具参数不进
+    # `openapi.json`（同节 §2 已核），两种处置都不触发契约变更，所以选不制造新故障的那种。
+    branches: int = Field(
+        default=5, ge=3, le=DEEP_MAX_BRANCHES,
+        description="已废弃：一级分支条数由内容决定，填什么都不会改变结果")
     points_per_branch: int = Field(default=3, ge=2, le=5, description="每条一级分支下至少要有几个要点")
     # 深度同样只是**预算**而不是硬契约：额度不够时会被截短并标 `partial`，
     # 而不是把整次生成判成失败。
@@ -769,10 +1144,11 @@ class GenerateArgs(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     topic: str = Field(min_length=1, max_length=1000, description="中心主题，用用户的语言")
-    # 与 `GenerateDeepArgs.branches` 同一个区间：它同时是**要求**和**上限**
-    # （骨架给多了会被截到 `DEEP_MAX_BRANCHES`）。下限曾经 ge=3，与
-    # `MIN_BRANCHES` 一起删掉——条数按需定（理由见 `GenerateDeepArgs.branches`）。
-    branches: int = Field(default=5, ge=1, le=DEEP_MAX_BRANCHES, description="一级分支数量上限")
+    # 与 `GenerateDeepArgs.branches` 同一处置、同一理由（见那一处注释）：条数由内容定
+    # （`NO_BRANCH_CAP_RULE`），这个字段一处都不读，只把 description 改成实话。
+    branches: int = Field(
+        default=5, ge=3, le=DEEP_MAX_BRANCHES,
+        description="已废弃：一级分支条数由内容决定，填什么都不会改变结果")
     diagram_type: Literal["tree", "flowchart", "fishbone"] = Field(
         default="tree",
         description="图型：tree 思维导图（默认）/ flowchart 流程图（可带附加边）/ fishbone 鱼骨图",
@@ -816,10 +1192,26 @@ class AuditTreeArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+# `rag_query` 的条数口径：**`top_k` 从此是下界**，实际条数由分数定（3–8）。
+#
+# 为什么把它也动态化：这条是模型唯一能自己调的检索入口，而它原来被 `le=5` 钉死、
+# 默认 5。实测（`scripts/measure_topk_threshold.py`）说明这不是"模型要不要更多"的
+# 问题——第 4 名与第 3 名的分差中位只有 0.026，模型说"要 5 条"时第 6 条常常只差
+# 0.03 分，砍掉它没有任何依据。`max_k=8` 与 `LIBRARY_GENERATE_TOP_K=8` 同量级，
+# `le` 从 5 放宽到 10 只是**允许**模型要得更多（它仍可以只要 3 条）。它**不进**
+# `openapi.json`：`RagArgs` 是 `ToolSpec.args_model`，schema 由
+# `contracts/agent.py::ToolSpec.parameters` 在运行时 `model_json_schema()` 生成，
+# FastAPI 的 `/openapi.json` 里没有工具参数（改完跑过 `scripts/export_openapi.py`，
+# 无 diff）。放宽它是为了"下界"这个新语义，不是为了改 HTTP 契约。
+RAG_QUERY_KEEP = KeepPolicy(min_k=3, max_k=8, rel=0.85)
+
+
 class RagArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
     question: str = Field(min_length=1, max_length=500)
-    top_k: int = Field(default=5, ge=1, le=5)
+    #: **下界**，不是条数：`_rag` 把它当 `RAG_QUERY_KEEP` 的下界用。给 5 意味着
+    #: "至少 5 条"，最多 8 条（`RAG_QUERY_KEEP.max_k`）。
+    top_k: int = Field(default=5, ge=1, le=10)
     # 检索前置的元数据过滤条件，原样透传给 `search_sources`（形状见
     # `knowledge.service.SourceFilter`）。用 dict 而不是模型字段，是为了让
     # "模型乱填过滤条件"这件事在工具入口被吸收成"不过滤"，而不是变成一次
@@ -1014,13 +1406,52 @@ def _count_nodes(root) -> int:
     return 1 + sum(_count_nodes(child) for child in root.children)
 
 
-def _clip_tree(content: MindMapContent, limit: int) -> tuple[MindMapContent, int]:
+def _take_nodes(node: Node, budget: int) -> tuple[Node | None, int]:
+    """保留 `node` 及其子树的前 `budget` 个节点（前序），返回 `(节点, 实际保留数)`。
+
+    `_clip_by_branch` 的支内裁剪器。与 `_clip_tree` 的递归是同一套前序，只是**名额
+    由调用方给**——一支一个额度，用完就停，不去借邻支的。
+    """
+    if budget <= 0:
+        return None, 0
+    kept: list[Node] = []
+    used = 1
+    for child in node.children:
+        if used >= budget:
+            break
+        sub, taken = _take_nodes(child, budget - used)
+        if sub is not None:
+            kept.append(sub)
+            used += taken
+    return node.model_copy(update={"children": kept}), used
+
+
+def _clip_tree(
+    content: MindMapContent, limit: int, *, per_branch: int | None = None,
+) -> tuple[MindMapContent, int]:
     """前序保留前 `limit` 个节点，返回 `(裁剪后的内容, 丢掉的节点数)`。
+
+    **生产路径上已经没有人调它了**（`_generate` 不再裁，`_generate_deep` 走
+    `_node_limit` 与 `NODE_BUDGET_CUT`，也不走这里）。留着它 + `tests/test_branch_budget.py`
+    里那几条直接打它的用例，是因为"为什么不该按前序砍尾巴"这件事需要一个**可执行的
+    反面证据**，而文字说明会被后来的人当成一段历史轶事：同一个 61 节点的树、
+    `limit=10`，裁完只剩 1 支——这就是它退休的理由。
 
     **前序**是刻意的：父节点一定排在它自己的子节点前面，所以裁出来的仍是一棵合法
     的树（不会出现"有子无父"）。代价是"一层的末尾被切掉"——第 80 个节点之后的分支
     整支消失，而不是每个分支均匀地少一点。均匀裁剪反而更难解释：用户会看到每个分支
     都缺一两个，说不出"哪里不完整"。
+
+    但**纯前序在配额很小时不是"切掉末尾"，是"后几条分支整条消失"**：名额先被第 1 支
+    的深子树吃光，第 2 支起一个节点都不剩。实测（`docs/GRAPH-SCALE.md` 第 7 节）一份
+    424 字材料、骨架 3 支、`limit=10`：模型写了 39 个节点、3 支齐全，裁完只剩 1 支
+    ——用户显式选了 6 条分支，拿到 1 条。所以 `per_branch` 给定时改成**按支配额**：
+
+        root 占一个，剩下的名额按支均分，每支最多 `per_branch` 个（含分支自己），
+        支内仍按前序。
+
+    这样名额不够时缩的是**每一支的深度**，不是分支数。`per_branch=None` 是纯前序，
+    也就是上面那个"6 支变 1 支"的形态——两条都在用例里钉着。
 
     裁剪之后要重新走一遍契约校验（`model_validate`）：`relations` 可能指向被裁掉的
     节点，`source_usage` 也不会自己变。**先裁再校验**，校验失败仍然如实报错——一次
@@ -1030,18 +1461,30 @@ def _clip_tree(content: MindMapContent, limit: int) -> tuple[MindMapContent, int
     if total <= limit:
         return content, 0
 
-    remaining = [max(0, limit)]
+    if per_branch is None:
+        remaining = [max(0, limit)]
 
-    def walk(node: Node) -> Node:
-        remaining[0] -= 1
-        kept: list[Node] = []
-        for child in node.children:
-            if remaining[0] <= 0:
+        def walk(node: Node) -> Node:
+            remaining[0] -= 1
+            kept: list[Node] = []
+            for child in node.children:
+                if remaining[0] <= 0:
+                    break
+                kept.append(walk(child))
+            return node.model_copy(update={"children": kept})
+
+        root = walk(content.root)
+    else:
+        remaining = max(0, limit - 1)
+        kept_branches: list[Node] = []
+        for child in content.root.children:
+            if remaining <= 0:
                 break
-            kept.append(walk(child))
-        return node.model_copy(update={"children": kept})
-
-    root = walk(content.root)
+            kept_child, used = _take_nodes(child, min(per_branch, remaining))
+            if kept_child is not None:
+                kept_branches.append(kept_child)
+            remaining -= used
+        root = content.root.model_copy(update={"children": kept_branches})
     kept_ids = _node_ids(root)
     relations = [item for item in content.relations
                  if item.source in kept_ids and item.target in kept_ids]
@@ -1057,20 +1500,32 @@ def _clip_tree(content: MindMapContent, limit: int) -> tuple[MindMapContent, int
     return trimmed, total - _count_nodes(trimmed.root)
 
 
-def _shortened_ids(original: Node, trimmed: Node) -> set[str]:
-    """裁剪之后**掉了子节点**的那些节点的 id。
-
-    `_clip_tree` 只做前序裁剪，它不会增删已保留节点的其他字段，所以"子节点个数
-    变少"就是"这一支被切掉了尾巴"。这批节点随后被标成 `expandable="unknown"`：
-    它们是"没长完"，不是"到底了"——把被裁的那批标成 `no`，界面上恰好是唯一还能
-    继续长的地方灰着按钮。
-    """
-    kept = {node.id: node for node in _iter_nodes(trimmed)}
-    return {
-        node.id for node in _iter_nodes(original)
-        if (survivor := kept.get(node.id)) is not None
-        and len(survivor.children) < len(node.children)
-    }
+# ------------------------------------------------- 超出可读性：不折、不裁，只报数
+#
+# 这一段以前是 `_fold_tree`：超过 `INITIAL_MAX_NODES`（80）就把某个父节点下多出来的
+# 兄弟并成一个「其他 N 项」节点——label 报个数、detail 列被并的标题、引用取被并子树
+# 的并集，三档 cap 阶梯 8 → 4 → 2，都折不动才落 `_clip_tree`。它在真实材料上的形态
+# 不是"稍微窄一点"，而是**把一级分支整条抹掉**。三次真实生成（无材料、外部检索关）
+# 的同一棵树上，"折"与"不折"的对照是：
+#
+#     85 节点 / 8 条一级分支  →  47 / 5 支   一个「其他 4 项」吞掉 38 个节点
+#     88 节点 / 7 支          →  54 / 5 支   「其他 3 项」，吞掉 34 个
+#     98 节点 / 9 支          →  49 / 5 支   「其他 5 项」，吞掉 49 个（一半的树）
+#
+# 起因是"折到装得下为止"：超出量只有 5–18 个，而 cap=4 那一趟在根上做的第一件事就是
+# 把后 4 条分支整体收进一个节点。更要紧的是它**不可逆**——被折掉的子树已经不在树里，
+# `node_expand` 走的是模型重新生成，拿不回原来那几个；「其他 3 项」这个 label 也不说
+# 是哪三项（清单在 `detail` 里，得先点开才知道）。
+#
+# 所以现在**不折也不裁**：树上有什么就交什么。可读性是渲染层的事（缩放、平移，以及
+# 将来画布上的折叠），不是内容层可以替用户决定的事；超限只在诊断里报一句实数，让
+# "这棵树有点大"看得见。三条替代路径（塞进契约的某个字段 / 前端默认收起 / 后端另存
+# 一棵被折的子树）各自卡在哪，见 `docs/FOLD-RETIRED.md`。
+#
+# 承载能力不是这里的事：越过**契约上限** `MAX_TREE_NODES`(1000) 的产物在 `_validate`
+# 那一步就被整棵树拒了（`invalid_map`），走不到这一段。所以这条路上没有任何"裁"的
+# 入口——`_clip_tree` 也因此**失去了生产调用方**（详见它的 docstring）。真实生成的
+# 规模实测是 85–157 个节点，本机库里最大的一棵树 561。
 
 
 def _count_refs(root) -> int:
@@ -2189,6 +2644,12 @@ def _slot_from(
     那不是模型写的说明，是标题的后半截，拼进去会得到一句从中间断开的话。宁可
     丢掉那半句，也不要制造一段读不通的正文——真正的长内容应该由 `detail` 承载。
 
+    这条判定在 20 棵验收树上量过（`docs/LABEL-CLIP-VERDICT.md`）：44 个 16 字 label
+    的 `detail` **全部非空、且全部已经含全称**（Kruskal / VLAN / BGP / PNG / Word /
+    21ms / #218 / PostgreSQL / Element Plus……）。所以"丢掉那半句"丢的不是信息，
+    只是标题自己的可读性——残尾没有可搬的必要。**但"切在半个 token 上"是另一件事**，
+    它不归这里管，归 `clip_label`（`#21` 不是 `#218` 的缩写，是另一个 issue）。
+
     `evidence` 是**这一支**的检索结果，逐层传下去：模型多给的那一层里的引用同样
     只能落在本支证据上，否则"只带该支的 hits"就只对第一层成立。
     """
@@ -2417,6 +2878,13 @@ class _GrowStream:
     buffer: str = ""
     reported: int = 0
     accepted: int = 0
+    # 这一路最多报几层（1 = 只报第一层）。None = 不设限。
+    #
+    # 存在的理由与 `quota` 同源：预览必须与最终树同形。按章切那条路（`_slice_one`）
+    # 用 `SECTION_SLICE_DEPTH` 砍层，而 `closed_items` 会把模型写出的**所有**层都
+    # 收进来——模型偶尔多给一层，那些节点在预览里长出来、在最终树里根本不存在。
+    # 深层生成那条路不传它（`None`），行为与加这个字段之前逐字相同。
+    max_level: int | None = None
 
     async def feed(self, delta: str) -> None:
         """收到一段模型输出，把刚写完整的子项报出去。
@@ -2433,6 +2901,7 @@ class _GrowStream:
 
     async def _report(
         self, parent: tuple[int, ...], index: int, item: StreamItem,
+        level: int = 1,
     ) -> None:
         """先报自己，再报模型额外给的下一层。
 
@@ -2445,11 +2914,13 @@ class _GrowStream:
         """
         if self.quota is not None and self.accepted >= self.quota:
             return
+        if self.max_level is not None and level > self.max_level:
+            return
         self.accepted += 1
         await _emit_grow(self.ctx, self.seen, parent, item.label, item.expandable)
         own = (*parent, index)
         for position, child in enumerate(item.children):
-            await self._report(own, position, child)
+            await self._report(own, position, child, level + 1)
 
 
 @dataclass
@@ -2732,6 +3203,104 @@ PLAN_PROMPT = (
     "（icon 塞了两个 emoji，而且骨架不要写子节点）"
 )
 
+# 材料是**要整理的对象**，不是"这类文档怎么写"的范例。**只在有材料时**拼在
+# `plan_system` 末尾（`_generate` 与 `_generate_deep` 同一处，见 `AGENTS.md` 的
+# "骨架被两条生成路共用"）。
+#
+# 为什么必须显式写这一句：骨架那一次看不到材料正文（`_generate` 的"全塞"成本口径那一段
+# 解释了为什么不看），它只拿到主题 + 目录 + 清单。**主题是一份文档的名字时**
+# （"产品需求评审会""研发周例会""某某周报"），模型的默认读法是"用户想了解这类文档"，
+# 于是把一级分支写成「定义与作用 / 内容要素 / 写作要求 / 格式规范 / 整理与发布」——
+# 那不是整理，那是把材料当范文讲写作课。实测（`docs/OFF-TOPIC-AND-FEW-BRANCHES.md`）：
+# 7 条会议纪要里 4 条整棵树的骨架都是这一套，而材料里的三个需求、故障根因、候选人定级
+# 全被压进 detail 当举例。
+#
+# 判据写成"两种意图"而不是"会议纪要要怎样"：这是**通用失效**，不是某一类文档的
+# bug。任何"材料本身是一份产出物、用户想整理它"的场景都中招——课程大纲、周报、
+# 立项书、访谈记录、复盘的形状完全不同，但"材料 = 待整理对象 vs 材料 = 这类文档的
+# 示例"这个岔口对它们每一个都存在。针对某一类文档打补丁等于把这条判据埋掉。
+# 与它配对的那另一半在提取器：目录抽不出来时模型连"材料有什么块"都看不到，
+# 判据再好也只能凭先验猜（`knowledge.service.STRUCTURAL_KINDS`）。
+MATERIAL_AS_OBJECT_RULES = (
+    "\n这次的**材料是要整理的对象，不是「这类文档怎么写」的范例**。"
+    "一级分支写材料里**讲了哪几件事**（有哪些议题、结论、待办、风险、指标、分歧），"
+    "不要把材料归成「定义与作用 / 内容要素 / 写作要求 / 格式规范 / 整理与发布」"
+    "这类通用知识；只有材料本身就在讨论「怎么写这类文档」时，才写这些。"
+)
+
+
+# 骨架少于 `MIN_BRANCHES` 条时的重问提示。**只在有材料时用**（纯主题没有"材料的
+# 其他内容"可指），拼在那一次 user 的末尾——位置即权重，它要压住前面所有关于
+# 条数的判据（`NO_BRANCH_CAP_RULE` 说"按内容定条数"，没说"至少几条"）。
+FEW_BRANCHES_RETRY_RULES = (
+    "上一次只给了 {count} 条一级分支，少于成图要求的 {minimum} 条——这张图会被判无效。"
+    "材料里不止讲了这些事：请按材料**实际讲到的不同事情**重新划分，至少 {minimum} 条，"
+    "每一支都要能在材料里找到依据；不要把一件事拆成两支来凑数，"
+    "也不要重复上一次已经给过的那几条。"
+)
+
+
+def _few_branches_evidence(
+    sources: list[Source], outline_entries: Sequence[Any],
+) -> str:
+    """重问时给模型的"材料里到底有什么"——目录优先，没有目录就给开头几百字。
+
+    为什么要有这一节：重问如果只是把同一段 user 再发一次，答案不会变（实测同材料
+    两次都是 2 条）。要让它能改，必须换**输入**，而不是加重语气。
+
+    目录（`_outline_entries`）是最便宜的证据：它是原文的子集、每条都短。而目录
+    抽不出来的材料（没有编号标题的散文、访谈记录）只剩"开头几段"这一条路——
+    那也正是骨架正常情况下完全看不到的东西。上限按"每份 300 字、最多 3 份"取：
+    重问是一次**补救**，不该按全塞的口径花 token。
+    """
+    titles = [getattr(entry, "title", "") for entry in outline_entries]
+    titles = [title for title in titles if title]
+    if titles:
+        return ("材料自带的章节（逐块至少一条一级分支）：\n"
+                + "\n".join(f"{index}. {title}" for index, title in enumerate(titles, start=1)))
+    heads: list[str] = []
+    for source in sources[:3]:
+        text = " ".join((source.text or "").split())
+        if not text:
+            continue
+        name = (source.filename or source.id or "材料").strip()
+        heads.append(f"{name}：{text[:300]}")
+    return ("材料开头（这份材料真实在讲的事，就在这里）：\n" + "\n".join(heads)) if heads else ""
+
+
+async def _retry_few_branches(
+    ctx: RunContext,
+    plan_system: str,
+    ask: str,
+    plan: "_SkeletonPlan",
+    *,
+    sources: list[Source],
+    outline_entries: Sequence[Any],
+) -> "_SkeletonPlan | None":
+    """一级分支少于 `MIN_BRANCHES` 时的**一次**带证据重问；问不动就返回 None。
+
+    为什么放在工具内部而不是交给模型自己再调一次工具：外层那条重试（`service.run`
+    的 `max_repairs`）发的是**同一段 user**，同材料同提示词，答案确定性相同——验收里
+    那三条 `too_few_branches` 就是这么死在第二次上的（"重试一次仍是 2 条"）。
+
+    这一次的差别只有两处，都在**输入**上：
+      - 末尾多一句"上一次只给了 N 条、这张图会被判无效"（`FEW_BRANCHES_RETRY_RULES`）；
+      - 附上材料里**真实存在的块**（`_few_branches_evidence`：目录，或没有目录时的开头）。
+
+    额度：这条补救要占一次模型调用，**占不到就不做**（返回 None，按原条数继续走
+    降级交付）。它不该因为一次补救把整次运行推到 `budget_exhausted`——那等于为了
+    "多一条分支"把已经花掉的骨架调用也废掉。
+    """
+    if not ctx.reserve_model_call():
+        return None
+    ctx.extra_model_calls += 1
+    hint = FEW_BRANCHES_RETRY_RULES.format(count=len(plan.flat), minimum=MIN_BRANCHES)
+    evidence = _few_branches_evidence(sources, outline_entries)
+    tail = "\n" + hint + ("\n" + evidence if evidence else "")
+    raw = await _chat(ctx, plan_system, ask + tail, max_tokens=_max_tokens(ctx))
+    return _cap_plan(_skeleton_plan(raw))
+
+
 # 流程图骨架。与 `PLAN_PROMPT` 共用同一套 JSON 骨架（`branches` 的形状一字不差），
 # 只多两个东西：**一级分支必须是阶段**，以及**一个 edges 数组**。
 #
@@ -2833,6 +3402,150 @@ FISHBONE_PLAN_PROMPT = (
     "（problem 写成了原因/结论；六类也只给了两类，六类缺一不可）"
 )
 
+# ---- 鱼骨图的类别可变（`MINDMAP_FISHBONE_FREE_CATEGORIES`，默认关）-------------
+#
+# ## 为什么要放开类别
+#
+# 人机料法环测（5M1E）是**制造业现场管理**的维度表。对着「为什么团队协作效率低」
+# 「为什么转化率上不去」这类主题，那六个维度本来就不合适，而上面的提示词明令"必须
+# 正好是这六个、不许改写成别的话题分类"，模型只能扭曲归类：实证的一张图（主题是
+# 人的管理）六类都在，而「料」下面写着「员工技能不足」——那是「人」里的东西。
+# 那不是模型不会分，是它**没有第二个出口**。
+#
+# ## 放开之后靠什么不退化
+#
+# 真正的风险是"类别变成话题分类"，鱼骨图于是退化成普通树。现行提示词用一句
+# "不要改写成别的话题分类"防它，但**没给判据**——类别名本身判不了（「人」既是
+# 话题也是变量）。这里给的是可判的那条界线：
+#
+#   **原因维度是一个可取高低的变量；话题分类是一个领域或职能。**
+#
+# 三个可操作的测试（都写进提示词，正反例各一条）：
+#
+#   1. 因果槽位：「（这个类别）不足 / 缺失 / 偏高 → 主骨上那个为什么」成立吗？
+#      「工具 → 效率低」成立；「人员管理 → 效率低」不成立（它不是变量，是题目）。
+#   2. 还能不能再分：「工具」下面挂的是具体原因（"审批系统要来回切三个页面"）；
+#      「人员管理」下面挂的是**另一个维度**（"招聘慢""培训少"）——那说明它是领域。
+#   3. 正交性：一个原因只能落进一个类别。「工具」与「系统」两份就是重复。
+#
+# 判据之外还有一条**覆盖面**约束（"第三条路"）：类别名自由，但必须覆盖四个成因面
+# 里的至少三个——谁来做（人）/ 用什么做（物）/ 怎么做（法）/ 在哪做（境）。这四类
+# 是 5M1E 去掉"测"之后剩下的那四类，也是 8P、服务业模板都能归进去的最小公约数。
+# 它保住的正是鱼骨图真正值钱的那件事：**逼你把成因面过一遍**。丢掉的是"永远是那
+# 六个名字"，那件事在非制造主题上本来就没有兑现过。
+#
+# ## 用户点名时以用户为准
+#
+# `FISHBONE_TEMPLATES` 是"用户明说要按某套类别画"的词表。这条路以前**不存在**：
+# 请求层没有类别字段（`AgentRunRequest` 只有 `diagram_type`），`diagram_intent`
+# 只认图型词——用户说「按人机料法环测画」，那五个字会当主题的一部分进 prompt，
+# 然后被"必须正好是这六个类别"覆盖。现在开关打开时它至少能被认出来并压过模型自定。
+#
+# 词表里只有 ≤6 个的模板，因为 `MAX_FISHBONE_BONES` 是契约硬上限 6：8P（8 个）
+# 与服务业的六类模板**这次不进词表**——8P 塞进 6 根骨要靠截断，那是改用户的模板
+# 而不是照它画。见 `docs/FISHBONE-CATEGORIES.md`。
+FISHBONE_FREE_ENV = "MINDMAP_FISHBONE_FREE_CATEGORIES"
+
+
+def fishbone_free_categories_enabled() -> bool:
+    """鱼骨图类别可变开关（`MINDMAP_FISHBONE_FREE_CATEGORIES`，默认**关**）。
+
+    真值写法与 `input_extract_enabled` / `section_slice_enabled` 一致（正列举真值、
+    缺省取空串即关）：这几个改变提示词形状的开关要能用同一行 shell 一起切。
+    """
+    return os.getenv(FISHBONE_FREE_ENV, "").strip().lower() in GRAPH_SKELETON_TRUTHY
+
+
+#: 用户明确点名过的类别模板。键是**正则**（`人机料法环测` 会被写成带空格的、
+#: 写成 `5M1E` 的、写成 `5m1e` 的），值是那套类别的逐字清单。
+#:
+#: 只收 ≤ `MAX_FISHBONE_BONES` 个的模板（见上面那段注释）。
+FISHBONE_TEMPLATES: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
+    # 5M1E。中文连写是最常见的说法；`人机料法环` 五连写也算（用户常常漏掉"测"）。
+    (re.compile(r"5\s*[Mm]\s*1\s*[Ee]|人\s*机\s*料\s*法\s*环\s*测|人\s*机\s*料\s*法\s*环"),
+     ("人", "机", "料", "法", "环", "测")),
+    # 4M1E：人 / 机 / 料 / 法 / 环。写在 5M1E 之后，两条都命中时先登记的那条赢。
+    (re.compile(r"4\s*[Mm]\s*1\s*[Ee]"), ("人", "机", "料", "法", "环")),
+)
+
+
+def named_fishbone_categories(text: str) -> tuple[str, ...]:
+    """用户在这句话里点名了哪一套类别；没点名返回空元组。
+
+    与 `diagram_intent.infer` 同一条边界：**按词面判，判不出来就什么都不做**——
+    猜一套类别比让模型按主题自己定更糟（模型至少看着 `problem`）。
+    """
+    for pattern, categories in FISHBONE_TEMPLATES:
+        if pattern.search(text or ""):
+            return categories
+    return ()
+
+
+# 自由类别版的骨架提示词。与 `FISHBONE_PLAN_PROMPT` 的差别**只在"一级分支"那一段**
+# （problem 的三条硬规矩逐字相同：它们守的是"鱼头里是不是一个问题"，与类别无关）。
+FISHBONE_FREE_PLAN_PROMPT = (
+    "你在为一张**鱼骨图（因果分析）**只定骨架，不写任何子要点。"
+    "只返回一个 JSON 对象，不要代码围栏，格式为 "
+    '{"problem":"为什么新员工要三个月才独立上岗",'
+    '"branches":[{"label":"技能","color":"blue","icon":"👤"},'
+    '{"label":"手册","color":"teal","icon":"📕"},'
+    '{"label":"带教","color":"amber","icon":"🧑‍🏫"}]}。'
+    "problem 是**主骨上那一句**：一个「为什么 X 会 Y」的疑问句，40 字以内，不带句号。"
+    "它不是主题的重写——主题是这张图叫什么（用于文件名），problem 是这张图要回答的"
+    "那个问题；**不要复读主题**。也不要写成一句结论或原因（「因为审批链太长」是答案，"
+    "不是问题），不要写成名词短语（「报销慢的原因」缺了「为什么」）。"
+    # 顺序：先 problem 再类别。理由写在这里，因为它是这次改动最容易被写反的一处——
+    # 类别是"这个问题的成因面"，是关于 **problem** 的函数，不是关于主题的函数。
+    # 同一个主题换个问法（"为什么转化率上不去" / "为什么留存率上不去"）该长出不同的
+    # 类别；先想类别再套问题，必然长出"这个主题分几块讲"。
+    "**先写 problem，再定一级分支**。一级分支是**这个问题的成因面**，不是这个主题"
+    "分几块讲：写完 problem 回头对一遍，每一个一级分支都要能填进「（这个分支）出了"
+    "偏差 → 主骨上那个为什么」，填不进去的换掉。"
+    "一级分支 3 到 6 个（少于 3 个不成图），每个 1 到 4 个字、名词性、彼此不重叠。"
+    # 判据与正反例：这是整段的核心。现行提示词只写了"不要改写成话题分类"——一句
+    # 没有判据的禁令，模型只能靠猜。这里给的是"变量 vs 领域"这条可判的界线。
+    "判据是**变量还是领域**：原因维度是一个能取高低、有缺无的变量（技能 / 步数 /"
+    "信息 / 工具 / 名额 / 天气），它下面能直接挂具体原因；话题分类是一个领域或职能"
+    "（人员管理 / 设备维护 / 技术架构 / 团队建设），它下面还得再分一层维度。"
+    "四个成因面里**至少覆盖三个**（名字随主题起，不要照抄这四个词）："
+    "① 谁来做（人的技能、认知、意愿、编制）；② 用什么做（设备、材料、技术、数据、"
+    "工具）；③ 怎么做（流程、方法、规则、标准、职责边界）；④ 在哪做（环境、外部"
+    "条件、时间、资源）。主题确实不涉及的那一面可以不出现，但不要放一个填不满的类别"
+    "凑数——填不进原因的类别，画出来是一根空骨。"
+    "**不要输出 edges**：鱼骨图的关系全部由层级表达，多画线只会把图弄乱。"
+    f"color 只能取 {' / '.join(NODE_COLORS)} 之一；"
+    f"icon 是**一个** emoji，不超过 {MAX_NODE_ICON_CHARS} 个字符。"
+    "✅ 正确（主题「团队协作」）："
+    '{"problem":"为什么团队协作效率一直上不去",'
+    '"branches":[{"label":"职责","color":"blue","icon":"🧩"},'
+    '{"label":"沟通","color":"teal","icon":"💬"},'
+    '{"label":"工具","color":"amber","icon":"🛠"},'
+    '{"label":"会议","color":"purple","icon":"🗓"},'
+    '{"label":"激励","color":"green","icon":"🎯"}]}'
+    "（五个都是变量：「职责不清 → 协作慢」成立，每个下面挂得进具体原因）"
+    "❌ 错误："
+    '{"branches":[{"label":"人员管理"},{"label":"设备维护"},{"label":"团队建设"}]}'
+    "（三个都是**领域/职能**，是「这一节讲什么」，填进「（它）出了偏差 → 为什么」里"
+    "不通；它下面挂的还会是别的维度）"
+    "❌ 错误："
+    '{"branches":[{"label":"沟通不畅"},{"label":"工具落后"}]}'
+    "（这两条**已经是一条原因**了：类别是维度，「沟通」下面才挂「沟通不畅」）"
+    "❌ 错误："
+    '{"branches":[{"label":"工具"},{"label":"系统"}]}'
+    "（同义：同一个原因会同时落进两个类别，正交性没了）"
+    "❌ 错误："
+    '{"branches":[{"label":"人"},{"label":"员工"},{"label":"团队"}]}'
+    "（三个都在同一个成因面上：覆盖面约束要的是至少三个不同的面）"
+)
+
+# 自由类别版的**结构规则**（根规则 + 骨下面写什么）放在 `FISHBONE_TREE_RULES` 之后：
+# 它要复用 `_FISHBONE_BODY`，而那个常量在本函数下面才定义。
+
+def fishbone_plan_prompt() -> str:
+    """这一次鱼骨骨架用哪份提示词。**开关关着时返回的就是那个常量本身**。"""
+    return FISHBONE_FREE_PLAN_PROMPT if fishbone_free_categories_enabled() else FISHBONE_PLAN_PROMPT
+
+
 # 骨架提示词里那段"材料自带的章节"的表头。测试用它断言"目录拼进去了没有"，
 # 所以必须是**一个字符串常量**而不是散在 `_skeleton_outline` 里的字面量——
 # 两处各写一遍，改一处忘一处时，用例会绿着而提示词已经不再是那个形状。
@@ -2854,6 +3567,11 @@ def _outline_entries(sources: list[Source]) -> list:
     门槛（覆盖率 ≥ `OUTLINE_MIN_COVERAGE`）放在这里而不是只放在渲染处，是因为
     两级骨架也要读它：那一次要先知道"这份材料大概有多少个方面"才能决定要不要分组、
     分几组。用**裁剪后**的目录判覆盖率，理由见 `_skeleton_outline`。
+
+    **少于 `MIN_BRANCHES` 条的目录仍然算"有目录"**（它确实抽出了章节），只是拼给骨架时
+    会多一句"这块偏少、可以更细"（`OUTLINE_FEW_BLOCKS_NOTE`，见 `_render_outline`）。
+    这个区分是必要的：下游有几处问的是"这份材料有没有可用结构"（`_ingest_external_graph`
+    的第五道闸、两级骨架的规模判据），把它们一起判成"没有目录"会让入图那 17.5 秒白付。
     """
     entries = heading_outline(sources)
     if not entries:
@@ -2883,12 +3601,18 @@ def _skeleton_outline(sources: list[Source]) -> str:
     return _render_outline(entries, sources)
 
 
-def _render_outline(entries: Sequence[Any], sources: list[Source]) -> str:
+def _render_outline(
+    entries: Sequence[Any], sources: list[Source], *, note: str = "",
+) -> str:
     """把目录行渲染成骨架提示词里那一段；`entries` 为空时返回空串。
 
     与 `_outline_entries` 分开，是为了让调用方**只解析一次**：两级骨架要用"有多少行"
     决定分组，也要那一段文字，两件事读同一份 `entries`（`heading_outline` 是对整份
     材料跑正则，跑两遍在大材料上不是零成本）。
+
+    `note` 拼在目录行**之后**（默认空串 → 与改动之前逐字节相同）。它唯一的用处是
+    `OUTLINE_FEW_BLOCKS_NOTE`：目录只有 1–2 条时，`OUTLINE_HEADER` 那句"请优先按它
+    划分一级分支"会变成一条**结构上限**，而 `MIN_BRANCHES = 3` 会立刻判废整次生成。
     """
     if not entries:
         return ""
@@ -2897,7 +3621,163 @@ def _render_outline(entries: Sequence[Any], sources: list[Source]) -> str:
     for index, entry in enumerate(entries, start=1):
         share = round(entry.coverage / total * 100) if total else 0
         lines.append(f"{index}. {entry.title}（约占 {max(1, share)}%）")
+    if note:
+        lines.append(note)
     return "\n".join(lines)
+
+
+# 目录行数少于 `MIN_BRANCHES` 时补的那一句。**它取消的是"优先采用"这个锁，不是目录本身**：
+# 材料真只有两块时，模型照着写两块，`MIN_BRANCHES = 3` 当场判废，用户拿到错误卡片
+# （实测那三条项目立项材料的错误码就是 `too_few_branches` → 重试 → `too_many_failures`）。
+# 而把目录整段丢掉又太贵：它是骨架唯一能看到的"材料有什么块"。所以留着目录、
+# 把"条数跟着它"改成"块名的方向是对的，条数按材料讲到的事另定"。
+OUTLINE_FEW_BLOCKS_NOTE = (
+    "（这条目录只分出 {count} 块，比一张图需要的少：一级分支按材料里**讲到的事**划分，"
+    "不少于 {minimum} 条——可以比上面这些块更细，也可以合并，但不要只给 {count} 条。）"
+)
+
+
+# 骨架那一次的**第四种**结构线索（前三种见 `_material_inputs` 的 docstring）：材料清单。
+#
+# 它只回答一个问题：**这次有几份东西、各多长**。没有它时骨架只看到主题 + （可能的）
+# 章节目录，而 16 份独立摘要是"抽不出章节"的——于是它按主题猜"机器学习该分几块"
+# （上一轮中批就是这么切出 3 支的，那 3 支要吃下 16 份材料）。`docs/GRAPH-SCALE.md`
+# 第 4 节实测：一级分支数跟着**配额量级**走（上限 80 → 5–6 支，32 → 3 支，10 → 1 支），
+# 因为模型手里没有任何"材料规模"的量可供参照。
+#
+# 为什么它比另外三条都窄（每条只有文件名与字数，正文一个字都不进）：planner 要判断
+# "该分几块"，需要的是**件数与长度**，不是内容。前三种给内容的方式在这里都是浪费
+# ——章节标题行是原文子集但要材料有标题，全塞要 5 万字以内，`_material_inputs` 的
+# 200 字只在 `MINDMAP_QUERY_EXPANSION` 打开时才走（默认关）。
+INVENTORY_HEADER = "这次的材料（合计 {chars} 字{note}）："
+"""**表头不报份数**——这是 `c5465fd9` 之后修的一个实测缺陷（`docs/GRAPH-SCALE.md` 第 11 节）。
+
+原来写的是「这次的材料（共 2 份，合计 424 字…）」。那批 16 份的 A/B 里它是有用的
+（模型因此把一级分支从模板词换成了真实篇目），但在**薄批**上它是灾难：两份
+openalex 摘要（210 + 214 字）时，模型把表头那个「2」当成"这次有几个方面"，
+直接给 2 条一级分支 —— 而 `MIN_BRANCHES = 3`，那次生成当场判废。实测（同进程
+交替，每臂 3 次，`scripts/probe_plan_inventory.py`）：
+
+    清单开（旧表头）  3 支 / 判废 / 判废
+    清单关            6 支 / 6 支 / 6 支
+
+材料明明撑得住 6 支（清单关时三次都给了 6），所以根因不是"内容单薄"，是那个数字。
+模型需要知道的只是"有哪些东西、各多长"，份数是编目事实、对"分几支"没有信息量；
+规模已经由**行数与每行字数**表达，截断时另有「还有 N 份未列出」一行兜底
+（`INVENTORY_MAX_LINES` 那段注释：上限不许藏住规模）。删掉它不丢信息，只丢一个锚。
+"""
+
+# 没有可用结构块时补的那半句。措辞必须与 `OUTLINE_MIN_COVERAGE` 那道闸对齐：
+# 覆盖不足时目录同样不拼，"没有可用的章节标题"对"抽不出标题"与"覆盖率不够"两种
+# 都成立（写"没有章节标题"在后者上就是假话）。
+INVENTORY_NO_STRUCTURE = "，没有可用的章节标题"
+
+# 一行"文件名 + 字数"约 30 字，20 行 ≈ 600 字——与一段目录（30 行 × 20 字）同量级，
+# 这是它敢设成 20 而 `MAX_MATERIALS` 只能设 10 的原因：那边每份带 200 字正文
+# （10 × 200 = 2,000 字），这边只带结构。
+#
+# 但**上限不能藏住规模**：16 份被截到 10 份时，模型看到的规模与真实规模不符，
+# 清单就成了新的谎话。所以表头永远是**总数**，被截掉的部分另起一行明说还有几份。
+#
+# 这条不是新发明：`170aaaa` 删掉的 `_material_manifest`（整树入口带的清单）就是这么写的
+# ——表头给份数、每行"标题 + 规模"、截断处明说"另有 N 份未在清单里列出"、标题夹 80 字。
+# `docs/ONE-PATH.md` 第 103 行把那份清单列进"真正沉没的能力"，并写着"要拿回来，应当
+# 单独做"。这次就是单独做：只给骨架、只给结构，去掉 id / 类型 / `rag_query` 提示
+# （骨架那一次没有任何工具可调，给了也没有可操作性），上限改成条数而非 token
+# （骨架这一侧每条都短且必须自解释）。
+INVENTORY_MAX_LINES = 20
+
+#: 清单的**实验开关**（默认开，不设 = 现行行为，逐字节相同）。
+#:
+#: 为什么需要能关：清单那一轮的 A/B 是把 `_material_inventory` 换成一个恒返回空串的
+#: 函数（monkeypatch），那只在进程内有效——"配额 × 清单"这组联合实验要在**同一个
+#: 进程里交替**四格（否则模型/网络的漂移会被算进格差），而 monkeypatch 的换法是
+#: 每次进出都要记住原函数，稍有 other 代码引用就漏。环境变量是进程状态的显式入口，
+#: 关闭值就是 `_material_inventory` 早退、`_plan_ask` 一字不加——与加清单之前相同。
+PLAN_INVENTORY_ENV = "MINDMAP_PLAN_INVENTORY"
+
+
+def plan_inventory_enabled() -> bool:
+    """只有显式的假值（`0`/`off`/`false`/`no`）才关；**不设 = 开**。
+
+    这个方向必须与 `budget.node_scale_enabled` 反过来：那个开关默认关（它改的是
+    每一次生成的规模，翻它之前得先有数字），这个默认**开**——它已经在生产路径上
+    跑过了（`8a4f5a8` 起），关它只是为了把"骨架看不看得见清单"重新变成一个变量。
+    写成"不设 = 开"而不是"不设 = 关"，默认路径才不需要任何人记得去设一个变量。
+    """
+    return os.getenv(PLAN_INVENTORY_ENV, "").strip().lower() not in (
+        "0", "off", "false", "no")
+
+
+def _material_inventory(sources: list[Source], *, has_structure: bool) -> str:
+    """拼给骨架的材料清单；没有材料时返回空串（那一支逐字节不变）。
+
+    `has_structure` 表示 `_plan_ask` 里已经有结构块（章节或图谱）：有就不再补
+    "没有可用的章节标题"——那句话在"有目录"和"图谱骨架"两种情形下都不成立。
+
+    字数按 `strip()` 后的长度算，与 `_intake.full_text_chars` 同一口径：清单上那个
+    "合计 X 字"必须能与 prompt 里真正塞进去的正文对得上，否则同一批材料在两个
+    地方有两个字数。
+
+    顺序按 `sources` 原序（与 `_full_text_sections` 同一条理由：材料在请求里的次序
+    是用户表达"哪份更重要"的方式，重排会让清单与界面上的清单对不上）。被截掉的
+    永远是**尾巴**，不是按长度挑——挑大的会把"还有 N 份"变成一句无法解释的话。
+
+    `MINDMAP_PLAN_INVENTORY=0` 时直接返回空串（见 `plan_inventory_enabled`）：那
+    一支走的是 `_plan_ask` 的"没有清单"分支，与加清单之前逐字节相同。
+    """
+    if not plan_inventory_enabled():
+        return ""
+    rows = [(source, (source.text or "").strip()) for source in sources]
+    if not rows:
+        return ""
+    total = sum(len(text) for _, text in rows)
+    header = INVENTORY_HEADER.format(
+        chars=f"{total:,}",
+        note="" if has_structure else INVENTORY_NO_STRUCTURE,
+    )
+    lines = [header]
+    for index, (source, text) in enumerate(rows[:INVENTORY_MAX_LINES], start=1):
+        # 文件名压平换行：与 `_material_snippets` 同一个理由（材料里的换行会让
+        # 模型把清单的下一行当成新的一段指令）。只截长度，不改措辞。
+        name = " ".join((source.filename or "").split())[:80] or "（未命名）"
+        lines.append(f"  {index}. {name}（{len(text):,} 字）")
+    rest = rows[INVENTORY_MAX_LINES:]
+    if rest:
+        lines.append(
+            f"  （还有 {len(rest)} 份未列出，合计 {sum(len(t) for _, t in rest):,} 字）")
+    return "\n".join(lines)
+
+
+# 清单之后那句"怎么用这个数"。**光给清单不够**：模型看了 16 份也只是看了，它仍会按
+# "机器学习"这个主题的直觉去切——而那 16 篇在它眼里是"一篇关于机器学习的文章"。
+#
+# 措辞的三条约束（防止走向"每份一条分支"的另一个极端）：
+#
+#   1. **给的是判据，不是条数**：只说"按件数分"，不说"每份一条分支"。后者会撞上
+#      `branches` 上限（界面最多 8）与 `MIN_BRANCHES=3`，模型要么被截断要么失败；
+#   2. **必须点名"合并"**：中批这 16 篇里真有重叠——两篇讲财务报销流程优化、两篇讲
+#      用户注册登录的安全性、两篇讲机器学习进课堂；只说"分到不同分支下"会让它宁可拆细；
+#   3. **必须说"这几件也算"**：一份材料里讲了几件不同的事，同样算几件——否则
+#      小批（1 份 492 字）会被理解为"只有一件，给 1 支"，而契约要求至少 3 支。
+#
+# 实测（`docs/GRAPH-SCALE.md` 第 9 节，中批 A/B 各 3 次）：分支数**没有变多**
+# （5.67 → 5.67；请求 8 支时两臂都 6 支），变的是**分支点在哪**——从模型的通用领域
+# （金融风控/智能制造/交通）换成材料里真实存在的篇目，锚定率 16.9% → 24.2%，
+# 请求 8 支那一档从 0.0% → 24.7%。所以这条判据的作用是"让宽度跟着材料走"，
+# 不是"让图变宽"；后者由节点配额（`INITIAL_MAX_NODES`）决定。
+INVENTORY_RULES = (
+    "上面这些材料是**一堆彼此独立的篇目**，不是同一份长文的各节——一级分支按"
+    "「里面有几件互不相同的事」来分：讲不同事情的篇目分到不同分支下，"
+    "讲同一件事的几篇合进一支；一篇里讲了几个互不相同的方面，也算几件。"
+    # 最后这一句是 `docs/GRAPH-SCALE.md` 第 11 节那个缺陷的第二道闸。表头已经不报
+    # 份数（`INVENTORY_HEADER`），但清单里仍是**一行一份**：行数照样是一个可数的锚。
+    # 把「份数 ≠ 分支数」写成一句独立的话，是因为原来那句"一篇里讲了几个方面，
+    # 也算几件"埋在一个长句的末尾、还用了"也"字（读起来像补充说明）。实测两种
+    # openalex 摘要时模型给的正是"2 份 → 2 支"，而它这 424 字里真有五六件事。
+    "**材料的份数不是分支数**：行数只说编目，不说该切几块——两篇摘要里也可能讲着"
+    "五六件互不相同的事，不要按行数把分支数对齐。"
+)
 
 
 def _full_text_sections(sources: list[Source]) -> list[str]:
@@ -2927,20 +3807,258 @@ def _full_text_sections(sources: list[Source]) -> list[str]:
     return sections
 
 
-def _plan_ask(
-    topic: str, branches: int, *, outline: str = "", diagram_type: str = "tree",
-) -> str:
-    """骨架调用的 user 消息。
+# ------------------------------------------ 按章切：每支只给它那一章的原文（实验开关）
+#
+# 这条路做的是什么，一句话：**骨架定好之后，每支一次调用，输入里只有它自己那一章的
+# 原文**。第二段（结构）的产物仍然是一棵树，第三段（`_fill_details`）一个字都没改。
+#
+# 与既有三条路的差别只有一处，但那一处正是这次要考的：
+#
+#   - 一次生成 + 全塞（现状）：整份 14,120 字都进同一个 prompt，一次写整棵树。模型
+#     能看住全局（跨支重复 0），但几十段内容挤在一次输出里，注意力被摊薄；
+#   - 分片（已删）：每支各自【检索】top_k=3。那是**全局检索**，兄弟支的内容会被
+#     捞进它的输入，于是它能写出别人已经写过的话——库里那 6 处跨支重复就是这么来的；
+#   - **按章切（本开关）**：每支只看见自己那一章。兄弟支的内容不在它的输入里，
+#     它写不出重复——这不是"提示词让它别重复"，是**机制上没有可重复的材料**。
+#
+# 为什么切得动：`OutlineEntry.start` / `coverage` 天生就是这个章节在原文里的区间
+# （`text[start : start + coverage]`）。而 `_outline_lines` **只收一个级别**——markdown
+# 取"井号最少且至少 `OUTLINE_MIN_ITEMS` 条"的那一级，编号行取最高频的那一级——所以
+# 切出来的章**互相不相交**，每章包含它自己的 `###` 子节。实测 `docs/RAG-DECISIONS.md`：
+# `#`×1 / `##`×12 / `###`×18 → 取 `##` 这一级收到 12 条，Σ coverage = 13,959 / 14,120
+# = 98.9%（缺的 161 字是文件导语，见 `_chapter_slices` 怎么处理它）。
+#
+# 默认**关**（写法与 `MINDMAP_GRAPH_SKELETON` 一致）：它是 A/B 的一臂，而且这条路把
+# 结构那一次调用换成 N 次，代价是实打实的 token。翻默认值之前先要有一组数字。
+SECTION_SLICE_ENV = "MINDMAP_SECTION_SLICE"
 
-    期望分支数必须写进 user：只靠 system 里的通用说明时，请求 3 支与 8 支的
-    模型输入一字不差，它只能按自己的直觉给一个数——而 `branches` 是用户在界面
-    上选的值，被无视了。单条长度、互不重叠、逻辑顺序三条也一起重申：system 里
-    虽有，但这是决定骨架质量的三条硬约束，重复一次便宜，骨架歪了整张图都歪。
+# 每章进 prompt 的原文字数上限。取值不是配平，是两个数：
+#
+#   - 这份材料的章长是 144–2,894 字（实测 `docs/RAG-DECISIONS.md` 的 12 章），所以这个
+#     上限在真实材料上**基本不触发**；它防的是"一章一万多字"那种极端章（`docs/PLAN.md`
+#     最长一章 11,697 字）；
+#   - 8,000 字按 `estimate_input_tokens` 的 1.5 字/token 折算是约 5.3k token，加上
+#     system 与主题，一次调用约 7k token 输入——离 `CONTEXT_TOKEN_LIMIT`（二十万）很远。
+#     所以这个上限守的不是"装不下"，而是"给一章 5k token 的原文已经够它写出这一章的
+#     所有要点，再多买到的是注意力分散"。
+SECTION_SLICE_MAX_CHARS = 8_000
+
+# 每支（每章）能写几个节点：**平分**，不是"自由写然后裁"。
+#
+# `INITIAL_MAX_NODES = 80` 是全树的上限，而 12 支各写一棵子树时谁都不知道别人写了
+# 多少——自由写的总量会到 200+，然后 `_clip_tree` **按前序裁尾巴**：被整支砍掉的恰好
+# 是最后几章，于是"每章覆盖率"在尾部直接归零，而尾部归零正是这次要消掉的失效形态。
+# 平分让每章先拿到确定的份额（80 - 1 根 - 12 支 = 67，67 // 12 = 5 个后代/支），
+# 总量恒在上限之内，覆盖率也就有了可解释的分母。
+SECTION_SLICE_MIN_PER_BRANCH = 3
+
+# 每支子树最多几层（**不含分支本身**，即分支下还能有几层后代）。
+# `INITIAL_MAX_DEPTH = 3` 是 root 之下的层数：root(第 0 层) → 分支(第 1 层) → 两层
+# 后代正好用完。新路不请求两级骨架（分组会再吃一层），所以这一笔账是干净的。
+SECTION_SLICE_DEPTH = 2
+
+# 同时发几条请求。12 章串行按单次 5 秒算是 60 秒；四路并发是 3 轮。不取更大：
+# DeepSeek 有 RPM 约束，而这条路本来就要付 N 次调用的钱——把并发拉到 8 换来的墙钟
+# 收益，抵不上被限流之后重试的代价。
+SECTION_SLICE_CONCURRENCY = 4
+
+
+def section_slice_enabled() -> bool:
+    """按章切开关。默认**关**：A/B 要能同一条命令切换（`MINDMAP_SECTION_SLICE=1`）。
+
+    默认关的第二个理由与 `graph_skeleton_enabled` 不同：这条路不依赖任何外部服务，
+    但它**改变调用次数**（4 次变 4+N 次）。一个改变账单的默认值不该悄悄生效。
+    """
+    return os.getenv(SECTION_SLICE_ENV, "").strip().lower() in GRAPH_SKELETON_TRUTHY
+
+
+@dataclass(frozen=True)
+class _Chapter:
+    """一章原文——这条路**唯一**的输入单位。
+
+    `start` / `end` 是**原文里的绝对偏移**（码点），与 `SourceRef.start` 同一口径，
+    所以模型抄回来的 quote 可以直接在这一段里定位、直接写成引用坐标。
+    """
+
+    index: int          # 1 起：提示词里的"第 N 章"与节点 id 的序号都用它
+    title: str
+    source_id: str
+    start: int
+    end: int
+    chars: int          # 这一章原始字数（`end - start`，含被截掉的那部分）
+    prompt_text: str    # 实际进 prompt 的那一段（超上限时是前缀）
+    truncated: bool
+
+
+def _chapter_slices(sources: Sequence[Source]) -> list[_Chapter]:
+    """把材料切成**每章一段**。空列表 = 这条路这次走不了（调用方退回现状）。
+
+    三条前置条件，任一条不成立都返回空，**不报错**（与 `_graph_outline` 的降级同一条
+    原则：能力不可用时沉默退回改动之前的行为）：
+
+      - **恰好一份材料**：`OutlineEntry.start` 是"那一段文本内部"的偏移，多份材料时
+        这个数无法归属——拿 B 材料的偏移去切 A 材料，切出来的是一段随机文本；
+      - 目录可用：`heading_outline` 非空，覆盖率 ≥ `OUTLINE_MIN_COVERAGE`——与
+        `_skeleton_outline` 拼进骨架 prompt 的是**同一份**判据，否则"骨架按目录分、
+        按章切按另一份目录切"，两边对不上；
+      - 至少两章：一章就是"整份材料"，那不叫切章。
+
+    **第 1 章吃掉文件导语**（`[0, 第 1 章标题)` 那 161 字）：`coverage` 从标题算起，
+    导语不属于任何一章，而它常常写着"本文的结论是…"。不补的话全文总有 1% 的内容
+    任何一支都拿不到——`outline_coverage` 报的 98.9% 就是这么来的，这个函数把它补成
+    100%，于是"每章覆盖率"的分母是全文而不是"被目录管住的那部分"。
+    """
+    usable = [source for source in sources if (source.text or "").strip()]
+    if len(usable) != 1:
+        return []
+    source = usable[0]
+    text = source.text or ""
+    entries = heading_outline([source])
+    if len(entries) < 2:
+        return []
+    if outline_coverage([source], entries) < OUTLINE_MIN_COVERAGE:
+        return []
+    chapters: list[_Chapter] = []
+    for index, entry in enumerate(entries):
+        # 第 1 章从 0 开始（吃掉导语），其余从自己的标题行开始。
+        start = 0 if index == 0 else entry.start
+        end = min(len(text), entry.start + entry.coverage)
+        if end <= start:
+            continue
+        body = text[start:end]
+        truncated = len(body) > SECTION_SLICE_MAX_CHARS
+        chapters.append(_Chapter(
+            index=len(chapters) + 1,
+            title=entry.title,
+            source_id=source.id,
+            start=start,
+            end=end,
+            chars=end - start,
+            prompt_text=body[:SECTION_SLICE_MAX_CHARS],
+            truncated=truncated,
+        ))
+    return chapters
+
+
+def _slice_budget(chapters: int) -> int:
+    """每支子树能写几个节点（含分支节点自己）：平分 `INITIAL_MAX_NODES`。
+
+    `80 - 1 - N` 是"扣掉根与 N 个分支之后剩下的"，再按 N 平分——所以 12 章时每支拿到
+    6 个（分支 + 5 个后代），12 × 6 + 1 = 73 ≤ 80。下限 `SECTION_SLICE_MIN_PER_BRANCH`
+    兜的是"章多到平分下来不够写"的情形（30 章时平分只有 1 个），这时宁可口子略大、
+    交给既有的 `_clip_tree` 收尾，也不让某一章只剩一个光秃秃的标题。
+    """
+    if chapters <= 0:
+        return SECTION_SLICE_MIN_PER_BRANCH
+    share = (INITIAL_MAX_NODES - 1 - chapters) // chapters
+    return max(SECTION_SLICE_MIN_PER_BRANCH, share)
+
+
+# ---------------------------------------------------------------- 一级分支条数：不设限
+#
+# **这一次要几条一级分支，代码不给数。** 这是产品决定，不是默认值的口味。
+#
+# 被它替掉的那套机制是"提示词里写一句最多 N 条"，而那个 N 只有一个来源可用——模型
+# 在**读到材料之前**自己填的工具参数（`GenerateDeepArgs.branches`，字段默认值 5）。
+# 于是三次生成三次被同一句"最多 5 条"框住，实战退化成"root → 5 条竖链 × 3 节点，一个分叉都没有"，
+# 而材料里明明有十几个方面。数的来源是预感，作用却是上限——方向一开始就错。
+#
+# 现在改成**给判据不给数**：材料里有几个方面，就长几条分支。规模因此由材料自己
+# 决定（有材料时还叠着“每个节点必须有引用”那一条——找不到依据的方面写不成节点），
+# 代码只守两条与内容无关的边界：`MIN_BRANCHES`（少于 3 条不成图，是结构下限）与
+# `DEEP_MAX_BRANCHES`（画布承载能力）。
+#
+# 另一半在 `NO_BRANCH_CAP_RULE` 的后半句：上限一松，最容易出的错从“为凑数硬拆”
+# 变成“为整齐硬合”。两个错在同一次调用里会互相拉扯，判据必须把两头都说到。
+NO_BRANCH_CAP_RULE = (
+    "按内容实际包含的方面定条数：层级多就用足，内容单薄就少给；"
+    "不要为了凑数把不同的事塞进同一支，也不要为了整齐把不同的事合成一支。")
+
+
+# 不设上限时替掉「这一次要多大」那一句的**判据**。
+#
+# 它替掉的是 `generation.service._INITIAL_SCALE_LINE`：「第一次生成本身请控制在 80 个节点、
+# 4 层（含中心主题）以内：宁可少两层，也要让每一层都写完整。」——三个数（节点、
+# 层数、以及“宁可少两层”那个取舍）全是配额口径。
+#
+# **为什么是判据而不是一个更大的数**：配额问的是“能写多少”（答案是模型的填额
+# 目标），而这一轮要的是“有多少能写”：有材料时由「每个节点必须有引用」约束（找不到依据的
+# 方面写不成节点），纯主题时由单次输出预算约束。两条都不需要提示词里有一个数。
+#
+# 层数那一半也一样：契约层的 `MAX_TREE_DEPTH=8` 照旧生效（`DETAIL_PROMPT` 自己就写着
+# “层级上限 8 是可读性上限，不是要拆到的目标”），而“本次 4 层”那一个是配额，走人。
+#
+# 后半句“更细的内容留给用户点开某个节点后再展开”原样保留：它不是配额，是产品
+# 分工（`node_expand` 那条路确实存在，而界面上一棵一次长到 8 层的树没人读得完）。
+SCALE_BY_MATERIAL_RULE = (
+    "这一次写多少节点、拆到几层，都由内容决定：还能拆出更具体的方面就继续拆，"
+    "拆不动了就停；不要为了少写几个就把两件事合成一个节点。")
+
+#: 去掉配额那句之后的 `DETAIL_PROMPT`：整树那一路的 system 就是它。
+#:
+#: 为什么不直接改 `generation.service` 里那份常量：它被 `tests/test_budget.py` 按段断言
+#: （`scaled.replace("32 个节点", "80 个节点") == DETAIL_PROMPT`），而它另一半（`MINDMAP_NODE_SCALE`
+#: 那套实验臂）这一轮不动——它仍是“配额是多少”的唯一实现，留着给测量脚本
+#: 与将来的对照用。**变的是生成路径**：那一路的 system 是在本模块拼的，所以换句子发生在这里。
+#:
+#: 两个匹配锚点是刻意的：它们依赖 `DETAIL_PROMPT` 的措辞，而那是一份公共常量。措辞一改
+#: 就必须在这里**失败**而不是静默地什么都不换：静默的后果是“提示词里又出现了
+#: 一个数”，而那正是这一轮唯一要消灭的东西。
+_SCALE_SENTENCE_HEAD = "第一次生成本身请控制在 "
+_SCALE_SENTENCE_TAIL = "更细的内容留给用户点开某个节点后再展开。"
+
+
+def _open_scale_rule(prompt: str) -> str:
+    """把 `prompt` 里那句配额换成 `SCALE_BY_MATERIAL_RULE`。锚点不在就报错。"""
+    head, sep, tail = prompt.partition(_SCALE_SENTENCE_HEAD)
+    if not sep:
+        raise RuntimeError(
+            "生成提示词里已经没有「" + _SCALE_SENTENCE_HEAD +
+            "」了：`generation.service` 那一句改了措辞，同步更新 `tools._open_scale_rule`")
+    _body, sep2, rest = tail.partition(_SCALE_SENTENCE_TAIL)
+    if not sep2:
+        raise RuntimeError(
+            "生成提示词里已经没有「" + _SCALE_SENTENCE_TAIL +
+            "」了：同步更新 `tools._open_scale_rule`")
+    return head + SCALE_BY_MATERIAL_RULE + sep2 + rest
+
+
+#: 整树那一路的 system 里「这一次要多大」那句的定稿。`_generate` 取它，不再取
+#: `detail_prompt(...)`——后者的每一个分支都带一个数。
+#:
+#: 取 `detail_prompt()` 的返回值而不另 import `DETAIL_PROMPT` 常量：那个函数的默认
+#: 分支（`node_limit is None`）**返回的就是常量本身**（`is` 同一性有用例钉着），
+#: 所以两次拿到的是同一份文本，而这里少一个跨模块的常量依赖。
+DETAIL_PROMPT_OPEN = _open_scale_rule(detail_prompt())
+
+
+def _plan_ask(
+    topic: str, *, outline: str = "", materials: str = "",
+    diagram_type: str = "tree",
+) -> str:
+    """骨架调用的 user 消息。**条数那一段永远是判据，不是数**（`NO_BRANCH_CAP_RULE`）。
+
+    这个函数以前收一个 `branches`，把"最多 N 条"写进 user。撤掉它的理由见
+    `NO_BRANCH_CAP_RULE` 上面那一段：那个 N 的唯一来源是模型在读到材料之前填的
+    工具参数，拿预感当上限。现在没有这个参数，也就没有"某次调用忘了传 None 就
+    退回配额"这条路——不设限是常量，不是一个可以被悄悄绕过的默认值。
+
+    单条长度、互不重叠、逻辑顺序三条照旧重申：system 里虽有，但这是决定骨架质量的
+    三条硬约束，重复一次便宜，骨架歪了整张图都歪。
 
     `outline` 是材料自带的章节（`_skeleton_outline` 的产物），**放在主题之后、
-    条数要求之前**：顺序即权重，先给它看材料的结构，再让它数条数——反过来先
-    见到"最多 8 条"时，它倾向凑满 8 条再找话说。空串表示这份材料没有可用目录，
+    判据之前**：顺序即权重，先给它看材料的结构，再让它按结构定条数——反过来先
+    见到"按方面定条数"时，它倾向先数一个数再找话说。空串表示这份材料没有可用目录，
     那一字不加（与加目录之前逐字相同）。
+
+    `materials` 是材料清单（`_material_inventory` 的产物：份数 / 每份文件名与字数），
+    位置与 `outline` 同一条理由、**紧随其后**：它也是"材料长什么样"，只是比目录更粗
+    ——目录说"有哪几块"，清单说"有几份、各多长"。空串表示这次没有材料（纯主题），
+    那一字不加（与加清单之前**逐字节相同**，有回归用例钉着）。
+
+    清单之后必须紧跟 `INVENTORY_RULES` 那一句：只给数不给判据时，模型会"看了但
+    不用"（实测措辞与依据见那个常量）。两句一起出现、一起消失——半截的清单等于
+    一个没有用处的数字。
 
     `diagram_type` 只影响末尾补的那一两句：`tree` 时**一个字符都不加**（有逐字节
     回归用例钉着），`flowchart` 补"阶段顺序 + edges 只连骨架"，`fishbone` 补
@@ -2951,8 +4069,11 @@ def _plan_ask(
     parts = [f"主题：{topic}"]
     if outline:
         parts += ["", outline, ""]
-    parts.append(f"根据内容实际包含的方面来定一级分支数量，最多 {branches} 条。")
-    parts.append("材料层次多就用足、内容单薄就少给，不要为了凑数把不同的事塞进同一支。")
+    if materials:
+        parts += ["", materials, ""]
+    parts.append(NO_BRANCH_CAP_RULE)
+    if materials:
+        parts.append(INVENTORY_RULES)
     # 这个数必须与系统提示词和代码截断同源（`GENERATED_LABEL_MAX_CHARS`）。
     # 这里曾经写死 20：`PLAN_PROMPT` 说 16、`_skeleton_titles` 按 16 截、
     # 而 user 消息说 20——模型照 user 写，写出来就被截，用户看到的是
@@ -2964,11 +4085,140 @@ def _plan_ask(
             "这次是流程图：一级分支按**执行先后**排列，每条是一个流程阶段；"
             "有判断出口或回退时，用 edges 补上（source/target 只写阶段序号）。")
     elif diagram_type == "fishbone":
-        parts.append(
-            "这次是鱼骨图：一级分支固定为人 / 机 / 料 / 法 / 环 / 测 六条，不要输出 edges；"
-            "同时给出 problem——**主骨上那一句**「为什么 X 会 Y」，40 字以内，"
-            "不要复读主题，也不要写成原因或名词短语。")
+        # 类别可变那一版（`MINDMAP_FISHBONE_FREE_CATEGORIES`）：user 这末尾的一两句是
+        # "这一次的重点"。关着时加的是原来那一句，逐字节不变——它被
+        # `test_edges.py::TestTreeIsByteIdentical` 的兄弟用例与 `test_agent_shapes.py`
+        # 的鱼骨用例读着。
+        if fishbone_free_categories_enabled():
+            parts.append(
+                "这次是鱼骨图：一级分支是**这道题的成因面**，不是固定的六类——"
+                "按 system 里的判据自己定 3 到 6 个（每个 1 到 4 字、名词性、彼此不重叠，"
+                "要能填进「（这个分支）出了偏差 → 主骨上那个为什么」），"
+                "并覆盖四个成因面里的至少三个；不要输出 edges；"
+                "同时给出 problem——**先写它**，再拿它校准一级分支。"
+                "problem 是**主骨上那一句**「为什么 X 会 Y」，40 字以内，"
+                "不要复读主题，也不要写成原因或名词短语。")
+            # 用户点名过一套类别时，**以用户为准**。这条路以前不存在（请求层没有类别
+            # 字段、`diagram_intent` 只认图型词），所以它是"开关打开之后比关着时多出来
+            # 的那一件事"，必须紧跟在那句之后说——位置即权重。
+            named = named_fishbone_categories(topic)
+            if named:
+                parts.append(
+                    "主题里点名了一套类别（" + " / ".join(named) + "）："
+                    "一级分支**逐字就用这一套**，顺序也不改，不要自己另立；"
+                    "problem 仍由你按主题定。")
+        else:
+            parts.append(
+                "这次是鱼骨图：一级分支固定为人 / 机 / 料 / 法 / 环 / 测 六条，不要输出 edges；"
+                "同时给出 problem——**主骨上那一句**「为什么 X 会 Y」，40 字以内，"
+                "不要复读主题，也不要写成原因或名词短语。")
     return "\n".join(parts)
+
+
+# 按章切第二步：**一次调用只写一章的子树**。
+#
+# 与 `BRANCH_EXPAND_PROMPT`（分片那条路的逐支展开）的差别是输入侧，不是输出侧：
+# 那边给的是"这一支的检索命中"，这里给的是"这一章的完整原文"。产出形状也不同——
+# 那边只要一层（`{"children":[...]}`，字符串或对象都收），这里要能表达"这一章里
+# 还有下级"，所以是嵌套的 `children`，层数由 `SECTION_SLICE_DEPTH` 夹住。
+#
+# 三条硬要求都写在 system 里而不是 user 末尾，除了**引用**那一段：引用规则必须紧挨着
+# 输出位置说（`_generate` 的"全塞"那一段与 `_detail_ask` 的自查句是同一个教训——
+# system 里那句距离输出隔着一万字时，模型一条引用都不写）。
+SECTION_SLICE_PROMPT = (
+    "你在为一棵思维导图的**一条一级分支**写它下面的结构。这一次只写这一支，"
+    "别的分支由别的调用各自去写，你看不到、也不需要管它们。"
+    "只返回一个 JSON 对象，不要代码围栏，格式为 "
+    '{"children":[{"label":"要点一","children":[{"label":"细节"}]},'
+    '{"label":"要点二"}]}。'
+    # 层级与深度必须说清：给的是"这一章"的原文，而一章里通常有一个 `###` 级的结构，
+    # 模型不被告知上限时会一路拆到叶子，把一层的预算摊成四层。
+    "children 里可以再套 children 表达下级，但**最多两层**："
+    "第一层是这一章的主要方面，第二层是那方面的具体要点。"
+    "每个节点的 label 是一句话短语，不超过 "
+    f"{GENERATED_LABEL_MAX_CHARS} 字，不带句号。"
+    # 与 `_SKELETON_BODY` 逐字同源的那一条：这一轮不写说明，说明由第三段统一写。
+    "**这一轮不要写 detail**：每个节点都不要带 detail 字段，说明由紧接着的一次调用"
+    "统一补写。省下来的输出额度用在层级与要点上。\n"
+    # "只写这一章有依据的内容"是这条路与分片最大的行为差别，必须明写：模型知道输入
+    # 是"某一章的原文"之后，倾向会把这一章里没提的东西也按自己的知识补进来（补出来
+    # 的内容没有引用可挂，覆盖率的分母就白算了）。
+    "只写这一章原文里**确有依据**的内容：原文没提到的方面不要凭印象补，"
+    "宁可这一支少几个节点，也不要把别处的内容搬进来。"
+    "同级之间不要写同一个标题（重复的说法会被画成两块）。\n"
+)
+
+# 有材料时**每个节点都必须有引用**。这一句是三条引用规约（`EVIDENCE_REF_FIELDS` /
+# `FULL_TEXT_EVIDENCE_RULES` / `SECTION_SLICE_REF_RULES`）共用的那半句，抽出来是因为
+# 它替掉的正是那三条里各写一遍的**逃逸口**：「只有你自己补充的内容才给空数组——不挂
+# 引用是对的，编造不是」。
+#
+# 那句话在语义上没错（不编造引用确实比编造好），但它给了一个**恰好模型最爱的出口**：
+# 只要它认为某个节点"这是我补充的"，就可以不挂引用。实测（碳中和那棵，16 个节点）
+# 只有 5 个节点有引用 = 31%，而模型并没有编造——它只是几乎每个节点都自称"补充"。
+# 引用的作用是**约束**，不是**记录**：一旦允许留空，节点数就不再受材料约束，回到了
+# 没有依据也能长的那条路上。
+#
+# 所以现在只留一种正确做法：**材料里找不到依据的方面，不要写成一个节点**。这同时完成
+# 了"规模由材料决定"那件事——材料 424 字，可引的段落就那么几处，节点自然少；材料
+# 66,000 字，可引的多，节点自然多。限额外挂一个数（`INITIAL_MAX_NODES`）反而是多余的，
+# 因为它量的是"能写多少"，而这一句量的是"有多少能写"。
+#
+# 措辞里三处不是随便写的：
+#   - **"每一个节点"** 而不是"凡是内容出自材料"：后者要求模型先自判"这段算不算出自
+#     材料"，而它每次都判成"算我补充的"；
+#   - **"宁可这一支短"**：不给这条出路，模型会为了保住分支数去凑节点——那正是它编造
+#     引用的起点。短是可以接受的；
+#   - **"不要写一个没有出处的节点"**：把话说在**动作**上（写/不写节点），而不是在字段上
+#     （给/不给引用）。字段可以留空，节点不能凭空存在。
+MUST_CITE_EVERY_NODE = (
+    "**每一个节点都必须至少有一条 source_refs**。"
+    "材料里找不到依据的方面，不要写成一个节点——宁可这一支短，"
+    "也不要写一个没有出处的节点。")
+
+# 引用规则：**拼在** system 之后。与 `FULL_TEXT_EVIDENCE_RULES` 同源，只改一处——
+# 范围从"全部材料"收窄到"这一章"，因为模型的输入本来就是这一章，而"只能从本章抄"
+# 是这条路唯一能在机制上成立的引用约束（跨章的句子它根本看不见）。
+SECTION_SLICE_REF_RULES = (
+    "\nuser 消息末尾是**这一章的完整原文**（不是检索片段）。"
+    '引用写在节点自己的 source_refs 数组里，例如 {"source_id":"…","quote":"…"}；'
+    "source_refs 与 label 平级，不要写进任何文字字段。"
+    "quote 必须**逐字**照抄上面原文里连续的一段（不超过 300 字），"
+    "不要改写、不要概括；start / end 不用写（服务端会按这一章的范围定位并补上），"
+    "page 不用写。" + MUST_CITE_EVERY_NODE.replace("材料", "这一章") + "\n"
+)
+
+
+def _slice_ask(
+    topic: str, chapter: _Chapter, *, budget: int, depth: int,
+) -> str:
+    """按章切的 user 消息：主题 + 这一支是第几章 + 这一章的原文。
+
+    顺序刻意是「主题 → 这一支是谁 → 原文 → 收尾要求」：与 `_plan_ask` 把目录放在
+    主题之后同一条理由——先给它身份与范围，再给它材料。收尾要求（预算与引用）放在
+    原文**之后**，因为模型对紧挨着输出位置的那句话最敏感。
+
+    `budget` 是**含这一支自己**的节点数上限，`depth` 是分支下还能有几层：两个数都
+    来自代码侧的预算（`_slice_budget` / `SECTION_SLICE_DEPTH`），不写进提示词时模型
+    会按"这一章看起来有多少内容"自由发挥，12 支的总量就没人守得住。
+    """
+    descendants = max(1, budget - 1)
+    tail = [
+        f"\n这一支（含它自己）最多 {budget} 个节点，也就是下面最多写 {descendants} 个，"
+        f"最多 {depth} 层；宁可少写几个，也不要把一个要点拆成两句。",
+    ]
+    if chapter.truncated:
+        tail.append(
+            f"（这一章原文共 {chapter.chars} 字，为控制单次输入只给了前 "
+            f"{SECTION_SLICE_MAX_CHARS} 字；没给到的部分不要凭空补。）")
+    return (
+        f"主题：{topic}\n\n"
+        f"这一支是材料「第 {chapter.index} 章」：{chapter.title}\n"
+        f"（本章 {chapter.chars} 字，source_id={chapter.source_id}）\n\n"
+        "下面是这一章的全部原文：\n\n"
+        f"{chapter.prompt_text}\n"
+        + "\n".join(tail)
+    )
 
 
 # 分片生成第二步：按骨架逐支展开。与 `EXPAND_PROMPT` 的差别只有上下文——
@@ -3249,7 +4499,10 @@ def _group_plan_rules(sections: int) -> str:
         f"分组是**一级**：这次大约 {sections} 个方面，请归成 {groups} 组"
         f"（{SKELETON_GROUP_MIN}–{SKELETON_GROUP_MAX} 组之间，每组 2–6 支，"
         f"合计不超过 {DEEP_MAX_BRANCHES} 支）。"
-        "用户消息里那个条数说的是**二级分支**的总数，不是分组数。"
+        # 自指，**不再指向 user**：`_plan_ask` 撤掉"最多 N 条"之后，user 里已经没有任何
+        # 条数（只有判据 `NO_BRANCH_CAP_RULE` 与单条字数），原来那句"用户消息里那个条数"
+        # 于是变成一条指不到东西的指令。现在指 system 里紧挨着的这个 `{sections}`。
+        f"上面那个 {sections} 说的是**二级分支**的总数，不是分组数。"
         "分组的依据是这些方面的共同点，组名要能一句话说清这一组在讲什么"
         "（「基础与定义」「方法与模型」「工程实践」这种），"
         "不要用「其他」「综合」「杂项」这类什么都没说的名字；"
@@ -3285,6 +4538,24 @@ def _skeleton_block(plan: _SkeletonPlan) -> str:
             lines.append(f"   {group_index}.{branch_index} {branch.label}")
     return "\n".join(lines)
 
+# 自由类别版（`MINDMAP_FISHBONE_FREE_CATEGORIES`，定义见 `FISHBONE_FREE_PLAN_PROMPT`
+# 上面那段注释）。与固定版的差别只有"六个**类别**"→"几个**原因维度**"——它说的仍是
+# 同一件事（一级分支已定，照抄不增删），换那个词是为了让第二段调用也守住"这是原因
+# 维度"这句话，而不是在那一次悄悄滑回"类别"。
+_FISHBONE_FREE_ROOT_RULE = (
+    "\n这次的一级分支已经定好了，就是 user 消息里列出的那几个**原因维度**："
+    "根节点下必须恰好是这几个，顺序、名称都不改，不增不减。"
+)
+# 骨下面写什么与类别固不固定无关：`_FISHBONE_BODY` 一个字都不用改（它说的是"属于
+# 这一类的原因"，对自定的维度同样成立），所以这里直接复用——两份同样的文字迟早漂。
+FISHBONE_FREE_TREE_RULES = _FISHBONE_FREE_ROOT_RULE + _FISHBONE_BODY
+
+
+def fishbone_tree_rules() -> str:
+    """这一次鱼骨第二段用哪份结构规则。关着时返回 `FISHBONE_TREE_RULES` 本身。"""
+    return FISHBONE_FREE_TREE_RULES if fishbone_free_categories_enabled() else FISHBONE_TREE_RULES
+
+
 # **引用字段的形状**。抽出来是因为它有**三个**消费者：按支分组（`BRANCHED_EVIDENCE_RULES`）、
 # 图谱分组（`GRAPH_EVIDENCE_RULES`）、以及全塞那条路自己写了一份（`FULL_TEXT_EVIDENCE_RULES`
 # 的字段说明与这里同源，只是不要 start/end）。三处各写一份的话，模型在两条路上写出的
@@ -3299,7 +4570,7 @@ EVIDENCE_REF_FIELDS = (
     "evidence_end、evidence_quote 的值；没有 evidence_* 时只抄 quote 里连续的"
     "一段（不超过 300 字），这时不要写 start 和 end。"
     "引文逐字照抄，不要改写、不要概括、不要自己算偏移，也不要写 page。"
-    "自己补的内容 source_refs 给空数组——不挂引用是对的，编造不是。\n"
+    + MUST_CITE_EVERY_NODE + "\n"
 )
 
 # 有证据时拼在 `DETAIL_PROMPT` 之后的那一段。与 `BRANCH_EVIDENCE_RULES` 是同一份
@@ -3321,6 +4592,85 @@ BRANCHED_EVIDENCE_RULES = (
 # 八组、每组形状一样，不带归属的话模型无法知道哪一条命中对应哪一支（这正是分片
 # 那条路不需要、而整树这条路必须解决的问题）。
 EVIDENCE_SECTION_HEADER = "第 {index} 支「{title}」的检索结果（evidence 数组）："
+
+# ---------------------------------------------------------------- 库证据这一节
+#
+# `MINDMAP_LIBRARY_IN_GENERATE` 打开时，`_intake` 会从知识库召回到几段原文，由
+# `_library_evidence_section` 渲染成 `sections` 里的**最后一节**。
+#
+# 为什么是一节独立证据，而不是并进 `sources`：见 `_Intake` 的 docstring（按支检索
+# 会把它当语料，20 支各切一遍 = 噪声重新进来）。这一节的形状因此更接近 `full_text`
+# 那套而不是"第 N 支的 evidence 数组"——它不属于任何一支，是**主题级**的补充。
+#
+# 两条措辞必须明写，各有来路：
+#   - **"不是用户这次传的材料"**：模型会把 user 里的每一段都当成"用户的材料"，
+#     然后在 content/诊断里说"依据来自用户提供的材料"。库里的东西与用户材料在
+#     界面上是两种来源（一个随请求来、一个是持久资产），说错就是错的账；
+#   - **"库里没有的方面不要硬写"**：这一节只有几段，而主题可能覆盖十支。不写这句
+#     时模型会把一节材料摊到全部二十个节点上（实测 `MUST_CITE_EVERY_NODE` 下它
+#     宁可重复引同一句）。宁可让树小一点，也不要一棵靠同一段话反复支撑的树。
+LIBRARY_EVIDENCE_HEADER = (
+    "知识库检索到的相关原文（**不是本次上传的材料**，是库里以前存下的来源；"
+    "共 {count} 段 / {chars} 字）："
+)
+
+LIBRARY_EVIDENCE_RULES = (
+    "\nuser 消息末尾还有一节「知识库检索到的相关原文」——它不是本次上传的材料，"
+    "是知识库（以前入库的来源）里与主题最相关的几段。那几段与其它证据同等有效，"
+    "**引用可以照抄**：source_id 与区间照那一节每段末尾给的值，quote 逐字抄原文；"
+    "这一节不属于任何一支，任何分支都可以引用它。"
+    "但它只是**几段**，不是整份材料：库里没有覆盖到的方面，就不要为了凑节点硬写。"
+    + EVIDENCE_REF_FIELDS
+)
+
+# 库那一节**末尾**那句（拼在 user 里，紧挨着输出位置）。
+#
+# 为什么同一个要求要写两遍（system 一次、user 末尾一次）：这是全塞那条路上的
+# 实测教训（`_generate` 里 `FULL_TEXT_EVIDENCE_RULES` 之后那段注释）——system 里
+# 那句距离输出位置隔着一整节正文时，模型**一条引用都不写**，而同一次调用里它明明
+# 把正文的内容用上了。这里更险：库节在 `sources` 为空时是 user 里唯一的证据段，
+# system 又刚说过"这不是你上传的材料"，模型很容易把它当背景知识。
+LIBRARY_SECTION_FOOTER = (
+    "\n\n上面每一段都可以引用：`source_id` 照抄该段最后的 `source_id:` 值，"
+    "start / end 取 `evidence_start` / `evidence_end`，quote 逐字抄正文里连续的一段。"
+    '引用写在节点自己的 source_refs 数组里，例如 {"source_id":"…","start":0,'
+    '"end":12,"quote":"…"}；source_refs 与 label、detail 平级，不要写进 detail。'
+    "**每一个节点都要有一条**：上面这几段没有覆盖到的方面，不要写成节点。"
+)
+
+
+def _library_evidence_section(
+    supplement: _LibrarySupplement, *, cite: bool = True,
+) -> str:
+    """把过门的父块渲染成 `sections` 里的那一节。
+
+    每段一个标题行（份名 / 序号 / 字符区间 / 字数），正文是父块原文，末尾单独一行
+    写 `source_id` 与两个偏移——引用要照抄的就是这三个值。
+
+    为什么把 `source_id` 单独放在最后一行而不是塞进标题：标题是给人读的（文件名
+    可能很长，混进 uuid 会把它挤掉），而模型抄引用时找的是"这一段属于哪个来源"
+    这个明确的位置。两者分开，模型抄错的概率更低，且 `evidence_*` 那一组值就在
+    同一处，不用跨行拼。
+
+    `cite=False` 是给骨架那一次用的（它只定一级分支、不写引用）：那一轮拼
+    `LIBRARY_SECTION_FOOTER` 等于让模型去写它这一轮被明确禁止写的字段。
+    """
+    lines = [LIBRARY_EVIDENCE_HEADER.format(
+        count=len(supplement.hits), chars=supplement.chars)]
+    by_id = {source.id: source for source in supplement.sources}
+    for index, hit in enumerate(supplement.hits, start=1):
+        source = by_id.get(hit.source_id)
+        name = (source.filename if source is not None and source.filename
+                else hit.source_id[:8])
+        lines.append(
+            f"\n【库 {index}｜{name}｜第 {hit.start}–{hit.end} 字】\n"
+            f"{hit.quote.strip()}\n"
+            f'source_id: "{hit.source_id}"  evidence_start: {hit.start}  '
+            f"evidence_end: {hit.end}"
+        )
+    text = "\n".join(lines)
+    return text + LIBRARY_SECTION_FOOTER if cite else text
+
 
 
 # ---------------------------------------------------------------- 全塞：正文进 prompt
@@ -3347,8 +4697,8 @@ FULL_TEXT_EVIDENCE_RULES = (
     "要写就必须与 quote 对得上，page 不用写。\n"
     "**凡是内容出自材料，就必须给这个节点挂一条 source_refs**；"
     "每一份材料都要用上——一段材料的核心内容应当落在某个节点的 detail 与引用里，"
-    "不要只写最先读到的那一份。只有你自己补充的内容才给空数组："
-    "不挂引用是对的，编造不是。\n"
+    "不要只写最先读到的那一份。"
+    + MUST_CITE_EVERY_NODE + "\n"
 )
 
 # 全塞时的分节表头。为什么要带**字数**：模型据此判断这一份该给多少节点，
@@ -3361,6 +4711,26 @@ FULL_TEXT_SECTION_HEADER = "第 {index} 份材料「{title}」（全文 {chars} 
 DETAIL_ONLY_FULL_TEXT_RULES = (
     "\nuser 消息末尾附的是材料的**完整正文**（与结构那一轮同一份，按材料分节）。"
     "写某个节点的说明时，先在这一份正文里找到它对应的那段再写，不要凭印象；"
+    "原文与你的知识冲突时按原文写。不要新增或改动引用。\n"
+)
+
+
+# 第三段的第三种证据形态（`MINDMAP_DETAIL_RETRIEVAL=1`）：每个节点只拿到**它自己
+# 那一章里**命中的那几块原文。三条边界都必须写出来，缺一条就是一类静默走样：
+#
+#   - "块里标着第几章"：模型据此知道这一块属于谁，也才不会把两章的块缝成一句；
+#   - "没列到的节点按你的知识写"：不给这一句，模型会把"这一章里没命中"读成"材料里
+#     没有"，然后写一句"材料中未提及"——`DETAIL_NO_SOURCE_RULES` 挡的是同一个失效，
+#     但那条说"本次没有材料"，与"有材料、只是这个节点没命中"是两件事；
+#   - "不要新增或改动引用"：引用是第二段的产物（`_slice_refs` 在章内定位），这一轮
+#     连 `source_refs` 都不该出现。少这一句时模型会顺手写引用，而 `_detail_map` 只
+#     认 `detail`——那些引用会被静默丢掉，用户端看不出任何异常。
+DETAIL_ONLY_RETRIEVED_RULES = (
+    "\nuser 消息末尾分两部分：**原文块**（每条都标着它属于第几章，按文档顺序编号），"
+    "以及**各节点命中的块**（每个 id 对应它自己那一章里命中的那几块）。"
+    "写某个节点的说明时，只以它命中的那几块为依据，不要用别的 id 命中的块，"
+    "也不要把两章的块拼成一句；没列到的节点说明它那一章里没有直接对应的段落，"
+    "那种情况按你的知识写，不要因此说「材料中没有」。"
     "原文与你的知识冲突时按原文写。不要新增或改动引用。\n"
 )
 
@@ -3408,7 +4778,21 @@ DETAIL_SPLIT_MIN = 12
 # （21–46 字）。这是提示词位置问题，不是措辞问题——同一批采样里平均长度 104–138，
 # 说明它读懂了要求，只是对"简单的节点"自行通融。所以把最要紧的两条挪到末尾（模型
 # 对 system 末尾与 user 末尾更敏感），并在 user 末尾再加一句自查。
-DETAIL_ONLY_PROMPT = (
+#
+# **只有两个数字是可变的**（`min_chars` / `max_chars`，由 `budget.detail_span` 给）：
+# 句子数不跟着区间伸缩，它由 `MINDMAP_DETAIL_SENTENCES` 单独开关（默认关 = 仍要求
+# "至少 3 句"）。"至少 3 句"是拿 21–46 字的一句半量出来的质量线，但四臂读数
+# （`docs/DETAIL-SENTENCES.md`）显示它更像"每段末尾固定挂一句最短的收尾"——薄批 66%
+# 的段里末句就是全段最短的那一句，而放开之后均长只掉 4.7%、ρ 与 κ 不变。所以它不再
+# 是一条不需要理由的常量：要放开就翻开关，翻之前先看那一节的读数。材料撑不住 3 句时
+# 该减的仍是节点数（`MINDMAP_NODE_SCALE`），见 `generation.budget.DETAIL_SENTENCE_FLOOR`。
+#: 两份「只写说明」prompt 共用的前半段：输出形状、禁占位话、不动引用。
+#
+# 抽成常量是为了让"句子数"成为**唯一**可变的尾段：`_detail_only_prompt` 与
+# `_detail_only_prompt_open` 的差别只在最后一段，读 diff 的人不必逐行比对四段没变的
+# 规则。抽取本身不改字节——拼接结果与抽取之前逐字相同（`test_detail_sentences` 用
+# sha256 钉着 `DETAIL_ONLY_PROMPT`，那条断言在抽取前后都必须过）。
+_DETAIL_ONLY_SHAPE_RULES = (
     "这一次只写思维导图节点的「说明」，不写结构。"
     "节点已经定好了：id、label、它在一级分支下的位置都在 user 消息里，"
     "一个都不许增删改名，也不许改动父子关系。\n"
@@ -3420,18 +4804,167 @@ DETAIL_ONLY_PROMPT = (
     "detail 是点开之后才能看到的正文。\n"
     "**这一轮不要写 source_refs**：引用已经在结构那一轮按证据定好了，"
     "这里再写会与那些引用对不上。\n"
-    # 下面是**最后**一段，两条都是拿真实采样改出来的：
-    #   - 偏短的都是**并列型 label**（「常见变体」「循环与序列网络」「K-means 与层次
-    #     聚类」）：模型只把名字列一遍就收（21–46 字，低于 60 的下限）。所以点名要求
-    #     逐个说清，并给出"至少 3 句"这个比字数更难自我通融的下限；
-    #   - 不压上限会写出 165/170 字（超过 150 的目标），多出来的字既读不完，也拖慢
-    #     这一次调用（说明那一次是总耗时的大头）。
-    f"\n每一段说明写 {DETAIL_MIN_CHARS}–{DETAIL_MAX_CHARS} 字、**至少 3 句完整的话**"
-    "（不是 3 个短语），少于 3 句就是没写完。"
-    "如果这个节点的标题是一串并列的东西（几个算法、几种变体、几类方法、几个阶段），"
-    "要逐个说清它们各自做什么、差别在哪，不要只把名字列一遍就收。"
-    f"超过 {DETAIL_MAX_CHARS} 字就挑最关键的两三点，长文留给节点下面的子节点。\n"
 )
+
+
+def _detail_only_prompt(min_chars: int, max_chars: int) -> str:
+    """第三段的 system，长度区间参数化。`(80, 150)` 下与加伸缩之前逐字节相同。"""
+    sentences = budget.DETAIL_MIN_SENTENCES
+    return (
+        _DETAIL_ONLY_SHAPE_RULES
+        # 下面是**最后**一段，两条都是拿真实采样改出来的：
+        #   - 偏短的都是**并列型 label**（「常见变体」「循环与序列网络」「K-means 与层次
+        #     聚类」）：模型只把名字列一遍就收（21–46 字，低于 60 的下限）。所以点名要求
+        #     逐个说清，并给出"至少 3 句"这个比字数更难自我通融的下限；
+        #   - 不压上限会写出 165/170 字（超过 150 的目标），多出来的字既读不完，也拖慢
+        #     这一次调用（说明那一次是总耗时的大头）。
+        + f"\n每一段说明写 {min_chars}–{max_chars} 字、**至少 {sentences} 句完整的话**"
+        f"（不是 {sentences} 个短语），少于 {sentences} 句就是没写完。"
+        "如果这个节点的标题是一串并列的东西（几个算法、几种变体、几类方法、几个阶段），"
+        "要逐个说清它们各自做什么、差别在哪，不要只把名字列一遍就收。"
+        f"超过 {max_chars} 字就挑最关键的两三点，长文留给节点下面的子节点。\n"
+    )
+
+
+#: 现状区间的那一份（`MINDMAP_DETAIL_SCALE` 关着、或没有材料时用它，逐字节不变）。
+DETAIL_ONLY_PROMPT = _detail_only_prompt(DETAIL_MIN_CHARS, DETAIL_MAX_CHARS)
+
+
+# ---------------------------------------------------------------- 句子数：放开
+#
+# "至少 3 句完整的话"是**第二道**防"越写越短"的加固（第一道就是 80 字下限）。它的
+# 来历写在上面第三段那段注释里：把「结构 + 说明」压在同一次输出时，五采样 detail 是
+# 45.3 / 28.0 / 28.5 / 26.2 / 27.4 字，越写越短；而在 system 里加"不少于 60 字"反而
+# 更短（28.5 → 26.2）。所以真正救它的是"单独一段只写说明"，句子数只是加固。
+#
+# 加固的另一面是"凑句子"：句数下限会把"这一段没那么多可说"的节点逼成三句**结构上
+# 合格、信息上重复**的话，而 80 字下限已经独立地挡住了"塌到 40 字以下"。这条是不是
+# 在制造噪声，用三批读数回答（`docs/DETAIL-SENTENCES.md`：三臂 × 两批 × 每批 2 次）。
+#
+# 开关默认**关**：关着时 `_detail_prompt` 直接返回 `_detail_only_prompt` 的输出，
+# system 与加这个开关之前逐字节相同（`tests/test_detail_sentences.py` 用 sha256 钉着）。
+DETAIL_SENTENCES_ENV = "MINDMAP_DETAIL_SENTENCES"
+
+
+# ---------------------------------------------------------------- 字数：放开
+#
+# 上一条（句子数）只拆了"几句"，`min_chars` 一个字没动 —— 因为它当时是**唯一**还在
+# 挡"越写越短"的东西（`docs/DETAIL-SENTENCES.md` 的 C 臂：拆了它，薄批 86/86 段塌成
+# 1 句、均长 −45%、最短 26 字）。
+#
+# 这一条是产品决定要连字数一起放开：**每一段的长短按它在材料里有多少分量决定**，
+# 不设上下限。所以它必须与"节点数"配套读 —— 薄材料上 670 字给 44 个节点，每节点只
+# 分到 15 字材料，此时"写 80 字"就是硬凑 5 倍。放开字数之后那批节点会各自写短，
+# 而**树的形状不变**（这一轮不动节点预算、不动折叠、不动 `initial_nodes`）。
+#
+# 与 C 臂的差别只有一条：C 臂说"按材料分量决定"但没说并列型 label 怎么办，于是
+# 那类节点（「常见变体」「循环与序列网络」）又被列名字糊过去了。这一份把 A 臂那段
+# 并列要求留着 —— 那条与字数无关，是"别只报菜名"。
+DETAIL_LENGTH_ENV = "MINDMAP_DETAIL_LENGTH"
+
+
+def detail_length_free() -> bool:
+    """`MINDMAP_DETAIL_LENGTH=free` → 说明那一轮不设字数上下限。
+
+    用值而不是布尔，是因为这一族已经有两档语义了（原样 / 去句数），再加一档"去字数"
+    之后 "1" 到底指哪一档会变成靠记忆的事实。显式写 `free` 让它与
+    `MINDMAP_DETAIL_SENTENCES=1` 不互相解释。
+    """
+    return os.getenv(DETAIL_LENGTH_ENV, "").strip().lower() == "free"
+
+
+def _detail_only_prompt_free() -> str:
+    """不设字数上下限的那一份。
+
+    没有 `min_chars` / `max_chars` 入参：这一份里那两个数一个都不出现，留着参数只会
+    让调用方以为它们还在起作用。
+    """
+    return (
+        _DETAIL_ONLY_SHAPE_RULES
+        # 并列型 label 那一条与 A 臂逐字相同：它管的是"别只把名字列一遍"，
+        # 与"写多少字"是两件事，放开字数不该把它一起放开。
+        + "\n每一段说明的长短按这个节点在材料里有多少分量决定：材料里讲得多就写长，"
+        "讲得少就写短，一句话能说清就一句话。"
+        "如果这个节点的标题是一串并列的东西（几个算法、几种变体、几类方法、几个阶段），"
+        "要逐个说清它们各自做什么、差别在哪，不要只把名字列一遍就收。\n"
+    )
+
+
+def detail_sentences_open() -> bool:
+    """`MINDMAP_DETAIL_SENTENCES=1` → 说明那一轮不再要求"至少 N 句"。
+
+    与 `MINDMAP_DETAIL_SCALE` / `MINDMAP_NODE_SCALE` 同一个约定：改的是模型的写法，
+    翻它之前得先有一组读数，而且要能单独回滚。
+    """
+    return os.getenv(DETAIL_SENTENCES_ENV, "").strip().lower() in (
+        "1", "on", "true", "yes")
+
+
+def _detail_only_prompt_open(min_chars: int, max_chars: int) -> str:
+    """开着时的那一份：**去句数，留字数下限**。
+
+    为什么一个字都不动 `min_chars`：句子数管的是"怎么分段"，字数管的是"写多少"，
+    两件事不是同一条约束的两种写法。放开句子数之后**唯一**还在挡"越写越短"的就是
+    这个下限；把它一起拆掉（把长度交给"材料分量"）那一臂的读数在
+    `docs/DETAIL-SENTENCES.md`，结论是拆不得。
+
+    为什么补一句"不要把一句话硬拉长到 {min} 字"：去掉句数之后最差的形态不是"写短"，
+    而是"一句话硬撑到下限"——一条 80 字的句子既不好读，也说明模型在拿字数下限当
+    配额填。这一句只禁"硬撑"，不给句数配额（"几句都行"正是这次要放开的东西）。
+    不补"一句话就能说清也够"这类话：它与 `min_chars` 直接矛盾，模型会拿它当逃生口，
+    退回 21–46 字那个已经被量过的失效形态。
+    """
+    return (
+        _DETAIL_ONLY_SHAPE_RULES
+        # 最后一段的前两条与 A 那一份同源（并列型 label 逐个说清、上限压住），换掉的
+        # 只有句子数那半句：句数配额 → 按意思分句 + 不许硬撑。
+        + f"\n每一段说明写 {min_chars}–{max_chars} 字，少于 {min_chars} 字就是没写完。"
+        "分几句按意思走，几句都行，但不要把一句话硬拉长到"
+        f" {min_chars} 字——那样的说明读不下去。"
+        "如果这个节点的标题是一串并列的东西（几个算法、几种变体、几类方法、几个阶段），"
+        "要逐个说清它们各自做什么、差别在哪，不要只把名字列一遍就收。"
+        f"超过 {max_chars} 字就挑最关键的两三点，长文留给节点下面的子节点。\n"
+    )
+
+
+def _detail_prompt(min_chars: int, max_chars: int) -> str:
+    """第三段 system 的**唯一入口**：开关关着时逐字节等于 `DETAIL_ONLY_PROMPT`。
+
+    单独一个分发函数而不是在 `_fill_details_half` 里写 if：`_detail_only_prompt` 被
+    "区间参数化之后与常量逐字节相同"这条回归钉着（`test_detail_scale`），让它自己读
+    环境变量会让那条断言变成"看环境变量行事"。纯函数保持纯，开关只在这一层。
+    """
+    if detail_length_free():
+        # 最高优先：它把字数那两条一起放开，比"只去句数"更彻底。
+        return _detail_only_prompt_free()
+    if detail_sentences_open():
+        return _detail_only_prompt_open(min_chars, max_chars)
+    return _detail_only_prompt(min_chars, max_chars)
+
+
+def is_detail_only_prompt(system: str) -> bool:
+    """这一段 system 是不是「只写说明」那一轮。**判据是共用前半段，不是整份常量**。
+
+    为什么需要它：开关一开，system 就不再以 `DETAIL_ONLY_PROMPT` 那 467 个字符开头
+    （尾段换了措辞），而"按 system 前缀分类哪一轮"这件事散在测试与测量脚本里
+    （`measure_section_slice` / `measure_two_tier` / 十几个 `startswith(...)`）。那些
+    断言在**默认关**的前提下仍然成立，但只要有人打开开关跑一遍，第三段就会被误判成
+    结构轮——返回一个没有 `detail` 的树，看上去像"模型没听话"。
+
+    两份 prompt 的前半段是同一份 `_DETAIL_ONLY_SHAPE_RULES`（输出形状 / 禁占位话 /
+    不动引用），句子数只动尾段。所以这一个判据同时认两种写法。
+    """
+    return system.startswith(_DETAIL_ONLY_SHAPE_RULES)
+
+
+def _default_detail_span() -> budget.DetailSpan:
+    """没有伸缩时的区间：就是 `DETAIL_MIN_CHARS`–`DETAIL_MAX_CHARS` 与 3 句。
+
+    单独成函数而不是在两处各写一遍 `span or budget.default_detail_span(...)`：
+    这两个调用点（system 与自查句）必须给同一个区间，写两遍就会在某次改动里漂开。
+    """
+    return budget.default_detail_span(
+        floor_chars=DETAIL_MIN_CHARS, ceiling_chars=DETAIL_MAX_CHARS)
 
 # 有证据时拼在 `DETAIL_ONLY_PROMPT` 之后。与 `BRANCHED_EVIDENCE_RULES` 的区别是
 # 它只要"读"，不要"抄"：引用是上一轮的事，这一轮读原文是为了让**说明**与那些引用
@@ -3471,6 +5004,389 @@ def _detail_targets(
     skipped = set(skip)
     return [(node, path) for node, path in _iter_paths(root)
             if node.id not in skipped and _needs_detail(node)]
+
+
+# ------------------------------ 第三段的证据：每个节点在**它自己那一章**内检索
+#
+# 这条路把第三段（`_fill_details`）的**证据范围**从"整支/整份"改成"这一章"。
+#
+# 为什么：原来的证据范围与节点范围不一致。全塞时每个节点都在读 14,120 字的整份材料
+# （`FULL_TEXT_MATERIAL_CHARS = 50_000`，本仓库的真实材料都在闸内），按支时读的是
+# 12 组 × 约 2,000 字的全局检索片段。而一个节点要说的是**一点具体做什么**——8–16 字
+# 的 label 在那两万字里找自己那一段，注意力摊在大半与它无关的章上。
+#
+# 按章切（`MINDMAP_SECTION_SLICE=1`）之后，**章节边界本身就是最有效的限定**：每个
+# 节点能从祖先链上唯一确定"我在第几章"，而那一章是 1,300–2,900 字的连续原文。于是
+# 证据可以按节点分层：
+#
+#   - 一级分支（就是章标题）→ 它那一章的原文（`chapter.prompt_text`，8,000 字上限与
+#                              第二段同一条闸）。说明要概括"这一章在讲什么"，证据
+#                              只能是整章，切小了反而写不出跨度；
+#   - 章内节点              → label 在**本章范围内**检索 2–3 段（每段一个父块，
+#                              450–700 字）。说明只讲"这一点具体做什么"。
+#
+# **不要拿"层级路径"来替代这件事**：那条理由是为"整份 14,120 字进同一个 prompt"
+# 写的——在那个尺度上 16 字的 label 会飘；在 1,300 字的一章里它不会。层级路径本身
+# **照旧保留**（`_detail_ask` 清单里那一列），全塞那条路仍然需要它。
+#
+# 范围是怎么限定的：**不用过滤候选块，而是把来源本身切成这一章**。`_chapter_source`
+# 造一个 `text = 原文[章首:章末]` 的来源副本，检索只能在章的正文里切块——于是"命中
+# 落在本章内"是构造保证，不是事后过滤（事后过滤要先取一个更深的池子，被剔掉的候选
+# 仍然占掉了 top_k 的名额）。偏移再整体平移 `chapter.start` 回到全文坐标，`quote`
+# 逐字等于 `原文[start:end]`，与 `SourceRef` 同一口径。
+DETAIL_RETRIEVAL_ENV = "MINDMAP_DETAIL_RETRIEVAL"
+
+# 每个节点取几段：**至少 3，至多 5**（`DETAIL_RETRIEVAL_KEEP`）。一章切出来只有 3–5
+# 个父块（144–2,894 字 / 450–700 字一块），所以这里的旋钮更像"要不要把这一章看全"：
+# 固定 3 段在 5 个父块的章里会漏掉两块，而那两块常常只是第 3 块差 0.02 分。
+# `max_k=5` 与"一章 3–5 个父块"对齐，`DETAIL_RETRIEVAL_MAX_CHARS=16,000` 仍是总闸。
+DETAIL_RETRIEVAL_KEEP = KeepPolicy(min_k=3, max_k=5, rel=0.85)
+DETAIL_RETRIEVAL_TOP_K = DETAIL_RETRIEVAL_KEEP.min_k
+
+# 检索并发。检索本身是 `asyncio.to_thread` 里的同步函数（BM25 + 向量缓存），61 个
+# 节点串行发完是十几秒。取 6 而不是更大：真正的等待只在每章第一个节点（块向量要
+# 现算，之后同章的块全走 `vector_cache`），再高只是把峰值并发堆在那一小段上。
+DETAIL_RETRIEVAL_CONCURRENCY = 6
+
+# 半次调用里原文块的总字数上限。取值依据（`docs/RAG-DECISIONS.md` 实测）：12 章
+# 61 个节点、每节点 3 段，**跨节点去重之后**的并集就是这 12 章各自的父块并集
+# ≈ 全文 14,120 字，两半各拿一半 ≈ 7,000 字。16,000 字给"一章一万多字"那种形状
+# （`docs/PLAN.md` 最长 11,697 字）留一倍余量，按 `estimate_input_tokens` 折算约
+# 10.7k token——仍小于现状那"整份材料 × 两半"的 28,240 字。
+DETAIL_RETRIEVAL_MAX_CHARS = 16_000
+
+
+def detail_retrieval_enabled() -> bool:
+    """第三段按节点章内检索的开关。默认**关**：它是 A/B 的一臂，也是另一笔 token。
+
+    与 `section_slice_enabled` 同一种写法与同一条理由：一个改变 prompt 范围与
+    检索次数的默认值不该悄悄生效——它要有一组数字撑着才配翻默认值。
+    """
+    return os.getenv(DETAIL_RETRIEVAL_ENV, "").strip().lower() in GRAPH_SKELETON_TRUTHY
+
+
+@dataclass
+class _DetailBlock:
+    """一段可引用的原文块：**章内的一个父块**，坐标已平移回全文口径。"""
+
+    chapter_index: int
+    chapter_title: str
+    source_id: str
+    start: int
+    end: int
+    quote: str
+    score: float
+
+
+@dataclass
+class _DetailEvidence:
+    """第三段这一次检索的全部产物：块池 + 节点 → 块的指针 + 一笔账。
+
+    为什么是**块池 + 指针**而不是"每个节点各渲染一遍"：同一章的 5 个节点命中的是
+    同一批父块，逐个渲染会把这一章复制 5 遍——那正是要消灭的"注意力摊薄"，只是换成
+    了浪费 token 的版本。块按 `(source_id, start, end)` 去重，节点只记编号；两半各渲染
+    自己节点用到的那部分（`_detail_evidence_section`），所以"这一半的 prompt 里只有
+    这一半的章"。
+    """
+
+    blocks: list[_DetailBlock] = field(default_factory=list)
+    by_node: dict[str, list[int]] = field(default_factory=dict)
+    queries: int = 0        # 真发出去的检索次数（= 有 label 又有章的节点数）
+    hits: int = 0           # 检索返回的条数（去重前）
+    failed: int = 0         # 抛错的检索次数（那一个节点退回"没有证据"）
+    chapters: int = 0       # 覆盖到几章
+    seconds: float = 0.0
+
+    def empty(self) -> bool:
+        return not self.blocks
+
+    def report(self) -> dict[str, Any]:
+        """进 `data["detail"]["evidence"]` 的那笔账（只在开关打开时存在）。"""
+        return {
+            "queries": self.queries,
+            "hits": self.hits,
+            "failed": self.failed,
+            "blocks": len(self.blocks),
+            "chapters": self.chapters,
+            "chars": sum(len(block.quote) for block in self.blocks),
+            "nodes_with_evidence": len(self.by_node),
+            "top_k": DETAIL_RETRIEVAL_TOP_K,
+            "seconds": self.seconds,
+        }
+
+
+def _node_chapters(root: Node, chapters: Sequence[_Chapter]) -> dict[str, _Chapter]:
+    """节点 id → 它所在的那一章。根节点**不在**里面（它不属于任何一章）。
+
+    判据按可靠性排序，三条都要（与 `_align_chapters` / `_apply_skeleton` 的"label
+    优先、序号兜底"同源，只是这里的优先项是 **id**）：
+
+      1. `s{章号}`：`_slice_structure` 组装时给一级分支的唯一 id，最确定；
+      2. 章标题：模型若把分支名改了一个字，id 仍是它，但一道兜底不多花钱；
+      3. 位置：只有前两条都对不上时才用（那份树不是这条路产出的），宁可给错一个
+         章也不要不给——错章的代价是证据偏，不给的代价是这一段完全没有依据。
+
+    返回的是**整棵子树**的映射：章内节点不会有别的归属来源，逐层判一次只是多花
+    几十次字典写入。
+    """
+    if not chapters:
+        return {}
+    by_id = {f"s{chapter.index}": chapter for chapter in chapters}
+    by_key = {_skeleton_key(chapter.title): chapter for chapter in chapters}
+    mapping: dict[str, _Chapter] = {}
+    for position, child in enumerate(root.children):
+        chapter = by_id.get(child.id) or by_key.get(_skeleton_key(child.label))
+        if chapter is None and position < len(chapters):
+            chapter = chapters[position]
+        if chapter is None:
+            continue
+        stack = [child]
+        while stack:
+            node = stack.pop()
+            mapping[node.id] = chapter
+            stack.extend(node.children)
+    return mapping
+
+
+def _detail_queries(
+    targets: Sequence[tuple[Node, tuple[str, ...]]],
+    mapping: Mapping[str, _Chapter],
+) -> dict[str, str]:
+    """节点 id → 检索问句。**label 为主**，同章内重名时才补父 label。
+
+    为什么不一律拼父 label：父是这一章的方面名，拼上去等于把每一句都往"这一章"
+    的方向再拉一遍，而章内检索的范围**本来就只有这一章**——多出来的是噪声。
+    但同一个 label 在一章里出现两次时（"实施要点"在两个方面下各一个）两者会拿到
+    完全相同的证据，那一章的 5 个节点就有一对写出同一段话。这时用「父 + 自己」，
+    差别的正是它们真正的区别。
+
+    父 label 取 `path[-1]`（`_iter_paths` 给的"根 → 父"链的最后一项）：一级分支的
+    path 是空的，它自己不重名（章标题就是它）。
+    """
+    seen: dict[tuple[int, str], int] = {}
+    for node, _path in targets:
+        chapter = mapping.get(node.id)
+        label = (node.label or "").strip()
+        if chapter is None or not label:
+            continue
+        key = (chapter.index, _skeleton_key(label))
+        seen[key] = seen.get(key, 0) + 1
+    questions: dict[str, str] = {}
+    for node, path in targets:
+        chapter = mapping.get(node.id)
+        label = (node.label or "").strip()
+        if chapter is None or not label:
+            continue
+        parent = (path[-1].strip() if path else "")
+        repeated = seen[(chapter.index, _skeleton_key(label))] > 1
+        # 父与子同名时不拼（"一句话结论 一句话结论"只是把同一个词发两遍，白白拉长了
+        # 词面匹配的 query）：那种形状下它们本来就分不开，拼了也不加分。
+        if repeated and parent and _skeleton_key(parent) != _skeleton_key(label):
+            questions[node.id] = f"{parent} {label}"
+        else:
+            questions[node.id] = label
+    return questions
+
+
+def _chapter_source(source: Source, chapter: _Chapter, text: str) -> Source:
+    """把一份来源**裁成这一章**：检索的候选块只可能从这段正文里切出来。
+
+    这就是"范围过滤"的实现：不做候选块的事后过滤（那要先取更深的池子，被剔掉的
+    候选仍占着 `top_k` 的名额），而是让切块这件事只看得见这一章。命中坐标因此是
+    **章内相对**的，由调用方 `+chapter.start` 平移回全文口径。
+
+    只改 `text`：`id` 必须留着（引用、证据集、界面高亮共用这个键），`kind` /
+    `filename` / `metadata` 与检索无关但也不该凭空改——这份副本不落库、不出函数。
+    """
+    return source.model_copy(update={"text": text[chapter.start:chapter.end]})
+
+
+async def _detail_evidence(
+    targets: Sequence[tuple[Node, tuple[str, ...]]], *,
+    mapping: Mapping[str, _Chapter], source: Source,
+) -> _DetailEvidence:
+    """每个节点在**它自己那一章**里检索 `DETAIL_RETRIEVAL_TOP_K` 段 → 块池 + 指针。
+
+    两段并发（与 `_retrieve_branches` 的"第一支先串一条"同一个理由，只是按章分）：
+    块向量按文本哈希缓存，同一章的 5 个节点若同时发出，每个都会认为自己是第一次
+    （5 × 15 条块文本现算）；先每章发一个，缓存填上之后其余节点只需要 embed 自己
+    那一条 query。**每章**而不是全局一条：章与章之间块文本不重叠，预热第一章对
+    第二章是白费。
+
+    失败**不抛**（与 `_fill_details` 同一条原则）：某一次检索抛错只让那个节点退回
+    "没有证据"，不能让整段说明写不出来。整棵树一次都没命中时由调用方退回现状
+    （`_fill_details` 那一边判 `empty()` 并保留原来的 `sections`）。
+    """
+    evidence = _DetailEvidence()
+    started = time.perf_counter()
+    questions = _detail_queries(targets, mapping)
+    if not questions:
+        return evidence
+
+    evidence.queries = len(questions)
+    evidence.chapters = len({mapping[node_id].index for node_id in questions})
+    chapters = {chapter.index: chapter for chapter in mapping.values()}
+    limit = asyncio.Semaphore(DETAIL_RETRIEVAL_CONCURRENCY)
+
+    async def run(node_id: str) -> list[tuple[str, EvidenceHit]]:
+        chapter = chapters[mapping[node_id].index]
+        async with limit:
+            try:
+                hits = await asyncio.to_thread(
+                    search_exact_blocks,
+                    [_chapter_source(source, chapter, source.text or "")],
+                    questions[node_id], DETAIL_RETRIEVAL_TOP_K,
+                    keep=detail_keep())
+            except Exception as exc:  # noqa: BLE001 — 检索失败只降级，理由见 docstring
+                logger.warning("第三段按节点检索失败（%s）：%s: %s",
+                               questions[node_id][:40], type(exc).__name__, str(exc)[:160])
+                return []
+        return [(node_id, hit) for hit in hits]
+
+    # 第一段：每章一个节点，把这一章的块向量填进缓存。章按序发，互不等待。
+    first: dict[int, str] = {}
+    for node_id in questions:
+        first.setdefault(mapping[node_id].index, node_id)
+    results = list(await asyncio.gather(*(run(node_id) for node_id in first.values())))
+    # 第二段：其余节点。同章第一轮已经结束，这里不需要再分章。
+    rest = [node_id for node_id in questions if node_id not in set(first.values())]
+    results.extend(await asyncio.gather(*(run(node_id) for node_id in rest)))
+
+    index_of: dict[tuple[str, int, int], int] = {}
+    per_node: dict[str, list[EvidenceHit]] = {}
+    text = source.text or ""
+    for group in results:
+        for node_id, hit in group:
+            evidence.hits += 1
+            per_node.setdefault(node_id, []).append(hit)
+            start, end = hit.start + mapping[node_id].start, hit.end + mapping[node_id].start
+            key = (hit.source_id, start, end)
+            if key in index_of:
+                continue
+            if start < 0 or end > len(text) or end <= start:
+                # 章内相对坐标平移之后越界：只可能是上游换了切块口径。丢掉这条而
+                # 不是把它塞进块池——`quote` 与坐标对不上的证据比没有证据更糟。
+                continue
+            chapter = chapters[mapping[node_id].index]
+            index_of[key] = len(evidence.blocks)
+            evidence.blocks.append(_DetailBlock(
+                chapter_index=chapter.index,
+                chapter_title=chapter.title,
+                source_id=hit.source_id,
+                start=start,
+                end=end,
+                quote=text[start:end],
+                score=hit.score,
+            ))
+    for node_id, hits in per_node.items():
+        picked = [index_of[(hit.source_id,
+                            hit.start + mapping[node_id].start,
+                            hit.end + mapping[node_id].start)]
+                  for hit in hits
+                  if (hit.source_id, hit.start + mapping[node_id].start,
+                      hit.end + mapping[node_id].start) in index_of]
+        if picked:
+            evidence.by_node[node_id] = picked
+    _budget_blocks(evidence)
+    evidence.seconds = round(time.perf_counter() - started, 3)
+    return evidence
+
+
+def _budget_blocks(evidence: _DetailEvidence) -> None:
+    """按分数从高到低留块，总字数封顶 `DETAIL_RETRIEVAL_MAX_CHARS`（就地改）。
+
+    真实材料上这个闸**不触发**（12 章的块并集约 7,000 字 / 半），它守的是"一章
+    一万多字 × 十几章"那种形状：不定闸就等于把整份材料又塞回 prompt，而这条路
+    的全部意义是把范围收窄。
+
+    为什么按分数而从文档序留：块池是按节点命中拼出来的，尾部节点的块在文档序上
+    靠后——按文档序截断等于系统性地饿死最后几章（`_clip_tree` 那个失效形态的翻版）。
+    留下的块**重新按文档序编号**，因为 `_detail_evidence_section` 要让模型按阅读
+    顺序看到它们。
+    """
+    if not evidence.blocks:
+        return
+    total = sum(len(block.quote) for block in evidence.blocks)
+    if total > DETAIL_RETRIEVAL_MAX_CHARS:
+        order = sorted(range(len(evidence.blocks)),
+                       key=lambda index: (-evidence.blocks[index].score, index))
+        kept: set[int] = set()
+        used = 0
+        for index in order:
+            size = len(evidence.blocks[index].quote)
+            if kept and used + size > DETAIL_RETRIEVAL_MAX_CHARS:
+                continue
+            kept.add(index)
+            used += size
+        index_of = {old: new for new, old in enumerate(sorted(kept))}
+        evidence.blocks = [evidence.blocks[old] for old in sorted(kept)]
+        evidence.by_node = {
+            node_id: [index_of[index] for index in indices if index in index_of]
+            for node_id, indices in evidence.by_node.items()
+        }
+    # 一块都没留下的节点从指针表里摘掉：留着空列表会让 `nodes_with_evidence` 把
+    # "这个节点其实没有证据"数成有证据。
+    evidence.by_node = {node_id: indices for node_id, indices in evidence.by_node.items()
+                        if indices}
+    # 块池按文档序排好（章号 → 章内偏移），渲染时的编号就是"读下去的第几块"。
+    order = sorted(range(len(evidence.blocks)),
+                   key=lambda index: (evidence.blocks[index].chapter_index,
+                                      evidence.blocks[index].start))
+    if order != list(range(len(evidence.blocks))):
+        index_of = {old: new for new, old in enumerate(order)}
+        evidence.blocks = [evidence.blocks[old] for old in order]
+        evidence.by_node = {
+            node_id: sorted(index_of[index] for index in indices if index in index_of)
+            for node_id, indices in evidence.by_node.items()
+        }
+
+
+def _detail_evidence_section(
+    targets: Sequence[tuple[Node, tuple[str, ...]]], evidence: _DetailEvidence,
+) -> str:
+    """这一半节点的证据：块池（每块带它属于哪一章）+ "哪个节点命中了哪几块"。
+
+    只渲染**这一半节点用到的块**：两半各跑一次调用，把另一半的章也塞进来等于把
+    "按章限定"这件事在最后一步又取消掉。
+
+    指针表必须在块的**后面**且紧挨着清单：模型对紧挨着输出位置的那段话最敏感
+    （同 `_detail_ask` 末尾那句自查）。块与指针分两次读也不冲突——编号是唯一锚点。
+    """
+    if not evidence.blocks:
+        return ""
+    picked: list[int] = []
+    seen: set[int] = set()
+    for node, _path in targets:
+        for index in evidence.by_node.get(node.id, ()):
+            if index not in seen:
+                seen.add(index)
+                picked.append(index)
+    if not picked:
+        return ""
+    picked.sort()
+    renumber = {old: new for new, old in enumerate(picked, start=1)}
+    lines = [
+        "下面是每个节点**在它自己那一章里**命中的原文段落（块按文档顺序编号，"
+        "每条都标着它属于第几章）：",
+    ]
+    for old in picked:
+        block = evidence.blocks[old]
+        lines.append(
+            f"\n[块 {renumber[old]}｜第 {block.chapter_index} 章"
+            f"「{block.chapter_title}」]")
+        lines.append(block.quote)
+    pointers = [
+        f"id={node.id} → " + "、".join(f"块 {renumber[index]}"
+                                      for index in evidence.by_node.get(node.id, ())
+                                      if index in renumber)
+        for node, _path in targets
+        if any(index in renumber for index in evidence.by_node.get(node.id, ()))
+    ]
+    if pointers:
+        lines.append("\n各节点命中的块（没列到的节点，它的那一章里没有与它直接对应的段落，"
+                     "按你的知识写，不要因此说「材料中没有」）：")
+        lines.extend(pointers)
+    return "\n".join(lines)
 
 
 def _split_nodes(
@@ -3519,13 +5435,16 @@ def _split_nodes(
 def _detail_ask(
     topic: str, targets: Sequence[tuple[Node, tuple[str, ...]]],
     sections: Sequence[str], *, full_text: bool = False,
-    instruction: str | None = None,
+    instruction: str | None = None, evidence: str = "",
+    span: budget.DetailSpan | None = None,
 ) -> str:
     """第三段的 user 消息：主题 + 节点清单（id / label / 位置）+ 可选的原文。
 
     清单必须带**层级路径**：一个 16 字的 label（"实施要点""风险"）几乎在任何主题下
     都成立，模型不知道它在哪一层、上面那层讲的是什么，写出来的说明会飘到别的主题上
-    （与 `_node_path` 对 `node_expand` 的理由同源）。
+    （与 `_node_path` 对 `node_expand` 的理由同源）。**这条路径与"哪个节点的证据在
+    哪一章"是两件事**：后者由 `evidence` 那一节给（见 `_detail_evidence_section`），
+    而全塞那条路（没有章节边界可用）仍然只能靠它。
 
     带 id 是这一段唯一能对上号的东西：**不靠顺序**——顺序错一位，整棵树的说明就会
     整体串行错位，而且从产出上看不出来（每段话本身都通顺）。
@@ -3533,7 +5452,16 @@ def _detail_ask(
     `full_text` 只影响末尾那段**引导句**，`sections` 本身的形状决定了它们是"按支分组
     的检索结果"还是"按材料分节的完整正文"：同一份内容配上错的引导句（"以本组为准"
     挂在全文上）会让模型以为每组之间互不相干。
+
+    `evidence` 是第三种形态（按节点章内检索）：它是**已经渲染好的块池 + 指针表**，
+    与 `sections` 互斥（调用了这条路就不再拼整支/整份）。空串表示这条路没走，此时
+    本函数的输出与加这个参数之前**逐字节相同**——`tests/test_detail_round.py` 与
+    `test_fill_details_tool.py` 里的回归断言比的就是那些 case。
+
+    `span` 是这次的长度区间（`budget.detail_span`）。`None` = 没开伸缩，末尾那句自查
+    用 `DETAIL_MIN_CHARS`/`DETAIL_MAX_CHARS`，与加这个参数之前逐字节相同。
     """
+    span = span or _default_detail_span()
     lines = [
         f"{index}. id={node.id}｜{node.label}｜位置：{' / '.join(path) or '中心主题'}"
         for index, (node, path) in enumerate(targets, start=1)
@@ -3551,6 +5479,10 @@ def _detail_ask(
             if full_text else
             "\n\n结构那一轮用过的原文（按一级分支分组；写说明时以本组为准）：\n\n")
         user += guide + "\n\n".join(sections)
+    # 按节点章内检索那一条路：`sections` 此时是空的（两件事互斥，见 `_fill_details`），
+    # 引导句因此写在这一节自己的开头（`_detail_evidence_section` 的第一行）。
+    if evidence:
+        user += "\n\n" + evidence
     # 补充要求挨着清单、在自查句**之前**（与 `_expand_ask` 同一个位置）：它约束的是
     # "这些段话怎么写"，自查句约束的是"写完有没有漏"。放在自查句之后会被读成
     # 自查的一部分（模型已经在准备输出了，那行字只当成格式提醒）。
@@ -3562,10 +5494,39 @@ def _detail_ask(
     # 自查句放在**最末尾**：它紧挨着模型开始输出的位置。上面每一条规则都在 system 里，
     # 而实测"每段至少 3 句"这一条只有写在最后才会被逐条执行（见 `DETAIL_ONLY_PROMPT`
     # 的注释——前两轮有 1–3 个节点只写了一句）。
-    user += (f"\n\n写完后自查一遍：上面 {len(targets)} 个 id 是不是都写了？"
-             f"每一段是不是都有 3 句以上、{DETAIL_MIN_CHARS}–{DETAIL_MAX_CHARS} 字？"
-             "不够的补写，然后再返回。")
+    #
+    # 自查句必须跟着 system 走（`MINDMAP_DETAIL_SENTENCES`）：system 里已经放开句子数，
+    # 这一行还在问"是不是都有 3 句以上"，等于把那条约束从末尾又装回去——而它恰是模型
+    # 读到的最后一行。关着时这两句与加开关之前逐字节相同。
+    user += _detail_self_check(len(targets), span)
     return user
+
+
+def _detail_self_check(count: int, span: budget.DetailSpan) -> str:
+    """user 末尾那句自查（`"\\n\\n"` 开头，直接拼在清单/证据之后）。
+
+    单独一个函数而不是内联：它是**检查项**，不是要求——模型不会把它当成新规则，只会
+    照着逐条过一遍。所以它的三项必须与 system 里的要求一模一样，而 system 那一份现在
+    有开关（句子数）。两处各写一遍会漂开：改了一处、另一处还在查旧的那条，模型于是
+    被"自查一遍"这四个字领着回去补齐一条已经放开的约束。
+
+    计数用的是 `count`（这次点名了几个 id）而不是树规模：模型只需要核对清单，不必再
+    数一遍树。
+    """
+    if detail_length_free():
+        # 放开字数之后自查句不能再问"是不是都在 80–150 字"——那会把刚放开的那条
+        # 又当成检查项要回来。只留"都写了"与"长短对不对"两件。
+        return (f"\n\n写完后自查一遍：上面 {count} 个 id 是不是都写了？"
+                "每一段的长短是不是跟它在材料里的分量相称？"
+                "讲得多的别写短、讲得少的别硬拉长，然后再返回。")
+    if detail_sentences_open():
+        return (f"\n\n写完后自查一遍：上面 {count} 个 id 是不是都写了？"
+                f"每一段是不是都在 {span.min_chars}–{span.max_chars} 字？"
+                "不够的补写，然后再返回。")
+    return (f"\n\n写完后自查一遍：上面 {count} 个 id 是不是都写了？"
+            f"每一段是不是都有 {span.sentences} 句以上、{span.min_chars}–"
+            f"{span.max_chars} 字？"
+            "不够的补写，然后再返回。")
 
 
 _DETAIL_WRAPPERS = ("details", "detail", "nodes", "data", "map")
@@ -3682,6 +5643,8 @@ async def _fill_details_half(
     external_rules: str,
     full_text: bool = False,
     instruction: str | None = None,
+    evidence: _DetailEvidence | None = None,
+    span: budget.DetailSpan | None = None,
 ) -> _DetailHalf:
     """发这一次「只写说明」的请求并解析。**预算是调用方的事**（见 `_fill_details`）。
 
@@ -3693,11 +5656,23 @@ async def _fill_details_half(
       - **不往共享的 `diagnostics` 里写**：两半并发，谁先 append 不确定，而诊断是
         给人按顺序读的（"第 1 半缺了 2 个"应该排在"第 2 半缺了 3 个"前面）。诊断
         因此由 `_fill_details` 在合并时按半序生成。
+
+    `evidence` 非空时走第三种形态（按节点章内检索）：块池是**全树共享**的，但每一半
+    只渲染自己节点用到的那部分——两半各跑一次调用，"另一半的章"对它就是无关材料，
+    这正是这条路要减掉的东西。三份 system 互斥：全塞 / 按支分组 / 按节点章内，
+    引导句与给的证据形状必须成对，错配会让模型把"这一章的块"读成"整份材料"。
     """
     half = _DetailHalf(requested=len(targets),
                        target_ids=[node.id for node, _ in targets])
-    system = DETAIL_ONLY_PROMPT
-    if sections and full_text:
+    span = span or _default_detail_span()
+    section = _detail_evidence_section(targets, evidence) if evidence is not None else ""
+    # 区间参数化只换两个数字：`span` 是默认区间时 `_detail_prompt` 的输出与
+    # `DETAIL_ONLY_PROMPT` 逐字节相同（同一个构造函数，同一组数；句子数开关关着时
+    # 它就是 `_detail_only_prompt`）。
+    system = _detail_prompt(span.min_chars, span.max_chars)
+    if section:
+        system += DETAIL_ONLY_RETRIEVED_RULES + external_rules
+    elif sections and full_text:
         # 全塞：给的是完整正文，没有"本组"这个概念（分组来自按支检索）。用错引导句
         # 会让模型以为每份材料各管一支、跨份的内容不写——那正好浪费掉全塞的覆盖优势。
         system += DETAIL_ONLY_FULL_TEXT_RULES + external_rules
@@ -3709,7 +5684,8 @@ async def _fill_details_half(
     try:
         raw = await _chat(
             ctx, system,
-            _detail_ask(topic, targets, sections, full_text=full_text, instruction=instruction),
+            _detail_ask(topic, targets, sections, full_text=full_text,
+                        instruction=instruction, evidence=section, span=span),
             max_tokens=_max_tokens(ctx))
 
     except GenerationError as exc:
@@ -3811,6 +5787,9 @@ async def _fill_details(
     diagnostics: list[Diagnostic], skip_ids: Collection[str] = (),
     full_text: bool = False,
     instruction: str | None = None,
+    chapters: Sequence[_Chapter] = (),
+    source: Source | None = None,
+    material_chars: int = 0,
 ) -> tuple[MindMapContent, dict[str, Any]]:
     """第三段：给缺说明的节点补 detail。**只读结构、只写 detail**。
 
@@ -3838,6 +5817,17 @@ async def _fill_details(
     `instruction` 是**从检查点续写**那条路专用的（`_fill_details_tool`）：用户在
     界面上说"说明写长一点/口语一点"时，它进 `_detail_ask` 的补充要求那一段。生成
     路径永远不传，所以那条路上的 user 与加这个参数之前逐字节相同。
+
+    `chapters` / `source` 是**按节点章内检索**那条路的输入（`MINDMAP_DETAIL_RETRIEVAL`）：
+    有了章才谈得上"这一章"。两个都为空的调用方（`_fill_details_tool` 的续写路径、
+    多份材料、没开按章切）走的仍是原来那条"整支/整份"证据——**prompt 与 data 逐
+    字节相同**。给了章但一次命中都没有时同样退回原来那条（见下面的 `fallback`），
+    因为"检索没成"不该把本来能用的证据一起丢掉。
+
+    `material_chars` 是这次材料的**总字数**（含外部检索补进来的量），只在
+    `MINDMAP_DETAIL_SCALE` 开着时用来算"每段说明该写多长"。分母是**真的会写说明的
+    节点数**（`targets`）而不是配额：树被裁到 30 个节点时，每段分到的是 30 份材料。
+    不传（0）时按"没有材料"处理，退回 `DETAIL_MIN_CHARS/MAX_CHARS` 那一份常量区间。
     """
     targets = _detail_targets(content.root, skip=skip_ids)
     report: dict[str, Any] = {
@@ -3848,6 +5838,67 @@ async def _fill_details(
         # 结构那一轮自己就写够了说明（或被裁到只剩几个节点）：不花这次调用。
         report["skipped"] = "nothing_to_fill"
         return content, report
+
+    # ---- 长度：这一段写多长由材料撑不撑得住决定 --------------------------------
+    #
+    # 与节点配额是**同一件事的两半**：`MINDMAP_NODE_SCALE` 决定"摊几个节点"，这里决定
+    # "每个节点写多长"。只开前一个时，48 个节点 × 130 字仍是 6,240 字——对 5,616 字
+    # 的材料还是膨胀（κ 0.90）。`span.scaled` 为假时两个数与常量逐字节相同：system、
+    # 自查句、`data["detail"]` 的键集都不变（`test_detail_round` 钉着）。
+    span = budget.detail_span(
+        material_chars=material_chars, nodes=len(targets),
+        floor_chars=DETAIL_MIN_CHARS, ceiling_chars=DETAIL_MAX_CHARS)
+    if span.scaled:
+        # 只在真接管时多一个键：默认路径的 `data["detail"]` 键集必须与改动前相同。
+        report["chars"] = span.as_dict()
+        # 句子数放开时把 `sentences` 报成 0（"这次不设句数下限"）：留在 3 会让 `data`
+        # 说一句与 prompt 相反的话，而这一格正是事后判"模型听没听话"的依据。
+        if detail_sentences_open():
+            report["chars"]["sentences"] = 0
+        diagnostics.append(Diagnostic(
+            level=DiagnosticLevel.info, code="DETAIL_SCALE_APPLIED",
+            message=(
+                f"这次按材料规模要求每段说明写 {span.min_chars}–{span.max_chars} 字"
+                f"（材料 {material_chars} 字 / {len(targets)} 个待写节点 = 每节点"
+                f" {span.support:.1f} 字支撑，目标压缩比 {span.kappa:g}；"
+                f"开关 `{budget.DETAIL_SCALE_ENV}`）；不设该开关时恒为 "
+                f"{DETAIL_MIN_CHARS}–{DETAIL_MAX_CHARS} 字"
+            ),
+        ))
+
+    # 句子数放开（`MINDMAP_DETAIL_SENTENCES`）：只在真接管时多一个键 + 一条 info。
+    # 不加这条诊断的话，"这次没有句数下限"只存在于 prompt 里，事后看 `data` 分辨不出
+    # 一段说明偏短是模型没听话，还是这一次本来就没要求它写满三句。
+    if detail_sentences_open():
+        report["sentences_open"] = True
+        diagnostics.append(Diagnostic(
+            level=DiagnosticLevel.info, code="DETAIL_SENTENCES_OPEN",
+            message=(
+                f"这次每段说明不设句数下限，只要求 {span.min_chars}–{span.max_chars} 字"
+                f"（开关 `{DETAIL_SENTENCES_ENV}`）；不设该开关时会要求至少 "
+                f"{span.sentences} 句完整的话"
+            ),
+        ))
+
+    # ---- 证据：每个节点在它自己那一章里检索（开关 + 两种输入都齐了才走）---------
+    #
+    # 检索放在**切半之前**：两半的节点天然不相交，但块池必须共享（同一章的 5 个
+    # 节点命中的是同一批父块），在这里算一次、两半各渲染自己那部分。
+    evidence: _DetailEvidence | None = None
+    if chapters and source is not None and detail_retrieval_enabled():
+        evidence = await _detail_evidence(
+            targets, mapping=_node_chapters(content.root, chapters), source=source)
+        # 一条都没命中（材料不是这份来源、检索全部抛错、标签全是模型造的词）时不
+        # 把 `sections` 丢掉：那是**已有**的证据，换成一个空块池等于把这一段退化成
+        # "凭知识写"。账里留 `fallback`，否则"这条路这次没生效"在产出上无从分辨。
+        report["evidence"] = {**evidence.report(),
+                              "fallback": "" if not evidence.empty() else "no_hits"}
+        if evidence.empty():
+            evidence = None
+        else:
+            # 块池已经是逐节点的章内证据，整支/整份那份不必再进 prompt——两份并存
+            # 等于把范围重新放大，这条路就没有意义了。
+            sections = ()
 
     halves = _split_nodes(targets)
     # ---- 额度：一次占完，两半只负责花 -------------------------------------
@@ -3882,7 +5933,7 @@ async def _fill_details(
     results = await asyncio.gather(*(
         _fill_details_half(half, ctx=ctx, topic=topic, sections=sections,
                            external_rules=external_rules, full_text=full_text,
-                           instruction=instruction)
+                           instruction=instruction, evidence=evidence, span=span)
         for half in pending
     ), return_exceptions=True)
     settled = _settle_halves(results, pending)
@@ -3976,6 +6027,448 @@ async def _fill_details(
             ),
         ))
     return content, report
+
+
+# ---------------------------------------------------------------- 一级分支概括
+
+
+BRANCH_DIGEST_PROMPT = (
+    "你在给一张已经写好的思维导图做目录批注。它的一级分支已经定下来，每一条下面"
+    "挂着若干具体节点。\n\n"
+    "任务：给**每一条一级分支**写一句概括，让没读过这张图的人一眼看出这一支讲什么。\n\n"
+    "硬要求：\n"
+    "1. 8–12 个汉字，写成名词短语；不要写成一整句话，也不要以动词开头。\n"
+    "2. **不许复用分支标题里的词**：标题里出现过的两字以上的实词，一个都不要写进概括。"
+    "标题就印在节点上，概括如果只是把它换一种说法（「相似度打分与权重分配」→"
+    "「相似度打分与归一化权重」），那个位置就白占了。\n"
+    "3. 从这一支**下位节点的词**里取词。它们比标题具体得多，而这就是这条概括唯一的"
+    "信息来源——概括要说的是「这一支的下位节点在讲什么」，不是「这一支叫什么」。\n"
+    "4. 几条之间不许同义重复：两条概括说得像同一件事，说明至少有一条没读下位节点。\n"
+    "5. 不要出现「这一支」「本部分」「相关内容」「核心要点」「介绍」这类空词。\n"
+    "6. 不要编号、不要书名号、结尾不要标点。\n\n"
+    "返回一个 JSON 对象：键是每条一级分支的 id（原样照抄），值是那句概括。"
+    "不要解释，不要多余的话。"
+)
+
+# 一句概括的字数上限。提示词要 8–12，这里卡 14 是**容错而不是目标**：模型偶尔多写
+# 两三个字，截掉比整条丢掉好（截掉的仍是这一支的真实概括，丢掉就只剩数字）。
+# 上限比提示词宽 2 个字，是为了让"12 个字 + 一个没数进去的标点"不至于被腰斩。
+BRANCH_DIGEST_MAX_CHARS = 14
+
+# 概括要剥掉的首尾字符。**只剥标点与引号，不剥字**：`「训练与并行」`与
+# `训练与并行。` 都是模型常给的形状，留着它们在角标上就是一层多余的框。
+_DIGEST_TRAILING = " \t　。．.，,、；;：:！!？?…·「」『』\"'“”‘’（）()《》"
+
+
+@dataclass
+class _BranchDigestReport:
+    """这一次概括调用的账（进 `data["branch_digest"]`）。与 `_DetailHalf` 同一条规矩：
+    一个会花掉秒级时间、会多一次模型调用的步骤，必须留下决定。
+    """
+
+    branches: int = 0
+    written: int = 0
+    # 少了哪几支（模型没写回 / 写回来的是空串）。角标对这几支**不画**——它退化成
+    # "这一支还有 N 个"，而那件事 `+N` 与顶部「显示 N / M」已经说过一遍了。
+    missing: list[str] = field(default_factory=list)
+    # 模型给了 id 但对不上号（它把自己编的分支名当成了键）。非致命，但必须能看见：
+    # "模型写了 6 段话" 与 "一段都没对上" 在产出上长得一模一样。
+    unknown: list[str] = field(default_factory=list)
+    seconds: float = 0.0
+    # None = 真的调了；"few_branches" / "budget" / "error" = 没调成或没调。
+    skipped: str | None = None
+    failure: str = ""
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+
+    def account(self) -> dict[str, Any]:
+        return {
+            "branches": self.branches,
+            "written": self.written,
+            "missing": list(self.missing),
+            "unknown": list(self.unknown),
+            "skipped": self.skipped,
+            "failure": self.failure,
+            "seconds": self.seconds,
+            "prompt_tokens": self.prompt_tokens,
+            "completion_tokens": self.completion_tokens,
+        }
+
+
+def _branch_digest_ask(rows: Sequence[tuple[Node, Sequence[str]]], topic: str) -> str:
+    """这一次调用的 user：主题 + 每条一级分支一行（id / 标题 / 下位节点的标题）。
+
+    **给 id 而不是靠顺序**，理由与 `_detail_ask` 同一条：顺序错一位，六条概括就会
+    整体串行错位，而从产出上看不出来（每条本身都通顺）。
+
+    **只给下位节点的 label，不给 `detail`**：一段 80–150 字的说明 ×6 支会把这一节
+    从两百字撑到一千字，而"只看目录"恰恰比"读完正文"更容易写出准确的概括——正文
+    里的细节会把概括拽向其中某一句，得到的是一段摘要而不是这一支的边界。
+
+    主题那一行是**锚**：同一批标题在"注意力机制"与"报销流程"两张图里该概括成
+    不同的词，没有它，模型只能按标签的字面去猜。
+    """
+    lines = []
+    for index, (node, children) in enumerate(rows, start=1):
+        tail = f"｜下位：{'、'.join(children)}" if children else ""
+        lines.append(f"{index}. id={node.id}｜{node.label}{tail}")
+    return (
+        f"主题：{topic}\n\n"
+        f"这张图的一级分支共 {len(rows)} 条：\n\n" + "\n".join(lines)
+        + f"\n\n请给这 {len(rows)} 条各写一句概括，用上面给出的 id 做键。"
+    )
+
+
+def _digest_text(raw: Any) -> str | None:
+    """模型给的一句概括 → 能放上画布的字符串（或 `None`）。
+
+    四件事：非字符串当没给、折掉换行（角标只有一行高）、剥掉首尾标点与引号、超过
+    `BRANCH_DIGEST_MAX_CHARS` 截断。**不判空之外的语义**——不改写、不补全。概括写得
+    不如标题，是这一支该不该显示角标的问题（前端那条判据），不是这里能修的事。
+    """
+    if not isinstance(raw, str):
+        return None
+    text = " ".join(raw.split())
+    for prefix in ("一句概括：", "一句话概括：", "概括：", "概括:", "概括——"):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+            break
+    text = text.strip(_DIGEST_TRAILING)
+    if not text:
+        return None
+    return text[:BRANCH_DIGEST_MAX_CHARS]
+
+
+def _digest_map(
+    raw: Any, known: Sequence[str],
+) -> tuple[dict[str, str], list[str], list[str]]:
+    """模型返回 → `(id → 概括, 缺的 id, 对不上的键)`。
+
+    三种形状都认（与 `_detail_map` 同样宽容，理由是同一个：三种都真的出现过）：
+    `{"d1": "…"}`、`{"digests": {...}}`、`[{"id": "d1", "summary": "…"}]`。
+
+    **不复用 `_detail_map`**：值的清洗规则不同（那是 2000 字允许换行的一段说明，
+    这是 14 字不许换行的一句标题），列表形状的取值键也不同（`summary` / `digest` /
+    `detail` 三选一）。把差别塞成参数，两个调用点就会各带一半参数、而"哪个参数
+    决定行为"再也读不出来——这一处只有 20 行，分开写更清楚。
+    """
+    if isinstance(raw, dict) and len(raw) == 1:
+        key = next(iter(raw))
+        inner = raw[key]
+        if key in ("digests", "digest", "branches", "summary", "data", "map") \
+                and isinstance(inner, (dict, list)):
+            raw = inner
+    pairs: list[tuple[str, Any]] = []
+    if isinstance(raw, dict):
+        for key, value in raw.items():
+            if isinstance(value, dict):
+                value = value.get("summary") or value.get("digest") or value.get("detail")
+            pairs.append((str(key), value))
+    elif isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            node_id = item.get("id") or item.get("node_id")
+            value = item.get("summary") or item.get("digest") or item.get("detail")
+            pairs.append((str(node_id or ""), value))
+    allowed = set(known)
+    applied: dict[str, str] = {}
+    unknown: list[str] = []
+    for node_id, value in pairs:
+        key = node_id.strip()
+        if not key:
+            continue
+        if key not in allowed:
+            unknown.append(key)
+            continue
+        text = _digest_text(value)
+        if text:
+            applied[key] = text
+    missing = [node_id for node_id in known if node_id not in applied]
+    return applied, missing, unknown
+
+
+async def _fill_branch_digests(
+    content: MindMapContent, ctx: RunContext, *, topic: str,
+) -> tuple[MindMapContent, _BranchDigestReport]:
+    """一次批量调用，给每条一级分支写一句概括（`MINDMAP_BRANCH_DIGEST`）。
+
+    **时机是"说明那一次之后"**：那时每个节点的 `detail` 都写完了，一级分支也已经是
+    最终形态（骨架分组、裁剪、配色全部落定）。放在结构那一次之后也调得通，但那时
+    一级分支的标题还是骨架的原话、下属节点还没定稿——用它写出来的概括会在二十秒后
+    过期。
+
+    **失败一律降级**：调用抛错、额度用完、模型一条都没写回，都只是让
+    `content.branch_digests` 保持空表，角标退回"只显示数字"（前端那条判据）。为一句
+    概括把一棵已经成型的树判成失败，是拿确定的好换不确定的好——与 `_fill_details`
+    同一条方向。
+
+    **只对树**：鱼骨的一级是固定六类（人机料法环测，概括就是这六个字），流程的一级
+    是阶段（标题本身就是它的定义）。两者都调不出新信息，而那两条路的产物根本没有
+    `branch_digests` 字段。
+    """
+    report = _BranchDigestReport()
+    branches = list(content.root.children)
+    report.branches = len(branches)
+    # 少于两条分支时不调：一条分支的概括只能是它的标题，而单支的树在画布上也不会
+    # 被截成"这一支还有 N 个"（根 + 那一支就在预算里）。
+    if len(branches) < 2:
+        report.skipped = "few_branches"
+        return content, report
+    rows = [
+        (node, [child.label for child in node.children[:BRANCH_DIGEST_CHILD_SAMPLES]])
+        for node in branches[:BRANCH_DIGEST_MAX_BRANCHES]
+    ]
+    user = _branch_digest_ask(rows, topic)
+    # 额度在**发请求之前**占：与骨架那一步同一规矩（请求一旦发出就是一次真实计费）。
+    if not ctx.reserve_model_call():
+        report.skipped = "budget"
+        return content, report
+    ctx.extra_model_calls += 1
+    report.prompt_tokens = estimate_input_tokens(BRANCH_DIGEST_PROMPT) + \
+        estimate_input_tokens(user)
+    started = time.perf_counter()
+    try:
+        raw = await _chat(
+            ctx, BRANCH_DIGEST_PROMPT, user,
+            max_tokens=min(BRANCH_DIGEST_MAX_TOKENS, _max_tokens(ctx)))
+    except GenerationError as exc:
+        report.skipped = "error"
+        report.failure = _reason_text(exc)
+        report.seconds = round(time.perf_counter() - started, 3)
+        return content, report
+    report.seconds = round(time.perf_counter() - started, 3)
+    applied, missing, unknown = _digest_map(raw, [node.id for node in branches])
+    report.written = len(applied)
+    report.missing = missing
+    report.unknown = unknown
+    if not applied:
+        report.skipped = "error"
+        report.failure = "模型没有给出任何可用的概括"
+        return content, report
+    report.completion_tokens = estimate_input_tokens(
+        json.dumps(applied, ensure_ascii=False))
+    return content.model_copy(update={"branch_digests": applied}), report
+
+
+# ---------------------------------------------------------------- 结构自检回路
+
+
+@dataclass
+class _SelfCheckReport:
+    """这一次自检调用的账（进 `data["self_check"]`）。
+
+    与 `_BranchDigestReport` 同一条规矩：一个会花掉秒级时间、会多一次模型调用的
+    步骤，必须留下决定——但这一份还多一个职责：**它是那份清单本身**。诊断只说一句
+    "发现 N 处"，可指认性（哪个节点、什么问题、怎么改）全在这里。
+    """
+
+    #: `None` = 真的调了；`"budget"` / `"error"` / `"no_outline"` = 没调成或没调。
+    skipped: str | None = None
+    failure: str = ""
+    #: 清单。每一条是 `{node_id, kind, problem, fix, path}`，`path` 是给人读的位置。
+    issues: list[dict[str, Any]] = field(default_factory=list)
+    #: 按 kind 计数（诊断文案与 `data` 都用它）。
+    counts: dict[str, int] = field(default_factory=dict)
+    #: 丢掉的条目：`unknown_kind`（模型自创了一类）、`unknown_id`（id 对不上号）、
+    #: `over_limit`（超出 `SELF_CHECK_MAX_ISSUES`）、`bad_item`（不是一个对象）。
+    #: **不能静默丢**：报 15 条、落地 8 条，而"少了 7 条"在产出上看不出来。
+    dropped: dict[str, int] = field(default_factory=dict)
+    #: 这一次喂进去的清单规模（节点数 / 行数 / 字数）。它是"输入很小"这句判断的证据。
+    nodes: int = 0
+    lines: int = 0
+    chars: int = 0
+    seconds: float = 0.0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+
+    def account(self) -> dict[str, Any]:
+        return {
+            "skipped": self.skipped,
+            "failure": self.failure,
+            "issues": list(self.issues),
+            "counts": dict(self.counts),
+            "dropped": dict(self.dropped),
+            "outline": {"nodes": self.nodes, "lines": self.lines, "chars": self.chars},
+            "seconds": self.seconds,
+            "prompt_tokens": self.prompt_tokens,
+            "completion_tokens": self.completion_tokens,
+        }
+
+
+def _self_check_outline(root: Node) -> tuple[str, dict[str, str]]:
+    """树 → 缩进清单 + `id → 位置路径`。**只给 label 与 id，不给 detail**。
+
+    不给 `detail` 是这条回路的核心取舍，三条理由都在实测里（报告 4.1）：
+
+      - 输入规模：一张 80 节点的图，目录约 1.0–1.2 k token；加上正文会翻三倍以
+        上，而这张图的全部收益（跨支重复 / 语义重复 / 跑题 / 层级异常）**没有一类
+        需要正文**——它们判的都是标题与位置；
+      - 判据纯度：给了正文，"标题与内容不符"会盖住"结构本身有问题"，而后者才是
+        这一轮要的那件事（前者归 `MINDMAP_VERIFY_AFTER_GENERATE` 那条路）；
+      - 时机：它跑在**说明那一次之前**，那时树上根本没有 detail（`_fill_details`
+        还没跑）。等写完再看，输入一个字都不会多。
+
+    一级分支单独一行带 `【一级分支】`，其余按深度缩进；**每一行都有 id**，因为
+    清单要按 id 指认。没有 id 的清单只能靠"第几个分支第几个节点"描述，而那个描述
+    在模型改了措辞之后就对不上了。
+    """
+    lines: list[str] = []
+    paths: dict[str, str] = {}
+
+    def walk(node: Node, depth: int, chain: tuple[str, ...]) -> None:
+        for child in node.children:
+            label = child.label.strip()
+            if depth == 0:
+                lines.append(f"【一级分支】{label}  (id={child.id})")
+                paths[child.id] = label
+                walk(child, depth + 1, (label,))
+                continue
+            lines.append(f"{'  ' * depth}- {label}  (id={child.id})")
+            paths[child.id] = " / ".join((*chain, label))
+            walk(child, depth + 1, (*chain, label))
+
+    walk(root, 0, ())
+    return "\n".join(lines), paths
+
+
+def _self_check_text(raw: Any) -> str:
+    """一条 `problem` / `fix` 的清洗：折空白、截断。空值返回空串（那条不显示）。"""
+    if not isinstance(raw, str):
+        return ""
+    return " ".join(raw.split())[:SELF_CHECK_TEXT_CHARS]
+
+
+def _self_check_issues(
+    raw: Any, paths: dict[str, str],
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """模型返回 → `(清单, 丢掉的计数)`。
+
+    **只做结构清洗，不判真假**：类不在四类里就丢（自创一类说明它没按契约答，
+    留进来会让界面出现无法分组的条目）、id 不在树里就丢（用户看到"某条问题指向
+    一个不存在的节点"只会更困惑）、不是对象的条目丢。
+
+    一条都不"复核"是刻意的：`optimization` 那七条规则能复核的三类（逐字重复 /
+    同级重名 / 空链）这里**故意不比**——`repair()` 与 `check()` 已经在报它们了，
+    这条回路的价值恰恰在"逐字判据看不见的那一类"（报告：8 条 `unjudged` 里 7 条
+    成立）。在这里再判一次，等于用同一把尺子量它量不到的东西。
+    """
+    issued: list[dict[str, Any]] = []
+    dropped: dict[str, int] = {}
+    items = raw
+    if isinstance(items, dict):
+        items = items.get("issues")
+        # 模型偶尔套一层 `{"issues": {"items": [...]}}`：认一次，不多认。
+        if isinstance(items, dict):
+            items = items.get("issues") or items.get("items")
+    if not isinstance(items, list):
+        items = []
+
+    for item in items:
+        if not isinstance(item, dict):
+            dropped["bad_item"] = dropped.get("bad_item", 0) + 1
+            continue
+        kind = str(item.get("kind") or "").strip()
+        if kind not in SELF_CHECK_KINDS:
+            dropped["unknown_kind"] = dropped.get("unknown_kind", 0) + 1
+            continue
+        # `nodes` 是列表形状的宽容（实测两种都出现过）：一条报了两个节点就摊成两条，
+        # 每条各自带同一个 `problem` / `fix`——清单的消费方是"按节点核对"。
+        ids = item.get("node_id") or item.get("nodes") or []
+        if isinstance(ids, str):
+            ids = [ids]
+        if not isinstance(ids, list) or not ids:
+            dropped["unknown_id"] = dropped.get("unknown_id", 0) + 1
+            continue
+        for node_id in ids:
+            key = str(node_id or "").strip()
+            if key not in paths:
+                dropped["unknown_id"] = dropped.get("unknown_id", 0) + 1
+                continue
+            issued.append({
+                "node_id": key,
+                "kind": kind,
+                "path": paths[key],
+                "problem": _self_check_text(item.get("problem")) or _self_check_text(
+                    item.get("why")),
+                "fix": _self_check_text(item.get("fix")),
+            })
+    if len(issued) > SELF_CHECK_MAX_ISSUES:
+        dropped["over_limit"] = dropped.get("over_limit", 0) + (
+            len(issued) - SELF_CHECK_MAX_ISSUES)
+        issued = issued[:SELF_CHECK_MAX_ISSUES]
+    return issued, dropped
+
+
+async def _run_self_check(
+    content: MindMapContent, ctx: RunContext, *, topic: str,
+) -> _SelfCheckReport:
+    """一次审查调用：结构写完之后回头看一遍，报一份**可指认的问题清单**。
+
+    ## 位置：结构之后、说明之前
+
+    那一刻标签已经定稿（说明那一次只填 `detail`，不改任何 `label`），而清单要的
+    只有标签与 id——等说明写完再看，输入一个字都不会多，代价是多等十几秒。
+    往前挪到结构之前也不行：那时树上只有骨架，下位节点还没写。
+
+    ## 它不改树
+
+    `_generate` 拿到这份清单之后**一个节点都不动**（`content` 原样往下走）：
+    精度 22/25 = 88%，自动落地会伤到那 12%，而合并是不可逆的
+    （`docs/FOLD-RETIRED.md` 的教训）。产出是"哪一支、什么问题、怎么改"，落地交给
+    用户——这也正是"可指认"要的东西。
+
+    ## 失败一律降级
+
+    额度用完（`budget`）/ 调用抛错（`error`）/ 树上没有可审的东西（`no_outline`）
+    都只让这次没有自检，生成照常交付。为一份清单把一棵已经成型的树判成失败，是拿
+    确定的好换不确定的好——与 `_fill_branch_digests` 同一条方向。
+    """
+    report = _SelfCheckReport()
+    outline, paths = _self_check_outline(content.root)
+    report.nodes = len(paths)
+    report.lines = outline.count("\n") + 1 if outline else 0
+    report.chars = len(outline)
+    # 少于三条一级分支时不调：一张两三条分支的小图上"跨支重复"要么不存在，要么
+    # 一眼可见；而这条回路每次要花一次调用。判据与 `MIN_BRANCHES` 无关，是经济性。
+    if len(content.root.children) < 3:
+        report.skipped = "no_outline"
+        return report
+
+    user = (
+        f"主题：{content.title.strip()}\n\n"
+        f"这张图有 {len(content.root.children)} 条一级分支、共 {report.nodes} 个节点。"
+        f"目录如下（缩进表示层级，(id=…) 是该节点的 id）：\n\n{outline}\n\n"
+        "请按系统提示里的四类，报出你**确实能判定**的问题。"
+    )
+    # 额度在**发请求之前**占：与骨架、概括那两步同一规矩（请求一旦发出就是一次真实计费）。
+    if not ctx.reserve_model_call():
+        report.skipped = "budget"
+        return report
+    ctx.extra_model_calls += 1
+    report.prompt_tokens = (estimate_input_tokens(SELF_CHECK_PROMPT)
+                            + estimate_input_tokens(user))
+    started = time.perf_counter()
+    try:
+        raw = await _chat(
+            ctx, SELF_CHECK_PROMPT, user,
+            max_tokens=min(SELF_CHECK_MAX_TOKENS, _max_tokens(ctx)))
+    except GenerationError as exc:
+        report.skipped = "error"
+        report.failure = _reason_text(exc)
+        report.seconds = round(time.perf_counter() - started, 3)
+        return report
+    report.seconds = round(time.perf_counter() - started, 3)
+    issues, dropped = _self_check_issues(raw, paths)
+    report.issues = issues
+    report.dropped = dropped
+    counts: dict[str, int] = {}
+    for issue in issues:
+        counts[issue["kind"]] = counts.get(issue["kind"], 0) + 1
+    report.counts = counts
+    report.completion_tokens = estimate_input_tokens(
+        json.dumps(issues, ensure_ascii=False))
+    return report
 
 
 @dataclass(frozen=True)
@@ -4345,9 +6838,11 @@ async def _search_branch(
     try:
         if len(queries) <= 1:
             found = await asyncio.to_thread(
-                search_parent, sources, query, DEEP_BRANCH_TOP_K)
+                search_parent, sources, query, DEEP_BRANCH_TOP_K,
+                keep=branch_keep())
         else:
-            found = await search_multi(sources, queries, DEEP_BRANCH_TOP_K)
+            found = await search_multi(sources, queries, DEEP_BRANCH_TOP_K,
+                                       keep=branch_keep())
     except Exception as exc:  # noqa: BLE001 — 检索失败只降级，不该废掉整张图
         logger.warning("分支检索失败（%s / %d 路）：%s: %s",
                        title, len(queries), type(exc).__name__, str(exc)[:160])
@@ -4463,7 +6958,8 @@ async def _search_text(sources: list[Source], query: str) -> list[EvidenceHit] |
     if not text:
         return None
     try:
-        return await asyncio.to_thread(search_parent, sources, text, DEEP_BRANCH_TOP_K)
+        return await asyncio.to_thread(search_parent, sources, text, DEEP_BRANCH_TOP_K,
+                                       keep=branch_keep())
     except Exception as exc:  # noqa: BLE001 — 补查失败只降级
         logger.warning("补查检索失败（%d 字 query）：%s: %s",
                        len(text), type(exc).__name__, str(exc)[:160])
@@ -4547,6 +7043,179 @@ def _needs_supplementary(raw: Any, slots: list[_Slot]) -> bool:
 
 
 @dataclass(frozen=True)
+class _LibrarySupplement:
+    """生成前那次库检索的产物：过门的父块 + 它们所属的**整份**来源 + 账。
+
+    `hits` 与 `sources` 是两件不同的东西，不能合并：
+
+      - `hits` 是**父块**（450–700 字，`start`/`end`/`quote` 都是原文坐标）。它是
+        进 prompt 的东西——把整份 26K 字的开发文档贴进 prompt 会把上下文撑爆；
+      - `sources` 是命中的 `source_id` 用 `library.load()` 取回来的**整份原文**，
+        带持久 id。它是收尾校验要的东西：`verify_source_refs` 用
+        `{source.id: source}` 查原文，只给块文本时模型写的引用会被判
+        `SOURCE_TEXT_UNAVAILABLE` 静默剔掉（与 `_verify_sources` 的 docstring
+        同一个坑）。
+
+    所以这一节里"给模型看块、给校验器看全文"是刻意的分工，不是重复取数。
+
+    `skip` 为空串表示补上了；其余取值见 `LIBRARY_SKIP_*`。`chunks` / `sources` /
+    `seconds` 三个数只给诊断用——"这次用了库"与"这次没用"必须能分辨。
+    """
+
+    hits: list[EvidenceHit]
+    sources: list[Source]
+    skip: str = ""
+    seconds: float = 0.0
+
+    @property
+    def chars(self) -> int:
+        """过门父块的合计字数（**不是**整份来源的字数）。"""
+        return sum(hit.end - hit.start for hit in self.hits)
+
+
+def _library_supplement_diagnostic(
+    supplement: _LibrarySupplement, *, cite: bool = True,
+) -> Diagnostic | None:
+    """库这一步给人看的那一行。补上了报账，没补上说清为什么。
+
+    与 `GRAPH_INGEST_*` 同一条规矩：一个会花掉秒级时间、会改变提示词形状的步骤，
+    必须在诊断里留下"做了/没做/为什么"。`_LibrarySupplement` 恒为 None 的两种来路
+    （开关关着、库不可用）由调用点各说各的，这里只管真正查过的那些。
+
+    `cite` 只有 `_generate` 那边是 True。`_generate_deep` 把库片段**只给骨架**看
+    （一级分支从哪儿来），它的引用路径（按支证据 / 章内证据）一条都没接库——所以
+    那边的诊断不能承诺"引用可以照抄"，否则用户会看到一句代码做不到的话。
+    """
+    if not supplement.skip:
+        if cite:
+            message = (
+                f"这次没有材料，从知识库里检索了 {len(supplement.hits)} 段相关原文"
+                f"（{len(supplement.sources)} 份来源 / {supplement.chars} 字 / "
+                f"{supplement.seconds:.1f} 秒），已作为独立的一节证据交给模型；"
+                "这些片段的出处与本次材料同等对待，引用可以照抄。")
+        else:
+            message = (
+                f"这次没有材料，从知识库里检索了 {len(supplement.hits)} 段相关原文"
+                f"（{len(supplement.sources)} 份来源 / {supplement.chars} 字 / "
+                f"{supplement.seconds:.1f} 秒），已交给模型用来定一级分支；"
+                "这条生成路的引用来自按支检索，所以这一次不会有库片段的引用。")
+        return Diagnostic(
+            level=DiagnosticLevel.info, code="LIBRARY_SUPPLEMENT", message=message)
+    if supplement.skip == LIBRARY_SKIP_ENOUGH_MATERIAL:
+        # 正常出口，不报：材料够就不该查库，报出来只是噪声。
+        return None
+    if supplement.skip == LIBRARY_SKIP_NO_RERANK:
+        return Diagnostic(
+            level=DiagnosticLevel.warn, code="LIBRARY_SUPPLEMENT_SKIPPED",
+            message=(
+                "这次没用知识库：库命中的相关性只能靠重排分数判断，而重排这次没有生效"
+                "（`MINDMAP_RERANK` 关着，或 reranker 调用失败）。没有这道门时实测一半"
+                "以上的命中是跑题块（「城市雨污分流改造」8 条里 6 条来自开发文档），"
+                "所以宁可不补。"),
+        )
+    if supplement.skip == LIBRARY_SKIP_FEW_HITS:
+        return Diagnostic(
+            level=DiagnosticLevel.info, code="LIBRARY_SUPPLEMENT_SKIPPED",
+            message=(
+                f"这次没用知识库：检索到了片段，但过相关性门的只有 {len(supplement.hits)} "
+                f"段（至少要 {LIBRARY_MIN_HITS} 段）。一条孤证撑不起一节证据。"),
+        )
+    if supplement.skip == LIBRARY_SKIP_NO_HIT:
+        return Diagnostic(
+            level=DiagnosticLevel.info, code="LIBRARY_SUPPLEMENT_SKIPPED",
+            message="这次没用知识库：库里没有与这个主题相关的片段（检索返回空）。",
+        )
+    if supplement.skip == LIBRARY_SKIP_ERROR:
+        return Diagnostic(
+            level=DiagnosticLevel.warn, code="LIBRARY_SUPPLEMENT_SKIPPED",
+            message=("这次没用知识库：库检索出错（详见日志），已按没有库证据继续生成。"),
+        )
+    return Diagnostic(
+        level=DiagnosticLevel.info, code="LIBRARY_SUPPLEMENT_SKIPPED",
+        message="这次没用知识库：库里没有可检索的材料。",
+    )
+
+
+async def _library_supplement(
+    topic: str, ctx: RunContext, *, existing_chars: int,
+) -> _LibrarySupplement:
+    """生成前查一次库，返回**过门的父块**与它们所属的整份来源。
+
+    四道闸，每一道都是"少查一次"而不是"查了再丢"：
+
+      1. 开关（`MINDMAP_LIBRARY_IN_GENERATE`，默认关）——关着时这个函数只做一次
+         布尔判断，零查询、零网络；
+      2. 已有材料够（`existing_chars >= LIBRARY_SUPPLEMENT_CHARS`）——判据与依据见
+         `LIBRARY_SUPPLEMENT_CHARS` 那段注释；
+      3. 库可用（`library_available()`，它自己会剔掉外部检索那批，见那里的 docstring）；
+      4. 相关性门（`rerank_score >= LIBRARY_RELEVANCE_GATE`），重排不可用时按失败处理
+         ——理由与三档实测见 `LIBRARY_RELEVANCE_GATE` 上面的注释。
+
+    检索本身放在线程池里：`search_parent` 是同步函数，里面有一次 embedding 往返
+    （0.9–1.4 秒），直接在事件循环里跑会把这期间的所有并发堵死。
+
+    **命中区间记进 `ctx.evidence`、来源记进 `ctx.library_sources`**：模型照这一节
+    抄的引用必须在收尾校验时查得到原文（`_verify_sources`），也必须参与
+    `SOURCE_REF_OUTSIDE_EVIDENCE` 那道"引的这句在命中的那段里吗"。两件都在这里做，
+    调用点不用管。
+    """
+    if not library_in_generate_enabled():
+        # 调用点（`_intake`）已经判过开关，这里再判一次是给"直接调用本函数"留的
+        # 保险：开关关着时返回一个 `skip` 非空的对象，调用方不会误读成"查过但没命中"。
+        return _LibrarySupplement([], [], LIBRARY_SKIP_NO_LIBRARY)
+    if existing_chars >= LIBRARY_SUPPLEMENT_CHARS:
+        return _LibrarySupplement([], [], LIBRARY_SKIP_ENOUGH_MATERIAL)
+    if not library_available():
+        return _LibrarySupplement([], [], LIBRARY_SKIP_NO_LIBRARY)
+
+    query = (topic or "").strip()
+    if not query:
+        return _LibrarySupplement([], [], LIBRARY_SKIP_NO_HIT)
+
+    started = time.perf_counter()
+    try:
+        hits = await asyncio.to_thread(
+            search_parent, [], query, LIBRARY_GENERATE_TOP_K,
+            library=True, drop_external=library_drop_external())
+    except Exception as exc:  # noqa: BLE001 — 库是加分项，坏了不该废掉整次生成
+        logger.warning("生成前的库检索失败（%s）：%s",
+                       type(exc).__name__, str(exc)[:160])
+        return _LibrarySupplement([], [], LIBRARY_SKIP_ERROR,
+                                  time.perf_counter() - started)
+    seconds = time.perf_counter() - started
+
+    if not hits:
+        return _LibrarySupplement([], [], LIBRARY_SKIP_NO_HIT, seconds)
+    if all(hit.rerank_score is None for hit in hits):
+        # 一条都没有重排分 = 重排这一步没跑（开关关着 / 调用失败降级）。门没有判据，
+        # 按失败处理，理由见 `LIBRARY_RELEVANCE_GATE` 上面那段实测。
+        return _LibrarySupplement([], [], LIBRARY_SKIP_NO_RERANK, seconds)
+
+    kept = [hit for hit in hits
+            if (hit.rerank_score or 0.0) >= LIBRARY_RELEVANCE_GATE]
+    if len(kept) < LIBRARY_MIN_HITS:
+        return _LibrarySupplement(kept, [], LIBRARY_SKIP_FEW_HITS, seconds)
+
+    # 取回整份原文（持久 id）。`_remember_library_hits` 就是 `_rag` 用的那一份实现：
+    # 查不到（被 prune 删了）只跳过那一份并记 warning，不让整次生成失败。它把结果
+    # 记进 `ctx.library_sources`，于是 `_verify_sources` 收尾时认这些来源。
+    before = set(ctx.library_sources)
+    _remember_library_hits(kept, ctx)
+    sources = [source for source_id, source in ctx.library_sources.items()
+               if source_id not in before]
+    if not sources:
+        # 命中的来源一份都取不回来（库被换掉 / 被清空）：保留 `hits` 只为让诊断说出
+        # 真实条数，但**不参与生成**——没有整份原文，模型的引用一定过不了校验。
+        return _LibrarySupplement(kept, [], LIBRARY_SKIP_NO_LIBRARY, seconds)
+
+    ctx.record_evidence([
+        EvidenceSpan(hit.source_id, hit.start, hit.end, hit.leaf_start, hit.leaf_end)
+        for hit in kept
+    ])
+    return _LibrarySupplement(kept, sources, "", seconds)
+
+
+@dataclass(frozen=True)
 class _Intake:
     """生成前那三段材料处理的产物。两个生成工具共用同一份实现。
 
@@ -4570,6 +7239,28 @@ class _Intake:
     那批（`picked`），而前者是 `sources` 的合计——外部检索补进来的几份也在里面。
     用 `material_chars` 判闸会漏掉整条外部检索路：那条路上 `material_chars` 恒为 0
     （用户没给材料），于是"0 字，装得下"会让每一次外部检索结果都被整份塞进 prompt。
+
+    `ingested` 是"这一步顺手把检索材料抽进图"的那笔账（见 `_ingest_external_graph`），
+    None 表示没做（开关关着 / 没有外部材料 / 图不可用）。它**只用来上报**：不改
+    `sources`、不改任何既有分支——这一步的产物在图里，不在这个 dataclass 里。
+
+    `graph_ingest_skip` 是"没做"的**原因**（`GRAPH_SKIP_*`，`None` 时为空元组）。
+    它与 `ingested` 互斥、不能合并：`ingested is None` 有四种来路，而"没做"这件事
+    对用户有四句不同的话要说（没配 / 连不上 / 冷却 / 有目录）。原来这四种全部沉默，
+    用户只能看到"图里没有这批材料"这个结果，看不到任何决定。
+
+    `library` 是"生成前主动查库"的产物（`MINDMAP_LIBRARY_IN_GENERATE`，默认关）。
+    它**不并进 `sources`**，这是一条硬边界：
+
+      - `sources` 是"按支检索的语料"。库命中的整份来源动辄 26K 字（`AGENT_PLAN.md`），
+        并进去之后每一支都会在它上面切块，20 支 × 无关块 = 噪声重新进来，而噪声是
+        这个功能唯一要防的东西；
+      - 它也不进 `full_text_chars`：那个数的语义是"真的会被整份拼进 prompt 的字数"，
+        库来源从来不会被整份拼进去（进 prompt 的是命中的父块）。
+
+    所以库证据走**单独一节**（`_library_evidence_section`），由 `_generate` 拼到
+    `sections` 末尾。开关关着时它是 None，`sources` / `full_text` / `full_text_chars`
+    与加这个能力之前逐字段相同。
     """
 
     sources: list[Source]
@@ -4579,6 +7270,9 @@ class _Intake:
     external: _ExternalFetch | None
     full_text: bool = False
     full_text_chars: int = 0
+    ingested: dict[str, Any] | None = None
+    graph_ingest_skip: tuple[str, ...] = ()
+    library: _LibrarySupplement | None = None
 
 
 async def _intake(topic: str, ctx: RunContext) -> _Intake:
@@ -4597,10 +7291,21 @@ async def _intake(topic: str, ctx: RunContext) -> _Intake:
     外部检索排在额度预探**之后**（调用方先判额度再调这里）：额度已经用光时，
     白等一次 6 秒的外网往返没有意义。
 
+    **入图排在外部检索之后、`full_text` 判定之前**（`_ingest_external_graph`）：它只
+    处理检索回来的那批（用户自己上传的材料不归这一步管——那批已经随请求带着走完整条
+    链），产物在图里而不在这里，所以对下面三行**一个字都不改**。默认关着，关着时
+    这一行是一次函数调用、零查询、零网络（理由见那个函数的注释）。
+
     **全塞的判定放在最后一行**：材料总量不超过 `FULL_TEXT_MATERIAL_CHARS` 时才为真。
     它必须排在短材料那道闸之后（太短的材料先被换成 `hint_block`，`sources` 已经是
     空的），也必须排在外部检索之后（外部补进来的那几份同样可以整份塞进去）。
     阈值取 0 或负数时这个信号恒为 False，这条路上的一切与加它之前逐字节相同。
+
+    **库检索排在外部检索之后、`full_text` 判定之前**（`_library_supplement`，默认关）：
+    顺序就是三源优先级（用户材料 → 库 → 外部），而 `full_text` 必须在它之前算定
+    ——库命中不改 `sources`、也不改 `full_text_chars`（理由见 `_Intake` 的
+    docstring），所以这一步对那两行**一个字节都不改**。开关关着时它是一次布尔
+    判断、零查询、零网络。
     """
     picked = [source for source in _pick_sources(ctx, []) if (source.text or "").strip()]
     material_chars = sum(len((source.text or "").strip()) for source in picked)
@@ -4625,11 +7330,557 @@ async def _intake(topic: str, ctx: RunContext) -> _Intake:
             count=len(external.sources),
         )
         sources = external.sources
+    # 只入"这次要用的"：`external` 为 None 说明这次没走检索（有材料或开关关着），
+    # 那批材料与图这一档无关，一个字节都不该花在它上面。
+    ingest_skip: list[str] = []
+    ingested = (await _ingest_external_graph(sources, skip_sink=ingest_skip)
+                if external is not None else None)
     full_text_chars = sum(len((source.text or "").strip()) for source in sources)
     full_text = bool(sources) and 0 < full_text_chars <= FULL_TEXT_MATERIAL_CHARS
-    return _Intake(sources, short_material, material_chars, hint_block, external,
-                   full_text, full_text_chars)
+    # 判"够不够"用 `full_text_chars`（用户材料 + 外部检索合计）而不是
+    # `material_chars`：三源优先级里库是**第二**顺位，用户没给料但外部已经补上
+    # 3000 字以上时，库再补一批不同主题的片段只会把两份互不相干的材料混进同一棵树。
+    library = await _library_supplement(
+        topic, ctx, existing_chars=full_text_chars) if library_in_generate_enabled() else None
+    out = _Intake(sources, short_material, material_chars, hint_block, external,
+                  full_text, full_text_chars, ingested, tuple(ingest_skip), library)
+    # "这一次到底吃了几份材料"是好几条分支的判据（骨架条数、全塞、按章切），而它
+    # 在日志里从来没有过一行：出问题时只能靠"界面上看到几份"与 SSE 里 external_search
+    # 的 count 去推——那两处一个是请求给的、一个是检索报的，都不是**这一步的产物**。
+    # 级别取 warning 不是手滑：本仓库的 app logger 没有配置 handler，root 默认
+    # WARNING，info 一律看不见（`检索材料入图` 那些 info 行在 backend.log 里一条都没有）。
+    if library is None:
+        # 开关关着时这一行与加这个能力之前**逐字相同**：那一条"逐字节相同"的约定
+        # 连日志也包括，否则"关掉之后就与旧版本一致"这句话在排查时对不上。
+        logger.warning(
+            "材料入口：%d 份 / %d 字（外部检索 %s，入图 %s）｜%s",
+            len(out.sources), full_text_chars,
+            "未走" if external is None else f"补 {len(external.sources)} 份",
+            "未做" if ingested is None else "已做",
+            "、".join((source.filename or source.id)[:28] for source in out.sources) or "（无）",
+        )
+    else:
+        logger.warning(
+            "材料入口：%d 份 / %d 字（外部检索 %s，入图 %s，库 %s）｜%s",
+            len(out.sources), full_text_chars,
+            "未走" if external is None else f"补 {len(external.sources)} 份",
+            "未做" if ingested is None else "已做",
+            "未补" if library.skip else f"补 {len(library.hits)} 段",
+            "、".join((source.filename or source.id)[:28] for source in out.sources)
+            or "（无）",
+        )
+    return out
 
+
+# ---------------------------------------------------------------- 输入：一段话 → 意图 + 主题
+#
+# **这一步解决的是"输入的字面"与"它要表达的东西"分不开**，与本模块另外两条同一族：
+# `INVENTORY_RULES` 的「材料的份数不是分支数」、`NO_BRANCH_CAP_RULE` 的「不要为了
+# 整齐把不同的事合成一支」。用户输入的是**一段话**，而提示词里 `主题：{topic}` 那一行
+# 要的是一个**中心词**——这两者之间的翻译从来没有人做过。
+#
+# 实测（`scripts/measure_input_extract.py`，五条真实长输入、走完整 agent 链路，所以记的
+# 是**模型填出来的** `args.topic`）：外层 agent 确实会压缩（33 字 → 23 字），但它压掉的
+# 是不该压的东西——
+#
+#   ①「我想了解怎么在制造业团队里推行AI工具，公司300人，担心员工抵触」
+#      → topic "制造业300人团队推行AI工具：路径与抵触化解"（23 字，带冒号从句）
+#      → 11 条一级分支、123 个节点（可读性参考值是 80）
+#   ③「下周要给老板讲清楚为什么我们的检索效果差，要有数据支撑，别太技术」
+#      → topic "为什么我们的检索效果差：给老板的数据化说明"（21 字）
+#      → 5 条一级分支是「现状 / 根因 / 指标 / 对比 / 改进」——一个通用分析框架，
+#        而"给老板讲清楚"这件事在树上一处都没有体现，"别太技术"被删掉了
+#
+# 所以缺的不是"再压一次长度"，是**把压缩过程中丢掉的三样东西捞出来**：他要拿这张图做
+# 什么（intent）、他真正问的是哪几件事（questions）、他给了什么限定（constraints）。
+#
+# ## 谁消费它（"意图必须真的影响什么"）
+#
+#   - `topic` 换掉 `主题：` 那一行**与** `_intake` 的检索 query（同一份文本，两处都有用）；
+#   - `intent` / `questions` / `constraints` 拼成 user 里的**一小段**（`_intent_block`），
+#     进骨架与结构这两次调用。
+#
+# **`args.branches` 一个字都不动**：整树这条路上它不进提示词（`NO_BRANCH_CAP_RULE` 与
+# `docs/BRANCH-CAP.md` 那件事），所以"questions 有几条 → 建议几条一级分支"这件事没有
+# 落点；而且实测那条路的方向是反的——真正的问题不是分支太少（②三件事 → 6 支），是
+# ①一条诉求 → 11 支 123 个节点。给一个下界解决不了上界那边的问题。
+#
+# ## 为什么默认关
+#
+# 它多**一次模型调用**（`INPUT_EXTRACT_MAX_TOKENS` 的输出很小，但输入是用户原话）。
+# 这几天所有改变提示词形状的能力都是这个默认值（`MINDMAP_SECTION_SLICE` /
+# `MINDMAP_GRAPH_OUTLINE` / `MINDMAP_LIBRARY_IN_GENERATE`），关着时这一整段只有一次
+# 字符串长度判断，`data` 的键集与改动之前逐字节相同。
+INPUT_EXTRACT_ENV = "MINDMAP_INPUT_EXTRACT"
+
+# 「这段话已经不是一个主题」的阈值。守的不是"用户写了多少字"，而是"进提示词的那个
+# 字符串有多像一个主题"：五条基线里两个真主题是 9 / 11 字，三条"一段话"是 19 / 21 / 23
+# 字，20 落在两簇中间（两臂各留 1 字余量）。
+INPUT_EXTRACT_MIN_CHARS = 20
+
+# 提取出来的主题上限。真主题的实测上界是 23 字（①那条），24 是那一位的余量；超了按这个
+# 数截断而不是判失败——它是画布上的一个标题，不是正文。
+INPUT_EXTRACT_MAX_TOPIC_CHARS = 24
+
+# 这一次提取的输出上限。四个字段合计 150–250 字，800 token（约 500 字）是余量。
+#
+# 上一版是 400，实测**贴边**：③ 那条原话一次跑出 `GenerationError`（返回内容不是合规
+# JSON）——四个字段稍写长一点就撞上限，被截断的 JSON 在 `parse_model_json` 那里就是
+# "不合规"。输出上限只影响"最多能写多少"，不动平时那 200 字的成本，所以放宽是免费
+# 买到的可靠性。刻意**不**跟 `_max_tokens(ctx)` 走：那是写整棵树的额度，给这一步 8192
+# 它就开始解释自己了。
+INPUT_EXTRACT_MAX_TOKENS = 800
+
+# 「短但碎」的两个形状判据。④那条（`"AI学习 怎么学 路线"`，11 字）是纯长度判据必然
+# 漏掉的反例：它短，但一个"怎么"加一个冒号已经说明它不是名词短语。
+#
+# 括号也算子句标记，来历是一次实测漏网：③那条原话（32 字）被外层 agent 压成了
+# 「检索效果差的原因分析（面向老板汇报）」（**18 字**，两次运行分别落在 18 / 21 字
+# 两侧）。纯长度判据在这一次上会放行——而"面向老板汇报"正是最该被捞出来的那件事
+# （它决定口径与深浅）。括号里的东西天然是"用途/口径的注释"，不是主题的一部分。
+_CLAUSE_MARK = re.compile(r"[，,；;：:、？?！!（）()]")
+_ASKED_MARK = re.compile(
+    r"帮我|帮忙|帮我我们|我想|我想要|我们想|希望|需要|麻烦|请|汇报|讲解|"
+    r"怎么|如何|为什么|为何|哪些|是否|能不能|要不要|该不该|值不值得|有没有")
+
+# ---------------------------------------------------------------- 自检：线索有没有被接住
+#
+# 上一次的 A/B 里 ③ 两次提取都**没有**把"别太技术"收进 `constraints`，当时记的归因是
+# "模型判定它不是硬条件"。一验就翻：那是**看错了输入**，不是判断失误——
+#
+#     提取看**原话**（`ctx.request.goal`）：constraints = ["下周汇报", "面向老板", "别太技术"]
+#     提取看**压缩后的 topic**：            constraints = ["面向老板汇报"]
+#
+# 工具层的 `args.topic` 是外层 agent 压过一遍的（32 字 → 18 字），"别太技术"在这一步
+# 就已经不在输入里了。所以这一轮的主修是**输入源**（`_extract_source`：原话优先），
+# 自检只是第二道——
+#
+# **自检是纯规则，不新增调用**：提取那一次的输入与输出都不变，只在拿到结果之后拿原话
+# 对一遍四类线索。漏的那些**按原文片段追加**进 `constraints`，不改写：那一类词的价值
+# 恰恰在"原样保留"（"别太技术"改写成"通俗表达"就已经不是他要的了）。
+INPUT_EXTRACT_SELFCHECK_ENV = "MINDMAP_INPUT_SELFCHECK"
+
+# 原话进提取调用的长度上限。2,000 字 ≈ 1.3k token。
+#
+# 现在**撞不到**：`AgentRunRequest.goal` 的契约上限是 1,000 字、`GenerateArgs.topic` 也是
+# 1,000，两个来源都到不了这里。留着它是给"哪天把上限放宽"的防御——但这个数一旦变成了
+# 实际生效的截断，就意味着一整段话的后半截（而约束常常写在末尾："…另外，别太技术"）
+# 会在提取之前被切掉，那与这一步的目的正相反。放宽那两层之前先回来看这一段。
+INPUT_EXTRACT_MAX_SOURCE_CHARS = 2_000
+
+# 自检最多追加几条：多了就是把原话抄进 constraints，反而稀释真正的那两三条。
+_SELFCHECK_MAX_ADDED = 3
+
+# 四类线索，判据写在正则里（每一条都能从表上读出会怎么判错）：
+#
+#   amount   数字 + 量词：300 人 / 两周 / 三个 / 十万。**必须带量词**：光秃秃的数字
+#            在主题里通常是型号（RAG 2.0 / GPT 4），补进 constraints 只添噪声；
+#   audience 受众/场景：给老板 / 向客户 / 新员工 / 内部。这一半是"讲给谁听"，
+#            它决定口径与深浅，是提取最该捞的那一类；
+#   tone     口吻/约束：别太技术 / 要有数据支撑 / 尽量简单 / 量化。原话里几乎全是
+#            "别/要/尽量"开头的祈使句，而模型最爱把它们算成"不是硬条件"；
+#   deadline 时间压力：下周 / 明天 / 这个月。
+_SELFCHECK_CUES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("amount", re.compile(r"\d+\s*(?:人|个|万|千|百|条|天|周|月|年|分钟|小时|次|倍|%|％)")),
+    ("audience", re.compile(
+        r"(?:给|向|面向|讲给|说给|对)[^，,。；;：:\s]{0,6}(?:看|听|讲|汇报|说明|解释)"
+        r"|老板|领导|客户|员工|新人|同事|高管|董事会|面试官")),
+    ("tone", re.compile(
+        r"别太[^\s，,。；;]{0,6}|不要太[^\s，,。；;]{0,6}|不要写[^\s，,。；;]{0,6}"
+        r"|不要用[^\s，,。；;]{0,6}|要有[^\s，,。；;]{0,6}|尽量[^\s，,。；;]{0,6}"
+        r"|务必[^\s，,。；;]{0,6}|最好[^\s，,。；;]{0,6}|通俗|深入浅出|量化|举例")),
+    ("deadline", re.compile(r"下周|本周|明天|后天|这个月|月底|季度|三天|一周|两周|马上|尽快|下班前")),
+)
+
+# 子句边界：摘片段时的左右界（与 `_CLAUSE_MARK` 分开写，因为这里要的是"切开的边界"，
+# 不含问号叹号——它们通常是子句的结尾而不是分隔）。
+_SNIPPET_EDGE = "，,。；;：:\n！!？?"
+
+
+def input_selfcheck_enabled() -> bool:
+    """自检开关（`MINDMAP_INPUT_SELFCHECK`，默认**开**，只在提取真的跑过时生效）。
+
+    默认开的理由与其它开关相反，但同一条标准——**它有没有成本**：这一步是一次正则扫描
+    （原话 ≤2,000 字、四条正则），零模型调用、零网络。主开关 `MINDMAP_INPUT_EXTRACT`
+    默认关，所以"开着"并不意味着一上线就生效。写成 `=0` 可单臂关掉，A/B 要的就是这一臂。
+    """
+    return os.getenv(INPUT_EXTRACT_SELFCHECK_ENV, "1").strip().lower() not in {
+        "0", "off", "false", "no"}
+
+
+def _cue_snippet(match: re.Match[str], limit: int = 12) -> str:
+    """把一处线索摘成**原文片段**：直接用正则匹配到的那一段，不改写、不补上下文。
+
+    接过一版"以匹配为中心取 16 字窗口"的写法，实测补出来的是
+    `"下周要给老板讲清楚为什么我们的检"`——半句、还被截在词中间。而这条线索要说的
+    只是"有下周这个时间压力"，`"下周"` 两个字已经说完了。**短而准 > 长而像文章。**
+    """
+    return match.group().strip(" ，,。；;：:、\n\t")[:limit]
+
+
+def _overlaps(left: str, right: str, floor: int = 6) -> bool:
+    """两段片段是不是"同一句话的两刀"（包含关系，或首/尾共 ≥ `floor` 字）。
+
+    要它是因为同一条线索常被两条正则同时扫到：`"下周要给老板讲清楚…"` 里 `下周`（deadline）
+    与 `给老板讲`（audience）摘出来的是几乎一样的一段。两段都补进 `constraints` 就是同一件
+    事写两遍——而 `constraints` 总共只放得下五条。
+    """
+    if left in right or right in left:
+        return True
+    for size in range(min(floor, len(left), len(right)), 0, -1):
+        if left[:size] == right[:size] or left[-size:] == right[-size:]:
+            return True
+    return False
+
+
+# audience 那一条的引导/收尾词：判"接住"时要剥掉它。`"给老板讲"` 的核心是 `"老板"`，
+# 而 `constraints` 里可能已经躺着 `"面向老板"`——不剥就会把同一个受众补第二遍（实测就
+# 这么补出过 `["面向老板", "给老板讲"]` 这种一对同义词）。
+_AUDIENCE_LEAD = re.compile(r"^(?:给|向|面向|讲给|说给|对)")
+_AUDIENCE_TAIL = re.compile(r"(?:看|听|讲|汇报|说明|解释)$")
+
+
+def _cue_core(hit: str, kind: str) -> str:
+    """线索的核心词。只对 `audience` 剥引导词——`tone` 剥了会出事：
+    `"别太技术"` 剥成 `"技术"` 之后，只要主题里出现"技术"就被判成已接住。"""
+    if kind != "audience":
+        return hit
+    core = _AUDIENCE_TAIL.sub("", _AUDIENCE_LEAD.sub("", hit))
+    return core.strip(" ，,。；;：:、")
+
+
+def _selfcheck(text: str, shape: _InputShape) -> _InputShape:
+    """拿**原话**对一遍那四类线索，漏的按原文片段追加进 `constraints`。
+
+    判"漏"用的是**字面包含**：线索的匹配文本（或它所在的片段）只要在 topic / intent /
+    questions / constraints 任一处出现过就算接住了。这是死板的判据，但死板在这里是对的
+    ——自检要做的是"别把找到的东西丢掉"，不是"再判断一次模型判得对不对"（那需要语义，
+    而语义那一步已经花过了）。
+
+    不改写、不重排、不调模型：新增的几条一律追加在 `constraints` 末尾，原来的顺序一个
+    不动（顺序是模型给的，动了就等于替它重排优先级）。
+    """
+    if not input_selfcheck_enabled() or shape.source != "model":
+        return shape
+    known = " ".join((shape.topic, shape.intent, *shape.questions, *shape.constraints))
+    added: list[str] = []
+    missed: list[str] = []
+    cues = caught = 0
+    for name, pattern in _SELFCHECK_CUES:
+        for match in pattern.finditer(text):
+            cues += 1
+            hit = match.group().strip()
+            core = _cue_core(hit, name) if hit else ""
+            if not hit or hit in known or (len(core) >= 2 and core in known):
+                caught += 1
+                continue
+            snippet = _cue_snippet(match)
+            if not snippet or snippet in known or snippet in added:
+                caught += 1
+                continue
+            if any(_overlaps(snippet, item) for item in added):
+                # 同一段话已经被补过（两条正则抓的是同一句）：算接住，不重复补
+                caught += 1
+                continue
+            missed.append(f"{name}:{hit}")
+            if len(added) < _SELFCHECK_MAX_ADDED:
+                added.append(snippet)
+    report = {
+        "cues": cues,
+        "caught": caught,
+        "added": list(added),
+        "missed": missed,
+        "skipped": missed[len(added):] if len(missed) > len(added) else [],
+    }
+    if not added:
+        return replace(shape, selfcheck=report)
+    return replace(
+        shape,
+        constraints=(*shape.constraints, *added)[:5],
+        selfcheck=report,
+    )
+
+
+
+def input_extract_enabled() -> bool:
+    """输入提取开关（`MINDMAP_INPUT_EXTRACT`，默认**关**）。
+
+    真值写法与 `graph_skeleton_enabled` / `section_slice_enabled` 一致（正列举真值、
+    缺省取空串即关）——这四个开关要能用同一行 shell 一起切，口径就必须一样。
+    """
+    return os.getenv(INPUT_EXTRACT_ENV, "").strip().lower() in GRAPH_SKELETON_TRUTHY
+
+
+# 「提取没做成」的四种来路 → 给用户的一句话。`short` / `empty` / `off` 刻意**不在**
+# 这张表里：那三个是设计（短主题不为它多付一次调用），不是失败。
+_INPUT_EXTRACT_FAILURE: dict[str, str] = {
+    "budget": "模型调用额度不够，那一次调用没发出去",
+    "failed": "那一次调用失败了（模型侧报错）",
+    "unshaped": "模型没有返回一个 JSON 对象",
+    "no_topic": "模型返回的主题是空的",
+}
+
+
+@dataclass(frozen=True)
+class _InputShape:
+    """一次「读输入」的结果。**唯一进提示词的字段是 `topic`**，其余三个进
+    `_intent_block`（user 里的一小段），另外全部进 `data["input"]`。
+
+    `source` 两态：`raw` = 原样用（开关关着 / 太短 / 额度不够 / 提取失败），
+    `model` = 提取到了。它与 `skip` 不重复：`source="raw"` 时 `skip` 说明**为什么**，
+    而"提取了但只拿到 topic"这种情况是 `source="model"` + 另外三个字段为空。
+    """
+
+    topic: str
+    original: str
+    intent: str = ""
+    questions: tuple[str, ...] = ()
+    constraints: tuple[str, ...] = ()
+    source: str = "raw"
+    seconds: float = 0.0
+    skip: str = ""
+    # 这一次调用的输入 token 估算（`estimate_input_tokens`，与 `chat_async` 的物理边界
+    # 同一个函数）。它是**这一步的代价**，必须能与"省下来的东西"摆在一起看：一次提取
+    # 约 0.4k token 输入，而它替换掉的是一棵按整句话长的树。
+    prompt_tokens: int = 0
+    # 这一次提取看的是哪一段文本：`goal`（用户原话，首选）/ `topic`（工具的 topic 参数，
+    # 只在没有 goal 或原话过长时用）。分两态上报不是洁癖——实测同一句原话，看 goal 与看
+    # 压缩后的 topic 给出的 `constraints` 是 ["下周汇报","面向老板","别太技术"] 与
+    # ["面向老板汇报"]，差的那两条正是"提取不全"的全部内容。
+    read_from: str = "topic"
+    # 自检的账（`_selfcheck`）：四类线索各扫到几处、接住几处、补了哪几条。`None` 表示
+    # 自检没跑（开关关着 / 没提取到）。
+    selfcheck: dict[str, Any] | None = None
+
+
+# 提取那一次的 system。四条判据各对应一种实测会跑偏的写法：
+#
+#   1) topic 写成"这句话的缩写"（①那条的 23 字就是），于是根节点还是从句；
+#   2) intent 写成一段解释——它要的是从固定几类里挑一个，因为下游拿它决定口气；
+#   3) questions 合成一条（②那条三个问题，模型很爱写成"RAG 召回与选型与成本"）；
+#   4) constraints 收进情绪铺垫（"担心员工抵触"不是限制，是要讨论的内容本身）。
+INPUT_EXTRACT_PROMPT = (
+    "你在把用户的一段话读成一张思维导图**要用到的几件事**。"
+    "只返回一个 JSON 对象，不要代码围栏，不要解释。格式：\n"
+    '{"topic":"10-20 字的主题","intent":"他要拿这张图做什么",'
+    '"questions":["他真正想问的事，一件一条"],"constraints":["他给的条件与限定"]}\n'
+    "四条判据：\n"
+    "1) topic 是**这张图的中心词**，不是这句话的改写：写成 6-20 字的名词短语，"
+    "不要带请求语（帮我 / 我想 / 请）、不要带疑问词（怎么 / 如何 / 为什么），"
+    "不要带冒号后面的解释，也不要带「给老板讲」这类用途；\n"
+    "2) intent 从这几类里挑一个，最多 8 字：想了解 / 想对比 / 想规划 / 想排查原因 / "
+    "想讲解给别人听 / 想做决策 / 想动手做；\n"
+    "3) questions 按**他问的事**拆，一件一条，最多 5 条，每条不超过 30 字；"
+    "他说了三件事就三条，不要把三件事合成一条，也不要替他加他没问的问题；\n"
+    "4) constraints 只收**会影响内容的硬条件**（人群、规模、时间、深浅、口径、"
+    "他明确不要的写法），每条不超过 12 字，没有就给空数组；他担心的事、他想达成的事"
+    "属于 questions，不是限制。\n"
+    "不要把这段话的原句搬进任何字段，也不要评价他问得好不好。"
+)
+
+
+def _too_short_to_extract(topic: str) -> str | None:
+    """这一次要不要提取。`None` = 要；否则返回"为什么不"（进 `data["input"]["skip"]`）。
+
+    两个判据是**或**的关系：长度够长，或者形状已经不像一个主题词。写成一串早退而不是
+    一个布尔表达式，是因为三个原因要能分开报——"太短"与"空"在排查时不是一件事。
+    """
+    text = topic.strip()
+    if not text:
+        return "empty"
+    if len(text) >= INPUT_EXTRACT_MIN_CHARS:
+        return None
+    if _CLAUSE_MARK.search(text) or _ASKED_MARK.search(text):
+        return None
+    return "short"
+
+
+def _extract_source(topic: str, ctx: RunContext) -> tuple[str, str]:
+    """这一次提取看哪段文本。返回 `(文本, 来源标记)`，标记进 `data["input"]["from"]`。
+
+    取**更长的那一个**（原话 / `topic`），不是无条件取原话：原话通常更长也更保真
+    （③ 的"别太技术"只存在于原话里），但 `goal` 也可能比 `topic` 短（用户只打了
+    「AI」而模型把它补成了「AI 学习路线」），那时拿原话等于把模型补的信息又丢掉一次。
+    信息量大的那个更接近"他到底说了什么"，而这一步的判据只有这一条。
+
+    超过 `INPUT_EXTRACT_MAX_SOURCE_CHARS` 时截断并记 `*_truncated`：那种输入是"用户贴了
+    一整篇文章"，材料入口会接手；提取只需要他要什么，前 2,000 字已经够判断。
+    """
+    goal = (ctx.request.goal or "").strip()
+    candidates = [(name, text) for name, text in (("goal", goal), ("topic", topic.strip()))
+                  if text]
+    if not candidates:
+        return topic, "topic"
+    read_from, text = max(candidates, key=lambda item: len(item[1]))
+    if len(text) > INPUT_EXTRACT_MAX_SOURCE_CHARS:
+        return text[:INPUT_EXTRACT_MAX_SOURCE_CHARS], f"{read_from}_truncated"
+    return text, read_from
+
+
+def _extract_ask(topic: str) -> str:
+    """提取那一次的 user。原话**一个字都不改**地整段给它：这一步的全部价值就在于看到
+    原话，先做一次摘要再把摘要给它，等于把要捞回来的东西再丢一遍。"""
+    return f"他的话：\n{topic}"
+
+
+def _clean_line(value: Any, limit: int) -> str:
+    """模型给的短字段：去空白、去首尾引号与标点、截到 `limit` 字。不合法时返回空串。"""
+    if not isinstance(value, str):
+        return ""
+    text = value.strip().strip("\"'“”「」（）() \t\r\n。.，,；;")
+    return text[:limit]
+
+
+def _clean_topic(value: Any) -> str:
+    """主题：比 `_clean_line` 多一步"别把冒号从句带回来"。
+
+    模型偶尔会把原话里的从句连冒号一起抄进 topic（`"检索效果差：给老板的数据化说明"`）。
+    冒号后面那半句通常正是**用途**（该进 `intent`），所以这里从冒号处截断——它是这一步
+    唯一要挡的形状，挡不住的其它歪法交给 `_InputShape.source` 与 A/B 去暴露。
+    """
+    text = _clean_line(value, INPUT_EXTRACT_MAX_TOPIC_CHARS * 2)
+    for mark in ("：", ":"):
+        if mark in text:
+            text = text.split(mark, 1)[0].strip()
+    text = text.strip("\"'“”「」（）() \t\r\n。.，,；;")
+    return text[:INPUT_EXTRACT_MAX_TOPIC_CHARS]
+
+
+def _clean_items(value: Any, *, limit: int, count: int) -> tuple[str, ...]:
+    """列表字段：收 list / 单个字符串（模型有时写成 `"a，b"`），去空、去重、截条数。
+
+    去重按**原样**比（不做归一）：`"成本怎么控"` 与 `"成本控制"` 在这一层是两件事，
+    合并它们是语义判断，而这里没有做语义判断的能力——多说一件的代价是提示词多一行，
+    说少一件的代价是那件事从树上消失。
+    """
+    if isinstance(value, str):
+        raw_items: list[Any] = re.split(r"[，,、；;\n]", value)
+    elif isinstance(value, (list, tuple)):
+        raw_items = list(value)
+    else:
+        return ()
+    out: list[str] = []
+    for item in raw_items:
+        text = _clean_line(item, limit)
+        if text and text not in out:
+            out.append(text)
+        if len(out) >= count:
+            break
+    return tuple(out)
+
+
+def _shape_from(raw: Any, topic: str, *, seconds: float,
+                prompt_tokens: int = 0, read_from: str = "topic") -> _InputShape:
+    """把模型那一次的输出收拾成 `_InputShape`。任何一处不合法都退回原 topic。
+
+    退回而不是"照它能给的部分用"：`topic` 是这张图的中心，一个空的或半截的中心比原话
+    更糟——原话至少还是用户自己写的。
+    """
+    elapsed = round(seconds, 3)
+    if not isinstance(raw, dict):
+        return _InputShape(topic=topic, original=topic, seconds=elapsed, skip="unshaped",
+                           prompt_tokens=prompt_tokens, read_from=read_from)
+    shaped = _clean_topic(raw.get("topic"))
+    if not shaped:
+        return _InputShape(topic=topic, original=topic, seconds=elapsed, skip="no_topic",
+                           prompt_tokens=prompt_tokens, read_from=read_from)
+    return _InputShape(
+        topic=shaped,
+        original=topic,
+        intent=_clean_line(raw.get("intent"), 16),
+        questions=_clean_items(raw.get("questions"), limit=40, count=5),
+        constraints=_clean_items(raw.get("constraints"), limit=16, count=5),
+        source="model",
+        seconds=elapsed,
+        prompt_tokens=prompt_tokens,
+        read_from=read_from,
+    )
+
+
+def _intent_block(shape: _InputShape) -> str:
+    """意图那三样在 user 里的落点。空串表示这次没有可加的东西（开关关着 / 没提取到）。
+
+    **为什么不把 constraints 拼进 `主题：` 那一行**：那一行必须短（它的长度直接决定
+    根节点 label 的长度，而根节点是画布中央那一个框）。限定写在主题后面，就是把
+    "中心词"重新变回"一句话"——正是这一步要修的那个毛病。所以它们分成两块：主题行
+    只有一个名词短语，其余三样各占一行，位置紧跟在主题之后（顺序即权重：先定中心，
+    再给对齐用的那几行）。
+
+    **为什么不进 system**：这四样是**这一次**的输入，不是树规则。本仓库已经三次记过
+    同一条教训（`role=decision`、`_detail_ask` 的自查句、全塞模式下的引用规则）——
+    写在 system 里的具体指令会被那段长而稳定的规则稀释，挪到 user 里才生效。
+    """
+    if shape.source != "model":
+        return ""
+    lines: list[str] = []
+    if shape.intent:
+        lines.append(f"· 他要拿这张图做的事：{shape.intent}")
+    if shape.questions:
+        lines.append("· 他真正想问的：" + "；".join(shape.questions))
+    if shape.constraints:
+        lines.append("· 他给的条件与限定（写每一支时都要照顾到）：" + "、".join(shape.constraints))
+    if not lines:
+        return ""
+    return (
+        "\n\n（下面几行是**从他原话里读出来的**，不是新的主题，也不改变上面那个主题："
+        "写完每一支之前对一遍，别写出与它们相悖的内容）\n" + "\n".join(lines)
+    )
+
+
+async def _read_input(topic: str, ctx: RunContext) -> _InputShape:
+    """把这次输入读成「意图 + 主题 + 要覆盖的事」。
+
+    **读的是用户原话（`ctx.request.goal`），不是 `topic` 参数**。这一条是实测逼出来的：
+    同一句原话（③，32 字），看原话给出的 `constraints` 是
+    `["下周汇报", "面向老板", "别太技术"]`，看外层 agent 压缩后的 `topic`
+    （"检索效果差的原因分析（面向老板汇报）"，18 字）只有 `["面向老板汇报"]`。
+    差的那两条不是模型判错，是**输入里本来就没有**——压缩发生在工具被调用之前。
+
+    位置在 `_generate` 的开头、`_intake` 之前：**它必须比检索更早**，因为 `_intake`
+    拿去查外部资料与库的那条 query 就是主题（`_external_query(topic, …)`），主题换了
+    那两条 query 跟着换。放在 service 层不行：那会让每一次 agent 循环都多一次调用，
+    而绝大多数轮次（改一个节点、删一条边）根本不需要它。
+
+    三条退化都**不失败**，只是退回原样并记下原因：开关关着（`off`）、太短（`short` /
+    `empty`）、额度不够（`budget`）、调用或解析失败（`failed` / `unshaped` / `no_topic`）。
+    一张图值不值得为"提取没成功"报错？不值得——原话当主题是这一步之前的行为，它是
+    已知可用的，只是不够好。
+
+    判据（`_too_short_to_extract`）仍然只看 `topic`：它是"外层 agent 把这段输入压成了
+    什么"，是判"要不要多花一次调用"最省事的信号；真要看的是原话，那是**输入源**，两件
+    事分开。
+    """
+    if not input_extract_enabled():
+        return _InputShape(topic=topic, original=topic, skip="off")
+    reason = _too_short_to_extract(topic)
+    if reason is not None:
+        return _InputShape(topic=topic, original=topic, skip=reason)
+    # 额度在调用之前占，与 `_plan_ask` 那一次同一个约定：请求一旦发出就是一次真实计费。
+    if not ctx.reserve_model_call():
+        return _InputShape(topic=topic, original=topic, skip="budget")
+    ctx.extra_model_calls += 1
+    source, read_from = _extract_source(topic, ctx)
+    started = time.perf_counter()
+    # 输入 token 与成败无关（它由 system + 这一次的文本决定），所以先算出来：失败那次
+    # 也照样花了这些 token，账不能只在成功时记。
+    prompt_tokens = estimate_input_tokens(INPUT_EXTRACT_PROMPT + _extract_ask(source))
+    try:
+        raw = await _chat(
+            ctx, INPUT_EXTRACT_PROMPT, _extract_ask(source),
+            max_tokens=INPUT_EXTRACT_MAX_TOKENS,
+        )
+    except Exception as exc:  # noqa: BLE001 — 提取失败就是降级，理由见 docstring 末段
+        logger.warning(
+            "输入提取失败（%s: %s），这一次把原话当主题",
+            type(exc).__name__, _reason_text(exc))
+        return _InputShape(
+            topic=topic, original=topic, read_from=read_from,
+            seconds=round(time.perf_counter() - started, 3), skip="failed",
+            prompt_tokens=prompt_tokens)
+    shape = _shape_from(raw, topic, seconds=time.perf_counter() - started,
+                        prompt_tokens=prompt_tokens, read_from=read_from)
+    # 自检：拿**原话**对一遍（`source`，不是 topic）。纯规则、不新增调用。
+    return _selfcheck(source, shape)
 
 
 def _apply_skeleton(
@@ -4850,8 +8101,26 @@ def _fishbone_shape_diagnostics(
     `FISHBONE_CATEGORIES` 是推荐词表而不是契约白名单（见那个常量的注释）：模型写
     "人员"而不是"人"时硬绑的表现是整张图 422，而用户宁可要一张类别名不太标准但
     内容对的鱼骨图。所以这里只数"少了哪些"，缺的几根在画布上确实是空的。
+
+    类别可变开着时（`MINDMAP_FISHBONE_FREE_CATEGORIES`）这条判据**不成立**：那次
+    的类别就是按主题定的，"少了人/机/料/法/环/测"不是缺内容，而是设计。那种情况
+    下改报一条 info，说清这次有几个类别、它们是什么——用户仍然要知道"这张图没有
+    走 5M1E"这件事，只是它不再是缺陷。
     """
     got = {_skeleton_key(bone.category) for bone in content.bones}
+    if fishbone_free_categories_enabled():
+        if not content.bones:
+            return
+        diagnostics.append(Diagnostic(
+            level=DiagnosticLevel.info, code="FISHBONE_CATEGORIES_UNFIXED",
+            message=(
+                f"这次的一级分支是按主题定的 {len(content.bones)} 个原因维度"
+                f"（{'、'.join(bone.category for bone in content.bones)}），"
+                f"不是 5M1E 的 {'/'.join(FISHBONE_CATEGORIES)}；"
+                "每根骨下面写的是属于那个维度的原因"
+            ),
+        ))
+        return
     missing = [name for name in FISHBONE_CATEGORIES if _skeleton_key(name) not in got]
     if not missing:
         return
@@ -5005,15 +8274,26 @@ def _shape_output(
 
     `tree` 这条分支一个字节都不动：不做 `model_copy`、不加 `diagram_type`（那本来
     就是默认值）。`tests/test_edges.py::TestTreeIsByteIdentical` 用旧模块钉着它。
+
+    **`origin` 在这里统一刷成 `generated`**，排在折形状之前：三种产物共用同一个
+    `Node`，折形状（`to_fishbone` / `to_flow`）是搬对象不是复制，所以刷一次三种形状
+    同时有；反过来先折再刷就要在两套容器上各走一遍。
     """
+    _stamp_origin(content)
     if diagram_type == "fishbone":
         problem = _fishbone_problem(raw_plan, content.title, diagnostics)
         shaped, extras = shapes.to_fishbone(content, problem=problem)
         if extras:
+            # 上限那一句只换主语：关着时"比六类多了"是对的（六类就是上限），开着时
+            # 上限仍是 6 但类别不是那六个，说"比六类多了"会让用户以为模型漏了 5M1E。
+            ceiling = (
+                f"一级分支比 {MAX_FISHBONE_BONES} 个多了 {extras} 条"
+                if fishbone_free_categories_enabled()
+                else f"一级分支比六类多了 {extras} 条")
             diagnostics.append(Diagnostic(
                 level=DiagnosticLevel.warn, code="FISHBONE_EXTRA_BRANCH",
                 message=(
-                    f"一级分支比六类多了 {extras} 条，已并入最后一根骨"
+                    f"{ceiling}，已并入最后一根骨"
                     f"（「{shaped.bones[-1].category}」）：鱼骨图最多 "
                     f"{MAX_FISHBONE_BONES} 根骨，多出来的内容不丢，但位置按规则摆"
                 ),
@@ -5152,11 +8432,19 @@ def _graph_block(
 # 为什么这两件事必须分别成段而不是塞进 `DETAIL_PROMPT`：那一份有三个调用点
 # （纯主题生成、全塞、按支检索），塞进去会让另两条路也收到"按图谱分支"的要求，
 # 而它们根本没有图。
+
+# "一级分支从图谱里怎么挑"这一条**两处要用**：两段式（`GRAPH_TREE_RULES`，一次写完
+# 整棵树）与第三档骨架（`GRAPH_PLAN_RULES`，只定一级分支）。抽成常量而不是各写一遍：
+# 同一个图谱在两条路上给出不同的挑法时，A/B 就分辨不出"图谱好不好"与"规则松紧"。
+_GRAPH_BRANCH_SOURCE = (
+    "- 一级分支从「最重要的概念」里挑，优先挑**连接数高**且彼此不重复的；"
+    "概念之间是整体与部分的关系时，合成一条分支（用整体当分支名），不要拆成两条；\n"
+)
+
 GRAPH_TREE_RULES = (
     "\n这次**不用章节标题定骨架**，一级分支从 user 消息里那张图谱来：\n"
     "- 根节点是主题本身；\n"
-    "- 一级分支从「最重要的概念」里挑，优先挑**连接数高**且彼此不重复的；"
-    "概念之间是整体与部分的关系时，合成一条分支（用整体当分支名），不要拆成两条；\n"
+    + _GRAPH_BRANCH_SOURCE +
     "- 每个一级分支下面写它的具体要点；要点可以是图上与它相连的概念，"
     "也可以是材料里支持这个分支的细节；\n"
     "- 图谱只是**选材依据**，不是要照抄的清单：图上没有但材料里有的内容照样写，"
@@ -5193,6 +8481,86 @@ GRAPH_RELATION_RULES = (
     # （它把 root 当成"主体"，于是"同级"被理解成"和 root 的字段同级"），而 `Node` 是
     # `extra="forbid"`，那一次生成直接判废。`_generate` 里还有一道兜底把 root 内部的
     # relations 摘出来，但提示词这一句才是让它第一次就写对的东西。
+    "**位置**：`relations` 与 `title`、`root` 放在**同一个对象**里（最外层），"
+    '形如 {"title":"…","root":{…},"relations":[…]}；'
+    "**不要**把它放进 root 里面（root 里只有 id / label / children 这些节点字段）。\n"
+)
+
+# 交叉指认（**非图谱路**的 `relations` 规则）。与 `GRAPH_RELATION_RULES` 是同一件事的
+# 两份，差别在视野：图谱路一次写出整张图 + 六类语义（依赖/因果/冲突/部分/细化/引用），
+# 这一份只解决"同一件事被写了两遍"。
+#
+# 为什么必须有两份而不是共用一份：图谱路的六个 kind 有图谱支撑（材料里明写了谁依赖谁），
+# 而三条路（三段式 / 全塞 / 分片）根本没有图，让模型去判"依赖 / 因果"只会得到凭空的线；
+# 它们真正需要的只有"这个条目在别处也出现过"。
+#
+# 为什么非要有这一段：`_SKELETON_BODY` 对它说"需要交叉指认时……**直接指向已有节点**"，
+# 而"指向"的写法（`relations`）此前只在 `graph_mode` 下追加（见 `_generate` 末尾那句
+# `if graph_mode: system += GRAPH_RELATION_RULES`）。于是那条禁令**不可执行**，模型只剩
+# 两条路——删掉一支该有的内容，或者复制一个节点并把 detail 改写成另一个说法。
+# 实测（`docs/CROSS-BRANCH-DUPLICATES.md` §4.1）：S02 那 9 处重复里 detail 被改写成
+# 材料里根本没有的"考核比重"（重叠 0.46–0.78 而不是接近 1）——**判据的压力制造了改写，
+# 改写又制造了捏造**。所以这一段写的不是"别复制"，而是"不复制的时候怎么写"。
+#
+# 上限 10 而不是 `GRAPH_MAX_RELATIONS`(30)：两个数服务的是两条**不同的路**，不是同一件事
+# 的两档松紧（`_generate` 末尾那句 `if/else` 保证两条规则永不同时出现，理由见那里）：
+#
+#   · 30（图谱路）：边来自材料里明写的实体关系，它**表达结构**，多一条就多一条信息；
+#   · 10（三段式）：这条路没有图谱，`relations` 只有"同一件事在别处也出现过"一种语义
+#     （references / part_of），它是**别复制节点的补救**，不是表达手段。补救不该规模化。
+#
+# **10 的来历是量出来的，不是"画布口径"。** 这里曾经写着"一屏里能读懂的交叉指认就那么
+# 几处"，那是先有 8 再往回找的理由（与 `GENERATED_LABEL_MAX_CHARS` 注释里那句"180px 宽
+# 两行"同型）：`canvas/MindRelation.vue` 里**没有任何条数阈值**——曲线、虚线、0.7 透明度
+# 都对条数不敏感，画布与前端也从不限制画得出几根线。所以"8 是画布口径"在代码里没有对应物。
+#
+# 实测（`scripts/measure_cross_reference_quota.py`，S02 同一份材料、同一批开关）：
+#
+#     上限 8   模型写的条数 8/8/8/8/8（5 次全顶满），被上限截掉 0/0/0/0/0
+#     上限 16  模型写的条数 9/9/10/…（一次也没顶满），被上限截掉 0
+#
+# 两个读法：① "顶满"不是代码截断——`relation_drops["limited"]` 全程为 0，模型是**自己
+# 停在第 8 条**的（提示词里那个数字就是它的行为开关）；② 它自己想写 9–10 条。所以 8 是
+# 紧的，而 12 / 16 没有依据（从没有一次写到 11 以上）。10 取实测上界。
+#
+# 顶满这件事本身要报出来（`CROSS_REFERENCE_AT_LIMIT`）：调到 10 之后它还会顶满 10，而
+# 那时"是不是又漏了指认"只有生成侧判得了——事后在树上判不出这一次的上限是 8 还是 30。
+CROSS_REFERENCE_MAX = 10
+
+CROSS_REFERENCE_RULES = (
+    "\n**同一件事需要在两条分支下都提到时，用关系指认，不要复制节点**："
+    "在输出对象里加一个 `relations` 数组"
+    '（形如 {"source":"节点id","target":"节点id","kind":"references",'
+    '"why":"这两处为什么是同一件事"}）。\n'
+    "什么时候写：一个条目在材料里属于 A，而 B 处也非提它不可"
+    "（「课程内容」里的章节名又要在「学时分配」里出现；「设计要求」里的验收项"
+    "又要在「里程碑」里被引用）。这时**A 下写节点、B 下只加一条关系，不要在 B 下"
+    "再写一遍同一个东西**。\n"
+    # 上一版这里只有一句"A 下写节点、B 下不写同一个节点"。三次真跑（`docs/
+    # CROSS-BRANCH-DUPLICATES.md` §八）的结论是：**这一句模型没有照做，而且它的
+    # 不照做是最危险的一种**——它把 B 处的标题改写成近义再补一条关系，于是逐字判据
+    # 看见 red = 0，而图上仍有两份同一件事（8 条关系线的两端**全都还是两个已存在的
+    # 节点**）。所以这里换成一句它**自己能判、判据也能看见**的触发器：不去问"材料里
+    # 有没有第二个视角"（那需要读材料语义，模型判不准、代码也判不了），而是让它
+    # 对比自己刚写下的两个标题——只差一个序号或学时数，就是同一件事写了两份。
+    "**先检查一遍你写的标题**：若两条分支下各有一个标题，去掉序号（「第 3 章」"
+    "「M2」）与数量（「4 学时」「7 次」）之后**剩下的是同一句话**，那不是交叉指认，"
+    "是同一件事写了两份——**并成一处**，另一处若确实要提到，用一条 references 指"
+    "过去。图里若出现这种「同核两处」，检查会把它当成「没指认」报出来。\n"
+    "**优先给这一类和上面那种情况写关系**：它们比别的交叉指认重要，上限不够时宁可"
+    "合并那两处，也不要漏掉它们的指认。\n"
+    "`kind` 只用两个值：references（B 处提到的东西就是 A 处那个）/ "
+    "part_of（B 是 A 的一部分）。别的语义（依赖、因果、冲突）在这条路上没有依据，不要写。\n"
+    "`why` 必填，一句话（不超过 60 字）说清**为什么这两处是同一件事**"
+    "（「学时分配表里的第 3 章就是课程内容里的第 3 章」）。写不出这句理由，"
+    "说明它们其实不是同一件事——那就各写各的，不要连线。\n"
+    "`source` / `target` 写**节点 id**（你在这份响应里给节点写的那个 id），不要写标题。\n"
+    f"最多 {CROSS_REFERENCE_MAX} 条；没有就写空数组 []。"
+    "**超过这个数说明你该合并节点，而不是再加关系**：两条分支各有一半内容在指同一件事时，"
+    "正确的动作是把它们并成一处、另一处用一条关系指过去——"
+    f"加第{CROSS_REFERENCE_MAX + 1}条线不解决任何问题。\n"
+    # 位置这一句与 `GRAPH_RELATION_RULES` 末尾那段逐字同源，理由也同源：说"与 root
+    # 同级"时模型会把 relations 塞进 root 里面，而 `Node` 是 `extra="forbid"`。
     "**位置**：`relations` 与 `title`、`root` 放在**同一个对象**里（最外层），"
     '形如 {"title":"…","root":{…},"relations":[…]}；'
     "**不要**把它放进 root 里面（root 里只有 id / label / children 这些节点字段）。\n"
@@ -5359,14 +8727,1629 @@ def _relations_from(
     return kept, drops
 
 
+# -------------------------------------- 外部检索材料入图（`_intake` 的那一步）
+#
+# ## 缺口在哪
+#
+# 图谱在生成侧有两处出口（两段式 `MINDMAP_GRAPH_SKELETON` 与第三档 `_graph_outline`），
+# 两处吃的是同一个前提：**这批材料在图里**。而材料进图只有一条路
+# ——`scripts/ingest_graph_corpus.py`（离线、人工、整库重灌）。生成链路自己从不建图：
+#
+#     外部检索（`_external_sources`）→ library.ingest 入库（快，无模型）   ✅ 有
+#     library_sources → 建图（抽取，慢，每条材料一块一次 LLM）             ⚠️ 只有脚本
+#
+# 于是"全新主题 + 联网搜索"这条真实流程永远过不了第三档的第 4 道闸
+# （`GRAPH_OUTLINE_MIN_ENTITIES`）：图里没有这批材料的边，`scoped_entity_count`
+# 恒为 0，`_graph_outline` 每次返回空。这一档在有材料的场景里实际上**从未生效过**，
+# 生效过的只有那 22 份被脚本重灌过的旧材料。
+#
+# 同样的道理也落在两段式上（`MINDMAP_GRAPH_SKELETON` 的 `GRAPH_SKELETON_UNAVAILABLE`），
+# 但这一档**只补第三档**：两段式换的是"一级分支从哪来"，是另一个开关的事。
+#
+# ## 只入这一次要用的
+#
+# 不是全库、不是后台补历史：`_external_sources` 的命中已经过词面门
+# （`external._relevant_hits`），那 3 条就是这次生成要用的 3 条。入别的东西等于拿用户的
+# 钱替下一次请求铺路，而"下一次"是不是同一批材料没人知道。
+#
+# ## 幂等靠三把锁，第三把省的是钱
+#
+#   1. `library.ingest` 按 `content_hash` 去重——同一份正文只落一行（外部来源在
+#      `_external_sources` 里已经过了这一步，所以这里直接把 `source.id` 显式传给
+#      `ingest_graph(..., source_id=)`，不再写一次库）；
+#   2. `graph_store` 的边 `UNIQUE (src, dst, relation, source_id, chunk_start)`——
+#      重复抽同一块不会长出新边；
+#   3. **`scoped_entity_count([source.id]) > 0` 就跳过这份**。前两把锁保证"重复不写"，
+#      但保证不了"重复不抽"：抽取是每块一次 LLM 调用，第二把锁要等**抽完**才生效。
+#      实测同一主题连续生成两次时，外部检索大概率命中缓存（`external_cache` 24 小时），
+#      材料一模一样——少了这一把，第二次生成要原价再付一遍抽取的钱，换来的边还全是
+#      重复的。
+#
+# 第三把锁的代价写在明处：**部分入过图的材料会被整体跳过**。熔断在中途（第 3 块写库
+# 失败）之后再生成一次，剩下那几块不会补。这里选了"宁可少几块，不要每次重付"：
+# 那些块本来也只能靠人工重灌补齐，而"每次生成偷偷多花一遍钱"没有任何人看得见。
+#
+# ## 成本与默认值（实测，`scripts/measure_graph_ingest.py`）
+#
+# 主题「海绵城市」，真实检索 3 条 / 2 816 字 / 7 块（维基 2 427 字 5 块 + 两份纯摘要
+# 各 1 块）：
+#
+#     串行 7 块            20.86 秒      （长维基那 5 块占 17.29 秒，摘要各 1.8 秒）
+#     并发 7 块（产品实现） 17.53 秒      95 实体 / 79 边
+#     抽取那一层            7 次调用    输入 6 827 token + 输出 6 385 token = 13 212
+#
+# 单块 2.5–3.4 秒、约 1.9k token，与"179 块 / 610 秒 / 306k token"的离线口径一致
+# （`data/graph-ingest-report.json`）。而一次生成是 38–97 秒——**入图这一下等于
+# +17.5 秒，也就是 +40% 左右**，并发已经把串行那 20.9 秒压掉了 16%。
+#
+# ## 它到底改好了什么（这才是默认值取关的真正理由）
+#
+# 同一个主题的 A/B 跑了两种材料形状，结果完全不同：
+#
+#   - **真实检索形状**（维基 1 份 + 摘要 2 份）：全批目录 7 条 / 覆盖率 0.718，
+#     过得了 `OUTLINE_MIN_COVERAGE`，于是 `_graph_outline` 那道 `if not outline_entries`
+#     根本不进——两组的一级分支**逐字相同**（背景 / 历史 / 六大措施 / 争议 / 相关条目 /
+#     参考资料与外部链接），骨架忠实度同为 66.7%。**入图贡献 0，代价 +17.5 秒。**
+#   - **目录不可用**（只喂那两份摘要）：A 组是「建设背景与理念 / 技术措施与设施 /
+#     规划设计与标准 / 运行维护与管理 / 效益评估与成效 / 问题挑战与展望」，**忠实度
+#     0%**——一条都不在原文里；B 组是「海绵城市理念 / 海绵城市建设试点 / 汉阳四新示范区
+#     / 海绵+升级理念 / 海绵城市设施措施 / 自然排水雨洪管理系统」，**忠实度 66.7%，
+#     其中 4 条只能来自那两份摘要**。这一档的真实作用域就是这个形状。
+#
+# 所以成本只在"这一档**有可能**接管"时才付——第五道闸（`_outline_entries` 非空就不入）
+# 就是这件事，见 `_ingest_external_graph` 的注释。于是这个开关打开之后的行为是：
+#
+#     目录可用（真实检索里最常见）→ 零成本、零变化（一次本地抽标题，不发网络）
+#     目录不可用（全摘要，或维基那条没命中）→ +17.5 秒，一级分支从"模板词"变成材料原词
+#
+# 默认值仍取**关**：第二行那种形状在真实检索里是小概率，而它的收益目前只有一次 A/B
+# （每组 1 次采样）。要翻默认值，先把 `measure_graph_ingest.py --repeat 3` 跑够样本。
+GRAPH_INGEST_ENV = "MINDMAP_GRAPH_INGEST"
+
+# 与 `MINDMAP_GRAPH_EXTRACTION`（`graph_extract.ENABLED_ENV`）的关系：**两个开关都要
+# 开**才真的抽。抽取那一个管"要不要花 LLM 的钱抽"，默认关；这一个管"生成时要不要顺手
+# 建图"。这里**不读**抽取的开关——多一处开关判断就多一处会与 `graph_extract` 分叉的
+# 地方（同 `graph_ingest` 模块 docstring 那条规矩）。关着时的表现是 `chunks > 0` 而
+# `entities == 0`，那笔账如实记在日志里（一条 warning），不假装成功。
+_GRAPH_INGEST_TRUTHY = {"1", "true", "yes", "on", "y", "t"}
+
+GRAPH_INGEST_MAX_CHUNKS = 6
+"""每份材料最多抽多少块。`graph_ingest.DEFAULT_MAX_CHUNKS`（20）是给"上传一份文件"
+那条路定的；这里是**每次生成都要付**的钱，闸要更紧。
+
+6 块 ≈ 4 200 字（`CHUNK_MAX_CHARS` 700 + 重叠），而外部命中的单份上限是
+`external.TEXT_MAX_CHARS` = 8000 字（约 12 块）——所以长维基条目只能进前一半。
+这个取舍是刻意的：骨架只需要"这份材料讲了哪几件事"，那只在前几段里；而截断
+**只影响长材料**，摘要类的 1 块就全进了（那正是上一轮"论文摘要一条标题都没贡献"
+的那批）。"""
+
+GRAPH_INGEST_CONCURRENCY = 3
+"""并发入图的材料数。外部命中上限就是 3 条（`EXTERNAL_HIT_LIMIT`），所以常规情况下
+一次 `gather` 全部发出去；写 3 而不是 6 是给"将来命中上限调大"留的闸——抽取是
+LLM 调用，并发越多越容易撞限流，而多等一轮比 429 之后全体重试便宜。"""
+
+
+def graph_ingest_enabled() -> bool:
+    """入图那一步是否启用（**默认 `False`**）。
+
+    默认关的理由与 `docs/GRAPH-OUTLINE.md` 那一档相反：那一档是"补一个缺口、不额外
+    花钱"，所以默认开；这一步要为每次生成多付十几秒与一万多 token，所以默认关，
+    由实测（`scripts/measure_graph_ingest.py` 的 A/B）决定要不要翻。
+    """
+    return os.getenv(GRAPH_INGEST_ENV, "").strip().lower() in _GRAPH_INGEST_TRUTHY
+
+
+def _graph_ingest_pending(sources: Sequence[Source]) -> list[Source]:
+    """这批材料里**还没入过图**的那些。
+
+    先查一次并集再逐份查，而不是直接逐份：全新主题（= 这一档真正要服务的场景）里
+    并集恒为 0，一次只读 Cypher 就能判定"全都要入"，省掉 N 次往返；命中过的那条路
+    才逐份定位。两种情况的判据是同一个函数（`scoped_entity_count`），不会出现
+    "并集说有、逐份说没有"这种自相矛盾——它的口径就是 `source_id` 上的边。
+    """
+    if not sources:
+        return []
+    if graph_store.scoped_entity_count([source.id for source in sources]) <= 0:
+        return list(sources)
+    return [source for source in sources
+            if graph_store.scoped_entity_count([source.id]) <= 0]
+
+
+async def _ingest_external_graph(
+    sources: Sequence[Source], *, skip_sink: list[str] | None = None,
+) -> dict[str, Any] | None:
+    """把这次检索回来的材料抽进图；不做时返回 `None`。
+
+    五道闸按代价从低到高排，前四道与 `_graph_outline` 同构（它们问的是同一个部署
+    问题），第五道是**这一档独有的、也是最重要的**：
+
+      0. `graph_ingest_enabled()` 为假（默认）→ None，一次查询都不发；
+      1. 没有材料 → None；
+      2. `configured()` 为假（没配密码）→ None，**不发起任何连接**；
+      3. `available()` 为假（刚连失败、冷却中）→ None，同样不连——库不在时把
+         3 份材料各付一遍 15 秒连接超时，等于让用户为一次注定失败的建图等一分钟。
+         这一条比 `_graph_outline` 更要紧：那边只付一次，这边是 N 份并行；
+      4. **这批材料还有能用的章节目录**（`_outline_entries` 非空）→ None。判据与
+         `_generate` 里那道 `if not outline_entries` 是同一个函数：**目录可用时第三档
+         根本不会被问到**，入图的产物一次都不会被读。实测（`measure_graph_ingest.py`
+         的形状 1）就是这一种：全批 7 条目录 / 覆盖率 0.718，两组一级分支**逐字相同**，
+         而这一边白付了 17.5 秒。这是五道闸里唯一"拦掉的是注定零收益"的那一道。
+
+    返回值是**这一趟的账**（不是抽取结果）：`materials` / `skipped` / `chunks` /
+    `entities` / `edges` / `failed` / `aborted` / `seconds`。它进诊断与日志——
+    "入图到底跑了没有、跑了多久"必须能从 `data` 与日志里看出来，否则用户只会说
+    "图谱好像没生效"，而这正是上一轮最难查的那件事。
+
+    **失败一律降级**：任何一份抛错（写库失败、切块异常）只记 warning 并从统计里
+    剔除，生成照常继续。这一整步是"让骨架更好"的加分项，它失败不该让用户拿不到图。
+
+    `skip_sink` 是**给用户看的那句话的出口**：跳过时把原因（`GRAPH_SKIP_*`）追加进去，
+    由调用点转成诊断。出参而不是返回值，是因为 `None` 的语义已经被"没做"占住了
+    （开关关 / 没材料 / 图不可用 / 有目录，四种都返回 None，而它们对用户是四件事）。
+    """
+    if not graph_ingest_enabled() or not sources:
+        return None
+    if not graph_store.configured():
+        _note_graph_skip(skip_sink, GRAPH_SKIP_UNCONFIGURED)
+        return None
+    if not graph_store.available():
+        _note_graph_skip(skip_sink, GRAPH_SKIP_COOLING)
+        return None
+    if _outline_entries(list(sources)):
+        # 目录可用 = 第三档不接管 = 入图的产物无人消费。记一行是刻意的：用户打开了
+        # 开关却没看到任何成本与任何变化，日志里必须有话说。
+        logger.warning("检索材料入图跳过：这批材料有可用章节目录，第三档不会接管")
+        _note_graph_skip(skip_sink, GRAPH_SKIP_HAS_OUTLINE)
+        return None
+
+    pending = _graph_ingest_pending(sources)
+    stats: dict[str, Any] = {
+        "materials": len(sources), "skipped": len(sources) - len(pending),
+        "chunks": 0, "entities": 0, "edges": 0, "failed": 0, "aborted": False,
+        "seconds": 0.0,
+    }
+    if not pending:
+        # 全都入过了：这不是"没做"，是"做过"。返回统计而不是 None，诊断里那一行
+        # 才有得说（"3 份材料已在图里，跳过"），否则用户看到的是一片沉默。
+        logger.info("检索材料入图：%d 份都已在图里，跳过（零成本）", len(sources))
+        return stats
+
+    started = time.perf_counter()
+    semaphore = asyncio.Semaphore(GRAPH_INGEST_CONCURRENCY)
+
+    async def _one(source: Source) -> dict | Exception:
+        async with semaphore:
+            try:
+                return await graph_ingest.ingest_graph(
+                    source, max_chunks=GRAPH_INGEST_MAX_CHUNKS, source_id=source.id)
+            except Exception as exc:  # noqa: BLE001 — 单份失败不废整次入图
+                logger.warning(
+                    "检索材料入图失败（%s）：%s：%s",
+                    (source.filename or source.id)[:40], type(exc).__name__,
+                    str(exc)[:160])
+                return exc
+
+    outcomes = await asyncio.gather(*(_one(source) for source in pending))
+    for outcome in outcomes:
+        if isinstance(outcome, Exception):
+            # 抛出来的那份**必须**计进 `failed`：原来这里直接 `continue`，于是
+            # "Neo4j 停机、每份都抛 `GraphStoreError`"这种形状在统计里长得与
+            # "没有材料可入图"一模一样（chunks=0 / entities=0 / failed=0）——
+            # 而它恰恰是最该被看见的那一种。
+            stats["failed"] += 1
+            continue
+        for key in ("chunks", "entities", "edges"):
+            stats[key] += int(outcome.get(key) or 0)
+        # 抽取层自己也报失败（块没写进去 / 被熔断中止），两份数分开加不重不漏：
+        # 此地只加它返回的那一份，抛出异常的份已经在上面的分支里计过了。
+        stats["failed"] += int(outcome.get("failed") or 0)
+        stats["aborted"] = stats["aborted"] or bool(outcome.get("aborted"))
+    stats["seconds"] = round(time.perf_counter() - started, 2)
+
+    logger.info(
+        "检索材料入图：%d 份（跳过 %d 份已在图里的）→ %d 块 / 实体 %d / 边 %d / "
+        "失败 %d%s，耗时 %.2fs",
+        len(pending), stats["skipped"], stats["chunks"], stats["entities"],
+        stats["edges"], stats["failed"], "（中止）" if stats["aborted"] else "",
+        stats["seconds"],
+    )
+    if stats["failed"] and not stats["entities"]:
+        # **一份都没成功**（开关开着、材料在、一块都没写进去）：先报这一句，别再说
+        # "抽进了图谱"——`chunks` 非 0 只说明"材料被切开了"，不说明"进去了"。
+        #
+        # 两种来路，必须都说出来：抽取层一次调用都没发（`extract_graph` 返回 None：
+        # 开关关着 / LLM 凭据缺失 / 调用失败）与写库失败（Neo4j 连不上）。判据是
+        # **耗时**：0.0 秒说明请求根本没发出去，3 秒说明发了、是写不进去。只指一个
+        # 方向的指向会把用户带到错的地方——实测两种都在本轮出现过。
+        logger.warning(
+            "检索材料入图：%d 份全部失败（已切 %d 块、实体 0、耗时 %.1f 秒）——"
+            "耗时约 0 说明抽取层一次调用都没发（看 %s 与 LLM 凭据），"
+            "耗时大于 0 说明请求发了、写不进去（看 check-neo4j.ps1）",
+            stats["failed"], stats["chunks"], float(stats["seconds"]),
+            graph_extract.ENABLED_ENV)
+    elif stats["chunks"] and not stats["entities"]:
+        # 抽取开关（`graph_extract.ENABLED_ENV`）关着时就是这个形状：块切了、一次
+        # 调用都没发、实体为 0。说清楚，否则"入图开着却什么都没进图"只能靠翻代码解释。
+        logger.warning(
+            "检索材料入图：%d 块一条实体都没抽到——检查 %s 是否打开",
+            stats["chunks"], graph_extract.ENABLED_ENV)
+    return stats
+
+
+def _graph_ingest_diagnostic(stats: dict[str, Any]) -> Diagnostic:
+    """入图那一步给人看的那一行。三种出口三句话。
+
+    "跑了几块 / 花了多久"是这一档唯一的可见成本，必须报出来：用户等的那十几秒
+    除了诊断与日志之外没有任何痕迹（前端只认 `external_search` 那一对 stage 帧）。
+    "全都已在图里"也必须是一句独立的结论——它和"什么都没抽到"在界面上长得一样，
+    而前者是零成本命中、后者是配置错了。
+    """
+    if stats.get("failed") and not stats.get("entities"):
+        # **一份都没成功**（开关开着、材料在、库不可写）：这一支必须排在 `chunks` 前面。
+        # `chunks` 有数只说明"材料被切开了"，不说明"进去了"——按原来的顺序，Neo4j
+        # 停机那一次会得到一句"这次把 2 份检索材料抽进了图谱（2 块 / 0 实体 / 0 边）"，
+        # 而它恰恰是最该被当成故障的形状。实测这句话就是本轮反例里出现的那一条。
+        return Diagnostic(
+            level=DiagnosticLevel.warn, code="GRAPH_INGEST_FAILED",
+            message=(
+                f"这次 {stats['failed']} 份检索材料一份都没能写进图谱（{stats['chunks']} "
+                f"块切开、实体 0、耗时 {float(stats.get('seconds') or 0):.1f} 秒）——"
+                "这一次的图谱骨架也就没有材料可读。耗时约 0 说明抽取层一次调用都没发"
+                f"（`{graph_extract.ENABLED_ENV}` 或 LLM 凭据）；耗时大于 0 说明请求发了、"
+                "是写不进去（`check-neo4j.ps1`，日志里有每份的异常类名）。"),
+        )
+    if stats.get("chunks"):
+        materials = int(stats.get("materials") or 0) - int(stats.get("skipped") or 0)
+        notes = "（中止）" if stats.get("aborted") else ""
+        failed = int(stats.get("failed") or 0)
+        if failed:
+            # 部分失败也要说出来：上面那一支管"全失败"，这一支管"进了一部分"。
+            notes += f"（其中 {failed} 份失败）"
+        return Diagnostic(
+            level=DiagnosticLevel.info, code="GRAPH_INGEST_DONE",
+            message=(
+                f"这次把 {materials} 份检索材料抽进了图谱（{stats['chunks']} 块 / "
+                f"{stats['entities']} 实体 / {stats['edges']} 边，耗时 "
+                f"{float(stats.get('seconds') or 0):.1f} 秒）{notes}。"),
+        )
+    if stats.get("skipped"):
+        return Diagnostic(
+            level=DiagnosticLevel.info, code="GRAPH_INGEST_DONE",
+            message=(f"{stats['skipped']} 份检索材料已经在图谱里，这次跳过抽取"
+                     "（零成本）。"),
+        )
+    return Diagnostic(
+        level=DiagnosticLevel.info, code="GRAPH_INGEST_DONE",
+        message="这次没有可入图的检索材料。",
+    )
+
+
+# ------------------------------------------- 第三档：没有章节标题时用图谱定骨架
+#
+# ## 缺口在哪
+#
+# 骨架的第一档是**材料自带的章节**（`_skeleton_outline` → `heading_outline`，覆盖率
+# ≥ `OUTLINE_MIN_COVERAGE` 才拼）。抽不出标题时覆盖率是 0，过不了闸，`entries` 为空，
+# `_render_outline` 返回空串——于是 `PLAN_PROMPT` 里那句「材料自带章节时优先采用它们
+# 作为一级分支；**目录为空或不完整时再自行归纳**」生效。
+#
+# 问题是"自行归纳"手上什么都没有：**骨架那一次调用的输入只有主题**（正文要到第三步
+# "结构"才进 prompt，见 `_intake` 的 `full_text` 与 `_retrieve_branches`）。所以它给
+# 的是**模板词**：8 次采样（`docs/GRAPH-OUTLINE.md` 第 5 节）里，没有这一档时一级分支
+# 的**逐字忠实度是 0/24**——24 条分支没有一条能在本次材料的原文里找到；有这一档时
+# 6/23。那 24 条是「基础理论 / 医疗健康 / 金融风控 / 智能制造 / 交通出行 / 挑战与趋势」
+# 这类说法：它们对"机器学习在各领域的应用"这个主题永远成立，对**这几份材料**一条都
+# 不成立。
+#
+# ## 为什么图谱补得上
+#
+# 抽取层在**短材料**上抽得反而不差（`data/graph-ingest-report.json` 那批外部检索正文
+# 里，349 字的摘要 17 个实体 / 16 条边、111 字的 9 个 / 8 条，边∶实体 ≈ 1∶1；而
+# 2 万字的大文档是 45–53 字一个实体，反而稀）。摘要那种文本通篇是"A 是 B 的一种"
+# "A 用了 B"，抽出来正好是一张概念图——而"这份材料讲了哪几件事"正是骨架要问的。
+#
+# ## 三条闸，缺一条就会误触发
+#
+# 1. **只在第一档不可用时进**（调用方判 `not _outline_entries(sources)`）。有章节的
+#    材料一个字符都不变——那条路钉着逐字节用例（`tests/test_single_call_generate.py`、
+#    `tests/test_outline.py`）。
+# 2. **图里必须有这批材料自己的带边实体**，数量 ≥ `GRAPH_OUTLINE_MIN_ENTITIES`。
+#    判据只看 scope，**不看** `subgraph` 的返回条数：那个函数在 scope 落空时会回退
+#    全图（"好过两段式直接降级"），拿它当判据等于"库里只要有图，每批材料都算有图"。
+# 3. **图不可用就当没有这一档**（没配密码 / 连不上 / 熔断中）：退回"模型自行归纳"，
+#    与加这一档之前逐字节相同。
+#
+# ## 与两段式（`MINDMAP_GRAPH_SKELETON`）的关系
+#
+# 两段式是**整棵树都不看章节标题**：一级分支直接从图谱挑，骨架那一次调用被省掉。
+# 这一档只在"章节不可用"时接管**骨架这一次调用**——后面三步（检索 / 结构 / 说明）
+# 一个字不动，`titles` 仍由模型给（带 color / icon），所以三级分组、按支检索、
+# `_fill_details` 全部照旧。两段式那个开关管的不是这件事，所以这一档有**自己的**
+# 开关（见 `GRAPH_OUTLINE_ENV`）。
+
+GRAPH_OUTLINE_MIN_ENTITIES = 8
+"""这批材料在图里至少要有的**带边实体**数，低于它就不用图谱定骨架。
+
+实测（`data/graph-outline-probe.json`，那 15 份既无章节标题、又有正文的外部材料，
+每份自己的带边实体数）：
+
+    3  4  4  4  5  6  8  8  9  10  10  10  16  17  18      中位数 8 / 最小 3 / 最大 18
+
+取 **8（= 中位数）**，取的不是最小值：实体数不是分支数的上界，里面还夹着 `其他`
+类型的名字（`service.py`、`w1`）与按规则要合并的整体-部分对（`_GRAPH_BRANCH_SOURCE`），
+而一级分支至少要 `MIN_BRANCHES` = 3 条、请求一般要 5–6 条。按"每条分支至少有一个
+能与别的概念相连的概念"算，8 是还能给出 3 条以上互不重叠分支的下限；3–5 个实体的
+材料（那 15 份里有 5 份）最多凑出两条，与"让模型自己归纳"的差别落在噪声里。
+
+注意判据作用于**本次这一批材料的并集**（`scope` 传的是全部 source_id），不是单份：
+一次请求给三份 4 个实体的短摘要时，并集通常已经够 8 条——跨材料共享的实体在图上
+本来就是同一个节点。
+"""
+
+GRAPH_OUTLINE_HEADER = "这份材料没有章节标题，但它在图谱里有这些概念（请按它们划分一级分支）："
+"""第三档拼进骨架提示词的表头。与 `OUTLINE_HEADER` 平行、措辞必须区分开：
+说成"材料自带的章节"时模型会去原文里找章，而原文里没有。"""
+
+# 第三档的开关。**默认开**：它是补一个缺口（目录不可用那条路上模型手上没有任何
+# 结构信息），不是加一个新能力，所以默认就该生效。留着它只为两件事——A/B 要能跑
+# "没有这一档"的那一组（`scripts/measure_graph_outline.py`），以及出问题时能一键
+# 退回改动之前（`MINDMAP_GRAPH_OUTLINE=0`）。
+#
+# 与 `MINDMAP_GRAPH_SKELETON` / `MINDMAP_GRAPH_SEARCH` 的写法一致（正列举假值，
+# 默认值写在这一处）：不设变量时取默认，显式写 `0/off/false/no` 才关。
+#
+# 默认开的代价只有"配了图密码的部署"要付：`_graph_outline` 先看 `configured()`
+# （只看密码，不连库），没配图的机器这条闸一次连接都不会发。
+GRAPH_OUTLINE_ENV = "MINDMAP_GRAPH_OUTLINE"
+_GRAPH_OUTLINE_FALSY = {"0", "off", "false", "no"}
+
+
+def graph_outline_enabled() -> bool:
+    """第三档是否启用（默认 `True`）。"""
+    return os.getenv(GRAPH_OUTLINE_ENV, "1").strip().lower() not in _GRAPH_OUTLINE_FALSY
+
+
+GRAPH_PLAN_RULES = (
+    "\n这次**没有可用的章节标题**，一级分支从 user 消息里那张图谱来：\n"
+    + _GRAPH_BRANCH_SOURCE +
+    "- 图谱只是**选材依据**，不是要照抄的清单：图上没有但材料里有的内容，"
+    "归进最接近的那条分支；\n"
+    # 这一条打在"模板词"上：模型在拿不到结构时最省力的做法是套一组放到任何材料上
+    # 都成立的说法（「概述 / 现状 / 挑战 / 展望」）。要求它用图上那些**原词**，等于
+    # 要求分支名能在材料里找到依据——这也是 A/B 里"骨架忠实度"那个指标的判据。
+    "- 分支名优先用材料里的**原词**（上面这张图谱里的概念名就是材料里的词）；"
+    "要把两个概念合成一条时，用它们在材料里的说法拼，不要换成「概述 / 现状 / 挑战 / "
+    "应用前景」这类放到任何材料上都成立的空词；`service.py`、`w1` 这种抽取层的名字"
+    "不必照抄，但也不要改写成材料里没有的说法；\n"
+    "- 这一步**只定一级分支**：不写子要点、不写 relations。\n"
+)
+"""第三档的 system 尾巴。与 `GRAPH_TREE_RULES` 共用"分支从哪来"那一条
+（`_GRAPH_BRANCH_SOURCE`），差别只在收尾：那一份要模型一次写完整棵树 + relations，
+这一份只要几条分支名。给错规则时模型会照两段式输出 children，而 `_skeleton_plan`
+只认 `branches`——那一次生成会以「分支太少」失败。"""
+
+
+# ------------------------------------ 「图谱这一档为什么没跑」：四种原因，四句话
+#
+# 降级本身是对的（不为一条请求付一次连接超时），**不说**是错的：用户在界面上拿到的
+# 那张图与"图谱骨架真的定了骨架"那张长得一模一样，唯一能分辨的东西就是诊断。这四道
+# 闸原来一律 `return "", 0`，SSE 里一条 diagnostic 都没有，日志里只有 warning——
+# 于是"图谱这条路在跑吗"只能靠翻代码回答。这一节就是补那四句话。
+#
+# 四种原因必须**分开报**，因为它们要的处置完全不同：
+#
+#     没配密码  → 改配置（配上 `MINDMAP_NEO4J_PASSWORD` 并重启后端）
+#     连不上    → 起服务（本机是 `run-neo4j.bat`，它不会自启）
+#     熔断冷却  → 等着（指数退避 30s → 300s；重启后端反而把计数清零、下次更慢）
+#     实体不足  → 什么都不用做（材料太少，是正常结果）
+#
+# 合成一句"图谱不可用"等于让用户去猜该做哪一件——那与不说没有区别。
+GRAPH_SKIP_DISABLED = "disabled"
+GRAPH_SKIP_UNCONFIGURED = "unconfigured"
+GRAPH_SKIP_UNREACHABLE = "unreachable"
+GRAPH_SKIP_COOLING = "cooling"
+GRAPH_SKIP_TOO_FEW = "too_few_entities"
+GRAPH_SKIP_HAS_OUTLINE = "has_outline"
+
+_GRAPH_NOTICES: set[str] = set()
+"""这个进程里已经报过的 `(code: reason)`。
+
+为什么去抖：冷却从 30 秒起，这 30 秒里用户可能连点五次生成——五次都报"Neo4j 连不上"
+比一句不报更烦，还会把这条提示挤成"又一条可以无视的东西"。**日志里不去抖**（每次
+一条 warning）——诊断给正在看图的人，日志给排障的人，两份读者的容忍度不一样。
+"""
+
+
+def reset_graph_notices() -> None:
+    """清空"已经报过"的账。测试用例之间必须隔离，否则第二个用例永远看不到诊断。"""
+    _GRAPH_NOTICES.clear()
+
+
+def _graph_notice_once(code: str, reason: str) -> bool:
+    """`(code, reason)` 这个组合在本进程里第一次出现时返回 `True`。"""
+    key = f"{code}:{reason}"
+    if key in _GRAPH_NOTICES:
+        return False
+    _GRAPH_NOTICES.add(key)
+    return True
+
+
+def _note_graph_skip(sink: list[str] | None, reason: str) -> None:
+    """把跳过原因写进出参（`_ingest_external_graph` 的 `skip_sink`）。"""
+    if sink is not None:
+        sink.append(reason)
+
+
+def _graph_outline_skip_diagnostic(
+    reason: str, entities: int, *, mixed: int = 0,
+) -> Diagnostic | None:
+    """第三档跳过时给人看的那一行；`None` = 这次不该报（开关是用户自己关的）。
+
+    `mixed` 是"这批里有多少份没有章节的材料"（>0 = 混合材料，走的是补充档）。它只改
+    **后果那一句**：整批没章节时后果是"一级分支全由模型归纳"，混合批的后果是
+    "有章节的那几份照旧、这几份没有分支指向它们"——同一句"模型自己归纳的"在混合批上
+    是假话（骨架明明来自章节）。
+    """
+    if not reason or reason == GRAPH_SKIP_DISABLED:
+        return None
+    uri, _database = graph_store.endpoint()
+    cooldown = graph_store.cooldown_remaining()
+    consequence = (
+        f"这次只有自带章节的那几份定了骨架，{mixed} 份没有章节的材料没有分支指向它们。"
+        if mixed else "这次的一级分支是模型按主题自己归纳的。"
+    )
+    if reason == GRAPH_SKIP_UNCONFIGURED:
+        level = DiagnosticLevel.info
+        head = (f"图谱这一档没生效：这台机器没有配 {graph_store.PASSWORD_ENV}，"
+                "图谱骨架与材料入图整条都不走——")
+        hint = "要用图谱就配上密码并重启后端。"
+    elif reason == GRAPH_SKIP_UNREACHABLE:
+        level = DiagnosticLevel.warn
+        head = (f"图谱这一档没生效：连不上 Neo4j（{uri}），刚失败一次，接下来约 "
+                f"{max(1, round(cooldown))} 秒内不会再试——")
+        hint = "把这台机器上的 Neo4j 起起来（`run-neo4j.bat`）就恢复。"
+    elif reason == GRAPH_SKIP_COOLING:
+        level = DiagnosticLevel.warn
+        head = (f"图谱这一档暂时跳过：Neo4j（{uri}）还在熔断冷却里，约 "
+                f"{max(1, round(cooldown))} 秒后才会再试——")
+        hint = ("冷却会自己结束，不用重启后端；要立刻恢复就把 Neo4j 起起来"
+                "（`run-neo4j.bat`）。")
+    elif mixed:
+        level = DiagnosticLevel.info
+        head = (f"图谱这一档没补上：那 {mixed} 份没有章节的材料在图里只有 {entities} 个"
+                "带连接的实体，取不出能指到它们的概念——")
+        hint = ("这不是故障——材料本身没问题，是抽出来的概念还彼此连不起来；把这几份"
+                "重新入图（`scripts/ingest_graph_corpus.py`）能补上。")
+    else:
+        level = DiagnosticLevel.info
+        head = (f"图谱这一档没触发：这批材料在图里只有 {entities} 个带连接的实体"
+                f"（少于 {GRAPH_OUTLINE_MIN_ENTITIES}），按材料太少处理，")
+        hint = "这不是故障——材料本身没问题，是抽出来的概念还彼此连不起来。"
+    message = head + consequence + hint
+    # 混合批与整批的账分开报：前者要说明"哪几份没位置"，后者才是"骨架从哪来"。
+    key = f"{reason}:mixed" if mixed else reason
+    if not _graph_notice_once("GRAPH_OUTLINE_UNAVAILABLE", key):
+        # 诊断只报第一次；日志**每次**留一条（那才查得出"这次也降级了"），但重复的
+        # 那几次走 info：warning 每次一条时，冷却 30 秒里连点几次就把日志刷成噪声。
+        logger.info("图谱骨架跳过（%s，已报过，不再进诊断）：%s", reason, message)
+        return None
+    logger.warning("图谱骨架跳过（%s，首次即报）：%s", reason, message)
+    return Diagnostic(level=level, code="GRAPH_OUTLINE_UNAVAILABLE", message=message)
+
+
+def _graph_ingest_skip_diagnostic(reason: str) -> Diagnostic | None:
+    """入图跳过时给人看的那一行；`None` = 这次不该报（开关关 / 没材料）。"""
+    if not reason or reason == GRAPH_SKIP_DISABLED:
+        return None
+    if reason == GRAPH_SKIP_HAS_OUTLINE:
+        level, code = DiagnosticLevel.info, "GRAPH_INGEST_SKIPPED"
+        message = ("检索材料没有入图：这批材料自带可用的章节目录，骨架走章节那条路，"
+                   "入图的产物这一次不会被读到——省下的正是抽取那一笔钱。")
+    elif reason == GRAPH_SKIP_UNCONFIGURED:
+        level, code = DiagnosticLevel.info, "GRAPH_INGEST_UNAVAILABLE"
+        message = (f"检索材料没有入图：这台机器没有配 {graph_store.PASSWORD_ENV}，"
+                   f"{GRAPH_INGEST_ENV} 开着也不会做——图谱那一整条路都不走。")
+    else:
+        uri, _database = graph_store.endpoint()
+        level, code = DiagnosticLevel.warn, "GRAPH_INGEST_UNAVAILABLE"
+        message = (f"检索材料没有入图：Neo4j（{uri}）"
+                   + ("连不上，刚失败一次" if reason == GRAPH_SKIP_UNREACHABLE
+                      else "还在熔断冷却里")
+                   + f"，约 {max(1, round(graph_store.cooldown_remaining()))} 秒内不会再试"
+                   "——这次的材料没进图，图谱骨架也就没有东西可读。")
+    if not _graph_notice_once(code, reason):
+        logger.info("检索材料入图跳过（%s，已报过，不再进诊断）：%s", reason, message)
+        return None
+    logger.warning("检索材料入图跳过（%s，首次即报）：%s", reason, message)
+    return Diagnostic(level=level, code=code, message=message)
+
+
+def _graph_outline_attempt(
+    sources: Sequence[Source],
+) -> tuple[str, int, str]:
+    """第三档的骨架线索 + **为什么没触发**：`(块, 实体数, 跳过原因)`。
+
+    三个返回值的分工：块进提示词，实体数进 `GRAPH_OUTLINE_USED` 那句诊断，
+    跳过原因进 `_graph_outline_skip_diagnostic`。把原因带出来而不是在调用点重判一遍，
+    是因为"闸在哪"只该有一处（重判迟早与这里分叉）。
+
+    四道闸与 `_graph_outline` 的 docstring 一一对应，一个字节都不白花钱。
+    """
+    if not graph_outline_enabled() or not sources:
+        return "", 0, GRAPH_SKIP_DISABLED
+    if not graph_store.configured():
+        return "", 0, GRAPH_SKIP_UNCONFIGURED
+    if not graph_store.available():
+        return "", 0, GRAPH_SKIP_COOLING
+    scope = [source.id for source in sources]
+    count = graph_store.scoped_entity_count(scope)
+    if graph_store.cooldown_remaining() > 0:
+        # 这一条查询把熔断点亮了 = 连不上。**必须与"图里没有这批材料"分开**：
+        # `scoped_entity_count` 把两种情形都折成 0（读接口的降级契约），而它们的
+        # 处置一个是"起服务"、一个是"材料太少"。熔断状态是唯一能分开它们的信号。
+        return "", 0, GRAPH_SKIP_UNREACHABLE
+    if count < GRAPH_OUTLINE_MIN_ENTITIES:
+        return "", count, GRAPH_SKIP_TOO_FEW
+    entities, links = graph_store.subgraph(
+        entities=GRAPH_ENTITY_LIMIT, links=GRAPH_LINK_LIMIT, scope=scope)
+    if len(entities) < GRAPH_OUTLINE_MIN_ENTITIES:
+        # 计数够了、取回来不够：只可能是两次查询之间图被改了（建图中途）。按不够处理，
+        # 并把取回的真实条数报上去——静默降级时的那个数字是唯一能查的证据。
+        return "", len(entities), GRAPH_SKIP_TOO_FEW
+    return GRAPH_OUTLINE_HEADER + "\n" + _graph_block(entities, links), len(entities), ""
+
+
+def _graph_outline(
+    sources: Sequence[Source],
+) -> tuple[str, int]:
+    """第三档的骨架线索：这批材料的图谱块（已带表头）；不可用时返回 `("", 0)`。
+
+    第二个返回值是**为什么没触发/触发了多少**的那笔账：实体数。它不是调试信息，
+    是诊断与测量共同要读的唯一数字（"这一档到底走没走"必须能从 `data` 里看出来，
+    否则用户只会说"图谱好像没生效"）。
+
+    四道闸按代价从低到高排，一个字节都不白花钱：
+
+      0. `graph_outline_enabled()` 为假（`MINDMAP_GRAPH_OUTLINE=0`）→ 空。A/B 的
+         那一组与"退回改动之前"都靠它；
+      1. 没有材料 → 空。没材料时模型本来就该按主题写（`DETAIL_NO_SOURCE_RULES`）；
+      2. `configured()` 为假（没配密码）→ 空，**不发起任何连接**。"这台机器不用图"
+         是部署选择，不该为它每条请求付一次连接超时；
+      3. `available()` 为假（刚连失败过、还在熔断冷却里）→ 空，同样不连；
+      4. 这批材料的带边实体数 < `GRAPH_OUTLINE_MIN_ENTITIES` → 空。
+
+    四道都过了才 `subgraph`（两条 Cypher + 一次类型回查，这是这条路上真正的花费）。
+
+    **这一层只回答"有没有"，不回答"为什么没有"**：原因由
+    `_graph_outline_attempt` 带出来（生成侧两个入口都读它）。这个两元组签名留着是
+    因为测试与测量脚本按它断言（`test_graph_outline.py` 全文件），改签名会让一批
+    只看"结果对不对"的用例被迫重写——而它们要验的东西与"为什么"无关。
+
+    `scope` 必须传且必须与判据用的是同一份：图是跨材料共享的，不限定范围时"上一次
+    那批报销材料"的实体会混进这一次的主题。第 4 道闸已经证明 scope 有货，所以
+    `subgraph` 不会走到它自己的"回退全图"分支——**判据先行**在这里不是风格，
+    它是"取回的实体一定属于本批材料"的唯一保证。
+    """
+    block, count, _reason = _graph_outline_attempt(sources)
+    return block, count
+
+
+# ------------------------------- 混合材料：有章节的走章节、没章节的走图谱，合成一套骨架
+#
+# ## 缺陷是什么
+#
+# 前三档（章节 / 清单 / 图谱）都是**整批材料一个结论**：`_outline_entries` 把全部
+# 材料拼成一份目录再裁剪，`_graph_outline_attempt` 也只看"这批材料在图里有没有实体"。
+# 于是一批材料里只要有**一部分**能抽出章节，另一部分的去处就没有人问。实测（库里
+# 那 29 份材料，`scripts/measure_mixed_skeleton.py --probe`）：
+#
+#     只有 markdown（4 份 / 66,536 字）        30 条章节，覆盖 0.91
+#     只有 paper（20 份 / 6,658 字）            0 条（没有标题）
+#     markdown + paper 混（24 份 / 73,194 字）  30 条章节，覆盖 0.83 ← paper 那 20 份
+#                                              一条都没有，骨架里没有它们的位置
+#
+# 同一条缺陷更早的一次观测：维基 1 份（9 条）+ 论文摘要 2 份（0 条）→ 9 条全来自
+# 维基，论文那 2,393 字（占 24%）只在按支检索时被零星捞上来。**判据是"标题总共管住了
+# 多少字"，不是"哪些材料有结构、哪些没有"。**
+#
+# ## 改法：分组，各自出骨架，再合并
+#
+# `_mixed_outline` 逐份判（判据与 `_outline_entries` 同源：目录非空且覆盖 ≥
+# `OUTLINE_MIN_COVERAGE`），把这一批分成两组：
+#
+#     有章节   → 章节目录（`_merge_chapter_entries`，**每份至少留一条**）
+#     没章节   → 图谱里的概念（`_graph_supplement_attempt`，scope **只给这一组**）
+#     没章节且图里也没有 → 一段规则（`_mixed_plain_rules`），让模型按主题归位
+#
+# 两组都非空才走这条路；只有一组时走的是原来的那一档，一个字节都不变
+# （`MINDMAP_MIXED_SKELETON=0` 是 A/B 与回滚用的开关）。
+#
+# ## 合并规则（顺序 / 总量 / 去重）——三条都对着实测定的
+#
+# ① **顺序：章节在前，图谱在后。** 章节是**作者自己划的结构**，本来就该是一级分支的
+#    首选（`PLAN_PROMPT` 那句"材料自带章节时优先采用它们"就是这个意思）；图谱那一段
+#    是"这几份没有结构，别忘了它们"，放在章节之后、条数要求之前，作用是把遗漏说出来
+#    而不是与章节争夺一级。按材料原始顺序穿插的写法被否掉了：那样章节的"约占 X%"要
+#    与抽出来的概念混编，模型分不清哪些是原文结构、哪些是抽取层的产物——两者的可信度
+#    不同，混在一起就没法各自打折。
+#
+# ② **总量：两边各有硬上限，合并后不新造第三个数。** 章节 ≤ `OUTLINE_MAX_ITEMS`
+#    （30，既有）+ 图谱 ≤ `GRAPH_SUPPLEMENT_MAX_ITEMS`（8）。合并后最多 38 条"方面"，
+#    与"30 章 + 20 份摘要"仍是同一量级：它只影响 `sections_expected`（两级骨架的
+#    判据），而那一头在 30 章时早就 > `SKELETON_GROUP_THRESHOLD`（10），**形状不变**。
+#    真正会改变形状的是"少章节 + 多摘要"那种批（4 章 + 8 概念 = 12 > 10）：那确实
+#    多了几块，该分组——而不是把概念藏起来、装作只有 4 块。
+#
+# ③ **去重：同一个说法只留一条，留下的是章节那一条。** 比折叠后的键（`_concept_key`：
+#    去空白与标点、折小写），判等与互相包含（`碳中和` ⊂ `碳中和碳达峰`）都算重复。
+#    留章节是因为它带 `start` / `coverage`——能回到原文的那一条，比抽出来的名字更可信。
+#    图谱内部也去重：互相包含的只留更短（更概括）的，且**贪心按"还能覆盖几份材料"
+#    选**——同一件事的几种说法不该各占一条分支（见 `_pick_supplement`）。
+MIXED_SKELETON_ENV = "MINDMAP_MIXED_SKELETON"
+"""混合材料分组的开关。默认**开**：它补的是"一部分材料被静默丢掉"，不是新能力。"""
+
+GRAPH_SUPPLEMENT_MAX_ITEMS = 8
+"""图谱补充档最多给几条概念。
+
+数与 `GRAPH_OUTLINE_MIN_ENTITIES`（8）刻意相同，但含义不同：那一头是"够不够定义整副
+骨架"，这一头是"补一个缺口的预算"。上限必须有——实测这 20 份无章节材料在图里有
+**169 个带边实体**、`subgraph` 按度数取回 60 个（`scripts/measure_mixed_skeleton.py
+--probe`），整段塞进提示词是 2,489 字，会把 30 条章节压成背景，也让模型在 60 个名字里
+挑分支。8 条与"每条分支至少有一个能与别的概念相连的概念 + 请求一般 5–8 支"同一量级。
+"""
+
+GRAPH_SUPPLEMENT_HEADER = "这几份材料没有章节标题，但它们在图谱里有这些概念（每一份都要有分支指向）："
+"""补充档的表头。与 `OUTLINE_HEADER` / `GRAPH_OUTLINE_HEADER` 都不同、且必须不同：
+说成"材料自带的章节"时模型会去原文里找章（那几份没有），说成整批"没有章节标题"时
+与上一段自相矛盾。`每一份都要有分支指向`是整个改动的判据，写在表头而不是只写在
+`_mixed_plan_rules` 里：它是这一段的**用途**，读这一段时一定要看到。"""
+
+def _mixed_plan_rules(items: int) -> str:
+    """混合材料的 system 尾巴。三条与 `GRAPH_PLAN_RULES` 同构（都从"分支从哪来"出发），
+    差别是这里**同时**有两类材料：`PLAN_PROMPT` 那句"目录为空或不完整时再自行归纳"
+    在混合批上是错的（目录不为空，只是只覆盖了一部分材料），所以它必须被覆盖掉。
+
+    **第二类的条数写成"至少 N 条"而不是"每一条概念都要有分支"**：后者在实测里是
+    **不可能满足**的指令——8 个概念、请求 4–6 条分支，模型怎么排都缺，于是它整段
+    无视（`data/ab-mixed-small.json`：B 组三次里有一次一个概念都没用上，分支名回到
+    "城市与生态建设 / 低碳与可持续发展"这类通用词）。N 取
+    `min(3, 概念条数)`：一次请求 5–8 条分支，让出 3 条给"没有章节的那几份"是可行的，
+    而且它正好等于 `MIN_BRANCHES`——低于它那张图本来就不成立。
+    """
+    floor = min(3, max(1, items))
+    return (
+        "\n这次的材料**分成两类**，上面那两份清单就是它们：第一份是**自带章节**的材料"
+        "（作者自己划的结构），第二份是**没有章节**的那几份在**图谱**里的概念。\n"
+        "- 第一类的章节优先做一级分支，顺序照原文；条数不够时先合并互不重叠的小章，"
+        "不要整章丢掉；\n"
+        f"- 第二类要有**至少 {floor} 条**一级分支落在那些概念上：讲同一件事的几份材料"
+        "合成一支，分支名就用材料里的原词；不要因为第一类占了条数就把第二类整批丢掉；\n"
+        "- 两边都出现同一个说法时只留一条分支，不要列两条；\n"
+        "- 这一步**只定一级分支**：不写子要点、不写 relations。\n"
+    )
+
+
+def mixed_skeleton_enabled() -> bool:
+    """混合材料分组是否启用（默认 `True`，与 `MINDMAP_GRAPH_OUTLINE` 同一套写法）。"""
+    return os.getenv(MIXED_SKELETON_ENV, "1").strip().lower() not in _GRAPH_OUTLINE_FALSY
+
+
+def _mixed_plain_rules(count: int) -> str:
+    """有章节 + 无章节、但图谱里没有那几份概念时补的那段规则。
+
+    "留给模型归纳"不是什么都不说：那几份在图里连一个概念都没有时，骨架手上唯一的
+    材料信息是清单里的文件名（`_material_inventory`），模型不会自己想到"没标题的
+    那几份也要有位置"——它看到目录就认为材料讲的就是目录上那些事。这句话补的正是
+    那一步，成本是一行字。
+    """
+    return (
+        f"\n这次的材料**分成两类**：上面那份清单是自带章节的那几份；另有 {count} 份"
+        "**没有章节标题**，图谱里也还没有它们的概念。\n"
+        "- 章节优先做一级分支；\n"
+        "- 没有章节的那几份按它们讲的事归进最接近的分支，讲的事与已有章节都不同的，"
+        "单独给一条分支——**不要因为它们没有标题就不给它们位置**；\n"
+        "- 这一步只定一级分支：不写子要点、不写 relations。\n"
+    )
+
+
+_CONCEPT_STRIP_RE = re.compile(r"[\s，。、；：！？·「」『』（）()【】《》〈〉\"'“”‘’—\-_/]+")
+
+
+def _concept_key(title: str) -> str:
+    """概念名的比较键：去空白与标点、折小写。
+
+    与 `_skeleton_key`（只折空白）分开：那一处比的是**分支标题**（同一支写了两次），
+    这里比的是"章节标题"与"抽取出来的概念名"——`碳中和（概念）`、`碳中和`、`碳中和 `
+    是同一个东西，而它们来自两个完全不同的提取器。
+    """
+    return _CONCEPT_STRIP_RE.sub("", title or "").lower()
+
+
+@dataclass(frozen=True)
+class _OutlineSplit:
+    """一批材料按"有没有可用章节"分成的两组，以及有章节那几份的章节目录。"""
+
+    titled: tuple[Source, ...]
+    plain: tuple[Source, ...]
+    chapters: tuple[Any, ...]
+
+    @property
+    def mixed(self) -> bool:
+        return bool(self.titled) and bool(self.plain)
+
+
+@dataclass(frozen=True)
+class _Supplement:
+    """图谱补充档的结果：块、给了几条、覆盖了几份、以及"为什么没有"。"""
+
+    block: str
+    items: int
+    covered: int
+    plain: int
+    entities: int
+    skip: str
+
+
+@dataclass(frozen=True)
+class _MixedOutline:
+    """混合材料这一次的骨架输入：章节 + 图谱补充 + 两组的份数。"""
+
+    chapters: list[Any]
+    supplement: _Supplement
+    titled: int
+    plain: int
+
+
+def _merge_chapter_entries(pairs: Sequence[tuple[Source, list[Any]]]) -> list[Any]:
+    """几份材料的章节目录 → 一份**每份都至少有一条**的合并目录（≤ `OUTLINE_MAX_ITEMS`）。
+
+    为什么不直接用 `heading_outline`：它按 coverage 挑前 30 条，**挑的粒度是整批**
+    ——一份 6 章的材料在同批的大文档面前可能一条都留不下，那与"无章节被丢掉"是同一个
+    缺陷的另一种形状（实测纯 markdown 批没有触发：41 条裁到 30 条时四份各剩 8/4/11/7，
+    `scripts/measure_mixed_skeleton.py --probe` 的读数）。所以这里的顺序是：
+
+      1. **先占位**：每份材料 coverage 最大的那一章无条件入选；
+      2. **去重**：跨材料的同名章节只留先出现的那一条（模型最后只会画一条分支，
+         留两条等于白占目录额度）；
+      3. **补满**：剩下的槽按 coverage 降序给（同 coverage 按材料顺序、再按原文顺序）；
+      4. **交出去按材料顺序**：一级分支的先后要读得通，"1. 引言 2. 相关工作"一旦乱序
+         就成了密码表（与 `_trim_outline` 的取舍方向一致）。
+
+    覆盖数字（`coverage`）在合并后**只在同一份材料内部可比**，所以这里不重算、
+    不改写——`_render_outline` 的百分比分母是整批字数，与原来同一口径。
+    """
+    if not pairs:
+        return []
+    slots = OUTLINE_MAX_ITEMS
+    # ① 每份的第一条（它自己最大的那一章）；`-entry.start` 让同 coverage 时取靠前的。
+    guaranteed: list[tuple[int, Any]] = []
+    for index, (_source, entries) in enumerate(pairs):
+        if not entries:
+            continue
+        best = max(entries, key=lambda entry: (entry.coverage, -entry.start))
+        guaranteed.append((index, best))
+    # ② 跨材料去重（同键只留先出现的那份）。
+    seen: set[str] = set()
+    picked: list[tuple[int, Any]] = []
+    for index, entry in guaranteed:
+        key = _concept_key(entry.title)
+        if key in seen:
+            continue
+        seen.add(key)
+        picked.append((index, entry))
+    if len(picked) > slots:
+        # 有章节的材料份数本身就超过上限时才发生（30 份以上）。按 coverage 留大的，
+        # 这时"每份至少一条"与"不超过 OUTLINE_MAX_ITEMS"无法同时成立，取后者。
+        picked = sorted(picked, key=lambda item: (-item[1].coverage, item[0]))[:slots]
+    # ③ 补满：剩下的条目按 coverage 降序。
+    taken = {(index, id(entry)) for index, entry in picked}
+    pool = [
+        (index, entry)
+        for index, (_source, entries) in enumerate(pairs)
+        for entry in entries
+        if (index, id(entry)) not in taken and _concept_key(entry.title) not in seen
+    ]
+    pool.sort(key=lambda item: (-item[1].coverage, item[0], item[1].start))
+    for item in pool:
+        if len(picked) >= slots:
+            break
+        key = _concept_key(item[1].title)
+        if key in seen:
+            continue
+        seen.add(key)
+        picked.append(item)
+    # ④ 交出去按材料顺序、再按原文顺序。
+    picked.sort(key=lambda item: (item[0], item[1].start))
+    return [entry for _index, entry in picked]
+
+
+def _outline_split(sources: Sequence[Source]) -> _OutlineSplit:
+    """逐份判"有没有可用章节"，顺带把有章节那几份的目录合出来。
+
+    判据与 `_outline_entries` **逐字同源**：`heading_outline` 非空 + 覆盖率 ≥
+    `OUTLINE_MIN_COVERAGE`。区别只在粒度——那边判的是整批（分母是全部材料的字数，
+    一份 200 字的摘要就能把整批的覆盖率拉下来），这里判的是**每一份**。
+    """
+    materialized = list(sources)
+    groups = heading_outline_by_source(materialized)
+    pairs: list[tuple[Source, list[Any]]] = []
+    plain: list[Source] = []
+    for source, entries in zip(materialized, groups):
+        if entries and outline_coverage([source], entries) >= OUTLINE_MIN_COVERAGE:
+            pairs.append((source, entries))
+        else:
+            plain.append(source)
+    return _OutlineSplit(
+        titled=tuple(source for source, _entries in pairs),
+        plain=tuple(plain),
+        chapters=tuple(_merge_chapter_entries(pairs)),
+    )
+
+
+def _supplement_candidates(
+    entities: Sequence[graph_store.GraphEntity], plain: Sequence[Source],
+) -> list[tuple[graph_store.GraphEntity, tuple[str, ...]]]:
+    """子图实体 → `(实体, 它逐字出现在哪几份材料里)`。
+
+    **忠实度过滤在这里**：一个概念若在那几份材料的原文里找不到，它就不能当分支名
+    ——`scripts/measure_graph_outline.py` 那一轮已经把这条量过：图谱里混着 `service.py`、
+    `w1` 这类抽取层的名字，以及`全国`、`中国`这类放之四海的词。判据是**折叠后的
+    子串**（`_concept_key`），不是分词：中文没有空格可切，而概念名恰好是短名词。
+
+    单字概念直接丢（`OUTLINE_MIN_TITLE_CHARS` 同一条理由：一个字的"概念"是残片）。
+    """
+    texts = [(source.id, _concept_key(source.text or "")) for source in plain]
+    rows: list[tuple[graph_store.GraphEntity, tuple[str, ...]]] = []
+    for entity in entities:
+        key = _concept_key(entity.name)
+        if len(key) < OUTLINE_MIN_TITLE_CHARS:
+            continue
+        hits = tuple(source_id for source_id, text in texts if key and key in text)
+        if not hits:
+            continue
+        rows.append((entity, hits))
+    return rows
+
+
+def _pick_supplement(
+    rows: Sequence[tuple[graph_store.GraphEntity, tuple[str, ...]]],
+    scope: Sequence[str], limit: int,
+) -> tuple[list[tuple[graph_store.GraphEntity, tuple[str, ...]]], set[str]]:
+    """挑哪几条概念进骨架：**贪心按"还能覆盖几份材料"**，返回 `(选中, 没覆盖到的)`。
+
+    为什么不是"按度数取前 N"（`subgraph` 已经按度数排好了）：那 60 个实体的度数分布
+    与"材料覆盖"不是一回事——`机器学习` 度数最高，但它出现在 8 份里，选它一次就
+    把这 8 份一起覆盖；而度数第 9 的 `海绵城市建设试点` 只出现在 1 份里，按度数取 8
+    条时它落选，那 1 份材料就没有分支指向它了。**这个改动的判据是材料覆盖，不是概念
+    热度**，所以排序键也得是它。
+
+    三条并列时的取舍（都为了可复现，不是随机）：
+      - 新增覆盖一样多 → 取度数高的（它在材料里被反复连接，撑得起一级分支）；
+      - 度数也一样 → 取更短的（`碳中和` 优于 `碳中和碳达峰路径`，更概括）；
+      - 还一样 → 按名字字典序。
+
+    两条停止条件：
+      - 覆盖满了（没有未覆盖的材料）→ 停。同一件事的几种说法不该各占一条分支，
+        这正是"每份材料一条分支"与"每件不同的事一条分支"的分界（§4 的自评）；
+      - 剩下的候选都只覆盖已覆盖的材料 → 停（同上）。
+
+    互相包含的候选（`碳中和` / `碳中和与碳达峰`）只留一条：先选中的那条赢，后面的
+    直接跳过——它们是同一个概念的两种长度，画出来是两条几乎同名的分支。
+    """
+    uncovered = set(scope)
+    remaining = list(rows)
+    picked: list[tuple[graph_store.GraphEntity, tuple[str, ...]]] = []
+    keys: list[str] = []
+    while remaining and len(picked) < limit:
+        ranked = sorted(remaining, key=lambda row: (
+            -len(set(row[1]) & uncovered), -row[0].degree, len(row[0].name), row[0].name))
+        entity, hits = ranked[0]
+        remaining.remove(ranked[0])
+        key = _concept_key(entity.name)
+        if any(key in other or other in key for other in keys):
+            continue
+        if picked and not (set(hits) & uncovered):
+            # 已经有分支覆盖了它那几份：再选一条只是同义重复。
+            continue
+        picked.append((entity, hits))
+        keys.append(key)
+        uncovered -= set(hits)
+        if not uncovered:
+            break
+    return picked, uncovered
+
+
+def _graph_supplement_attempt(
+    plain: Sequence[Source], *, chapter_titles: Sequence[str] = (),
+) -> _Supplement:
+    """无章节那几份的**补充骨架**：图谱概念块 + 它覆盖了几份 + 没覆盖到的几份。
+
+    四道闸与 `_graph_outline_attempt` 同构（开关 / 没配密码 / 熔断 / 图里没这批材料），
+    差别只有三处，都是"补充档"这个定位决定的：
+
+      - **scope 只给无章节的那几份**：图是跨材料共享的，把有章节那几份的实体也拉进来，
+        补出来的分支会与章节重复，而那正是 `_pick_supplement` 的第 ③ 条要去重的东西
+        ——在源头收窄比事后去重便宜，也不会挤掉真正的补充名额；
+      - **不要求 `GRAPH_OUTLINE_MIN_ENTITIES`（8）**：那个阈值是"图里的概念够不够撑起
+        **整副**骨架"（3 条以上互不重叠的分支）。补充档只需要"这几份里有概念可指"，
+        一条概念也比零条好；质量由两道筛子守——逐字出现（`_supplement_candidates`）
+        与覆盖优先（`_pick_supplement`），而不由数量守；
+      - **`chapter_titles` 里的说法一律不进**：同一个概念两栏各列一遍，模型会画两条
+        几乎同名的分支（章节那一条带 `start`/`coverage`、能回到原文，比抽出来的名字
+        可信，所以留章节那一条）。
+    """
+    total = len(plain)
+    if not plain:
+        return _Supplement("", 0, 0, 0, 0, GRAPH_SKIP_DISABLED)
+    if not graph_outline_enabled():
+        return _Supplement("", 0, 0, total, 0, GRAPH_SKIP_DISABLED)
+    if not graph_store.configured():
+        return _Supplement("", 0, 0, total, 0, GRAPH_SKIP_UNCONFIGURED)
+    if not graph_store.available():
+        return _Supplement("", 0, 0, total, 0, GRAPH_SKIP_COOLING)
+    scope = [source.id for source in plain]
+    count = graph_store.scoped_entity_count(scope)
+    if graph_store.cooldown_remaining() > 0:
+        return _Supplement("", 0, 0, total, 0, GRAPH_SKIP_UNREACHABLE)
+    if count <= 0:
+        return _Supplement("", 0, 0, total, 0, GRAPH_SKIP_TOO_FEW)
+    # `links=1`：补充档只用概念名，边不进提示词（那一段是章节的补充，不是一张图）。
+    entities, _links = graph_store.subgraph(
+        entities=GRAPH_ENTITY_LIMIT, links=1, scope=scope)
+    rows = _supplement_candidates(entities, plain)
+    if chapter_titles:
+        blocked = [_concept_key(title) for title in chapter_titles]
+        blocked = [key for key in blocked if key]
+        rows = [
+            row for row in rows
+            if not any(
+                _concept_key(row[0].name) in key or key in _concept_key(row[0].name)
+                for key in blocked)
+        ]
+    picked, uncovered = _pick_supplement(rows, scope, GRAPH_SUPPLEMENT_MAX_ITEMS)
+    if not picked:
+        return _Supplement("", 0, 0, total, len(entities), GRAPH_SKIP_TOO_FEW)
+    lines = [GRAPH_SUPPLEMENT_HEADER]
+    for index, (entity, _hits) in enumerate(picked, start=1):
+        kind = f"（{entity.type}）" if entity.type else ""
+        lines.append(f"{index}. {entity.name}{kind}")
+    return _Supplement(
+        block="\n".join(lines), items=len(picked),
+        covered=total - len(uncovered), plain=total, entities=len(entities), skip="",
+    )
+
+
+def _mixed_outline(sources: Sequence[Source]) -> _MixedOutline | None:
+    """混合材料的骨架输入；**不该走这条路时返回 `None`**（调用方退回原来那一档）。
+
+    返回 `None` 的三种情形，每一条都对应"这条路不该插手"：
+      - 开关关着（`MINDMAP_MIXED_SKELETON=0`，A/B 与回滚）；
+      - 没有材料；
+      - 只有一组（全都有章节，或全都没有）。全都没有那一组由第三档
+        （`_graph_outline_attempt`）负责，且它看的是**整批** scope——那是对的，
+        整批都没章节时不存在"谁的骨架被谁挤掉"。
+    """
+    if not mixed_skeleton_enabled() or not sources:
+        return None
+    split = _outline_split(sources)
+    if not split.mixed:
+        return None
+    return _MixedOutline(
+        chapters=list(split.chapters),
+        supplement=_graph_supplement_attempt(
+            split.plain,
+            chapter_titles=[entry.title for entry in split.chapters]),
+        titled=len(split.titled),
+        plain=len(split.plain),
+    )
+
+
+def _mixed_diagnostic(mixed: _MixedOutline) -> Diagnostic | None:
+    """混合骨架这一次的账：用了图谱 / 为什么没用（一句话，各一种处置）。
+
+    没章节的那几份在图里**没有**概念时同样要报——那不是故障（材料还没入图），但
+    "这几份这次没有分支指向它们"必须能从 diagnostics 里看出来，否则这个改动就变成
+    了另一种静默（与 `GRAPH_SKIP_*` 那一族的理由逐字相同）。
+    """
+    supplement = mixed.supplement
+    if supplement.block:
+        return Diagnostic(
+            level=DiagnosticLevel.info, code="GRAPH_OUTLINE_USED",
+            message=(
+                f"材料分两类：{mixed.titled} 份自带章节、{mixed.plain} 份没有。"
+                f"后面这几份在图谱里取了 {supplement.items} 个概念进骨架，"
+                f"覆盖其中 {supplement.covered}/{supplement.plain} 份的原文用词。"),
+        )
+    return _graph_outline_skip_diagnostic(
+        supplement.skip, supplement.entities, mixed=mixed.plain)
+
+
+def _count_dict_nodes(nodes: list[dict[str, Any]]) -> int:
+    """还没过契约校验的裸 dict 树里有多少个节点（含它们自己）。"""
+    return sum(1 + _count_dict_nodes(node.get("children") or []) for node in nodes)
+
+
+def _slice_nodes(
+    raw: Any, *, prefix: str, budget: int, depth: int,
+) -> list[dict[str, Any]]:
+    """模型返回的 `children` → 组装用的节点列表（id 由这里给，label 由这里裁）。
+
+    **宽容解析**（与 `_skeleton_branches` 收两种形状同一条理由）：模型可能给
+    `{"children":[...]}`、`{"points":[...]}`，也可能直接给一个数组。三样都收——
+    形状不对时把它整支判废，代价是这一章白花一次调用，而收下来的信息是好的。
+
+    **id 在这里生成**（`{prefix}-1-2` 这样的路径编号）：模型写 id 会让 12 支各写一遍
+    `n1`、`n2`，撞号之后 `MindMapContent` 的 id 唯一性校验会把整棵树判废。确定性
+    编号同时让"重跑一次"可复现。
+
+    **两个上限都在这里落**：`depth`（分支下还能有几层）与 `budget`（含分支自己的
+    节点数）。超预算的节点按前序丢掉——与 `_clip_tree` 的方向一致，只是发生在**每一
+    支内部**，所以不会出现"整支被砍掉"。
+    """
+    if isinstance(raw, dict):
+        children = raw.get("children")
+        if not isinstance(children, list):
+            children = raw.get("points")
+    elif isinstance(raw, list):
+        children = raw
+    else:
+        children = None
+    if not isinstance(children, list):
+        return []
+    remaining = [max(0, budget - 1)]
+
+    def walk(items: list[Any], path: tuple[int, ...], level: int) -> list[dict[str, Any]]:
+        built: list[dict[str, Any]] = []
+        for item in items:
+            if remaining[0] <= 0 or level > depth:
+                break
+            if isinstance(item, str):
+                label, refs, nested = item, [], []
+            elif isinstance(item, dict):
+                label = item.get("label")
+                refs = item.get("source_refs")
+                nested = item.get("children") if isinstance(item.get("children"), list) else []
+            else:
+                continue
+            title = clip_label(label.strip()) if isinstance(label, str) else ""
+            if not title:
+                continue
+            remaining[0] -= 1
+            index = len(built) + 1
+            node = {
+                "id": f"{prefix}-{'-'.join(str(part) for part in (*path, index))}",
+                "label": title,
+                "children": walk(nested, (*path, index), level + 1),
+            }
+            # **这一轮不写 detail**：组装时一律留空，第三段统一补（与
+            # `_SKELETON_BODY` 的约定同一条）。模型偶尔仍会写，直接丢掉——
+            # 保留它会让"结构那一轮写了 30 字"混进 detail 统计，那是另一类问题。
+            if isinstance(refs, list) and refs:
+                node["source_refs"] = refs
+            built.append(node)
+        return built
+
+    return walk(children, (), 1)
+
+
+def _locate_in_chapter(
+    text: str, quote: str, window: tuple[int, int],
+) -> tuple[str, tuple[int, int] | None]:
+    """在**这一章的范围里**定位引文：`("unique", (start,end))` / `("ambiguous", None)`
+    / `("missing", None)`。
+
+    与 `optimization.source_refs._locate_quote` 是同一个判据，只多一条范围限制——
+    这正是"start / end **从这一章里算**"的实现：模型只抄 quote，偏移由服务端在
+    `[章首, 章末)` 内数出来。让模型自己数偏移是行不通的（`_full_text_sections` 的
+    注释里已经踩过一次：一万字进 prompt 之后它的坐标感不可靠）。
+
+    多处命中不猜：猜一个坐标比没有坐标更糟（`_locate_quote` 的原话）。这时把 quote
+    留着、不带偏移，下游的逐字校验会把它标成「待核」并保留。
+    """
+    if not quote:
+        return "missing", None
+    low, high = window
+    positions: list[int] = []
+    position = text.find(quote, low)
+    while 0 <= position and position + len(quote) <= high:
+        positions.append(position)
+        position = text.find(quote, position + 1)
+    if len(positions) == 1:
+        return "unique", (positions[0], positions[0] + len(quote))
+    return ("ambiguous", None) if positions else ("missing", None)
+
+
+def _slice_refs(
+    nodes: list[dict[str, Any]], chapter: _Chapter, text: str, report: dict[str, Any],
+) -> None:
+    """把每支子树的 `source_refs` 落到本章坐标上（就地改）。
+
+    三件事，都只在这一处做：
+
+      - `source_id` **强制**成这一章的来源：模型只看到一个来源，写错就是笔误，纠正它
+        比丢一条真引用好；
+      - `quote` 截到 `SECTION_SLICE_QUOTE_CHARS` 以内（与提示词里那句"不超过 300 字"同源，
+        模型写长了不该整条作废）；
+      - 偏移由 `_locate_in_chapter` 在本章范围内数出来：唯一就写 `start/end`，
+        多处就只留 quote，找不到就**丢掉这条引用**（节点保留）并记数。
+
+    最后那一条是这条路的机制保证：引用只可能落在它自己那一章里，所以"每章覆盖率"
+    这个指标不会被跨章引用污染。
+    """
+    window = (chapter.start, chapter.end)
+    stack = list(nodes)
+    while stack:
+        node = stack.pop()
+        refs = node.get("source_refs")
+        if isinstance(refs, list):
+            kept: list[dict[str, Any]] = []
+            for ref in refs:
+                quote = ref.get("quote") if isinstance(ref, dict) else None
+                if not isinstance(quote, str) or not quote.strip():
+                    report["refs_dropped"] += 1
+                    continue
+                quote = quote.strip()[:SECTION_SLICE_QUOTE_CHARS]
+                outcome, fix = _locate_in_chapter(text, quote, window)
+                if outcome == "missing":
+                    report["refs_dropped"] += 1
+                    continue
+                entry: dict[str, Any] = {"source_id": chapter.source_id, "quote": quote}
+                if fix is not None:
+                    entry["start"], entry["end"] = fix
+                    report["refs_located"] += 1
+                else:
+                    report["refs_ambiguous"] += 1
+                kept.append(entry)
+            if kept:
+                node["source_refs"] = kept
+            else:
+                node.pop("source_refs", None)
+        children = node.get("children")
+        if isinstance(children, list):
+            stack.extend(children)
+
+
+async def _slice_one(
+    chapter: _Chapter, *, topic: str, budget: int, ctx: RunContext,
+    text: str, report: dict[str, Any],
+    parent: tuple[int, ...] | None = None,
+    seen: set[tuple[tuple[int, ...] | None, str]] | None = None,
+) -> list[dict[str, Any]]:
+    """一章一次调用：发出去、解析、把引用落到本章坐标上。失败时返回空列表。
+
+    失败**不抛**（与第三段同一条原则）：这一章写不出来时，它的一级分支照样在树上
+    （只是一个还没有要点的分支），别的章一个字都不受影响。整条路因为第 7 章失败而
+    交出半张图，比"这一章空着"糟得多。
+
+    接的**不只有 `GenerationError`**：这条路把一次调用换成了 N 次，任何一次抛个别的
+    异常（httpx 超时、解析器意外的 TypeError）都会被 `gather` 原样抛出去，把另外
+    N-1 次已经付过钱的产出一起丢掉。所以这里兜 `Exception` 并记下类型——与
+    `_settle_halves` 在第三段做的同一件事（那里也只兜住非取消的那一半）。
+
+    **这一章的结构也走增量上报**（`on_delta` → `_GrowStream`）。这条路是整树生成
+    唯一不切片的旁路：`_generate` 的"一次写完"那支早在 `stream_kwargs` 里接过
+    通道，切章之后它根本不会被执行，于是通篇一个 `node_grow` 帧都没有——界面在
+    几十秒里一片空白，然后一次性落 73 个节点（实测 12 章 × 每支 6 个 + 根）。
+    `parent` 是**这一支在根下面的索引链**（`(章的位置,)`），由 `_slice_structure`
+    按 `aligned` 的顺序给出：那个顺序就是最终树里根的孩子顺序。
+    """
+    if not ctx.reserve_model_call():
+        report["skipped"] += 1
+        return []
+    ctx.extra_model_calls += 1
+    ask = _slice_ask(topic, chapter, budget=budget, depth=SECTION_SLICE_DEPTH)
+    system = SECTION_SLICE_PROMPT + SECTION_SLICE_REF_RULES
+    # 通道为 None 时连 `on_delta` 都不传：这条路在加生长事件之前的行为是逐字不变的
+    # （`_GrowStream` 根本不会被创建，与 `_generate` 那次判断同一条约定）。
+    stream_kwargs: dict[str, Any] = {}
+    if ctx.emit is not None and parent is not None:
+        # 预览的上限与 `_slice_nodes` 的裁剪**同一个数**：`budget - 1` 是这支最多
+        # 能写几个后代（`remaining = [budget - 1]`），`SECTION_SLICE_DEPTH` 是分支
+        # 下最多几层（`level > depth` 就停）。两把尺子不一致时，界面会看到节点
+        # "长出来又消失"——而消失的那些从来没有进过树。
+        stream = _GrowStream(
+            ctx, seen if seen is not None else set(), parent,
+            quota=max(0, budget - 1), max_level=SECTION_SLICE_DEPTH,
+        )
+        stream_kwargs["on_delta"] = stream.feed
+    try:
+        raw = await _chat(ctx, system, ask, max_tokens=_max_tokens(ctx), **stream_kwargs)
+    except Exception as exc:  # noqa: BLE001 — 失败的原因要回给人看，见 docstring
+        report["failed"].append({"chapter": chapter.index, "title": chapter.title,
+                                 "reason": _reason_text(exc)})
+        return []
+    nodes = _slice_nodes(
+        raw, prefix=f"s{chapter.index}", budget=budget, depth=SECTION_SLICE_DEPTH)
+    _slice_refs(nodes, chapter, text, report)
+    return nodes
+
+
+def _align_chapters(
+    plan: _SkeletonPlan, chapters: Sequence[_Chapter],
+) -> list[tuple[_Chapter, _SkeletonBranch | None]]:
+    """把骨架的分支与材料的章对起来：`[(章, 骨架分支或 None)]`，**按章的顺序**返回。
+
+    对齐规则只有一条：**按标题匹配优先，序号兜底**（与 `_apply_skeleton` 套颜色时
+    同一条判据——那里也是 label 优先、序号兜底）。三条边界各自有归宿：
+
+      - 骨架给了 12 支、材料 12 章：名字能对上就按名字，对不上按序号（模型可能真的
+        换了顺序，也可能只是改了一个字）；
+      - 骨架给的比章少：缺的那几章补出来（`branch=None`，只少一个颜色/图标，
+        内容照写）——**宁可多一支，也不要让某一章没有支**，那正是"每章覆盖率"要防的；
+      - 骨架给的比章多：多出来的支没有章可给，丢弃并让调用方记一条诊断。给一支
+        无内容的空分支比丢掉它更糟：画布上会多一个点不开的节点。
+    """
+    by_key = {_skeleton_key(branch.label): branch for branch in plan.flat}
+    used: set[str] = set()
+    aligned: list[tuple[_Chapter, _SkeletonBranch | None]] = []
+    ordered = list(plan.flat)
+    for index, chapter in enumerate(chapters):
+        key = _skeleton_key(chapter.title)
+        branch = by_key.get(key)
+        if branch is not None and key not in used:
+            used.add(key)
+        elif index < len(ordered) and _skeleton_key(ordered[index].label) not in used:
+            branch = ordered[index]
+            used.add(_skeleton_key(branch.label))
+        else:
+            branch = None
+        aligned.append((chapter, branch))
+    return aligned
+
+
+async def _slice_structure(
+    *, topic: str, chapters: Sequence[_Chapter], plan: _SkeletonPlan,
+    ctx: RunContext, text: str, diagnostics: list[Diagnostic],
+) -> tuple[Any, dict[str, Any]]:
+    """第二段的替代实现：**每章一次调用**，返回组装好的整树 `raw` 与这一段的账。
+
+    返回的形状（`{"title":…, "root":{…}}`）与"一次写完"那条路**完全一样**，所以
+    它下面的收尾（校验 / 套色 / 裁剪 / 第三段 / 重复检测）一行都不用改。
+
+    开事件通道时，这一段自己负责"节点一个个长出来"：根与 N 条一级分支先报（顺序
+    就是 `aligned`），随后每章的结构调用边收增量边报孩子（见 `_slice_one`）。这条
+    路的存在恰恰是"整树生成没有流式输出"的成因——它绕开了 `_generate` 里那次带
+    `on_delta` 的结构调用，所以接在这两个地方，而不是在那次调用上。
+    """
+    aligned = _align_chapters(plan, chapters)
+    if len(plan.flat) > len(chapters):
+        diagnostics.append(Diagnostic(
+            level=DiagnosticLevel.info, code="SECTION_SLICE_BRANCH_DROPPED",
+            message=(
+                f"骨架给了 {len(plan.flat)} 条一级分支，材料只有 {len(chapters)} 章，"
+                f"多出的 {len(plan.flat) - len(chapters)} 条没有原文可写，已丢弃"
+            ),
+        ))
+    covered = sum(chapter.chars for chapter in chapters)
+    if covered < len(text):
+        # 目录被 `_trim_outline` 裁过（`OUTLINE_MAX_ITEMS = 30`，40 章的材料会撞上），
+        # 于是有一截正文不属于任何一章。**不阻断**（切出来的章仍然正确、互不相交），
+        # 但要说出来：那一段的覆盖率恒为 0，不说明的话它就是"模型没写"。
+        diagnostics.append(Diagnostic(
+            level=DiagnosticLevel.info, code="SECTION_SLICE_PARTIAL_COVERAGE",
+            message=(
+                f"目录只切出 {len(chapters)} 章、覆盖 {covered}/{len(text)} 字"
+                f"（目录上限 {OUTLINE_MAX_ITEMS} 条），剩下 {len(text) - covered} 字"
+                "不属于任何一章，这部分不会有节点引用它"
+            ),
+        ))
+    budget = _slice_budget(len(chapters))
+    report: dict[str, Any] = {
+        "chapters": len(chapters),
+        "per_branch_nodes": budget,
+        "depth": SECTION_SLICE_DEPTH,
+        "truncated": [chapter.index for chapter in chapters if chapter.truncated],
+        "failed": [],
+        "skipped": 0,
+        "nodes": 1,                 # 根节点
+        "refs_located": 0,
+        "refs_ambiguous": 0,
+        "refs_dropped": 0,
+    }
+    started = time.perf_counter()
+    await _emit_stage(
+        ctx, SECTION_SLICE_STAGE,
+        f"正在按 {len(chapters)} 章分别写结构（每次只给它这一章的原文）…")
+    limit = asyncio.Semaphore(SECTION_SLICE_CONCURRENCY)
+
+    # ---- 预览的骨架：根与一级分支先立起来 --------------------------------------
+    #
+    # 必须在 `gather` **之前**、而且按 `aligned` 的顺序发：各章的孩子报出来的
+    # `path` 是"父节点的索引链"，父就是这里的一级分支；分支帧没到，那些孩子在前端
+    # 只能进暂存（`mindmap.ts` 的 `queuePreviewNode`），挂不上的永远不显示。
+    #
+    # 根帧 `path=None`、一级分支 `path=()`：两者不能用同一个值，否则前端分不清
+    # 中心主题与第一个分支（`_emit_grow` 的 docstring 记着同一条）。
+    #
+    # 通道为 None 时这一段整体不发生，工具行为与加预览之前逐字相同。
+    grow_seen: set[tuple[tuple[int, ...] | None, str]] = set()
+    if ctx.emit is not None:
+        await _emit_grow(ctx, grow_seen, None, topic, None)
+        for chapter, _ in aligned:
+            await _emit_grow(ctx, grow_seen, (), chapter.title, None)
+
+    async def run(position: int, chapter: _Chapter) -> list[dict[str, Any]]:
+        async with limit:
+            return await _slice_one(
+                chapter, topic=topic, budget=budget, ctx=ctx, text=text, report=report,
+                parent=(position,), seen=grow_seen)
+
+    subtrees = await asyncio.gather(
+        *(run(position, chapter) for position, (chapter, _) in enumerate(aligned)))
+    report["seconds"] = round(time.perf_counter() - started, 3)
+    report["calls"] = len(chapters) - report["skipped"]
+    # 结束帧与开始帧配对（`_emit_stage` 的既有约定，第三段与外部检索都是这么做的）：
+    # 只在开始那一帧，界面会把"正在按 12 章分别写结构"一直挂到第三段开始。
+    await _emit_stage(
+        ctx, SECTION_SLICE_STAGE,
+        f"已写完 {len(subtrees) - len(report['failed']) - report['skipped']}"
+        f"/{len(chapters)} 章的子树", count=report["calls"])
+
+    children: list[dict[str, Any]] = []
+    for (chapter, branch), subtree in zip(aligned, subtrees):
+        node: dict[str, Any] = {
+            "id": f"s{chapter.index}",
+            "label": clip_label(chapter.title),
+            "children": subtree or [],
+        }
+        # 颜色/图标照骨架那一份给：`_apply_skeleton` 后面还会按 label / 序号套一次，
+        # 但那时它读的是**落树后的一级分支顺序**，而这里正是那个顺序的来源。
+        if branch is not None and branch.color is not None:
+            node["color"] = branch.color
+        children.append(node)
+    # 这一段的节点数是**组装后的真实数**（含每支的两层后代），不是各支顶层要点之和
+    # ——后者会少算一层，读 `data.section_slice.nodes` 的人会以为这条路只写了三十几个。
+    report["nodes"] = 1 + sum(1 + _count_dict_nodes(child["children"]) for child in children)
+    if report["failed"]:
+        failed = report["failed"]
+        diagnostics.append(Diagnostic(
+            level=DiagnosticLevel.warn, code="SECTION_SLICE_CALL_FAILED",
+            message=(
+                f"{len(failed)} 章的子树没有写出来（"
+                + "、".join(f"第 {item['chapter']} 章" for item in failed[:5])
+                + ("…" if len(failed) > 5 else "")
+                + "）：这些章的一级分支仍在树上，只是还没有要点。原因："
+                + failed[0]["reason"]
+            ),
+        ))
+    if report["skipped"]:
+        diagnostics.append(Diagnostic(
+            level=DiagnosticLevel.warn, code="SECTION_SLICE_NO_BUDGET",
+            message=(
+                f"模型调用额度不够：{report['skipped']} 章的结构没有生成请求，"
+                "这些章的一级分支仍是空的"
+            ),
+        ))
+    if report["refs_dropped"]:
+        diagnostics.append(Diagnostic(
+            level=DiagnosticLevel.info, code="SECTION_SLICE_REF_DROPPED",
+            message=(
+                f"{report['refs_dropped']} 条引用写的内容不在它自己那一章的原文里，"
+                "已丢弃（引用必须落在本章内，否则「每章覆盖率」就没有意义）；"
+                f"另有 {report['refs_ambiguous']} 条在本章内出现多次，只保留了引文"
+            ),
+        ))
+    raw = {
+        "title": topic,
+        "diagram_type": "tree",
+        "root": {
+            "id": "root",
+            "label": topic,
+            "children": children,
+        },
+    }
+    return raw, report
+
+
+# ---------------------------------------------------------------- 生成之后的核对
+#
+# 这一步补的是整条路上唯一一次"回头看"：**在此之前没有任何一步问过'这棵树是不是
+# 真的'**。骨架凭主题猜、结构凭主题写、说明凭主题写，而 `DETAIL_NO_SOURCE_RULES`
+# 又明令不许写年份、人名、论文标题与数字统计——于是产物是一大棵既没有具体内容、
+# 也无法核对的树。材料那条路有逐字校验，但它管的是"引文出处在不在原文里"，不是
+# "这个节点说的对不对"；纯主题那条路连前者都没有。
+#
+# 形态与代价（判据见 `app/optimization/verify.py` 与 `docs/GENERATION-VERIFY.md`）：
+# `标题 + 一级分支`拼一个 query、**搜一次**、拿到 3–5 篇正文、让模型逐节点判三态。
+# 逐节点各搜一次是它的 40 倍成本（40 节点 × 0.9 秒 vs 0.9 秒），所以在"这个便宜版本
+# 够不够用"这件事有数字之前不先做贵的那个。
+#
+# 三种状态的处置**只有一种是对的**：
+#
+#     supported     留下，挂引用（quote 是搜到正文里的原始切片，过 `verify_source_refs`）
+#     contradicted  留下但标出来，让用户看
+#     unverified    保留，标 unverified
+#
+# "未证实"是个状态，不是待删项：删是不可逆的，而"小众但正确"与"模型编的"在"搜不到"
+# 这个结果上长得一模一样。
+VERIFY_STAGE_DETAIL = "正在用一次联网搜索核对这棵树…"
+
+# `ContentBase.source_usage` 的 `max_length`。与契约同值：多写一条就是 422，而报错
+# 指向的是"来源太多"，与真正的原因（这一步并了几篇进来）隔了三层。
+_SOURCE_USAGE_MAX = 50
+
+# 核对探针一次能带几个节点。与 `Node.children` 的上限同值（契约的
+# `MAX_NODE_CHILDREN`）：探针是"所有挂了引用的节点"的一次性副本，一棵 80 节点的树
+# 轻松超过 50 条，不分批就是一次 `ValidationError`（实测 58 条就崩）。
+_PROBE_CHILDREN = 50
+
+
+async def _verify_after_generate(
+    content: MindMapContent, *, ctx: RunContext, sources: Sequence[Source],
+    diagnostics: list[Diagnostic],
+) -> dict[str, Any] | None:
+    """跑一次核对，把三态放进 `data["verify"]`。**开关关着时一次都不进来。**
+
+    五条边界，每条都对应一种"这一步把生成搞坏了"的失败：
+
+      1. **额度**：判定是一次模型调用，`reserve_model_call()` 拿不到就整段跳过并记
+         一条诊断——核对是生成之后多出来的一步，它没有资格把已经成型的树拖成失败；
+      2. **搜索失败 = 空报告**，不是失败（`verify.search_articles` 自己吞异常）；
+      3. **引用只在 95% 逐字命中时才挂**（`attach_refs` 用 `locate_quote` 拿原文
+         切片）：挂一条对不上原文的引用，比不挂更糟——`verify_source_refs` 会把它
+         剔掉，而"剔掉"在用户那里与"这里没有依据"长得一样；
+      4. **不碰已经有引用的节点**：那是材料那一步的产物，两件事的可信度不同；
+      5. **不改 `Node` 契约**：三态进 `data`（`Node` 是 `extra="forbid"`，加字段要
+         重导 `openapi.json` 与 `schema.d.ts`）。
+
+    `sources` 是本次运行**可校验的来源**（`_verify_sources(ctx)` 的同一份）：新抓回来
+    的那几篇会先入库、再并进 `ctx`，否则刚挂上的引用在收尾校验里会因为"来源不存在"
+    被静默剔掉——检索成功、引用写出、最后消失，是这条链上最隐蔽的一种失败。
+    """
+    from app.optimization import verify as verify_step
+    from app.knowledge import library as knowledge_library
+
+    if not ctx.reserve_model_call():
+        diagnostics.append(Diagnostic(
+            level=DiagnosticLevel.info, code="VERIFY_SKIPPED_NO_BUDGET",
+            message=("模型调用额度已用完，这次没有做「生成之后用一次搜索核对」；"
+                     "树本身不受影响"),
+        ))
+        return None
+    await _emit_stage(ctx, EXTERNAL_SEARCH_STAGE, VERIFY_STAGE_DETAIL)
+
+    # 一次检索：query 由 `verify.build_query` 拼（标题 + 一级分支，去重截断）。
+    query = verify_step.build_query(content)
+    search_started = time.perf_counter()
+    try:
+        hits = await asyncio.to_thread(verify_step.search_articles, query)
+    except Exception as exc:  # noqa: BLE001 — 见 docstring 第 2 条
+        logger.warning("核对检索失败（%r）：%s: %s",
+                       query[:40], type(exc).__name__, str(exc)[:160])
+        hits = []
+    # 检索在这一层发出去，所以耗时也在这一层量：`verify_tree` 收下现成的正文时不自己
+    # 计时（它只知道"没搜"），"这一步让用户多等了几秒"就成了 0——而这条链上唯一的
+    # 成本问题就是那几秒。
+    search_seconds = time.perf_counter() - search_started
+    await _emit_stage(ctx, EXTERNAL_SEARCH_STAGE, f"核对检索拿到 {len(hits)} 篇正文",
+                      count=len(hits))
+
+    built: list[Source] = []
+    for hit in hits:
+        try:
+            source = _external_source(hit)
+            source = source.model_copy(update={"id": knowledge_library.ingest(source)})
+        except Exception as exc:  # noqa: BLE001 — 单条入库失败不废整次核对
+            logger.warning("核对来源入库失败（%s / %s）：%s: %s",
+                           hit.source_name, hit.title[:40],
+                           type(exc).__name__, str(exc)[:160])
+            continue
+        built.append(source)
+    if built:
+        ctx.record_library_sources(built)
+        _note_verify_sources(content, built)
+
+    async def chat(system: str, user: str, **kwargs: Any) -> Any:
+        # 走 `_chat` 而不是 `chat_async`：`deep_thinking` 从那一个出口取
+        # （`tests/test_model_exit_single_path.py` 钉着这条，别在这里直连）。
+        return await _chat(ctx, system, user, **kwargs)
+
+    report = await verify_step.verify_tree(
+        content, articles=hits, chat=chat, max_tokens=_max_tokens(ctx))
+    report.search_seconds = search_seconds
+    report.attached = verify_step.attach_refs(content, report, built)
+    if report.attached:
+        _drop_unverifiable_refs(content, report, built, diagnostics)
+    diagnostics.append(Diagnostic(
+        level=(DiagnosticLevel.warn if report.count(verify_step.CONTRADICTED)
+               else DiagnosticLevel.info),
+        code="GENERATION_VERIFIED",
+        message=verify_step.summarize(report, built),
+    ))
+    return report.as_dict()
+
+
+def _note_verify_sources(content: MindMapContent, sources: Sequence[Source]) -> None:
+    """把核对抓回来的那几篇并进 `content.source_usage`。
+
+    **必须做，不是可选的整理**：`MindMapContent` 的契约校验要求每条 `source_refs` 的
+    `source_id` 都在 `source_usage` 里——不并进去，下一步挂引用会直接抛
+    `ValidationError`，而那句报错指向"节点引用的来源不在 source_usage 中"，看起来
+    像生成那边写歪了。
+
+    顺带它也解决界面上那件事：保存的图**不带** `Source`，重新打开时只有这份摘要——
+    引用要能点回原文，靠的就是这里的 `url`。
+    """
+    known = {item.source_id for item in content.source_usage}
+    allowance = _SOURCE_USAGE_MAX - len(content.source_usage)
+    for source in sources:
+        if allowance <= 0:
+            break
+        text = (source.text or "").strip()
+        if source.id in known or not text:
+            continue
+        content.source_usage.append(SourceUsage(
+            source_id=source.id, kind=source.kind, filename=source.filename,
+            char_count=len(text), url=source.metadata.url))
+        allowance -= 1
+
+
+def _drop_unverifiable_refs(
+    content: MindMapContent, report: Any, sources: Sequence[Source],
+    diagnostics: list[Diagnostic],
+) -> None:
+    """核对挂上的引用逐条过一遍 `verify_source_refs`，不合格的摘掉。
+
+    判据用的是**现成的那一份实现**，不另写一套：`quote` 已经取自原文切片，正常情况下
+    一条都不会被摘——但"正常情况下"不是理由，`SOURCE_QUOTE_AMBIGUOUS`（同一句话在
+    正文里出现多次）与它将来可能加的规则都会在这里生效，而重写一份校验只会多一处
+    迟早分叉的真相。
+
+    只在**一棵探针树**上跑：直接对整棵树跑会给每个没有引用的节点各记一条
+    `UNSOURCED_NODE`（几十上百条），把真正要看的诊断淹掉。探针树带着同一份
+    `source_usage`——契约要求引用指向已登记的来源，少带一条就是一次
+    `ValidationError`。
+    """
+    from app.contracts.mindmap import Node as _Node
+
+    # **只碰这一步亲手挂上的引用**（`report.attached_nodes`）。把树上原有的引用一起
+    # 塞进来会做两件不该做的事：重新判定一遍生成那一步已经校验过的引用，以及——
+    # 更糟——用 `built`（这次抓回来的那几篇）当来源表，原有的引用会因此在探针里
+    # 校验失败、被当成"引文对不上"删掉。实测就是这么崩的（58 条引用一次建探针）。
+    mine = set(report.attached_nodes)
+    attached = [node for node in _walk_tree(content.root)
+                if node.id in mine and node.source_refs]
+    if not attached:
+        return
+    registered = {source.id for source in sources}
+    usage = [item.model_copy() for item in content.source_usage
+             if item.source_id in registered]
+    kept: set[str] = set()
+    # 探针分批发：`Node.children` 有上限（契约的 `MAX_NODE_CHILDREN`），一棵 80 节点的
+    # 树挂上四五十条引用时一次塞进去会直接 `ValidationError`——而那句报错说的是
+    # "children 太多"，与本意（校验引用）隔了两层。实测：58 条引用一次建探针就崩。
+    for start in range(0, len(attached), _PROBE_CHILDREN):
+        batch = attached[start:start + _PROBE_CHILDREN]
+        probe = MindMapContent(
+            title=content.title, source_usage=usage,
+            root=_Node(id="verify-probe", label="核对探针", children=[
+                _Node(id=node.id, label=node.label, source_refs=list(node.source_refs))
+                for node in batch]),
+        )
+        verify_source_refs(probe, list(sources), remove_invalid=True)
+        kept |= {child.id for child in probe.root.children if child.source_refs}
+    dropped = [node for node in attached if node.id not in kept]
+    for node in dropped:
+        node.source_refs = []
+    report.dropped = len(dropped)
+
+
 async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
-    """整树生成：**骨架一次、每支检索一次、结构一次、只写说明一到两次**。
+    """整树生成：**骨架一次、证据一份、结构一次（或按章 N 次）、说明一到两次，
+    超上限折叠、可选再核对一次**。
 
-    接线（前两段与 `_generate_deep` 完全共用，后两段是这条路独有的）：
+    接线（前两段与 `_generate_deep` 完全共用，后几段是这条路独有的）：
 
-      1. 骨架：`_intake` 定材料 → `_skeleton_outline` 给目录（覆盖率 ≥60% 才给）
-         → `_plan_ask` 让模型定一级分支。有材料却没目录时也是这一步定骨架，所以
-         "有材料 / 无材料"两条路在这里合流，差别只有 prompt 里那几句引用规则。
+      1. 骨架：`_intake` 定材料 → **三档并列**定一级分支（`_plan_ask`）：
+           ① 章节骨架：`_skeleton_outline` 抽得出目录且覆盖率 ≥60%；
+           ② 图谱骨架：①不可用且图里这批材料的带边实体 ≥8（`_graph_outline`）；
+           ③ 模型归纳：以上都不行，凭主题 + 材料清单。
+         **混合材料分开处理再合并**（`_mixed_outline`）：有章节的那几份走章节，
+         没有章节的那几份从图里取概念，合并成一套；顺序是章节在前（作者划的结构
+         该当一级分支），同一说法只留章节那条（它有 start/coverage、能回原文）。
+         **一级分支数不再设人工上限**（`NO_BRANCH_CAP_RULE`）：原来那句"最多 N 条"
+         已删，`args.branches` 也不再进提示词 —— 它从来没有被前端传过，见
+         `docs/BRANCH-CAP.md`。
       2. 证据：`_retrieve_branches` 每支各检索一次（第一支先行预热块向量，其余
          并行）。命中按分支分组渲染进 user 消息，**带分支归属**——这是与旧版
          整树生成最大的差别：旧版只做一次主题级 top_k=5 预检索，实测对 14,120 字
@@ -5375,19 +10358,48 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
          `FULL_TEXT_MATERIAL_CHARS`）：改成把每份材料的全文拼进 user 消息。检索的
          覆盖率上限由"分支标题命中不命中原文"决定，而全文在上下文里时它不再是瓶颈
          ——代价是输入 token，见下面那段成本口径。
+         **库那一节挂在末尾**（`MINDMAP_LIBRARY_IN_GENERATE`，默认关）：`_intake`
+         在"这次没有材料"时查了一次库，过门的父块由 `_library_evidence_section`
+         渲染成 `sections` 的最后一节，并同时拼进骨架那次调用的 user（一级分支是
+         覆盖上限，只给结构那一步看会错位）。它**不进 `sources`**：库来源不参与按支
+         检索——那会让 20 支各自在 26K 字的开发文档上切一遍块，噪声以"按支检索"的
+         形式重新进来。三档实测与门的依据见 `docs/LIBRARY-IN-GENERATE.md`。
+         开关关着时 `intake.library` 是 None，以上每一条与这段文字之前逐字节相同。
       3. 结构：一次 `chat_async`，骨架 + 全部命中一起给，**只写 id / label / 层级**
          ——`SKELETON_TREE_RULES` 明确要求 detail 留空，引用在这一轮按证据写。
-      4. 说明：`_fill_details` 发**两次并发的 `chat_async`**（节点够多时，见
+         **有材料时每个节点都必须有引用**（`MUST_CITE_EVERY_NODE`）：原来那句
+         "只有你自己补充的内容才给空数组"是个逃逸口（实测薄批只有 31% 的节点带
+         引用），现在改成"材料里找不到依据的方面，不要写成一个节点"。于是规模
+         由材料决定而不是由配额决定 —— 可引的段落少，节点就少。
+         按章切开着（`MINDMAP_SECTION_SLICE`）时这一步是 **N 次**（每章一次，
+         各给它那一章的原文），见 `_slice_structure`。
+      4. 规模：**不折、不裁，只报数**。可读性参考值是 `INITIAL_MAX_NODES`(80)，超过它
+          只记一条 info（`TREE_OVER_READABILITY`），树上一个节点都不动——实测真实生成
+          常在 85–157 个节点，而以前那套"折到装得下为止"会把它们压到 47–54，代价是
+          2–4 条一级分支整体消失（三组同树对照见 `docs/FOLD-RETIRED.md`）。唯一的硬
+          边界是契约的 `MAX_TREE_NODES`(1000)，越过它才落 `_clip_tree`——那一条在真实
+          生成里从不触发，是"存不下"的保险，不是配额。
+
+      5. 说明：`_fill_details` 发**两次并发的 `chat_async`**（节点够多时，见
          `DETAIL_SPLIT_MIN`），每半的输入是"这半节点（id / label / 层级路径）+
          同一份原文"，输出是 `{"id":"说明"}`，**按 id 对号**（不靠顺序）。这一轮
          不碰结构、不碰引用。
+          **分组节点（两级骨架）不进这一轮**（并进 `skip_ids`）：它是分类名，写出来
+          只有一句"这一组在讲什么"的空话，而它占掉的正是那几节的输出预算。
+
+      6. 核对（`MINDMAP_VERIFY_AFTER_GENERATE`，默认关）：用 title + 一级分支拼
+         一个 query 搜一次，逐节点判 supported / unverified / contradicted，三态
+         只进 `data["verify"]`。实测 supported 17.5%、引文逐字 95.2%，代价 +8 秒
+         —— 精度够、召回不够，所以它只能当标注，不能当删节点的依据。
 
     **一级分支太多时先归成两级**（两级骨架，`SKELETON_GROUP_THRESHOLD` 以上）：
     材料有二十节时，扁平骨架就是二十条一级分支——图宽得没法看。所以**第一步**多问
     一句"这些方面该归成哪几组"，那一次调用的产出就变成"分组 → 分支"两层：
 
-      - 触发：`max(args.branches, 目录行数) > SKELETON_GROUP_THRESHOLD`（10）。
-        低于它保持扁平——十支以内一行能扫完，多一层只是多一次点击；
+      - 触发：`max(目录行数 + 图谱补充, 章数) > SKELETON_GROUP_THRESHOLD`（10）。
+        ★ 这个式子原来读 `args.branches`（"预感要几条"），而不设限之后那个预感
+        既不存在也不该由它决定 —— 现在问的是"材料本身有多少宽度可说"。
+        低于阈值保持扁平——十支以内一行能扫完，多一层只是多一次点击；
       - 组数：`_skeleton_group_count`，每组 4 支倒推、夹在 3–6 之间（二十节就请它
         归成 5 组；实测模型有时给 4 组，也算它照做）；
       - **不多花一次调用**：那句要求拼在同一次骨架请求的 system 里（`_group_plan_rules`），
@@ -5451,10 +10463,25 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
     if ctx.candidate is not None and _has_content_nodes(ctx.candidate):
         return _fail("map_exists", "已经有一张导图了，请用 node_expand 或 mindmap_edit 修改它。")
 
+    # ---- 第 0 步：把这段输入读成「意图 + 主题」（`MINDMAP_INPUT_EXTRACT`，默认关）----
+    #
+    # **必须在 `_intake` 之前**：材料入口拿去查外部资料与库的那条 query 就是主题
+    # （`_external_sources(_external_query(topic, …))` / `_library_supplement(topic, …)`）。
+    # 提取放在后面，等于检索查的是一段话、树讲的是另一句，两条路的主题不是同一个。
+    #
+    # 下面所有消费点都写 `topic`，**`args.topic` 在这条路上一个都不留**：开关关着时
+    # `_read_input` 只做一次字符串判断并原样返回 `args.topic`（`skip="off"`），于是整棵
+    # 树的输入与改动之前逐字节相同。
+    shape = await _read_input(args.topic, ctx)
+    topic = shape.topic
+    # 意图 / 要覆盖的事 / 限定在 user 里的那一小段（`_intent_block`）。开关关着时恒为
+    # 空串，下面两处 `+=` 等于没写。
+    intent_block = _intent_block(shape)
+
     # ---- 材料入口（与 `_generate_deep` 同一份实现）------------------------------
     if ctx.model_calls_used >= ctx.request.budget.max_model_calls:
         return _fail("budget_exhausted", "本次运行的模型调用额度已用完，连骨架都出不了，无法生成。")
-    intake = await _intake(args.topic, ctx)
+    intake = await _intake(topic, ctx)
     sources = intake.sources
     short_material = intake.short_material
     material_chars = intake.material_chars
@@ -5466,8 +10493,38 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
     # 真的会被拼进 prompt 的那份字数（含外部检索补进来的）。与 `material_chars`
     # （只数用户随请求带来的）分开报：诊断里说"合计 X 字"必须能与 prompt 对上。
     full_text_chars = intake.full_text_chars
+    # 生成前主动查库的产物（`MINDMAP_LIBRARY_IN_GENERATE`，默认关）。它**不进
+    # `sources`、不进 `full_text_chars`**，走单独一节证据（理由见 `_Intake` 的
+    # docstring）。开关关着时 `intake.library` 是 None，下面三处消费点全部跳过。
+    library = intake.library
 
     diagnostics: list[Diagnostic] = []
+    # 提取没做成时**必须说出来**：开关打开了、树却还是按原话长的，用户唯一的线索就是
+    # 这一条。四种来路四句话（"开关开了却没生效"这件事在 `SECTION_SLICE_UNAVAILABLE`
+    # 那里已经记过一遍）。`short` / `empty` / `off` 不报：那三个是**设计**——短主题本来
+    # 就不该为它多付一次调用，不是失败。
+    if shape.skip in _INPUT_EXTRACT_FAILURE:
+        diagnostics.append(Diagnostic(
+            level=DiagnosticLevel.warn, code="INPUT_EXTRACT_UNAVAILABLE",
+            message=f"输入提取没做成（{_INPUT_EXTRACT_FAILURE[shape.skip]}），"
+                    "这一次把原话当主题生成；画出来的可能是一棵讲这句话的树。",
+        ))
+    # 入图那一步的账（开关关着时恒为 None，什么都不加——键集与加它之前逐字节相同）。
+    if intake.ingested is not None:
+        diagnostics.append(_graph_ingest_diagnostic(intake.ingested))
+    for reason in intake.graph_ingest_skip:
+        # "没做"也要有一句话：这一档是**花钱买来的加分项**，用户打开了开关却什么都没
+        # 发生时，唯一能分辨"配置没生效"与"材料太少"的东西就是这一条。
+        skip = _graph_ingest_skip_diagnostic(reason)
+        if skip is not None:
+            diagnostics.append(skip)
+    if library is not None:
+        # 库这一步的账：补上了报"几段 / 几份 / 多少字 / 多久"，没补上说清为什么
+        # （六种来路六句话，见 `_library_supplement_diagnostic`）。与入图那一步同一条
+        # 规矩——一个会花掉秒级时间、会改变提示词形状的步骤必须留下决定。
+        note = _library_supplement_diagnostic(library)
+        if note is not None:
+            diagnostics.append(note)
     thinking = thinking_block(ctx.request.thinking_model)
     # 图型：请求层权威（理由与 `_generate_deep` 同一段注释——模型看不见界面，
     # `diagram_type` 只要默认值存在它就会走默认值）。
@@ -5494,11 +10551,45 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
     # 的边没有时间轴），鱼骨是六个固定类别（换一套分类就不再是鱼骨图）。两条路继续
     # 走三段式——这不是偷懒，是那两种图型的"一级分支"根本不由概念决定。
     graph_mode = graph_skeleton_enabled() and diagram_type == "tree"
+    # ---- 按章切：先切章（只读原文，不发请求）-----------------------------------
+    #
+    # **必须在骨架之前**：骨架那一次要知道"这次按这份材料的 N 章分"，否则它按自己的
+    # 直觉给 6 条，而材料有 12 章，"每支给它这一章"这个前提从一开始就不成立——那时
+    # 每一支拿到的都会是半章，覆盖率的分母也就说不清了。
+    #
+    # 只在 `tree` 上开：流程图的一级是**阶段**、鱼骨的一级是固定六类，章的边界与它们
+    # 没有对应关系。
+    slice_chapters = (
+        _chapter_slices(sources)
+        if section_slice_enabled() and diagram_type == "tree" and not graph_mode
+        else []
+    )
+    if section_slice_enabled() and not slice_chapters:
+        # 开关开了却没切成：**必须说出来**。不说的话，用户以为自己在看 A/B 的 B 组，
+        # 而实际跑的是一次完全一样的现状——那是最坏的一种"实验"。
+        reason = (
+            "这次没有可切章的材料" if not sources else
+            f"材料有 {len(sources)} 份（切章要求恰好一份：`OutlineEntry.start` 是"
+            "单份文本内部的偏移）" if len(sources) != 1 else
+            "材料抽不出可用的章节标题（目录为空或覆盖率不足）"
+        )
+        diagnostics.append(Diagnostic(
+            level=DiagnosticLevel.info, code="SECTION_SLICE_UNAVAILABLE",
+            message=f"{reason}，这一次退回原来那条路（一次写完）。",
+        ))
     graph_entities: list[graph_store.GraphEntity] = []
     graph_links: list[graph_store.GraphLink] = []
+    # 章节目录：只在三段式的骨架那一步算一次（`heading_outline` 是对整份材料跑正则，
+    # 大材料上不是零成本）。两段式没有"用目录定骨架"这件事，留空。规模判据要用它。
+    outline_entries: list[Any] = []
     raw_plan: Any = None
     plan: _SkeletonPlan | None = None
     skeleton_seconds = 0.0
+    # 骨架两次都低于 `MIN_BRANCHES` 且这次有材料 → **按实际条数交付**（理由见下面
+    # 骨架那一段）。它同时决定收尾那道校验要不要守 `MIN_BRANCHES`：那道闸问的是
+    # "模型整图生成的一级分支够不够"，而这里已经明知只够两条并记了一条诊断，
+    # 再在出口判死一次等于把这条降级路径整个抵消掉。
+    branches_degraded = False
     if graph_mode:
         # `scope` 是**本次材料**的 source_id 集合：图是跨材料共享的，不限定范围时
         # "上一次放过的那批报销材料"的实体会混进这一次的主题（图里没人知道哪个实体
@@ -5531,19 +10622,73 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
             return _fail(
                 "budget_exhausted", "本次运行的模型调用额度已用完，出不了骨架，无法生成导图。")
         ctx.extra_model_calls += 1
-        outline_entries = _outline_entries(sources)
-        outline = _render_outline(outline_entries, sources)
+        # 混合材料：有章节的那几份出章节骨架，没有的那几份**另起一组**（图谱概念）。
+        # 只有"两组都有"时才走这条路（`_mixed_outline` 自己判），纯章节 / 纯摘要那两
+        # 种批走的是下面原来那一档，一个字节都不变。
+        mixed = _mixed_outline(sources)
+        outline_entries = (
+            list(mixed.chapters) if mixed is not None else _outline_entries(sources))
+        # 目录少于 `MIN_BRANCHES` 条时补一句"这条目录偏窄"（`OUTLINE_FEW_BLOCKS_NOTE`）：
+        # `OUTLINE_HEADER` 说的是"优先按它划分一级分支"，模型照做，于是两块的材料
+        # 长出两条一级分支，被判废。修法不是丢掉目录（那是骨架唯一能看到的材料结构），
+        # 而是取消"条数跟着块数走"这个锁。
+        outline_note = (
+            OUTLINE_FEW_BLOCKS_NOTE.format(count=len(outline_entries), minimum=MIN_BRANCHES)
+            if 0 < len(outline_entries) < MIN_BRANCHES else "")
+        outline = _render_outline(outline_entries, sources, note=outline_note)
+        if mixed is not None and mixed.supplement.block:
+            # 章节在前、图谱在后（顺序的理由见那一大段注释里的①）。
+            outline = outline + "\n\n" + mixed.supplement.block
+        # 第三档：目录不可用（`entries` 为空，含"抽不出标题"与"覆盖率不足"两种）时，
+        # 用图谱定骨架，而不是让模型凭前 200 字自行归纳。判据 / 阈值 / 代价见
+        # `_graph_outline` 那一段的注释——这里只消费它的两个出口。
+        #
+        # 为什么不在 `_outline_entries` 里就把图谱拼进去：那是个纯函数（只读原文、
+        # 不碰网络、被 `_measure` 与两级骨架的判据共用），塞一次 Neo4j 往返会让它
+        # 从"读文本"变成"读文本 + 读库"。
+        graph_outline, graph_outline_entities = "", 0
+        if mixed is not None:
+            # 混合批的账（用了几个概念、覆盖几份；或者为什么没补上）在这里报一次。
+            diagnostic = _mixed_diagnostic(mixed)
+            if diagnostic is not None:
+                diagnostics.append(diagnostic)
+        elif not outline_entries:
+            graph_outline, graph_outline_entities, graph_skip = (
+                _graph_outline_attempt(sources))
+            if graph_outline:
+                outline = graph_outline
+                # 记一条 info：用户看到的分支名与他自己材料里的词对得上时，得有一条
+                # 记录说明那是"图谱定的"而不是模型瞎猜对了。
+                diagnostics.append(Diagnostic(
+                    level=DiagnosticLevel.info, code="GRAPH_OUTLINE_USED",
+                    message=(
+                        f"材料抽不出章节标题（{material_chars} 字），改用图谱里的 "
+                        f"{graph_outline_entities} 个概念定骨架。"),
+                ))
+            else:
+                # 降级方向也要说：判据说"没图是部署常态"是**沉默的理由**，但不是
+                # "用户不该知道开关没生效"的理由。四种原因各一句（`GRAPH_SKIP_*`）。
+                skip = _graph_outline_skip_diagnostic(graph_skip, graph_outline_entities)
+                if skip is not None:
+                    diagnostics.append(skip)
         base_plan = (
             PLAN_PROMPT if diagram_type == "tree"
             else FLOW_PLAN_PROMPT if diagram_type == "flowchart"
-            else FISHBONE_PLAN_PROMPT
+            # 类别可变的那一版（`MINDMAP_FISHBONE_FREE_CATEGORIES`）：关着时这个调用
+            # 返回的就是 `FISHBONE_PLAN_PROMPT` 本身，逐字节不变。
+            else fishbone_plan_prompt()
         )
-        # **两级骨架的判定点**：这一次大概会有多少个方面。两个来源取大的那个——
-        # 材料目录的行数（`_skeleton_outline` 拼进去的那一份，覆盖率不够时是 0 行）
-        # 与用户在界面上要的条数（`args.branches`，上限 20）。
+        # **两级骨架的判定点**：这一次大概会有多少个方面。**只数材料的宽度**——
+        # 目录行数（`_skeleton_outline` 拼进去的那一份，覆盖率不够时是 0 行）、图谱
+        # 补的那几条、按章切的章数。
+        #
+        # `args.branches` 已经从式子里拿掉了，理由是它**不是材料宽度**：那是模型在读到
+        # 材料之前填的一个数（字段默认 5），而条数本身这一轮已经不由代码定
+        # （`NO_BRANCH_CAP_RULE`）。拿它当"这次大概有 5 个方面"，等于用一个预感去决定
+        # 要不要给更宽的画布——而预感恒为 5，永远小于阈值 10，于是这一档永不触发。
         #
         # 为什么要**预判**而不是等骨架回来再决定：骨架只调用一次，要让它一次就吐两级，
-        # 这句要求必须在请求里。等回来再判就只能再发一次"请把刚才那 20 条归成 5 组"，
+        # 这句要求必须在请求里。等回来再判就只能再发一次"请把刚才的 20 条归成 5 组"，
         # 那正是这次要避免的第二次调用。
         #
         # 预判错了不致命，两个方向都有出路：判多（要了两级，回来只有 8 支）→
@@ -5551,26 +10696,95 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
         # 与改动之前逐字节相同。所以这条判据只影响"什么时候给它更宽的画布"，
         # 不影响成不成功。
         #
+        # **纯主题因此恒不请求分组**（三项都是 0）：这与改动之前同一条结果——那时
+        # `args.branches` 取默认 5，5 < 10 同样不请求。差别只在于现在这个"不请求"
+        # 是**材料真的没有宽度可说**，而不是"预感恰好不够大"。它留下的那格风险
+        # （模型自由发挥给到十几条一级分支时是一张宽图）由 `SKELETON_GROUP_THRESHOLD`
+        # 之外的机制兜：`_fill_plan_colors` 与画布的横向排布都不按条数截断，而一级
+        # 分支条数超过 20 时 `_cap_plan` 仍按 `DEEP_MAX_BRANCHES`（画布承载）收口。
+        #
         # 只有 `tree` 分组：流程图的一级是**阶段**（分组会打断顺序），鱼骨图的一级是
         # 固定的六类（换一套分类就不再是鱼骨图）。
-        sections_expected = max(args.branches, len(outline_entries))
+        #
+        # 混合批要把图谱那几条也算进"这次有几个方面"：它们是真的会变成分支的东西，
+        # 少算就少要一级（`grouped_request` 判在 10 上），多算只是提前分组——两个方向
+        # 的兜底见上面那段（`_skeleton_plan` 会压平 / 保持扁平）。
+        supplement_items = mixed.supplement.items if mixed is not None else 0
+        sections_expected = max(
+            len(outline_entries) + supplement_items, len(slice_chapters))
+        # 按章切**不请求分组**：这条路的一级分支就是章，本来是一维序列；而分组会多
+        # 吃一层深度（`INITIAL_MAX_DEPTH=3`：root → 组 → 章 → 章内要点，章里只剩
+        # 一层），把"这一章有 ### 子节"这件事挤没。
         grouped_request = (
-            diagram_type == "tree" and sections_expected > SKELETON_GROUP_THRESHOLD)
+            diagram_type == "tree" and not slice_chapters
+            and sections_expected > SKELETON_GROUP_THRESHOLD)
         plan_system = base_plan + (
             _group_plan_rules(sections_expected) if grouped_request else "")
+        # 第三档的规则尾巴接在 base_plan 之后、分组规则之后：它说的是"一级分支从
+        # 哪来"，与 `PLAN_PROMPT` 里那句「目录为空或不完整时再自行归纳」直接对冲，
+        # 越靠后越压得住那句（模型对紧挨着输出位置的规则更敏感）。
+        # 有章节标题时**一个字都不加**，那条路径逐字节不变。
+        if graph_outline:
+            plan_system += GRAPH_PLAN_RULES
+        elif mixed is not None:
+            # 混合批：两类材料各一句话（用了图谱 / 图谱里没有）。位置与
+            # `GRAPH_PLAN_RULES` 相同——它也要压在「目录为空时自行归纳」之后。
+            plan_system += (
+                _mixed_plan_rules(mixed.supplement.items)
+                if mixed.supplement.block
+                else _mixed_plain_rules(mixed.plain))
+        # 材料是**要整理的对象**，不是"这类文档怎么写"的范例（判据与实测见
+        # `MATERIAL_AS_OBJECT_RULES`）。只在这一批**有材料**时拼：纯主题那几档没有
+        # 材料，也就没有"把材料当范文"这个歧义，多一句只会把"按主题归纳"挤走，
+        # 还会让没有材料的那条路径与改动之前不再逐字节相同。
+        if sources:
+            plan_system += MATERIAL_AS_OBJECT_RULES
         # 没有可检索材料时补那两句纯文本契约（与 `_generate_deep` 的骨架段同一条
         # 判定）：它们不含输出格式，不会与 `PLAN_PROMPT` 的"只返回 branches"打架。
+        #
+        # 库补了片段时**只补前一句**：`DETAIL_NO_SOURCE_RULES` 说的是"没有可标出处的
+        # 材料"，而这一轮的 user 末尾正摆着库里的原文——两句话并存会让骨架以为这批
+        # 片段不算数，于是照样按"凭主题自由发挥"定分支，而分支决定整棵树的覆盖。
+        library_block = (
+            "\n\n" + _library_evidence_section(library, cite=False)
+            if library is not None and library.hits else "")
         if not sources:
-            plan_system += "\n" + CONTENT_FREEDOM_CONTRACT + DETAIL_NO_SOURCE_RULES
+            plan_system += "\n" + CONTENT_FREEDOM_CONTRACT
+            if not library_block:
+                plan_system += DETAIL_NO_SOURCE_RULES
         plan_started = time.perf_counter()
+        ask = _plan_ask(
+            topic,
+            outline=outline,
+            # 清单紧跟在 `outline` 之后进 prompt：三个条件（有材料、没材料、按章切）
+            # 共用同一个渲染器，`sources` 为空时它是空串，`_plan_ask` 一字不加。
+            # `has_structure` 看的是**已经拼进去的那个块**（章节或图谱），不是
+            # "有没有标题"——图谱骨架那一档同样不该被补"没有可用的章节标题"。
+            materials=_material_inventory(sources, has_structure=bool(outline)),
+            diagram_type=diagram_type,
+        )
+        # 库片段也给骨架那一次看：一级分支是整棵树的覆盖上限，只给结构那一步看
+        # 的话，分支仍会按模型的先验（政策背景/技术路径/案例分析）铺开，而库里那几段
+        # 只能挂在其中一两支上——树与证据错位。开关关着时 `library_block` 恒空。
+        ask += library_block
+        # 意图那几行拼在骨架的 user **末尾**（`_plan_ask` 的返回值之后、按章那句之前
+        # 或之后都行——它不与任何一条规则冲突，它们是内容，不是格式）：
+        #
+        # 一级分支决定整棵树的覆盖，所以"他真正想问的是哪几件事"最该先给这一步看。
+        # 空串时（开关关着 / 太短 / 提取失败）这里一字不加。
+        ask += intent_block
+        if slice_chapters:
+            # 拼在 `_plan_ask` 的返回值**之后**，不改进那个函数：它与
+            # `PLAN_PROMPT` 一起被逐字节回归用例钉着（`test_outline.py`）。
+            ask += (
+                f"\n这次的一级分支**就是这份材料的 {len(slice_chapters)} 章**："
+                "一条分支对应一章，顺序按材料里的顺序，标题照抄章节标题，不增不减。"
+            )
         try:
             raw_plan = await _chat(
                 ctx,
                 plan_system,
-                _plan_ask(
-                    args.topic, args.branches, outline=outline,
-                    diagram_type=diagram_type,
-                ) + hint_block,
+                ask + hint_block,
                 max_tokens=_max_tokens(ctx),
             )
         except GenerationError as exc:
@@ -5582,12 +10796,52 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
         # 判据与上面的 `grouped_request` 同源（分支数 > `SKELETON_GROUP_THRESHOLD`）：
         # 这里判"要不要问"，那里判"回来的东西够不够两级"。
         plan = _cap_plan(_skeleton_plan(raw_plan))
-        # 一级分支**没有下限**（`MIN_BRANCHES` 已删）：模型给几条就用几条继续，
-        # 条数是它对主题/材料规模的判断。线上实测里这道门槛是整轮失败的头号来源
-        # ——免费模型两次给 2 条分支，两次 `too_few_branches` 就把整轮判成
-        # `too_many_failures`，白烧两个长调用。数量由提示词引导（`_plan_ask`
-        # 的"根据内容实际包含的方面来定"），与要求条数差得多时
-        # `SKELETON_SIZE_OFF` 诊断会让它被看见。
+        if slice_chapters and plan.grouped:
+            # 按章切**不分组**（理由见 `grouped_request`）：模型自发给了分组时压平，
+            # 否则 `_apply_groups` 会把 12 条章摆到 5 个组下面，章内就只剩一层
+            # ——而这一章里明明有 `###` 子节可写。
+            plan = _SkeletonPlan(flat=plan.flat)
+        # ---- 一级分支太少：先带证据重问一次，再决定是交树还是判死 ------------------
+        #
+        # 分三种情形，判据与修法见 `docs/OFF-TOPIC-AND-FEW-BRANCHES.md`：
+        #
+        #   ① **纯主题**（没有材料）：2 条就是模型没话说，直接判失败。与改动之前逐字相同。
+        #   ② **有材料、第一次少于 3 条**：先重问一次。重问必须换**输入**（材料自带的
+        #      章节，或材料开头几百字，见 `_few_branches_evidence`）——同一段 user 再发
+        #      一次，答案是同一串（实测同材料两次都回 2 条，这也是验收里那三条
+        #      "重试仍失败"的由来）。**不改 `MIN_BRANCHES`**：那三条材料的正确分支数是
+        #      6（`一、背景 … 六、风险`），2 条是"没读到材料"，不是"材料只有两件事"。
+        #   ③ **重问之后仍少**：交树 + 一条 warn 诊断。这时它是一棵**有引用、能点开、
+        #      能继续编辑**的树，而判失败给用户的是一张错误卡片——`partial` 机制救不了
+        #      后者（它要求"至少长出过一棵树"）。质量门槛没有被拆掉：门槛守的是
+        #      "不要主动交两支架構"，而这里交出去的是"模型坚持只能给两条"的那棵树，
+        #      并且它带一条诊断，用户看得见差在哪。
+        if len(plan.flat) < MIN_BRANCHES:
+            if sources and not slice_chapters:
+                retry = await _retry_few_branches(
+                    ctx, plan_system, ask + hint_block, plan,
+                    sources=sources, outline_entries=outline_entries,
+                )
+                if retry is not None and len(retry.flat) > len(plan.flat):
+                    plan = retry
+                    # 骨架这一段的时间包含重问那次：不然"骨架 3 秒"会把一次多花的
+                    # 调用藏起来，而它正是"为什么这次慢了"的答案。
+                    skeleton_seconds = time.perf_counter() - plan_started
+            if len(plan.flat) < MIN_BRANCHES and not sources:
+                return _fail(
+                    "too_few_branches",
+                    f"模型只给了 {len(plan.flat)} 条一级分支，少于 {MIN_BRANCHES} 条，无法成图。",
+                    branches=len(plan.flat),
+                )
+            if len(plan.flat) < MIN_BRANCHES:
+                branches_degraded = True
+                diagnostics.append(Diagnostic(
+                    level=DiagnosticLevel.warn, code="BRANCHES_BELOW_MIN",
+                    message=(
+                        f"模型两次都只给了 {len(plan.flat)} 条一级分支（少于 {MIN_BRANCHES} 条），"
+                        "这张图按实际条数交付：结构偏窄，请展开节点补充或重新生成。"
+                    ),
+                ))
         # 配色在截断（`_cap_plan`）之后：只给真的要上画布的那几条分配颜色，否则
         # "第 4 支拿到第 4 个颜色"这种事会因为一条被截掉的尾巴而错位。两级时补的是
         # **分组**的色（一级颜色只属于分组）。
@@ -5595,10 +10849,17 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
         if not prefs.icons_enabled():
             plan = _strip_plan_icons(plan)
         titles = [branch.label for branch in plan.flat]
-        if not args.branches - 1 <= len(titles) <= args.branches + 1:
+        # **只在按章切时报"条数不对"**：那条路要求"一条分支 = 一章"，少一条就有一章
+        # 没有支（那一章的覆盖率恒为 0），那是结构约定，不是配额。其余情况一律不报——
+        # 已经没有任何地方在要求一个条数了，没有期望就没有落差（以前那条诊断比对的是
+        # 模型自己在工具参数里猜的数，"请求 5 条、模型给了 9 条"里"请求"两个字是假的）。
+        requested_branches = len(slice_chapters) if slice_chapters else None
+        if requested_branches is not None and not (
+                requested_branches - 1 <= len(titles) <= requested_branches + 1):
             diagnostics.append(Diagnostic(
                 level=DiagnosticLevel.warn, code="SKELETON_SIZE_OFF",
-                message=f"请求 {args.branches} 条一级分支，模型给了 {len(titles)} 条，已按实际条数继续。",
+                message=f"请求 {requested_branches} 条一级分支，模型给了 {len(titles)} 条，"
+                        "已按实际条数继续。",
             ))
 
     # ---- 第二步：每支各检索一次（并行，第一支预热）------------------------------
@@ -5612,6 +10873,19 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
     # 见 `_search_branch`），而全文进 prompt 之后，材料里每一段都在模型的上下文里，
     # 覆盖率不再取决于它的 query 写得好不好。代价是输入 token（见
     # `FULL_TEXT_MATERIAL_CHARS` 的成本口径），所以闸门按实测的注意力拐点定。
+    #
+    # ★ **全塞 = 不要检索，正文就是依据。** 下面那道 `if` 不是"条件没满足"而是
+    # **刻意跳过**：全塞时一次 `search_parent` / `search_multi` 都不发，`sections`
+    # 换成 `_full_text_sections(sources)`（每份材料一整节）。这也是这一步唯一的收益
+    # 来源——省下的那些检索调用与向量往返正好可以付给生成之后那一次核对
+    # （`_verify_after_generate`）：**同一笔钱从"召回材料"换成"核对这棵树"**。
+    #
+    # 一条边界（实测见 `scripts/measure_fulltext_retrieval.py`，文档
+    # `docs/GENERATION-VERIFY.md` 第 3 节）：第三段那条按节点章内检索
+    # （`MINDMAP_DETAIL_RETRIEVAL`）另有一道前置条件 `chapters`——它是按章切出来的，
+    # 而按章切要求"恰好一份材料且能抽出目录"。所以**多份材料全塞时三条检索路径全是
+    # 0 次**；但一份带标题的小 markdown 会让全塞与按章切同时成立，那时第三段仍然会
+    # 检索（那是另一条路的开关，不归这里管）。
     evidences: list[_BranchEvidence | None] = []
     retrieval_queries: list[str] = []
     expansions: dict[str, list[str]] = {}
@@ -5662,177 +10936,262 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
             if evidence is not None
         ]
     )
-
-    if graph_mode:
-        # 两段式：一级分支还没定，要给的是**图谱**。`_skeleton_block(plan)` 在这里
-        # 拿不到东西（plan 是 None）——那正是这个分支存在的理由。
-        skeleton_intro = (
-            "\n\n这次**不按材料章节分**：一级分支请从下面这张图谱里挑"
-            "（挑法与关系的写法见 system 的规则）：\n"
-        )
-        skeleton_block = _graph_block(graph_entities, graph_links)
-    else:
-        skeleton_block = _skeleton_block(plan)
-        # 两级的开头那句必须跟着变：它说的是"这是一层还是两层"，与清单的形状必须一致，
-        # 否则模型看到缩进却读到"一级分支"，会按扁平的根规则摆（那就白分组了）。
-        skeleton_intro = (
-            "\n\n这次的两级骨架（已定好；缩进的是分组下面的二级分支，按此顺序，不要增删改名）：\n"
-            if plan.grouped else
-            "\n\n这次的一级分支（已定好，按此顺序，不要增删改名）：\n"
-        )
-    user = f"主题：{args.topic}" + hint_block + skeleton_intro + skeleton_block
-    # 流程图的 `role` 必须**在 user 末尾**再说一遍（system 里已有 `FLOW_TREE_RULES`，
-    # 但实测第一版把它只写在 system 里时，两次采样一个 `decision` 都没标出来，
-    # 而那份流程里明明有「校验信息完整性」「验证账号唯一性」这种判定步骤）。
+    # 库那一节挂在**最后**（`MINDMAP_LIBRARY_IN_GENERATE`，默认关）：它不属于任何
+    # 一支、也不是整份材料，放末尾之后上面那几条"按支分组 / 按材料分节"的表头仍然
+    # 说的是它们各自的那批，模型不会把库片段当成第 N 支的证据。
     #
-    # 位置的理由与 `_detail_ask` 结尾那句自查同源：模型对**紧挨着输出位置**的
-    # 那句话最敏感，而 system 里的 role 说明夹在 `DETAIL_PROMPT` 的格式定义与
-    # 「这一轮不要写 detail」之间，被读成了一段泛泛的附加要求。
-    if diagram_type == "flowchart":
-        user += (
-            "\n\n**每个阶段里凡是需要判断走哪一条路的那一步**（校验 / 审核 / 检查 / "
-            "是否通过 / 是否超限这类），在它的节点对象上加一个字段 "
-            '"role": "decision"；流程的第一步加 "role": "start"，最后收尾的那一步加 '
-            '"role": "end"，普通步骤不用加。例如：'
-            '{"id":"…","label":"校验信息完整性","role":"decision","children":[]}。'
-            # 两条出口与 role 写在同一处：它们是**同一个决定**的两半——标了判定却
-            # 没写出口，那个节点在画布上就只有一个出口（甚至零个），比不标还费解。
-            # 实测（`docs`/阶段 2 的记录）：只要求 role 时模型会标出 3–5 个判定节点，
-            # 而它们的出边数为 0——因为契约当时没有位置。
-            '\n**标了 decision 的节点，紧接着把它的两条出口一起写出来**：'
-            '在同一个节点对象上加 "branch" 字段，'
-            '{"yes":"走「是」时到的那个节点的标题","no":"走「否」时到的那个节点的标题"}。'
-            "标题要**逐字**抄这份响应里另一个节点的 label（可以是本阶段后面的某一步，"
-            '也可以是另一个阶段里的一步）；这条路到此结束时写 "结束"。'
-            # 新形状（平行四边形 / 圆柱）的判据必须写在这里，理由与上面那段 `role`
-            # 完全相同：系统提示词里的 `_FLOW_BODY` 有一段一样的说明，而 stage 2 的
-            # 实测是"同一句话写在 system 里，两次采样一个都没标出来"。
-            #
-            # 措辞刻意用**对象是数据本身**这一条判据，而不是"读写数据"——后者太宽，
-            # 模型会把每个填单子的步骤都标成 data（实测见
-            # `scripts/measure_flow_data_roles.py` 的报告），平行四边形于是变成装饰。
-            '\n**哪一步在跟数据打交道，就把它标出来**（这两种形状在画布上是平行四边形'
-            '与圆柱，读图的人靠它分清算数据与干活）：'
-            '这一步**产出了数据**（录入 / 填单 / 出具 / 生成报表）、或者**交出了数据**'
-            '（提交 / 上报 / 发送回执）就加 "role": "data"；'
-            '这一步**写进存储**（落库 / 入台账 / 归档 / 记账）或**从存储里取**'
-            '（查询 / 调取档案 / 读取余额）就加 "role": "database"。'
-            '判据是这一步**对象就是数据本身**，在数据之上做业务判断的那一步仍然是普通步骤'
-            "（那样的一步如果确实要选路，它才该标 decision）。"
-            '例如：{"id":"…","label":"录入报销单","role":"data","children":[]}、'
-            '{"id":"…","label":"写入审批台账","role":"database","children":[]}。'
-        )
-    if sections and full_text:
-        user += ("\n\n下面是**材料的完整正文**（按材料分节，每节标题写明文件名与字数）；"
-                 "它不是检索片段——写任何一支时都先在这些正文里找对应内容，"
-                 "引用逐字从里面抄：\n\n" + "\n\n".join(sections))
-        # 引用要求必须在**正文之后**再说一遍，不能只留在 system 里。
-        #
-        # 这不是"多提醒一遍更保险"，而是位置问题：全塞把上万个字的正文放在 user 末尾，
-        # system 里那句"凡是内容出自材料就挂 source_refs"距离输出位置隔了一万字。
-        # 实测（`scripts/measure_incontext.py`，1 万字档）只写在 system 里时模型
-        # **一条引用都不写**（declared=0），而同一次调用里它明明把中间的备案号抄进了
-        # detail——内容用上了、出处没标。同一个教训在 `_detail_ask` 的自查句与 flowchart
-        # 的 role 说明上都出现过：模型对紧挨着输出位置的那句话最敏感。
-        user += (
-            '\n\n写结构时每个节点的引用字段一起写：内容出自上面正文的，挂 source_refs'
-            '（[{"source_id":"…","quote":"逐字抄原文连续一段"}]，source_id 照抄那一节'
-            "标题里的值）；自己补充的内容给空数组 []。"
-        )
-    elif sections and graph_mode:
-        # 两段式的证据是按**概念**检索的（query 就是图谱里的实体名），不是按分支。
-        # 说"按分支分组"会让模型去找一条它没见过的一级分支，然后从第一组里挑内容。
-        user += ("\n\n下面每个概念都各自检索过一次（查询串就是那个概念名），结果按概念分组；"
-                 "引用只能从本组的 evidence 里抄：\n\n" + "\n\n".join(sections))
-    elif sections:
-        user += ("\n\n下面每条一级分支都各自检索过一次，结果按分支分组；"
-                 "引用只能从本组的 evidence 里抄：\n\n" + "\n\n".join(sections))
+    # 它与 `full_text` **可以同时成立**（用户传了 300–3000 字的薄材料时：既够
+    # `SHORT_MATERIAL_CHARS`、又不够 `LIBRARY_SUPPLEMENT_CHARS`），所以不能写成
+    # 上面那条三元表达式的另一臂——那样会把全塞的正文挤掉。
+    library_section = ""
+    if library is not None and library.hits:
+        library_section = _library_evidence_section(library)
+        sections = [*sections, library_section]
+
+    # ---- 第三步（按章切）：每章一次调用，组装成整棵树 ---------------------------
+    #
+    # 这一段把"一次写完"换成 N 次（每章一次）。除了调用方式，**下游一个字都没改**：
+    # 组装的 `raw` 形状与"一次写完"那条路完全相同（`{"title","root"}`），所以校验 /
+    # 套色 / 裁剪 / 第三段 / 重复检测走的还是同一套。这也是它能当干净 A/B 一臂的
+    # 前提——两组的差异只可能来自第二段，不可能来自收尾。
+    structure_seconds = 0.0
+    slice_report: dict[str, Any] | None = None
+    # ---- 规模：不再由代码给一个数 -------------------------------------------------
+    #
+    # 这一段以前算的是"这一次要求几个节点"（`budget.initial_nodes`：默认 80，开
+    # `MINDMAP_NODE_SCALE` 则按材料伸缩，`MINDMAP_NODE_CAP` 还能手动压），那个数同时
+    # 去了三处：system 里那句"控制在 N 个节点以内"、`_clip_tree` 的上限、`data["node_limit"]`。
+    #
+    # 现在三处只留一处：**不许写进提示词**。理由与本模块 `NO_BRANCH_CAP_RULE` 那一段
+    # 同源——配额是"能写多少"，而这一轮要的是"有多少能写"：有材料时由"每个节点必须
+    # 有引用"约束（找不到依据的方面写不成节点），纯主题时由单次输出预算约束。给一个数
+    # 只会让模型把它当填额目标（实测：材料翻 135 倍、说明总量只涨 30%，见
+    # `docs/GRAPH-SCALE.md`）。
+    #
+    # 留下的这一个数**换了语义**：`INITIAL_MAX_NODES` 从"不许超过"变成"超过就记一条
+    # 诊断"（`TREE_OVER_READABILITY`）。它量的是**可读性**，不是产能，所以它与材料无关
+    # 地固定在那里是对的——一棵 300 个节点的图在画布上就是读不完，那与材料多厚没有
+    # 关系。而"读不完"该怎么处理属于渲染层（缩放、收起），不属于内容层：曾经在这里
+    # 折过，代价是整条一级分支被换成一行「其他 N 项」（`docs/FOLD-RETIRED.md`）。
+    initial_nodes = INITIAL_MAX_NODES
+
+    # 外部来源的可信度提示：两条路共用（第三段也用它），所以必须在 if/else **之前**
+    # 定下来。判据只看 `sections` 与来源类型，与"结构那一次怎么发"无关。
     external_rules = (
         EXTERNAL_TRUST_RULES
         if sections and any(source.kind in (SourceKind.web, SourceKind.paper)
                             for source in sources)
         else ""
     )
-    # 形状规则按**实际形态**选（不是按"问没问过分组"）：问了但回来只有 8 支时
-    # `_skeleton_plan` 已经压平，这里也必须用扁平那份规则，否则 system 要求根下挂
-    # 分组、user 里列的却是八条分支，模型只能二选一地写错。
-    #
-    # 图型也在这里分叉：流程图与鱼骨的"一级分支"分别是阶段与类别，它们的根规则
-    # 与树不同（阶段要在阶段内部说出谁是判定，类别下面要写原因而不是词条定义）。
-    # 三份规则共用 `_SKELETON_BODY`（不跨支重复 / 这一轮不写 detail），差别只在
-    # 根规则与那一段专属说明。
-    shape_rules = (
-        # 两段式用自己那份：`SKELETON_TREE_RULES` 开头就说"一级分支已经定好了…顺序、
-        # 名称都不改"，而两段式的一级分支**正是这一次要模型定的**。给错规则时模型会
-        # 等一份它没收到的清单，然后按自己最早读到的"3-6 条分支"随手拆。
-        GRAPH_TREE_RULES if graph_mode
-        else GROUPED_TREE_RULES if plan.grouped
-        else FLOW_TREE_RULES if diagram_type == "flowchart"
-        else FISHBONE_TREE_RULES if diagram_type == "fishbone"
-        else SKELETON_TREE_RULES
-    )
-    if sections and full_text:
-        # 全塞：引用规则换成"这是全文"那一套。**不能复用 `BRANCHED_EVIDENCE_RULES`**
-        # ——它开头就说"已经按一级分支各做过一次检索"，与这次真的没检索相矛盾；
-        # 模型会据此推断"没被检索到的内容不存在"，然后只写第一份材料覆盖的部分。
-        system = (DETAIL_PROMPT + thinking + shape_rules
-                  + FULL_TEXT_EVIDENCE_RULES + external_rules)
-    elif sources and sections and graph_mode:
-        # 两段式的证据是按概念检索的（同 `user` 那一段的理由），所以引用规约也要自己
-        # 一份：`BRANCHED_EVIDENCE_RULES` 说的是"按一级分支分组"。
-        system = (DETAIL_PROMPT + thinking + shape_rules
-                  + GRAPH_EVIDENCE_RULES + external_rules)
-    elif sources and sections:
-        system = (DETAIL_PROMPT + thinking + shape_rules
-                  + BRANCHED_EVIDENCE_RULES + external_rules)
-
-    elif sources:
-        # 有材料但这一轮一条都没命中：与旧的整树路径同一条降级——按无来源写满，
-        # 引用留空。**不把 `sources` 判成 None**：模型在本次运行前几轮可能已经
-        # `rag_query` 到过真片段，逐字校验照跑，留下的只可能是真依据。
-        system = DETAIL_PROMPT + thinking + shape_rules + DETAIL_NO_SOURCE_RULES
+    if slice_chapters:
+        raw, slice_report = await _slice_structure(
+            topic=topic, chapters=slice_chapters,
+            plan=plan if plan is not None else _SkeletonPlan(flat=()),
+            ctx=ctx, text=(sources[0].text or ""), diagnostics=diagnostics,
+        )
+        structure_seconds = slice_report["seconds"]
     else:
-        system = DETAIL_PROMPT + thinking + DETAIL_NO_SOURCE_RULES
         if graph_mode:
-            # 没有可检索材料时上面四条分支都不带 `shape_rules`——三段式在这条路上也
-            # 不需要它（没有分支要摆）。两段式仍然需要：那一段正是"一级分支从图谱里
-            # 挑"的规则，少了它模型拿到的是一张没有图谱的普通整树提示词，而 user 里
-            # 那段实体清单会被它当成参考信息随手引用。
-            system += shape_rules
-    if graph_mode:
-        # 关系规则放在**最后**：它与输出形状（`relations` 数组）绑在一起，而模型对
-        # 紧挨着输出位置的那段话最敏感（同 `_detail_ask` 末尾那句自查）。
-        system += GRAPH_RELATION_RULES
+            # 两段式：一级分支还没定，要给的是**图谱**。`_skeleton_block(plan)` 在这里
+            # 拿不到东西（plan 是 None）——那正是这个分支存在的理由。
+            skeleton_intro = (
+                "\n\n这次**不按材料章节分**：一级分支请从下面这张图谱里挑"
+                "（挑法与关系的写法见 system 的规则）：\n"
+            )
+            skeleton_block = _graph_block(graph_entities, graph_links)
+        else:
+            skeleton_block = _skeleton_block(plan)
+            # 两级的开头那句必须跟着变：它说的是"这是一层还是两层"，与清单的形状必须一致，
+            # 否则模型看到缩进却读到"一级分支"，会按扁平的根规则摆（那就白分组了）。
+            skeleton_intro = (
+                "\n\n这次的两级骨架（已定好；缩进的是分组下面的二级分支，按此顺序，不要增删改名）：\n"
+                if plan.grouped else
+                "\n\n这次的一级分支（已定好，按此顺序，不要增删改名）：\n"
+            )
+        user = f"主题：{topic}" + intent_block + hint_block + skeleton_intro + skeleton_block
+        # 流程图的 `role` 必须**在 user 末尾**再说一遍（system 里已有 `FLOW_TREE_RULES`，
+        # 但实测第一版把它只写在 system 里时，两次采样一个 `decision` 都没标出来，
+        # 而那份流程里明明有「校验信息完整性」「验证账号唯一性」这种判定步骤）。
+        #
+        # 位置的理由与 `_detail_ask` 结尾那句自查同源：模型对**紧挨着输出位置**的
+        # 那句话最敏感，而 system 里的 role 说明夹在 `DETAIL_PROMPT` 的格式定义与
+        # 「这一轮不要写 detail」之间，被读成了一段泛泛的附加要求。
+        if diagram_type == "flowchart":
+            user += (
+                "\n\n**每个阶段里凡是需要判断走哪一条路的那一步**（校验 / 审核 / 检查 / "
+                "是否通过 / 是否超限这类），在它的节点对象上加一个字段 "
+                '"role": "decision"；流程的第一步加 "role": "start"，最后收尾的那一步加 '
+                '"role": "end"，普通步骤不用加。例如：'
+                '{"id":"…","label":"校验信息完整性","role":"decision","children":[]}。'
+                # 两条出口与 role 写在同一处：它们是**同一个决定**的两半——标了判定却
+                # 没写出口，那个节点在画布上就只有一个出口（甚至零个），比不标还费解。
+                # 实测（`docs`/阶段 2 的记录）：只要求 role 时模型会标出 3–5 个判定节点，
+                # 而它们的出边数为 0——因为契约当时没有位置。
+                '\n**标了 decision 的节点，紧接着把它的两条出口一起写出来**：'
+                '在同一个节点对象上加 "branch" 字段，'
+                '{"yes":"走「是」时到的那个节点的标题","no":"走「否」时到的那个节点的标题"}。'
+                "标题要**逐字**抄这份响应里另一个节点的 label（可以是本阶段后面的某一步，"
+                '也可以是另一个阶段里的一步）；这条路到此结束时写 "结束"。'
+                # 新形状（平行四边形 / 圆柱）的判据必须写在这里，理由与上面那段 `role`
+                # 完全相同：系统提示词里的 `_FLOW_BODY` 有一段一样的说明，而 stage 2 的
+                # 实测是"同一句话写在 system 里，两次采样一个都没标出来"。
+                #
+                # 措辞刻意用**对象是数据本身**这一条判据，而不是"读写数据"——后者太宽，
+                # 模型会把每个填单子的步骤都标成 data（实测见
+                # `scripts/measure_flow_data_roles.py` 的报告），平行四边形于是变成装饰。
+                '\n**哪一步在跟数据打交道，就把它标出来**（这两种形状在画布上是平行四边形'
+                '与圆柱，读图的人靠它分清算数据与干活）：'
+                '这一步**产出了数据**（录入 / 填单 / 出具 / 生成报表）、或者**交出了数据**'
+                '（提交 / 上报 / 发送回执）就加 "role": "data"；'
+                '这一步**写进存储**（落库 / 入台账 / 归档 / 记账）或**从存储里取**'
+                '（查询 / 调取档案 / 读取余额）就加 "role": "database"。'
+                '判据是这一步**对象就是数据本身**，在数据之上做业务判断的那一步仍然是普通步骤'
+                "（那样的一步如果确实要选路，它才该标 decision）。"
+                '例如：{"id":"…","label":"录入报销单","role":"data","children":[]}、'
+                '{"id":"…","label":"写入审批台账","role":"database","children":[]}。'
+            )
+        if sections and full_text:
+            user += ("\n\n下面是**材料的完整正文**（按材料分节，每节标题写明文件名与字数）；"
+                     "它不是检索片段——写任何一支时都先在这些正文里找对应内容，"
+                     "引用逐字从里面抄：\n\n" + "\n\n".join(sections))
+            # 引用要求必须在**正文之后**再说一遍，不能只留在 system 里。
+            #
+            # 这不是"多提醒一遍更保险"，而是位置问题：全塞把上万个字的正文放在 user 末尾，
+            # system 里那句"凡是内容出自材料就挂 source_refs"距离输出位置隔了一万字。
+            # 实测（`scripts/measure_incontext.py`，1 万字档）只写在 system 里时模型
+            # **一条引用都不写**（declared=0），而同一次调用里它明明把中间的备案号抄进了
+            # detail——内容用上了、出处没标。同一个教训在 `_detail_ask` 的自查句与 flowchart
+            # 的 role 说明上都出现过：模型对紧挨着输出位置的那句话最敏感。
+            user += (
+                '\n\n写结构时每个节点的引用字段一起写：内容出自上面正文的，挂 source_refs'
+                '（[{"source_id":"…","quote":"逐字抄原文连续一段"}]，source_id 照抄那一节'
+                "标题里的值）；**每一个节点都要有一条**，正文里找不到依据的方面不要写成"
+                "一个节点。"
+            )
+        elif sections and graph_mode:
+            # 两段式的证据是按**概念**检索的（query 就是图谱里的实体名），不是按分支。
+            # 说"按分支分组"会让模型去找一条它没见过的一级分支，然后从第一组里挑内容。
+            user += ("\n\n下面每个概念都各自检索过一次（查询串就是那个概念名），结果按概念分组；"
+                     "引用只能从本组的 evidence 里抄：\n\n" + "\n\n".join(sections))
+        elif sections:
+            user += ("\n\n下面每条一级分支都各自检索过一次，结果按分支分组；"
+                     "引用只能从本组的 evidence 里抄：\n\n" + "\n\n".join(sections))
 
-    if not ctx.reserve_model_call():
-        return _fail("budget_exhausted", "本次运行的模型调用额度已用完，无法生成导图内容。")
-    ctx.extra_model_calls += 1
-    # 通道为 None 时连 `on_delta` 都不传：这条路上工具行为与加生长事件之前逐字
-    # 相同（`_GenerateGrowStream` 根本不会被创建）。
-    stream_kwargs = {}
-    if ctx.emit is not None:
-        stream_kwargs["on_delta"] = _GenerateGrowStream(ctx).feed
-    structure_started = time.perf_counter()
-    try:
-        raw = await _chat(ctx, system, user, max_tokens=_max_tokens(ctx), **stream_kwargs)
-    except GenerationError as exc:
-        return _fail("generation_failed", f"生成失败：{exc}")
-    structure_seconds = time.perf_counter() - structure_started
+        # 形状规则按**实际形态**选（不是按"问没问过分组"）：问了但回来只有 8 支时
+        # `_skeleton_plan` 已经压平，这里也必须用扁平那份规则，否则 system 要求根下挂
+        # 分组、user 里列的却是八条分支，模型只能二选一地写错。
+        #
+        # 图型也在这里分叉：流程图与鱼骨的"一级分支"分别是阶段与类别，它们的根规则
+        # 与树不同（阶段要在阶段内部说出谁是判定，类别下面要写原因而不是词条定义）。
+        # 三份规则共用 `_SKELETON_BODY`（不跨支重复 / 这一轮不写 detail），差别只在
+        # 根规则与那一段专属说明。
+        shape_rules = (
+            # 两段式用自己那份：`SKELETON_TREE_RULES` 开头就说"一级分支已经定好了…顺序、
+            # 名称都不改"，而两段式的一级分支**正是这一次要模型定的**。给错规则时模型会
+            # 等一份它没收到的清单，然后按自己最早读到的"3-6 条分支"随手拆。
+            GRAPH_TREE_RULES if graph_mode
+            else GROUPED_TREE_RULES if plan.grouped
+            else FLOW_TREE_RULES if diagram_type == "flowchart"
+            else fishbone_tree_rules() if diagram_type == "fishbone"
+            else SKELETON_TREE_RULES
+        )
+        # 树规则那一份里只有「这一次要多大」那一句与常量不同（`DETAIL_PROMPT_OPEN`：把配额
+        # 换成判据）。不再调 `detail_prompt(...)`：它的每一个分支都带一个数，而这一轮要的就是
+        # “提示词里一个数都不出现”。
+        base_system = DETAIL_PROMPT_OPEN
+        # 这一次到底有没有把**结构那一段**（`shape_rules`）给出去。下面的交叉指认规则
+        # 要跟着它走：无材料的降级路径不给 `shape_rules`（没有分支要摆），那条 system 里
+        # 也就没有"不要跨支重复"这条禁令需要兑现——在那种 system 里教它"用关系指代"，
+        # 等于让它去指一棵没被告知形状的树。默认 True，只有最后那个 `else` 会翻。
+        structure_rules_given = True
+        if sections and full_text:
+            # 全塞：引用规则换成"这是全文"那一套。**不能复用 `BRANCHED_EVIDENCE_RULES`**
+            # ——它开头就说"已经按一级分支各做过一次检索"，与这次真的没检索相矛盾；
+            # 模型会据此推断"没被检索到的内容不存在"，然后只写第一份材料覆盖的部分。
+            system = (base_system + thinking + shape_rules
+                      + FULL_TEXT_EVIDENCE_RULES + external_rules)
+        elif sources and sections and graph_mode:
+            # 两段式的证据是按概念检索的（同 `user` 那一段的理由），所以引用规约也要自己
+            # 一份：`BRANCHED_EVIDENCE_RULES` 说的是"按一级分支分组"。
+            system = (base_system + thinking + shape_rules
+                      + GRAPH_EVIDENCE_RULES + external_rules)
+        elif sources and sections:
+            system = (base_system + thinking + shape_rules
+                      + BRANCHED_EVIDENCE_RULES + external_rules)
+
+        elif sources:
+            # 有材料但这一轮一条都没命中：与旧的整树路径同一条降级——按无来源写满，
+            # 引用留空。**不把 `sources` 判成 None**：模型在本次运行前几轮可能已经
+            # `rag_query` 到过真片段，逐字校验照跑，留下的只可能是真依据。
+            system = base_system + thinking + shape_rules + DETAIL_NO_SOURCE_RULES
+        elif library_section:
+            # 这次没有可检索的用户材料/外部检索，但库补了几段（
+            # `MINDMAP_LIBRARY_IN_GENERATE`）。**不能走下面 `else` 那一支**：那里拼的
+            # `DETAIL_NO_SOURCE_RULES` 明说"没有可标出处的材料"，而 user 末尾正摆着
+            # 一节库原文——模型会照着 system 那句话把库里的句子当自己的知识写，
+            # 引用一条不给，于是这次库检索白查。
+            system = (base_system + thinking + shape_rules + LIBRARY_EVIDENCE_RULES)
+        else:
+            system = base_system + thinking + DETAIL_NO_SOURCE_RULES
+            if graph_mode:
+                # 没有可检索材料时上面四条分支都不带 `shape_rules`——三段式在这条路上也
+                # 不需要它（没有分支要摆）。两段式仍然需要：那一段正是"一级分支从图谱里
+                # 挑"的规则，少了它模型拿到的是一张没有图谱的普通整树提示词，而 user 里
+                # 那段实体清单会被它当成参考信息随手引用。
+                system += shape_rules
+            # 三段式走这一支时 system 里没有结构规则，交叉指认也就无从谈起（见下面那句
+            # `elif structure_rules_given`）。
+            structure_rules_given = graph_mode
+        if library_section and sources:
+            # 既有本次材料、又有库片段（薄材料那种：300–3000 字）。上面那几支的引用
+            # 规则都只说"从本组抄 / 从正文抄"，库那一节没有归属，要单独补一句。
+            system += LIBRARY_EVIDENCE_RULES
+        if graph_mode:
+            # 关系规则放在**最后**：它与输出形状（`relations` 数组）绑在一起，而模型对
+            # 紧挨着输出位置的那段话最敏感（同 `_detail_ask` 末尾那句自查）。
+            system += GRAPH_RELATION_RULES
+        elif structure_rules_given:
+            # 非图谱路（S02 这类：第三档骨架拿到 `GRAPH_OUTLINE_UNAVAILABLE` 之后退回
+            # 三段式）此前**只有禁令、没有手段**：`_SKELETON_BODY` 对它说"需要交叉指认
+            # 时……直接指向已有节点"，而"指向"的写法只在上面那个 `graph_mode` 分支里
+            # 追加。位置与上面那句完全相同，理由也相同——它必须紧挨输出形状。
+            #
+            # 与 `GRAPH_RELATION_RULES` 互斥：两段式已经有六类 kind 那一份了，再加这一份
+            # 会让同一个 `relations` 字段收到两套规矩（上限 30 与 8、六值与前两个值）。
+            system += CROSS_REFERENCE_RULES
+
+        if not ctx.reserve_model_call():
+            return _fail("budget_exhausted", "本次运行的模型调用额度已用完，无法生成导图内容。")
+        ctx.extra_model_calls += 1
+        # 通道为 None 时连 `on_delta` 都不传：这条路上工具行为与加生长事件之前逐字
+        # 相同（`_GenerateGrowStream` 根本不会被创建）。
+        stream_kwargs = {}
+        if ctx.emit is not None:
+            stream_kwargs["on_delta"] = _GenerateGrowStream(ctx).feed
+        structure_started = time.perf_counter()
+        try:
+            raw = await _chat(ctx, system, user, max_tokens=_max_tokens(ctx), **stream_kwargs)
+        except GenerationError as exc:
+            return _fail("generation_failed", f"生成失败：{exc}")
+        structure_seconds = time.perf_counter() - structure_started
 
     # 两段式的树与关系在**同一次响应**里。关系先摘出来，理由不是洁癖：
     # `MindMapContent.model_validate` 走 `_validate_relations`，对 dangling 端点是
     # **硬拒**——模型写错一个 id 就会把整棵树判废，而正确的处理是丢掉那条边。
     # 摘出来的关系在裁剪之后清洗（那时节点 id 才定型）。
     #
-    # **两处都要摘**：模型经常把 `relations` 塞进 `root` 里面（它把 root 当成"主体"，
+    # **三处都要摘**：模型经常把 `relations` 塞进 `root` 里面（它把 root 当成"主体"，
     # 于是"与 root 同级"被理解成"和 root 的字段同级"）。实测第一次跑就是这样，
     # 而 `Node` 是 `extra="forbid"`，那一次生成直接判废——提示词已经补了位置说明，
     # 但这件事不能只靠提示词兜。
     #
-    # 三段式不动：它原本不允许模型写 relations（写了会被同一处校验硬拒），这条规矩
-    # 不变——两条路对"模型多写一个字段"的容忍度不同，是刻意的。
+    # **三段式也摘**（此前不摘，因为那条路没有关系规则，模型本来不该写）：现在
+    # `CROSS_REFERENCE_RULES` 明确要求它在结构那一轮写 `relations`，而这条路的端点
+    # 写着写着就会写成标题或写错 id——不在这里摘走，`_validate_relations` 会对
+    # dangling 端点硬拒，**一条连错的关系换掉整张图**。摘出来交给 `_relations_from`
+    # 按同一套过滤收下：认不出端点的丢一条、没写 why 的丢一条，树一个字不动。
     raw_relations: Any = []
-    if graph_mode and isinstance(raw, dict):
+    if isinstance(raw, dict):
         raw_relations = raw.pop("relations", []) or []
         root_raw = raw.get("root")
         if isinstance(root_raw, dict):
@@ -5853,9 +11212,19 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
     evidence = tuple(ctx.evidence) if ctx.evidence else None
     try:
         content, validated = validate_generated_content(
-            raw, sources=verify_sources or None, evidence=evidence)
+            raw, sources=verify_sources or None, evidence=evidence,
+            # 骨架那一步已经判过"这次只有 N 条"并记了 `BRANCHES_BELOW_MIN`：
+            # 再在出口用同一条下限判死，等于让那条降级路径一步也走不到（实测：
+            # `invalid_map` 与 `too_few_branches` 是同一条判据的两个出口）。
+            enforce_min_branches=not branches_degraded)
     except Exception as exc:  # noqa: BLE001 — 校验失败的原因就是要回给模型的文本
         return _fail("invalid_map", f"模型返回的导图不合法：{exc}")
+    if branches_degraded and not content.root.children:
+        # 放开的只是"少"，不是"没有"：一个光杆根节点没有任何可读内容，
+        # 那种图交给用户不如给一句明确的失败。
+        return _fail(
+            "too_few_branches",
+            "模型没给出任何一级分支（只有一个根节点），无法成图。", branches=0)
     diagnostics.extend(validated)
     truncated = _note_truncation(diagnostics, raw)
 
@@ -5885,24 +11254,37 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
                 ),
             ))
 
-    before_clip = _count_nodes(content.root)
-    clipped = 0
-    cut_ids: set[str] = set()
-    if before_clip > INITIAL_MAX_NODES:
-        original_root = content.root
-        content, clipped = _clip_tree(content, INITIAL_MAX_NODES)
-        cut_ids = _shortened_ids(original_root, content.root)
+    # ---- 超出可读性上限：不折、不裁，只报数 ------------------------------------------
+    #
+    # 这一段的历史有两代，都被撤掉了，撤的理由不一样：
+    #
+    #   `_clip_tree(content, initial_nodes)`  按前序砍尾巴。坏形态：后几条一级分支整条
+    #       消失；小配额下 3 支被砍成 1 支（用户选了 6 条分支，拿到 1 条）。
+    #   `_fold_tree(content, initial_nodes)`  把多出来的兄弟并成「其他 N 项」。坏形态：
+    #       为了少 5 个节点折掉 38 个——`cap=4` 那一趟在根上做的第一件事就是把后 4 条
+    #       分支整体收进一个节点（实测 85/8 支 → 47/5 支）。而且不可逆：被折掉的子树
+    #       已经不在树里，`node_expand` 是模型重新生成，拿不回原来那几个。
+    #
+    # 共同点是**替用户做了一个他没要求过的决定**：把内容拿走，换一个据说读得完的形状。
+    # 可读性是渲染层能处理的事（缩放、平移，以及将来画布上的折叠），内容层只该如实交付。
+    #
+    # 契约上限那一道**不需要在这里补**：超过 `MAX_TREE_NODES`(1000) 的产物在
+    # `_validate` 那一步就被整棵树拒掉（`invalid_map`），走不到这里——这也说明
+    # "存不下"从来是契约在管的事，`INITIAL_MAX_NODES` 从头到尾只是可读性口味。
+    tree_nodes = _count_nodes(content.root)
+    if tree_nodes > initial_nodes:
         diagnostics.append(Diagnostic(
-            level=DiagnosticLevel.warn, code="TREE_CLIPPED_TO_INITIAL",
+            level=DiagnosticLevel.info, code="TREE_OVER_READABILITY",
             message=(
-                f"模型返回了 {before_clip} 个节点，超过初次生成的 {INITIAL_MAX_NODES} 个上限，"
-                f"已保留前 {INITIAL_MAX_NODES} 个（尾部 {clipped} 个未保留）；"
-                "想要更大的树，请生成后用 node_expand 逐支展开"
+                f"模型写了 {tree_nodes} 个节点、{len(content.root.children)} 条一级分支，"
+                f"超过可读性参考值 {initial_nodes}：内容一个都没有折、也没有裁，"
+                "画布上每一处都在。嫌挤可以缩一档看图，或者删掉几支不需要的"
+                "（以前这里会把几条分支并成一行「其他 N 项」，那等于把结构丢掉）"
             ),
         ))
 
-    # 骨架的产物（颜色 / 图标 / flowgraph 的边）套上去。放在裁剪之后：端点表必须
-    # 用裁剪后还活着的 id 建，否则 `clean_edges` 会把边留在指向已消失节点的状态。
+    # 骨架的产物（颜色 / 图标 / flowgraph 的边）套上去。放在树定形之后：端点表必须
+    # 用最终还活着的 id 建，否则 `clean_edges` 会把边留在指向已消失节点的状态。
     #
     # 两段式跳过：它的颜色是结构那一次直接写在节点上的（一级分支由模型自己挑，
     # 不存在"骨架产物与树按第几支对齐"这件事），`raw_plan` 也是 None。
@@ -5911,12 +11293,19 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
             content, plan, raw_plan, diagram_type=diagram_type)
         diagnostics.extend(edge_diagnostics)
 
-    # 跨分支关系（两段式才有）。放在**裁剪之后**：端点表要按还活着的节点建，
-    # `_relations_from` 的第一道过滤就是"端点不在树里就丢"——拿裁剪前的表建，
-    # 留下来的会是几条指向已被砍掉的节点的虚线，而契约会因此拒收整张图。
+    # 跨分支关系（两段式才有）。放在树定形之后：端点表要按还活着的节点建，
+    # `_relations_from` 的第一道过滤就是"端点不在树里就丢"——拿一张旧表建，
+    # 留下来的会是几条指向已消失节点的虚线，而契约会因此拒收整张图。
     relation_drops: dict[str, int] = {}
-    if graph_mode:
-        relations, relation_drops = _relations_from(raw_relations, content)
+    #: 这一次收关系的上限：两段式 30（画布能放多少），三段式 8（规则里那个数，
+    #: `CROSS_REFERENCE_MAX`——超过 8 条正确的动作是合并节点）。放在这里而不是在
+    #: 调用处各写一遍：`data` 里的 `relation_limit` 与诊断里那句话必须同源。
+    relation_limit = GRAPH_MAX_RELATIONS if graph_mode else CROSS_REFERENCE_MAX
+    # 条件里带 `raw_relations`：三段式没写关系时**不进这里**（既不建空数组，也不
+    # 报一条"写了 0 条收下 0 条"的诊断——那是噪声）。
+    if graph_mode or raw_relations:
+        relations, relation_drops = _relations_from(
+            raw_relations, content, limit=relation_limit)
         if relations:
             content = content.model_copy(update={"relations": relations})
         if sum(relation_drops.values()):
@@ -5930,12 +11319,31 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
             ]
             declared = len(raw_relations) if isinstance(raw_relations, list) else 0
             diagnostics.append(Diagnostic(
-                level=DiagnosticLevel.warn, code="GRAPH_RELATION_DROPPED",
+                level=DiagnosticLevel.warn,
+                code="GRAPH_RELATION_DROPPED" if graph_mode else "CROSS_REFERENCE_DROPPED",
                 message=(
-                    f"模型写了 {declared} 条跨分支关系，收下 {len(relations)} 条"
-                    f"（上限 {GRAPH_MAX_RELATIONS}）："
+                    f"模型写了 {declared} 条交叉指认，收下 {len(relations)} 条"
+                    f"（上限 {relation_limit}）："
                     + "、".join(f"{name} {count} 条" for name, count in breakdown if count)
                     + "。被丢掉的不影响树，只是画布上少一根虚线"
+                ),
+            ))
+        if (not graph_mode and relations and not relation_drops.get("limited")
+                and len(relations) >= relation_limit):
+            # "顶满"与"被截"是两件事，所以是两条码：后者由上面那条说"超出上限 N 条"，
+            # 而这里说的是"模型自己写到了这个数就停"。实测（`scripts/
+            # measure_cross_reference_quota.py` 的现状臂）：5 次采样 `declared` 全是上限
+            # 值、`limited` 全是 0——顶满从不来自代码截断。既然不是代码截的，那就只剩
+            # "它压着几条该指认的没写"这一种解释，而这句话事后判不了（树上没有"这一次的
+            # 上限是多少"），所以它只能在这里报。
+            diagnostics.append(Diagnostic(
+                level=DiagnosticLevel.info,
+                code="CROSS_REFERENCE_AT_LIMIT",
+                message=(
+                    f"交叉指认正好写到上限 {relation_limit} 条，一条没丢：模型可能还有"
+                    "该指认的同核对没写进来。这不是错误（超了上限正确的动作是合并节点），"
+                    "但图上若有「同一件事在两支下各写一遍、却没有关系线」的地方，"
+                    "原因可能在这里"
                 ),
             ))
 
@@ -5988,15 +11396,66 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
     # 把同一批诊断算两次。
     #
     # `expandable` 要在快照上补一次：正式那一次打标在这条线之后（`_stamp_expandable`），
-    # 快照里被裁掉子节点的那些因此还是缺省的 `yes`——用户点开它以为还能长，点下去
-    # 却报 `too_deep`。这里对副本按同一张表补成 `unknown`（"没长完，不是到底了"）。
+    # 快照里的节点因此还是缺省的 `unknown` 之外的旧值。这里对副本按同一张表打一遍，
+    # 让"捡回来的那一份"与"最终交付的那一份"在三态上一致。
     if ctx.checkpoint is not None:
         snapshot = content.model_copy(deep=True)
-        _stamp_expandable(snapshot, {node_id: "unknown" for node_id in cut_ids},
-                          max_depth=mindmap_contract.MAX_TREE_DEPTH)
+        _stamp_expandable(snapshot, {}, max_depth=mindmap_contract.MAX_TREE_DEPTH)
         await ctx.checkpoint(_shape_output(
             snapshot, diagram_type=diagram_type,
             raw_plan=raw_plan, diagnostics=[]))
+
+    # ---- 结构自检回路（`MINDMAP_SELF_CHECK`，默认关，+1 次调用）-----------------
+    #
+    # **位置：结构那一次之后、说明那一次之前。** 三条理由：
+    #
+    #  1. 那一刻标签已经定稿：说明段只填 `detail`，它一个 `label` 都不会改，所以
+    #     再往后等，清单的输入一个字都不会多——只是把用户多按五秒；
+    #  2. 往前不行：结构之前树上只有骨架，下位节点还不存在，审出来的问题一半是
+    #     "这一支是空的"；
+    #  3. 它和说明段**串行**：说明段本身是两半并发，把它插在说明之后就是"并发跑完
+    #     再单独等一次"，插在之前则是"先把这一次等完、再并发写说明"。总耗时一样，
+    #     但前者的清单出来时用户已经在等最后一步了。
+    #
+    # **它不改树**（`content` 原样往下走）：精度 22/25 = 88%，自动落地会伤到那
+    # 12%，而合并不可逆。产出是清单 + 一条诊断，落地由用户决定——这也正是他要的
+    # "哪一支错了能定位"。
+    #
+    # **只在树上做**：鱼骨的一级是固定类别、流程的一级是阶段，`SELF_CHECK_PROMPT`
+    # 里那四类问题的措辞是按"分支"写的（与 `optimization` 的 tree-only 闸同一条理由）。
+    self_check_report: _SelfCheckReport | None = None
+    if diagram_type == "tree" and self_check_enabled():
+        self_check_report = await _run_self_check(content, ctx, topic=topic)
+        if self_check_report.skipped in ("error", "budget"):
+            if self_check_report.skipped == "budget":
+                reason = "本次运行的模型调用额度已用完"
+            else:
+                reason = (f"调用失败：{self_check_report.failure}"
+                          if self_check_report.failure else "调用出错")
+            diagnostics.append(Diagnostic(
+                level=DiagnosticLevel.warn, code="SELF_CHECK_SKIPPED",
+                message=(f"这次没做结构自检（{reason}）；这张图本身不受影响，"
+                         "只是没有那份「模型自己回头看到的问题」清单。"),
+            ))
+        elif self_check_report.counts:
+            head = "、".join(
+                f"{_SELF_CHECK_KIND_NAMES.get(kind, kind)} {count} 处"
+                for kind, count in sorted(self_check_report.counts.items(),
+                                          key=lambda pair: -pair[1]))
+            sample = "；".join(
+                f"「{issue['path']}」（{_SELF_CHECK_KIND_NAMES.get(issue['kind'], issue['kind'])}"
+                + (f"：{issue['problem']}" if issue["problem"] else "") + "）"
+                for issue in self_check_report.issues[:3])
+            diagnostics.append(Diagnostic(
+                level=DiagnosticLevel.info, code="SELF_CHECK_ISSUES",
+                message=(
+                    f"模型自检发现 {len(self_check_report.issues)} 处可能的问题（{head}）："
+                    f"{sample}"
+                    + ("…" if len(self_check_report.issues) > 3 else "")
+                    + "。**没有自动改**——这份清单是给你核对的，"
+                    "改哪个由你决定（清单在这一次运行的读数里）。"
+                ),
+            ))
 
     # ---- 第四步（三段式的第三段）：只写 detail ---------------------------------
     #
@@ -6005,29 +11464,225 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
     # `annotate_nli()` 都还没跑——那两个函数读的是**最终**的 detail，说明必须在它们
     # 之前落地。
     # 第三段：**分组节点不进清单**（`skip_ids`）。分组是分类名、没有内容，给它写一段
-    # 说明只会得到一句"这一组讲的是…"的空话，而它占掉的正是那二十节里某一节的输出
+    # 说明只会得到一句"这一组在讲什么"的空话，而它占掉的正是那二十节里某一节的输出
     # 预算。这一步因此**不因为分组多花一次调用**——它本来就是按节点数切两半的。
+    #
+    # `chapters` / `source` 只在按章切真的生效时才传：这条路唯一的输入是"哪一章"，
+    # 没有章就退回"整支/整份"那份证据（`MINDMAP_DETAIL_RETRIEVAL` 的两条前置条件）。
+    # 传的是**单份材料本身**：`_chapter_slices` 只在恰好一份材料时才产出章，两者同源。
     content, detail_report = await _fill_details(
-        content, ctx=ctx, topic=args.topic, sections=sections,
+        content, ctx=ctx, topic=topic, sections=sections,
         external_rules=external_rules, diagnostics=diagnostics,
-        skip_ids=group_ids, full_text=full_text)
+        # 两级骨架的分组节点不进这份清单：它是分类名，写出来只有一句"这一组在讲什么"
+        # 的空话，而它占掉的正是那二十节里某一节的输出预算。
+        skip_ids=[*group_ids],
+        full_text=full_text,
+        chapters=tuple(slice_chapters or ()),
+        source=sources[0] if slice_chapters else None,
+        # 每段说明写多长（`MINDMAP_DETAIL_SCALE`）：口径与节点配额同一行代码，
+        # `max(...)` 的理由也一样——外部检索补进来的那份也在这一次的 prompt 里。
+        material_chars=max(material_chars, full_text_chars))
 
-    # `expandable` 三态：被裁掉子节点的那些是**没长完**（`unknown`），不是"到底了"
-    # ——这个区别在这里最实，用户下一步就是点开某个节点继续展开，而把被裁的那几个
-    # 标成 `no`，界面上恰好是唯一能再长的地方灰着。
-    _stamp_expandable(content, {node_id: "unknown" for node_id in cut_ids},
-                      max_depth=mindmap_contract.MAX_TREE_DEPTH)
+    # `expandable` 三态：这一轮没有任何节点因为"装不下"被拿走（不折也不裁），所以
+    # 除了契约的 8 层算"到底了"，其余一律 `yes`——它们本来就能再展开。
+    _stamp_expandable(content, {}, max_depth=mindmap_contract.MAX_TREE_DEPTH)
+
+    # ---- 一级分支的概括（`MINDMAP_BRANCH_DIGEST`，默认关）---------------------
+    #
+    # 位置就在说明之后：一级分支已经是最终形态（分组 / 裁剪 / 配色全部落定），下位
+    # 节点的标题也定稿了，而 `check()` 还没跑（它是复核，该读最终内容）。往前挪到
+    # 结构那一步之后也调得通，但那时分支标题还是骨架原话，写出来的概括会在二十秒
+    # 后过期。
+    #
+    # 产物进 `content.branch_digests`（契约字段，**会落库**——"这一支讲什么"是这
+    # 张图的属性，刷新一次就没了的东西不该占契约位置，而每次重开都再调一次模型是
+    # 拿钱买一个本来就在手里的答案）。**不进 `data`**：`data` 是一次运行的读数。
+    #
+    # 关着时这一段一行都不执行：`content` 一个字节不动、`data` 的键集不变、模型
+    # 调用次数不变——`test_edges` 那批逐字节回归用例钉的就是这条。
+    digest_report: _BranchDigestReport | None = None
+    if diagram_type == "tree" and branch_digest_enabled():
+        content, digest_report = await _fill_branch_digests(content, ctx, topic=topic)
+        if digest_report.skipped in ("error", "budget"):
+            # 一句概括没写成不该让整棵树失败，但也不能沉默：用户开了开关、界面上却
+            # 只有数字，唯一的线索就是这一条。
+            reason = (
+                "本次运行的模型调用额度已用完" if digest_report.skipped == "budget"
+                else f"调用{('失败：' + digest_report.failure) if digest_report.failure else '出错'}"
+            )
+            diagnostics.append(Diagnostic(
+                level=DiagnosticLevel.warn, code="BRANCH_DIGEST_SKIPPED",
+                message=(
+                    f"一级分支的概括没写成（{reason}）；"
+                    "画布上的角标只显示「还有 N 个」，没有那句概括。"
+                ),
+            ))
+        elif digest_report.missing:
+            labels = {node.id: node.label for node in content.root.children}
+            head = "、".join(
+                f"「{labels.get(node_id, node_id)}」" for node_id in digest_report.missing[:5])
+            diagnostics.append(Diagnostic(
+                level=DiagnosticLevel.info, code="BRANCH_DIGEST_INCOMPLETE",
+                message=(
+                    f"{len(digest_report.missing)}/{digest_report.branches} 条一级分支没写出"
+                    f"概括（{head}{'…' if len(digest_report.missing) > 5 else ''}）；"
+                    "这几支的角标只显示「还有 N 个」。"
+                ),
+            ))
+
+    # ---- 收尾的确定性修复（零模型调用，`MINDMAP_AUTO_REPAIR`）-------------------
+    #
+    # **位置就在"七条结构规则"这一带，而且必须排在 `check()` 之前**：`check()` 是
+    # 复核、`repair()` 是动作。反过来（先报后修）的结果是诊断里躺着一批刚刚被修掉
+    # 的码，用户点开面板看到 116 条 `SINGLE_CHILD`、而树上一个都没有——一个"报的
+    # 和看到的不一致"的面板比没有面板更糟。
+    #
+    # **为什么要在这里修、而不是留给用户点「一键修复」**：修复的输入是模型这一次
+    # 写下的树，输出是同一棵树的去冗余版本，中间没有任何决策需要用户做——它就是
+    # "这一次生成"的一部分。放到界面上让用户点，等于让他为一段自己没看见过的中间态
+    # 付账（前端 `replaceContent` 的注释记着同一件事：撤销粒度按"用户按了几次扳机"
+    # 分）。在这里修完再 `publish_tree`，撤销栈里仍然是**一条**（这一次生成），
+    # 用户按一次 Ctrl+Z 回到生成之前——而不是"第 1 处修复之前"。
+    #
+    # **只修三条**（`AUTO_REPAIRABLE_CODES`）不是保守，是判据：剩下四条各自的不唯一
+    # 性是具体的——`NEAR_DUPLICATE_LABEL` 要人判（字面像不等于语义同，实测 40 对里
+    # 0 对真近义）、`SHALLOW_BRANCH` / `MISSING_DETAIL` 要模型写内容、`DEPTH_LIMIT`
+    # 没有可执行动作。把它们自动落地等于替用户做一次不可逆的决定。
+    #
+    # **只在树上做**：鱼骨的六根骨是并列类别、流程的阶段是各自独立命名空间，
+    # `check()` 那七条判据是按树的形状写的（与 `optimization/router.py::_TREE_ONLY`
+    # 同一条理由）。诊断在别的图型上照旧会响，但**动手改**是另一件事。
+    #
+    # **一个副作用要交代**：压链保留内层的 id，所以一级分支可能换 id，而概括
+    # （`branch_digests`）是按外层的 id 写的。那几条概括的键在树上已经不存在了——
+    # **不搬给内层**：那句话说的是"外层那支讲什么"，挂到另一个标题底下是错的归属。
+    # 契约不校验这张表的键（`MindMapContent.branch_digests` 的注释），渲染层按 id
+    # 查不到就不画，角标退回只显示数字。这里顺手把死键删掉，免得落库一份指向不存在
+    # 节点的表。
+    #
+    # **跨支重复的判据要跑在这次修复之前**（`duplicates` 在下面几行就取好了）：
+    # 压链会改 label（`外层 / 内层`），而 `_cross_branch_duplicates` 只比逐字。
+    # 先修后判的话，"两个一级分支下各写了一个「迁移学习」、而两支都只有这一个孩子"
+    # 这种形状会在修完之后变成「甲 / 迁移学习」与「乙 / 迁移学习」，判据就再也看不见
+    # 它了——**而那是模型真的写了两遍**。诊断说的是"模型写了什么"，不是"修完之后
+    # 还剩什么"，所以取修复之前的那一份（节点 id 在压链后仍然有效：压链保留内层 id）。
+    duplicates = _cross_branch_duplicates(content.root)
+    auto_repair: dict[str, Any] | None = None
+    #: 修复前的一级分支数。修复**能**把它压到 `MIN_BRANCHES` 以下（合并两个同名的一级
+    #: 分支就是 5 条变 4 条），而生成入口那道 `enforce_min_branches` 在修复**之前**就
+    #: 判完了——不留这个数，"修复把一张合规的图改成分支不足"这件事没人能量到。
+    branches_before = len(content.root.children)
+    if diagram_type == "tree" and auto_repair_enabled():
+        nodes_before = shapes.count_nodes(content)
+        outcome = repair_structure(content, codes=AUTO_REPAIRABLE_CODES)
+        if outcome.steps:
+            content = outcome.content
+            if isinstance(content, MindMapContent) and content.branch_digests:
+                top_level = {node.id for node in content.root.children}
+                kept = {key: text for key, text in content.branch_digests.items()
+                        if key in top_level}
+                if len(kept) != len(content.branch_digests):
+                    content = content.model_copy(update={"branch_digests": kept})
+        per_code: dict[str, int] = {}
+        for item in outcome.applied:
+            per_code[item.code] = per_code.get(item.code, 0) + 1
+        # 每一步做了什么：**这是"不悄悄改"的可查证据**。
+        #
+        # 诊断只说一句"N 处"，用户能接受"收尾帮我修了"的前提是**能查清改了哪些**
+        # ——每条都带 `RepairItem.message`（「把「甲」并进了同级同名节点「乙」：子树
+        # 取并集（2 + 1 个），引用取并集（0 条）」）与被动过的节点 id。上限 30 条：
+        # 实测真实产物单张最多 74 步（190 节点那张），全量塞进 `data` 会把一次运行的
+        # 读数变成一份日志；超出部分报数（`items_truncated`），不静默截断。
+        listed = [
+            {"code": item.code, "node_id": item.node_id, "message": item.message}
+            for item in outcome.applied[:AUTO_REPAIR_MAX_ITEMS]
+        ]
+        auto_repair = {
+            "steps": outcome.steps,
+            "codes": per_code,
+            # 看到了但没修的（引用并集超过契约上限、或被合并后子节点超过 50 个）。
+            # **必须报出来**：静默跳过会让"这棵树怎么还有一处重名"变成一个只在
+            # 用户那里发生、查不出来的问题。
+            "skipped": [
+                {"code": item.code, "node_id": item.node_id, "reason": item.reason}
+                for item in outcome.skipped
+            ],
+            "items": listed,
+            "items_truncated": max(0, outcome.steps - len(listed)),
+            "nodes_before": nodes_before,
+            "nodes_after": shapes.count_nodes(content),
+        }
+        if outcome.steps or outcome.skipped:
+            detail = "、".join(
+                f"{_AUTO_REPAIR_RULE_NAMES.get(code, code)} {count} 处"
+                for code, count in sorted(per_code.items(), key=lambda pair: -pair[1]))
+            diagnostics.append(Diagnostic(
+                level=DiagnosticLevel.info, code="STRUCTURE_AUTO_REPAIRED",
+                message=(
+                    f"生成收尾顺手修了 {outcome.steps} 处结构冗余"
+                    + (f"（{detail}）" if detail else "")
+                    + f"，节点 {nodes_before} → {auto_repair['nodes_after']}。"
+                    "只动了「修法唯一」的那几条：被并掉节点的子树、引用、说明都并进了"
+                    "保留者，没有删掉任何内容"
+                    + (f"；另有 {len(outcome.skipped)} 处没修（合并后超出契约上限或诊断"
+                       "过期），它们在结构体检里仍然看得到"
+                       if outcome.skipped else "")
+                    + "。"
+                ),
+            ))
+
+    # ---- 修完之后再量一遍：修复自己也可能造出"没人量"的缺陷 --------------------
+    #
+    # 这一段的来历是一个真实的回归：压链把两层的标题拼成一句长话（31 字的
+    # 「基础：CSS 布局与事件循环清楚 / 浏览器渲染流程回答不完整」），契约（200 字）不
+    # 管它、`check()` 七条码里也没有"标题太长"这一条，于是它一路交付到画布上才被
+    # `line-clamp-2` 截成半句。修法已经改了（`repair._joined_label`），但**"改对了"
+    # 与"以后不会再错"是两件事**：没有这一道闸，下一次改动会以同样的方式再漏一遍。
+    #
+    # 两处都跑、分别报，而不是把生成入口那条挪到后面：
+    #   生成入口那条（`LABEL_CLIPPED_TO_GENERATED`）说的是"**模型**写了超过 16 字的
+    #   标题，已截短"；交付树上那条（`LABEL_OVERLONG_IN_DELIVERY`）说的是"**这棵树
+    #   上**有节点会被截成半句"。合成一条就再也分不开"模型写长了"与"修复拼长了"。
+    #
+    # ★ `LABEL_OVERLONG_IN_DELIVERY` 已经搬进 `check()`（判据在
+    # `optimization/label_length.py`）：它是纯函数、只量 label 字数，而用户点
+    # 「检查与建议」时也必须看得见它。所以这里**不再自己量一遍**——本函数末尾那句
+    # `check(content)` 会把它带出来，两处都量就会在同一个列表里出现两条一样的码。
+    if isinstance(content, MindMapContent):
+        # 修复把一级分支压到下限以下：生成入口那道闸判的是修复**之前**的树，所以
+        # "合并两个同名一级分支"这条唯一能让它再掉一档的动作，修完没人复核。
+        branches_after = len(content.root.children)
+        if branches_before >= MIN_BRANCHES > branches_after:
+            diagnostics.append(Diagnostic(
+                level=DiagnosticLevel.warn, code="STRUCTURE_FEW_BRANCHES_AFTER_REPAIR",
+                message=(
+                    f"收尾修复把一级分支从 {branches_before} 条并成了 {branches_after} 条"
+                    f"（少于 {MIN_BRANCHES} 条），这棵树只剩 {branches_after} 支；"
+                    "合并的是同名分支，内容并进了保留者，要拆开可以撤销这一步"
+                ),
+            ))
 
     # 结构与语义两层复核（与 `_generate_deep` 的收尾同一份）：诊断只是提示，
     # 不影响这棵树能不能用——契约校验在上一步就决定过了。
-    diagnostics.extend(check(content))
+    #
+    # **剔掉 `check()` 里那条 `CROSS_BRANCH_DUPLICATE`**（判据只有一份，在
+    # `optimization/cross_branch.py`，`check()` 自然会产出它）。剔的原因是**判在
+    # 什么树上**：`check()` 跑在收尾修复**之后**，而这条诊断说的是"模型写了什么"，
+    # 它的判据必须跑在修复**之前**——压链会改 label（`外层 / 内层`），先修就判不到
+    # 了。所以这里用上面那个修前取好的 `duplicates` 自己说一遍，位置与文案都与把
+    # 判据搬走之前逐字相同（`test_cross_branch_duplicates_are_judged_before_the_repair`
+    # 钉着这个顺序）。
+    diagnostics.extend(item for item in check(content)
+                       if item.code != "CROSS_BRANCH_DUPLICATE")
     if verify_sources:
         diagnostics.extend(annotate_nli(content, verify_sources))
 
     # 跨支重复：分片那条路的结构性缺陷，也是这次回到一次生成要说清的那条收益。
     # **只报不删**（判据与理由见 `_cross_branch_duplicates`）。放在 `check()` 之后：
     # 它比同级重名更"远"，读诊断的人应该先看到结构问题、再看到内容重复。
-    duplicates = _cross_branch_duplicates(content.root)
+    #
+    # 判据本身跑在**修复之前**（见上面那一段最后一条注释）：这里只负责把它说出来，
+    # 所以这一行不再是计算，`duplicates` 早就取好了。
     if duplicates:
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.warn, code="CROSS_BRANCH_DUPLICATE",
@@ -6072,6 +11727,21 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
     # 这是"三条生成路径各产出自己的结构"落地的地方，也是整条流水线上唯一认识
     # `FishboneContent` / `FlowContent` 的一行。上面全部步骤都在树上跑（理由见
     # `_shape_output`），换形状只发生在交出产物之前这一刻。
+    #
+    # **核对这一步排在折形状之前**：它要往节点上挂引用，而折形状会把树拷进
+    # `bones[i].root` / `stages[i].root`——挂完之后再折，引用跟着一起过去；反过来
+    # 就要在两套结构上各挂一遍。
+    #
+    # `refs_before_verify` 只在开核对时量：下面那两条诊断（`EVIDENCE_UNUSED` /
+    # `MATERIAL_UNUSED`）问的是"生成那一步给的证据有没有被用上"，核对补的引用不算
+    # 数——让它算进去，一次"模型一条都没抄"就会被核对挂上的几条洗成"用上了"。
+    # 开关关着时它是 None，那两条诊断读到的仍是 `kept_refs`，与加这段之前逐字节相同。
+    refs_before_verify: int | None = None
+    verify_data: dict[str, Any] | None = None
+    if verify_step.verify_enabled() and isinstance(content, MindMapContent):
+        refs_before_verify = shapes.count_refs(content)
+        verify_data = await _verify_after_generate(
+            content, ctx=ctx, sources=verify_sources, diagnostics=diagnostics)
     content = _shape_output(
         content, diagram_type=diagram_type, raw_plan=raw_plan,
         diagnostics=diagnostics)
@@ -6079,6 +11749,9 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
     ctx.publish_tree(content)
     count = shapes.count_nodes(content)
     kept_refs = shapes.count_refs(content)
+    # 引用条数**两处口径各一个名字**：生成那一笔用 `generated_refs`（核对之前量的），
+    # 交付时树上有几条用 `kept_refs`。开关关着时两者恒等。
+    generated_refs = kept_refs if refs_before_verify is None else refs_before_verify
 
     # 证据拼进了 prompt、树上却一条引用都没留下：`rag` 形态下唯一没有信号的失败面
     # ——"把证据给了模型"与"模型用了证据"在产出上长得不一样，而失败的样子却与
@@ -6089,7 +11762,7 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
         for branch in evidences if branch is not None
         for entry in branch.payload
     })
-    evidence_unused = bool(evidence_total) and not kept_refs
+    evidence_unused = bool(evidence_total) and not generated_refs
     if evidence_unused:
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.warn, code="EVIDENCE_UNUSED",
@@ -6105,7 +11778,7 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
     # prompt 里"是既成事实，零引用只能是模型没抄（提示词/模型问题），没有"检索
     # 没召回"这一档可能；混进 `EVIDENCE_UNUSED` 会让"分支标题写歪了"与"全文给了
     # 也不抄"在遥测里再也分不开，而用户能做的动作完全不同。
-    material_unused = bool(full_text) and bool(sections) and not kept_refs
+    material_unused = bool(full_text) and bool(sections) and not generated_refs
     if material_unused:
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.warn, code="MATERIAL_UNUSED",
@@ -6124,7 +11797,7 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.warn, code="GENERATION_WITHOUT_EVIDENCE",
             message=(
-                f"{reason}：这张图只基于主题「{args.topic}」生成，"
+                f"{reason}：这张图只基于主题「{topic}」生成，"
                 "没有任何材料依据，节点上也不会有引用"
             ),
         ))
@@ -6195,7 +11868,7 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.info, code="GENERATION_EXTERNAL_DISABLED",
             message=(
-                f"{EXTERNAL_DISABLED_NOTE}（主题「{args.topic}」）"
+                f"{EXTERNAL_DISABLED_NOTE}（主题「{topic}」）"
                 "打开联网检索再生成，引用就能逐字校验、点回原文"
             ),
         ))
@@ -6205,7 +11878,7 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.warn, code="GENERATION_WITHOUT_EXTERNAL",
             message=(
-                f"{external_note}：这张图只基于主题「{args.topic}」生成，"
+                f"{external_note}：这张图只基于主题「{topic}」生成，"
                 "没有外部资料依据，节点上也不会有指向原文的引用"
             ),
         ))
@@ -6234,7 +11907,7 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
             summary += EXTERNAL_DISABLED_NOTE
         else:
             summary += (
-                f"{external_note}，这张图只基于主题「{args.topic}」生成，"
+                f"{external_note}，这张图只基于主题「{topic}」生成，"
                 "节点上不会有引用；要引用真实出处，请换一个更常见的主题词后重试。"
             )
     if external_used_note:
@@ -6250,11 +11923,6 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
             f"本次把 {len(sections)} 份材料的全文（合计 {full_text_chars} 字）整份给了模型，"
             "但这张图的节点没有留下任何引用（模型没写，或写了没通过逐字校验）；"
             "全文就在上下文里，这不代表「材料里没有相关内容」。"
-        )
-    if clipped:
-        summary += (
-            f"节点数超过初次生成的 {INITIAL_MAX_NODES} 个上限，已保留前 "
-            f"{INITIAL_MAX_NODES} 个；想要更大的树，用 node_expand 逐支展开。"
         )
     if detail_report["requested"] and detail_report["filled"] < detail_report["requested"]:
         # 只在**没补全**的时候说一句：补全是常态（结构那一轮按提示词留空、第三段
@@ -6277,15 +11945,31 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
         #
         # 两段式没有"骨架定的条数"这个概念（一级分支就是树的最外层，模型直接写进
         # 树里），所以报**落树后的**实际条数——这是同一个问题的答案，只是来源不同。
-        "planned_branches": len(plan.flat) if plan is not None else len(content.root.children),
-        # 初次规模的两个上限：报出来才能解释"为什么这棵树只有这么深/这么大"。
-        # 两者都是既有常量，这次改动没有动它们。
-        "node_limit": INITIAL_MAX_NODES,
+        #
+        # 数的那一层走 `shapes.top_branches`，与下面 `branches` 的 `_top_level_rows`
+        # 是同一个口径（树是一级分支、鱼骨是六根骨、流程是各阶段）。**不写
+        # `content.root.children`**：那样写等于要求"走到这里的 `content` 一定是树"，
+        # 而那个保证在三百行之外——`plan is None` 只出现在两段式成功那一条
+        # （`if graph_mode:` 的 if 分支），`graph_mode` 只在 `diagram_type == "tree"`
+        # 时为真，`diagram_type` 是一次快照，`_shape_output` 收的是同一个值。四步
+        # 推理都对才成立；其中任何一步改了（给两段式加鱼骨、出口的返回约定变了），
+        # 症状是 `AttributeError` 打穿整次生成，而不是"这一支数错了"。
+        "planned_branches": (
+            len(plan.flat) if plan is not None else len(shapes.top_branches(content))),
+        # 初次规模的两个参考值：报出来才能解释"为什么这棵树只有这么深/这么大"。
+        # 节点那一个是**可读性参考值**（不是配额，也不是裁剪线：超过它只记一条
+        # `TREE_OVER_READABILITY`，节点一个不少；真正的硬边界是契约的
+        # `MAX_TREE_NODES`）。
+        # 深度上限仍是常量——材料量只改规模，不改层数（层数由可读性定）。
+        "node_limit": initial_nodes,
         "depth_limit": INITIAL_MAX_DEPTH,
-        # 两个来源：输出被截断（`SalvagedOutput`）、节点被裁剪。都是"少了一块"
-        # 而不是失败，而 `ok=true` 与"完整成功"长得一模一样。
-        "partial": bool(truncated or clipped),
-        "cut_nodes": clipped,
+        # 唯一来源是输出被截断（`SalvagedOutput`）：这条路上没有折叠、也没有裁剪，
+        # 所以"少了一块"只可能来自模型没写完。`ok=true` 与"完整成功"长得一模一样，
+        # 这个位就是它们之间唯一的差别。
+        "partial": bool(truncated),
+        # 这条路上恒为 0（不折也不裁），留着是为了与 `mindmap_generate_deep` 的 data
+        # 同形——读这两个工具产物的脚本，不该因为换了工具就少一个键。
+        "cut_nodes": 0,
         # 跨支重复的**节点数**（判据见 `_cross_branch_duplicates`）：库里那张
         # 56 节点的分片图量出来是 6（3 个说法各写 2 遍），这个数就是这次改动最想
         # 改善的指标。只在诊断里说一句"有重复"的话，事后比较两条路还得人肉数。
@@ -6340,6 +12024,70 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
         },
         "diagnostics": [item.model_dump() for item in diagnostics],
     }
+    if digest_report is not None:
+        # 只有开关开着、且真的走到了那一步才有这个键（关着时 `data` 的键集与改动
+        # 之前逐字节相同——回归用例比的是键集，不只是值）。与 `data["input"]` /
+        # `data["verify"]` 同一条规矩。
+        #
+        # 账放这里、产物放契约：`branch_digests` 是这张图的属性（要落库），而"这次
+        # 调了几秒、输入输出多少 token、哪几支没写出来"是一次运行的读数。
+        data["branch_digest"] = digest_report.account()
+    if self_check_report is not None:
+        # 开关开着、图型是树才有这个键（关着时 `data` 的键集与接线之前逐字节相同
+        # ——回归用例比的是键集，不只是值）。与 `data["branch_digest"]` 同一条规矩：
+        # 账进读数，产物留在这份 `data` 里而不是给契约加字段——"这次自检说了什么"
+        # 是一次运行的读数，不是这张图的属性（用户没改它，图不该因为它变脏）。
+        #
+        # **这也就是那份清单唯一的去处**：诊断只说一句"N 处"，可指认性（哪个节点、
+        # 什么问题、怎么改）在这里。前端与脚本读的都是这一份。
+        data["self_check"] = self_check_report.account()
+    if auto_repair is not None:
+        # 开关关着 / 非树图型时没有这个键（那时 `data` 的键集与接线之前逐字节相同
+        # ——回归用例比的是键集，不只是值）。开关**默认开**，所以缺这个键等于
+        # "这次收尾没做确定性修复"，是一个需要能读出来的状态。
+        #
+        # 报的是读数而不是产物：树上已经没有那些冗余了（`check()` 也报不出来），
+        # 而"修了几处、哪几条规则动手、少修了几处"只能从这里读。
+        data["auto_repair"] = auto_repair
+    if shape.skip != "off":
+        # 开关开着才有这个键（关着时 `data` 的键集与改动之前逐字节相同——回归用例比的
+        # 是键集，不只是值）。放进 `data` 而不是给 `Node` / 契约加字段：`data` 是
+        # `dict[str, Any]`，而"这一次从输入里读到了什么"本来就是一次运行的读数，
+        # 不是这张图的一部分。诊断只留失败那一档，成功的读数在这里（一次运行一条 info
+        # 诊断是噪声——`data` 才是给脚本与界面看的地方）。
+        data["input"] = {
+            "original": shape.original,
+            "topic": shape.topic,
+            "chars": {"original": len(shape.original), "topic": len(shape.topic)},
+            "source": shape.source,
+            "intent": shape.intent,
+            "questions": list(shape.questions),
+            "constraints": list(shape.constraints),
+            "seconds": shape.seconds,
+            # 这一次看的是哪段文本（`goal` = 用户原话 / `topic` = 工具参数）。这一位
+            # 之所以必须报：同一句原话两种输入给出的 constraints 差两条，而"提取不全"
+            # 与"提取不准"在读数上长得一模一样，只有这一位能分开。
+            "from": shape.read_from,
+            # 自检的账：四类线索扫到几处、接住几处、补了哪几条、哪几条因为超上限没补。
+            # 它证明"补进 constraints 的那几条是原文片段"，不是模型改写。
+            "selfcheck": shape.selfcheck,
+            # 这一步的代价：一次提取的输入 token 估算。它能与"这一次少走的那条路"
+            # 直接比较——关着时那一行主题是一整句话，开着时它是一个名词短语。
+            "prompt_tokens": shape.prompt_tokens,
+            # 没提取的四个原因（`off` 不会到这里）：`short` / `empty` / `budget` /
+            # `failed` / `unshaped` / `no_topic`。前两个是设计，后四个在上面有诊断。
+            "skip": shape.skip,
+            "threshold": INPUT_EXTRACT_MIN_CHARS,
+        }
+    if verify_data is not None:
+        # 只有真的开了核对才有这个键（开关关着时 `data` 的键集与加这段之前逐字节
+        # 相同——回归用例比的是键集，不只是值）。
+        #
+        # 三态**只能进这里**：`Node` 是 `extra="forbid"`，给它加字段就要重导
+        # `openapi.json` 与 `schema.d.ts`；`data` 是 `dict[str, Any]`，形状自由，
+        # 而"哪个节点是 supported / unverified / contradicted"本来就是一次运行的
+        # 读数，不是这棵树的一部分。前端要按状态过滤时读的就是这份表。
+        data["verify"] = verify_data
     if plan is not None and plan.grouped:
         # 只有真的分成两级时才有这个键：扁平时 `data` 的键集与这次改动之前逐字节
         # 相同（`test_edges.py` 的 `TestTreeIsByteIdentical` 比的就是键与值）。
@@ -6366,7 +12114,21 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
             "queries": titles[:GRAPH_QUERY_LIMIT],
             "relations": len(content.relations),
             "relation_drops": {k: v for k, v in relation_drops.items() if v},
-            "relation_limit": GRAPH_MAX_RELATIONS,
+            "relation_limit": relation_limit,
+            "relation_kinds": sorted({
+                relation.kind.value for relation in content.relations
+                if relation.kind is not None
+            }),
+        }
+    if not graph_mode and raw_relations:
+        # 三段式的交叉指认账（`CROSS_REFERENCE_RULES`）。**只在模型真写过时才出现**：
+        # 一个恒为 0 的键会让"这条路有没有关系规则"与"模型这次没写"看起来一样。
+        # 与上面 `graph` 那个键互斥（`not graph_mode`），键集不会重叠。
+        data["cross_reference"] = {
+            "declared": len(raw_relations) if isinstance(raw_relations, list) else 0,
+            "relations": len(content.relations),
+            "relation_drops": {k: v for k, v in relation_drops.items() if v},
+            "relation_limit": relation_limit,
             "relation_kinds": sorted({
                 relation.kind.value for relation in content.relations
                 if relation.kind is not None
@@ -6408,6 +12170,27 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
                 "".join((source.text or "") for source in sources)),
         }
 
+    if slice_report is not None:
+        # 只有真的走了按章切才有这个键（开关关着 / 没切成时 `data` 的键集与加这条路
+        # 之前逐字节相同）。三个数回答三个不同的问题：切了几章（分母）、每章给了
+        # 几个节点的预算（分子）、引用在哪一步被丢掉（覆盖率为什么不是 100%）。
+        data["section_slice"] = {
+            "chapters": slice_report["chapters"],
+            "calls": slice_report["calls"],
+            "per_branch_nodes": slice_report["per_branch_nodes"],
+            "depth": slice_report["depth"],
+            "truncated_chapters": slice_report["truncated"],
+            "failed_chapters": [item["chapter"] for item in slice_report["failed"]],
+            "skipped_chapters": slice_report["skipped"],
+            "nodes": slice_report["nodes"],
+            "refs": {
+                "located": slice_report["refs_located"],
+                "ambiguous": slice_report["refs_ambiguous"],
+                "dropped": slice_report["refs_dropped"],
+            },
+            "seconds": slice_report["seconds"],
+        }
+
     if diagram_type != "tree":
         # 图型与附加边：`diagram_type` 是**输入**，`edges` 是**产出**。"选了流程图
         # 但一条边都没画出来"与"选了思维导图"在树上长得一样，而前者是要去补的动作。
@@ -6420,52 +12203,6 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
             "edges": len(content.edges) if not isinstance(content, FishboneContent) else 0,
         }
     return ToolResult(ok=True, content=summary, data=data)
-
-
-def _cross_branch_duplicates(root: Node) -> list[tuple[str, list[str]]]:
-    """跨分支重复的节点：`(label, [出现在哪些父节点下])`。
-
-    这是分片那条路的**结构性缺陷**，也是这次回到一次生成要说清的那条收益：分片
-    每支展开时只看得到自己那条标题链，兄弟支写了什么它不知道（`PLAN_PROMPT` 里
-    "彼此覆盖的范围不重叠"模型并不听），于是同一个说法会挂在两条分支下。一次
-    生成时全部骨架在同一份响应里，模型至少有可能看住；这里数的是"它看住没有"。
-
-    **判据是 label 级**（归一化后逐字相同、且不在同一条祖先链上），**不要求
-    detail 也相同**。这一条是拿真实数据校准出来的，不是拍的：库里那三张
-    `机器学习的主要方向`（56/57 节点）各有 3 个 label 跨支重复、共 6 个重复节点
-    （「Python库与框架」「半监督与强化学习」「无监督学习：无标注找结构」），
-    而它们的 detail **各不相同**——按"连 detail 也要相同"判，这条诊断对真实
-    缺陷完全瞎掉（量出来 0）。
-
-    为什么 label 相同就够了：同一个概念挂在两条一级分支下，无论说明怎么写，
-    用户都会看到两块内容在讲同一件事；而"交叉指认"（两支都要提到同一个概念）
-    正确写法是指向已有节点，不是复制一份。
-
-    保守的那一半在**不做语义归一**：`无监督学习` 与 `非监督学习`、`监督学习` 与
-    `有监督学习` 不算重复（不确定就别报）。宁可漏，不误报——这条诊断不删任何
-    节点，只把"哪几句写了两遍"摆出来，误报会让整条信号变成噪声。
-
-    只报不删：留哪一处是用户的决定。
-    """
-    found: dict[str, list[tuple[str, ...]]] = {}
-    stack: list[tuple[Node, tuple[str, ...]]] = [(child, ()) for child in root.children]
-    while stack:
-        node, chain = stack.pop()
-        label = re.sub(r"\s+", "", node.label or "")
-        if label:
-            found.setdefault(label, []).append((*chain, node.label))
-        for child in node.children:
-            stack.append((child, (*chain, node.label)))
-    duplicates: list[tuple[str, list[str]]] = []
-    for label, places in found.items():
-        if len(places) < 2:
-            continue
-        # 同一条祖先链上的两处不算跨支（父子同一句话是另一类问题，`check()` 管）。
-        parents = {place[:-1] for place in places}
-        if len(parents) < 2:
-            continue
-        duplicates.append((label, sorted("/".join(place[:-1]) or "根" for place in places)))
-    return duplicates
 
 
 async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
@@ -6609,6 +12346,21 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
     # 它夹住下面每一个"这一次要几个节点"的量，所以要求量永远装得进单次输出。
     per_call_nodes = _nodes_per_call(ctx, system=BRANCH_EXPAND_PROMPT)
     diagnostics: list[Diagnostic] = []
+    # 入图那一步的账。与 `_generate` 同一份判断（开关关着时恒为 None）。
+    if intake.ingested is not None:
+        diagnostics.append(_graph_ingest_diagnostic(intake.ingested))
+    for reason in intake.graph_ingest_skip:
+        skip = _graph_ingest_skip_diagnostic(reason)
+        if skip is not None:
+            diagnostics.append(skip)
+    if intake.library is not None:
+        # 与 `_generate` 同一份诊断。**这条路只说骨架那半句**：库片段在这条路上只进
+        # 骨架那次调用（定一级分支），不进每支的展开——把 5 段库原文拼进 20 次展开
+        # 是 20 倍的输入代价。所以这里的 `LIBRARY_SUPPLEMENT` 文案不能声称"引用可以
+        # 照抄"，改由 `_library_supplement_diagnostic(..., cite=False)` 说清。
+        note = _library_supplement_diagnostic(intake.library, cite=False)
+        if note is not None:
+            diagnostics.append(note)
     # 思维模型两条路都要拼：骨架决定怎么分块，展开决定每块怎么拆。
     thinking = thinking_block(ctx.request.thinking_model)
 
@@ -6664,7 +12416,42 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
     if not ctx.reserve_model_call():
         return _fail("budget_exhausted", "本次运行的模型调用额度已用完，连骨架都出不了，无法分片生成。")
     ctx.extra_model_calls += 1
-    outline = _skeleton_outline(sources) if slicing else ""
+    # 混合材料与整树那条**共用同一个调用**（`_mixed_outline`）：两条路对同一批材料
+    # 必须给出同一个骨架来源，否则只会在把分片重新注册回 `create` 的那天才暴露
+    # （`AGENTS.md` 关于两条生成路的那条要求）。`slicing` 为假时整段跳过，一个字符
+    # 都不算——这条路上没有可检索正文时骨架本来就不看材料。
+    mixed = _mixed_outline(sources) if slicing else None
+    outline = (
+        _render_outline(mixed.chapters, sources) if mixed is not None
+        else (_skeleton_outline(sources) if slicing else ""))
+    if mixed is not None and mixed.supplement.block:
+        outline = outline + "\n\n" + mixed.supplement.block
+    # 第三档（`_graph_outline`）在这里**必须同步接**：分片与整树共用骨架那一次调用
+    # 的输入，只接一条会得到一个"两个入口对同一批材料给出不同骨架来源"的分叉，
+    # 而那种分叉只在把分片重新注册到 `create` 的那天才暴露（见 `AGENTS.md` 关于
+    # 两条生成路的那条要求）。判据与整树那条完全一样：目录不可用时才问图谱。
+    graph_outline = ""
+    if mixed is not None:
+        diagnostic = _mixed_diagnostic(mixed)
+        if diagnostic is not None:
+            diagnostics.append(diagnostic)
+    elif slicing and not outline:
+        graph_outline, graph_outline_entities, graph_skip = (
+            _graph_outline_attempt(sources))
+        if graph_outline:
+            outline = graph_outline
+            diagnostics.append(Diagnostic(
+                level=DiagnosticLevel.info, code="GRAPH_OUTLINE_USED",
+                message=(
+                    f"材料抽不出章节标题（{material_chars} 字），改用图谱里的 "
+                    f"{graph_outline_entities} 个概念定骨架。"),
+            ))
+        else:
+            # 与整树那条逐字同一个出口（`AGENTS.md`：两条生成路对同一批材料必须给出
+            # 同一个骨架来源，否则只会在重新注册分片的那天才暴露）。
+            skip = _graph_outline_skip_diagnostic(graph_skip, graph_outline_entities)
+            if skip is not None:
+                diagnostics.append(skip)
     # ---- 图型的唯一判定点 -------------------------------------------------------
     # **请求给了就用请求的，没给才用工具参数。** 这一行是"用户说了画流程图"能被
     # 兑现的全部原因：模型看不见界面，`diagram_type` 这种"可以填也可以不填"的工具
@@ -6703,17 +12490,43 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
     base_plan = (
         PLAN_PROMPT if diagram_type == "tree"
         else FLOW_PLAN_PROMPT if diagram_type == "flowchart"
-        else FISHBONE_PLAN_PROMPT
+        # 与整树那条逐字同一处（`AGENTS.md`：骨架被两条生成路共用）。
+        else fishbone_plan_prompt()
     )
     plan_system = base_plan if slicing else (
         base_plan + "\n" + CONTENT_FREEDOM_CONTRACT + DETAIL_NO_SOURCE_RULES)
+    # 库补了片段时把后一句换掉（与 `_generate` 同一处、同一个理由）：user 末尾正摆着
+    # 库里的原文，再说"没有可标出处的材料"会让骨架照旧凭主题铺分支。
+    library_block = (
+        "\n\n" + _library_evidence_section(intake.library, cite=False)
+        if intake.library is not None and intake.library.hits else "")
+    if library_block and not slicing:
+        plan_system = base_plan + "\n" + CONTENT_FREEDOM_CONTRACT
+    # 与整树那条同一句、同一位置（理由见 `_generate` 里那段注释）：它要在
+    # `PLAN_PROMPT` 的「目录为空时自行归纳」之后，才压得住那一句。
+    if graph_outline:
+        plan_system += GRAPH_PLAN_RULES
+    elif mixed is not None:
+        # 与整树那条逐字同一处（`AGENTS.md`：骨架被两条生成路共用）。
+        plan_system += (
+            _mixed_plan_rules(mixed.supplement.items)
+            if mixed.supplement.block
+            else _mixed_plain_rules(mixed.plain))
+    # 与整树那条逐字同一句、同一位置（`MATERIAL_AS_OBJECT_RULES`）：那条路拼了这条
+    # 判据而这条不拼时，两个入口对同一批材料给出的骨架不是同一个（这条分叉被
+    # `test_mixed_skeleton.py::test_both_generation_paths_compose_the_same_skeleton` 钉着）。
+    if sources:
+        plan_system += MATERIAL_AS_OBJECT_RULES
     try:
         raw_plan = await ask_model(
             plan_system,
             _plan_ask(
-                args.topic, args.branches, outline=outline,
+                args.topic, outline=outline,
+                # 与整树那条逐字同一处（`AGENTS.md`：骨架被两条生成路共用，
+                # 只改一条会得到一个"两个入口对同一批材料给出不同骨架"的分叉）。
+                materials=_material_inventory(sources, has_structure=bool(outline)),
                 diagram_type=diagram_type,
-            ) + hint_block)
+            ) + hint_block + library_block)
     except GenerationError as exc:
         return _fail("generation_failed", f"骨架生成失败：{exc}")
 
@@ -6738,15 +12551,8 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
     # 只给真的要上画布的那几条分配，被丢掉的尾巴不参与配色，否则"第 4 支拿到
     # 第 4 个颜色"这种事会因为一条被截掉的分支而错位。
     branches = _fill_branch_colors(branches)
-    titles = [branch.label for branch in branches]
-    # 数量只做宽容校验（允许 ±1）。为了一两条差异整张重来，成本是又一轮全额调用，
-    # 而多一条少一条对这张图并不致命；即使超出宽容范围也用实际返回的继续，
-    # 只记一条诊断说明"没按要求的条数走"。
-    if not args.branches - 1 <= len(titles) <= args.branches + 1:
-        diagnostics.append(Diagnostic(
-            level=DiagnosticLevel.warn, code="SKELETON_SIZE_OFF",
-            message=f"请求 {args.branches} 条一级分支，模型给了 {len(titles)} 条，已按实际条数继续。",
-        ))
+    # 条数**只做结构下限校验**，没有上限也没有期望值：一级分支有几条由材料与模型
+    # 决定（见 `NO_BRANCH_CAP_RULE`），这里不再出现"请求几条、给了几条"那条诊断。
 
     # 分支节点的 id 在骨架阶段就定好：展开是并发跑的，合并时要按 id 把要点挂回去，
     # 而树这时还不存在——只能先分配 id，合并时一次性落进树里。
@@ -7534,6 +13340,12 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
         {id_map.get(raw_id, raw_id): state for raw_id, state in slot_states.items()},
         max_depth=mindmap_contract.MAX_TREE_DEPTH,
     )
+
+    # `origin` 同理，而且**必须**在这里刷：这条路把节点做成 `add` 草案交给
+    # `apply_ops` 落树，而 op 执行器把所有 add 出来的节点记成 `manual`（那是编辑轮
+    # 的语义）。不刷的话，一张分片生成出来的整图会被界面说成"不来自生成链路"——
+    # 每一支都检索过、每一条引用都逐字核过，那句话会劝用户"不必处理"。
+    _stamp_origin(content)
 
     # 第五步：确定性验收，全部用代码，不调模型。整树重跑一次契约校验——
     # `apply_ops` 内部也做了，但"骨架没有任何要点"时不会经过它（没有 op 可应用），
@@ -8342,6 +14154,27 @@ def _stamp_expandable(
         node.expandable = "no" if depth >= max_depth else stamps.get(node.id, "yes")
 
 
+def _stamp_origin(content: DiagramContent) -> None:
+    """把"这些节点是生成链路写的"刷进整棵树。就地改，不 `model_copy`。
+
+    与 `_stamp_expandable` 同一条位置规矩：**打标紧跟在树定形之后**，因为它是
+    "这一次写入"的事实，越晚写越容易漏掉某条收尾路径（那条路径之后还有整树
+    `model_validate`，写坏了会直接判 `invalid_tree`——那正是我们要的）。
+
+    为什么**整棵**刷而不是在建节点的每一处各写一次：生成这条路里造节点的口子有
+    五个（骨架、两级分支、分片 `emit` 的 add 草案、切片、单节点展开），逐个写等于
+    给将来新加的那个口子留一个静默的 `unknown`——而 `unknown` 在界面上长得像
+    "旧图"，用户会读到一句不该出现在新图上的话。收口在"这一次的树"上，一个口子
+    都不用数。
+
+    **没有 `origin` 参数**：这个函数只服务一件事（生成产出 → `generated`）。加一个
+    参数就会有第二个取值，而"哪些节点算生成链路"是这里判的事，不该由调用方各自
+    决定；编辑轮那是另一条路（`ops._apply_add`），不是这条的参数。
+    """
+    for node, _depth in shapes.walk_depths(content):
+        node.origin = "generated"
+
+
 def _walk_depths(root: Node):
     """`(节点, 层号)`，root 为 1。与 `_depth_of` 同一口径。"""
     stack: list[tuple[Node, int]] = [(root, 1)]
@@ -8656,8 +14489,10 @@ def _expand_reference(ctx: RunContext, chain: Sequence[Node], sources: list[Sour
                       ) -> tuple["_BranchEvidence | None", dict[str, Any]]:
     """为这次展开单独检索一次：**只查选中节点**，不重跑整支。
 
-    `top_k` 用单支口径（`DEEP_BRANCH_TOP_K = 3`）：一条父块 450–700 字，三条足够
-    一次 2–4 个节点的展开，再多只是把同一段材料换个开头。
+    `top_k` 用单支口径（`DEEP_BRANCH_TOP_K = 3` 是**下界**，实际条数由
+    `DEEP_BRANCH_KEEP` 按分数定，3–6 条）：一条父块 450–700 字，三条已经够一次
+    2–4 个节点的展开；多出来的那几条是同分的补充，不是"同一个开头换个说法"
+    （实测第 4–10 条 94% 落在不同父块，见 `DEEP_BRANCH_KEEP` 的注释）。
 
     **不占 `max_tool_calls`**：检索发生在工具内部（与 `_generate_deep` 的按支检索
     同一条规矩），模型看到的仍然只有一次 `node_expand` 调用。这不只是计费口径：
@@ -8674,6 +14509,7 @@ def _expand_reference(ctx: RunContext, chain: Sequence[Node], sources: list[Sour
         return None, {"query": "", "hits": 0, "skipped": "空查询"}
     hits = search_parent(sources, query, DEEP_BRANCH_TOP_K,
                          library=library_search_enabled(),
+                         keep=branch_keep(),
                          drop_external=library_drop_external())
     if not hits:
         return None, {"query": query, "hits": 0, "top_k": DEEP_BRANCH_TOP_K}
@@ -8848,6 +14684,11 @@ async def _expand(args: ExpandArgs, ctx: RunContext) -> ToolResult:
             label=item.label,
             detail=item.detail,
             source_refs=owned,
+            # 这一批是**生成链路**写的（检索 → 提示词 → 逐字核验都在上面走过了），
+            # 所以是 `generated`。**只标这一批**：树上原有的节点各自保留自己的
+            # `origin`——一次展开不该把用户手加的节点改写成"模型写的"，那会让
+            # "没找到出处，可以补材料"套到一批本来就没有原文的节点上。
+            origin="generated",
         ))
     refs_dropped += _verify_expand_refs(new_nodes, sources, evidence)
     refs_kept = sum(len(child.source_refs) for child in new_nodes)
@@ -9076,7 +14917,10 @@ async def _fill_details_tool(args: FillDetailsArgs, ctx: RunContext) -> ToolResu
     filled, report = await _fill_details(
         current, ctx=ctx, topic=topic, sections=sections,
         external_rules=external_rules, diagnostics=diagnostics,
-        instruction=args.instruction)
+        instruction=args.instruction,
+        # 续写这条路的材料是**按引用找回来的那些来源**（`_expand_sources`），
+        # 口径同样是它们的正文字数。找不到来源时是 0 → 退回常量区间。
+        material_chars=sum(len(source.text or "") for source in sources))
     requested = int(report.get("requested") or 0)
     applied = int(report.get("filled") or 0)
     skipped = report.get("skipped")
@@ -9160,6 +15004,10 @@ def _material_inputs(sources: list[Source]) -> list[str]:
 
     它的边界很小且是刻意的——只在前 200 字、只在这个开关打开时。planner 判断"该用
     哪些词、范围有多大"本来就需要看一眼材料长什么样，只给标题它只能靠猜。
+
+    骨架那一次还有**第四条**线索：`_material_inventory` 的材料清单（份数 / 每份文件名
+    与字数）。它比上面三条都窄——**不含正文**，只有结构——所以它不属于"正文进 prompt"
+    这条路，但它是同一个问题的答案："让骨架知道这次的材料长什么样"。四条一起看才完整。
 
     所以"正文不出进程"这句话**不成立**，准确的说法是：检索片段（`rag_query` 的返回、
     按支检索的命中）、全塞时的整份正文、这里的 200 字（默认关）、以及骨架那一次的
@@ -9390,6 +15238,7 @@ async def _rag(args: RagArgs, ctx: RunContext) -> ToolResult:
         queries.extend(plan.subqueries)
         hits = await search_multi(sources, queries, args.top_k, filters=filters,
                                   hyde=plan.hyde, library=library_on,
+                                  keep=rag_keep(),
                                   drop_external=library_drop_external())
     else:
         # 单路走 `search_parent`：**不在这里再判一次开关**。关着时它内部直接返回
@@ -9404,6 +15253,7 @@ async def _rag(args: RagArgs, ctx: RunContext) -> ToolResult:
         # `knowledge.service._merge_batches` 里，不在这一层。
         hits = search_parent(sources, args.question, args.top_k, filters=filters,
                              library=library_on,
+                             keep=rag_keep(),
                              drop_external=library_drop_external())
     if not hits:
         # 四种"什么都没有"必须给四句不同的话——模型据此决定下一步做什么，而它
@@ -11189,8 +17039,10 @@ def build_registry(intent: str = "create", *, has_sources: bool = False,
         是反的——那时整树还不预检索，不给工具模型就只能凭标题编。补上预检索之后，
         再给工具就只剩**重复**：模型查到的片段进不了生成工具的任何参数，它只能
         自己在文字里复述，而每一支的检索用的是那支的标题。`max_tool_calls` 从 8
-        到 50 不改变这一点。
-      - **请求不带来源、但知识库非空**时，任何意图都加 `rag_query`（见下）。
+        到 50 不改变这一点。**"请求不带来源、但库非空"那条路也一样**（实测两次
+        `rag_query` 白烧 6.8 秒，见下面那个分支的注释）。
+      - **请求不带来源、但知识库非空**时，`expand` / `edit` 加 `rag_query`
+        （`create` 不加，理由同上——"库里有料"不改变"生成工具自己会检索"这件事）。
 
     **为什么生成只剩一条路**：分片好用的前提是**有材料**——它相对整树唯一的真
     优势是覆盖率（按支检索 30.5% vs 整树一次 top_k=5 的 5.1%，
@@ -11229,7 +17081,17 @@ def build_registry(intent: str = "create", *, has_sources: bool = False,
         # 自己在文字里复述一遍。`expand` / `edit` 仍需要：那两条路不读来源。
         if intent in _SOURCE_AWARE_INTENTS:
             allowed.add("rag_query")
-    if has_library and not has_sources:
+    if has_library and not has_sources and intent != "create":
+        # `create` **同样不补**，理由与上一段那个分支同一条，实测更硬：库里存着
+        # 81 份来源时，system 里那句"先调用 rag_query 检索"会让模型在外层先查两次
+        # （2026-11-26 实测 `tool_start rag_query` ×2：3.52s + 3.32s），然后才调
+        # `mindmap_generate`——而生成工具内部自己按章切分/按支各查一次，查到的
+        # 片段进不了它的任何参数。**这 6.8 秒是纯等待**，占那次 139.5 秒总耗时的 5%。
+        #
+        # `expand` / `edit` 仍然补：那两条路**不读**请求里的来源（`_expand` 只在
+        # 节点有 `source_refs` 时回查库，`_edit` 根本不碰正文），"按材料补充这一支"
+        # 这类要求没有 rag_query 就无从下手。是否真的查由指令层收窄
+        # （`service._RAG_INTENT_RULES` 的 `edit` / `expand` 两条）。
         allowed.add("rag_query")
 
     registry = ToolRegistry()

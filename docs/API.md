@@ -1,10 +1,10 @@
 # API 与数据契约
 
-前后端以 `/api` 为前缀。FastAPI 启动后的 `/docs` 展示当前路由；本页说明每条路由是否真正实现。当前无身份认证，仅限本机开发。
+前后端以 `/api` 为前缀。FastAPI 启动后的 `/docs` 展示当前路由；本页说明每条路由是否真正实现。身份层已落地（游客 / 登录 + 门禁，匿名请求 401），部署形态见 [部署文档](DEPLOY.md)。
 
 **错误体已统一**：所有错误响应都是 `{code, message, detail, request_id}`（实现见 `backend/app/core/errors.py`）。`message` 是中文可读文案，`detail` 保留原始细节（校验错误为数组），`request_id` 优先沿用请求头 `X-Request-ID`、没有则生成，并同时通过响应头回传。前端 `src/api/client.ts` 的 `ApiError` 读 `message`，缺失时回退到 `detail`。
 
-**前端消费情况**（截至 2026-11-17）：`POST /api/agent/runs/stream`（`runAgentStream`，生成与编辑的**唯一**入口）、`POST /api/ingestion/files`（`uploadDocument`）、`POST /api/export/{puml,markdown,opml,json}`、`POST /api/mindmaps/import`、四个 `/api/mindmaps*` 端点（另有两条改动日志读路径 `GET .../edits/summary` 与 `GET .../edits`，界面暂无入口，供统计与排查）、`GET /api/prefs` 系列（顶栏「我的偏好」）、`GET /api/knowledge/library` 与 `GET /api/knowledge/library/{source_id}`（`listLibrary` / `readLibrarySource`，顶栏「知识库」抽屉）。画布与编辑全部在 `src/canvas/`、`src/mindmap/{edits,ops}.ts` 里完成，只把整棵树发给后端。节点引用（`node.source_refs`）已能展示：角标显示条数，详情面板列来源与位置，抽屉里看原文并高亮命中句，实现见 `src/mindmap/refs.ts`。
+**前端消费情况**（截至 2026-11-27）：`POST /api/agent/runs/stream`（`runAgentStream`，生成与编辑的**唯一**入口）、`POST /api/ingestion/files`（`uploadDocument`）、`POST /api/export/{puml,markdown,opml,json}`、`POST /api/mindmaps/import`、四个 `/api/mindmaps*` 端点（另有两条改动日志读路径 `GET .../edits/summary` 与 `GET .../edits`，界面暂无入口，供统计与排查）、`GET /api/prefs` 系列（顶栏「我的偏好」）、`GET /api/knowledge/library` 与 `GET /api/knowledge/library/{source_id}`（`listLibrary` / `readLibrarySource`）、**`DELETE /api/knowledge/library/{source_id}`（`deleteLibrarySource`，材料列表的删除按钮）与 `GET/DELETE /api/knowledge/aliases*`（`listAliases` / `deleteAlias` / `clearAliases`，抽屉里「实体别名」折叠区）——都在顶栏「知识库」抽屉里**。画布与编辑全部在 `src/canvas/`、`src/mindmap/{edits,ops}.ts` 里完成，只把整棵树发给后端。节点引用（`node.source_refs`）已能展示：角标显示条数，详情面板列来源与位置，抽屉里看原文并高亮命中句，实现见 `src/mindmap/refs.ts`。
 
 **尚未封装**：`POST /api/ingestion/text`、`GET /api/ingestion/formats`、`POST /api/optimization/check`、`POST /api/optimization/suggest`、`POST /api/knowledge/search`、`POST /api/agent/tasks`。其中前两个是小事，中间两个是"结构诊断还没进界面"，后两个仍是桩。
 
@@ -104,6 +104,10 @@
 | `GET /api/prefs/suggestions` | 无 | 候选建议数组（`key` / `value` / `label` / `count` / `message`）。**只读不落库**：最近 3 次有效选择都是同一个值、且与当前偏好不同才提 | — |
 | `GET /api/knowledge/library` | 可选 `limit`（默认 50，范围 1–200；越界 422） | `{"items":[…],"total":N}`；每条含 `source_id` / `filename` / `kind` / `chars` / `chunks` / `created_at` / `last_used_at` / `cited_by`（被几张**已保存导图**引用，`source_usage` 与节点 `source_refs` 都算，同图去重；该计数带 30 秒缓存，缓存键是导图表指纹，**存完/改完导图再列库会立刻反映**） | 库读不出来时返回空列表；导图表里有读不出的行时该行跳过、`cited_by` 按 0 计，都不返回 500 |
 | `GET /api/knowledge/library/{source_id}` | 无 | `{"source_id","filename","kind","text","truncated","total_chars"}`，正文最多前 4000 字 | 库里没有这份 404（`code=not_found`）；库本身读不出来 503（`code=library_unavailable`，稍后重试） |
+| `DELETE /api/knowledge/library/{source_id}` | 可选 `force`（默认 false） | `{"source_id","deleted","cited_by"}`；`cited_by` 是**删除前**引用它的已保存导图数。删掉之后那些图**不受影响**（`source_refs` 是值对象、无外键），只是引用查不到原文——`SOURCE_TEXT_UNAVAILABLE` | 不存在 404（`not_found`）；**还被导图引用且没给 `force` 时 409（`source_cited`，`detail.cited_by` 是被几张图引用）**——正文是证据的最终依据，删掉不可逆，所以后果要先确认；库读不出来 503 |
+| `GET /api/knowledge/aliases` | 可选 `limit`（默认 500，1–2000） | `{"items":[{alias, canonical, source, similarity, created_at}],"total","configured"}`；`source` 是落库时的判定依据（`substring` 构词关系 / `embedding` 余弦兜底）。`configured=false` 表示图存储没开（缺 `MINDMAP_NEO4J_PASSWORD`）——**必须与"没有别名"分开**：一个是去配 Neo4j，一个是去跑实体消解 | 图存储没开时 200 + 空列表（知识库面板不该因此打不开） |
+| `DELETE /api/knowledge/aliases/{alias}` | 可选 `canonical`（同一别名指向两个主名时只删这一对） | `{"alias","deleted"}`；别名不参与证据，删掉只让这两个名字重新是两个实体，`REL` 一条不动 | 没有这条别名 404（`not_found`）；图存储没开或不可用 503（`graph_unavailable`——**不是 404**，那会被读成"这条别名已经不在"） |
+| `DELETE /api/knowledge/aliases` | 无 | `{"deleted"}`，清空全部别名边 | 图存储没开或不可用 503（`graph_unavailable`） |
 | `GET /api/settings/model` | 无 | `ModelSettings` 17 字段：`base_url` / `base_url_source` / `api_key_masked` / `api_key_source` / `api_key_set` / `model` / `model_source` / `deep_model` / `deep_model_source` / `deep_model_effective` / `llm_mode` / `configured` / `updated_at` / `can_edit_instance` / `instance` / `reasoning_effort` / `reasoning_effort_options`。`*_source` 是逐字段的来源（`saved` / `instance` / `public` / `free` / `env` / `unbound` / `unset`），**密钥只回打码值**（≤8 字符只给 `…`，否则 `…` + 末 4 位）。`api_key_source: "public"` = 用的是部署方在 `MINDMAP_FREE_TIER_API_KEY` 里配的**公共免费密钥**（唯一一档有次数上限的来源，每 IP 每天 3 次，见 `docs/FREE-MODELS.md` 第 8 节）；它能生效的前提是**地址也来自部署方**（`base_url_source` 是 `instance` 或 `env`）——调用方自己写的地址永远领不到这把钥匙。`model_source: "free"` = 这次生成走的是部署方那台端点当前不收费的免费模型（名单运行时现问，见 `docs/FREE-MODELS.md`）；免费模型也**要密钥**，只是那次调用不收费，所以此时 `api_key_source` 仍是 `instance` / `env` / `public`。`deep_model_source: "free"` 同理（免费档不换深度模型——换了就是用部署方的钱）。`reasoning_effort` = 生成时给这个模型发的思考档位（`null` = 不发这个键，走服务商默认；免费档时它来自目录上那一个免费模型的声明，**不是**面板挑的）；`reasoning_effort_options` = **用户自己管的那份档位列表**（非免费档：没自定义过 = 内置默认五档 `off/low/medium/high/max`，自定义过 = 用户存的列表，面板下拉的选项与档位编辑的底稿都是它；免费档例外：来自模型目录且只读，不提供编辑）。`api_key_source: "unbound"` = 库里那把密钥仍在、但它是为**另一个主机**保存的，所以现在不交出（此时 `api_key_masked` 是空串、`api_key_set` 是 false、`configured` 也是 false）。`api_key_source: "instance"` = 你自己那行没有、借用了本站共享配置。`can_edit_instance` 只有**部署方**（这台机器上第一个注册的账号）为真；`instance` 也只有他拿得到，内容是共享那一行**存了什么**（不是回落到环境变量后的生效值），非部署方为 `null` | — |
 | `PUT /api/settings/model` | `{"base_url?","api_key?","model?","deep_model?","reasoning_effort?","effort_options?","clear_api_key":false,"scope?":"user"\|"instance"}` | `ModelSettings` + `changed: bool` + `notice: str \| null`。`api_key` 传空或省略 = **不改**；要清必须 `clear_api_key: true`；`base_url`/`model`/`deep_model` 的空串 = 清掉覆盖、回落环境变量。`reasoning_effort`：省略 = 不改；空串 = 清掉（请求里不发这个键）；其余必须是**改完之后**的档位列表里的一个（400 `settings_effort_invalid`——"加一个新档位并选中它"要在同一次提交里把列表一起带上）。`effort_options`：**整表替换**用户自定义的档位列表（省略 = 不改；空数组 = 恢复内置默认五档；每项非空且 ≤16 字符、去重保序、最多 16 项，空白项丢弃 = "清空一格即删"）；当前选中的档位被从列表里删掉时整个 PUT 会被 400 拒掉——列表与档位都留在原值，界面上先换档位或同次提交一起带上新的。`scope: "instance"` 写的是**本站共享配置**那一行（游客免费额度用的就是它），只有部署方能写。`notice` 只在**地址真的变了**（规范化之后）且原来有地址时非空，是一句"上次测试的结论对新地址不成立"——只提醒不阻拦，因为"先填地址、等供应商开白名单"是合法用法。**改地址会让已存密钥变成 `unbound`**（绑定只认主机名，换路径/端口不算），要恢复得重新粘贴一次密钥 | `settings_incomplete` 400（缺必填）/ `settings_base_url_invalid` 400（不是 http(s) 或不是 OpenAI 兼容）/ `settings_clear_conflict` 400（同时给 `api_key` 与 `clear_api_key`）/ `settings_api_key_masked` 400（`api_key` 传的是响应里那个打码值 `…abcd`，不是密钥本身）/ `settings_effort_invalid` 400（`reasoning_effort` 不是目录认识的档位）/ `settings_forbidden` 403（非部署方提交 `scope:"instance"`） |
 | `POST /api/settings/model/test` | `{"base_url?","api_key?","model?"}`（空字段回落当前生效值） | 200 一律返回 `{"ok","message","model","status","latency_ms"}`——**单步**：发一个 `max_tokens=1` 的最小请求，验证地址、密钥、模型名三层都对（档位枚举**不从这里来**——曾经试过"垃圾值探枚举"，供应商的档位校验在模型名校验之前就拒了，且只对 Command Code 有效，已废弃；档位是用户自己在面板里管的那份列表）。**失败也是结论不是 5xx**，上游错误体里的密钥会被替换成 `…` 再截 200 字。**有限速**：按（登录账号 id 或游客 cookie id, 来源 IP）双维滑窗，默认每分钟 10 次（`MINDMAP_SETTINGS_TEST_LIMIT` 可调）——每点一次都是打到供应商的真请求，不限速的话一个脚本就能把测试通道烧成免费探测机 | `settings_test_rate_limited` 429 + `Retry-After`（超速，先歇再试）/ `settings_incomplete` 400（三项不齐）/ `settings_key_unbound` 400（地址换过了、库里那把密钥属于旧地址，要重贴；**不发请求**）/ `settings_api_key_masked` 400（`api_key` 传的是打码值，不发请求就拒）/ `settings_base_url_refused` 400（地址指向本机、内网、云元数据或保留地址，**一个字节都不发**；本机/内网要连得设 `MINDMAP_SETTINGS_ALLOW_PRIVATE=1`，**云元数据地址这个开关也打不开**） |
@@ -188,13 +192,17 @@
 
 **材料什么时候进知识库，以及 id 为什么会变**：上传只解析、不入库；**生成时**才把这次用到的材料收进知识库（`backend/app/knowledge/remember.py`）。入库后持久 id 与解析时给的临时 id 不同，所以这批 id 的映射会作为 `sources` 帧在事件流最前面下发一趟，前端收到后把本地条目就地改名（`sources.remap`）。之后保存的导图、节点引用、抽屉里取原文用的都是持久 id，重开导图也能对上。整批入库共用一个连接一个事务，并带总预算（`REMEMBER_BUDGET_SECONDS`，5 秒）：超预算或单份失败的材料保留临时 id 继续参与生成——入库是旁路，不能拖住第一帧。开关是 `MINDMAP_LIBRARY_REMEMBER`（只有 `"0"` 表示关），与 `MINDMAP_LIBRARY_SEARCH`（生成时要不要从库里捞材料）是两件事，可以分别关。
 
-**入口只读且不受检索开关影响**：`GET /api/knowledge/library*` 只看库、不改库（也不刷 `last_used_at`——"看了一眼列表"不等于"用到了这份材料"，那个字段是 `prune` 保留与否的依据）。线上把 `MINDMAP_LIBRARY_SEARCH` 置 0 时，这两个接口照常可用。
+**读入口只读，写入口只有两条**：`GET /api/knowledge/library*` 只看库、不改库（也不刷 `last_used_at`——"看了一眼列表"不等于"用到了这份材料"，那个字段是 `prune` 保留与否的依据），线上把 `MINDMAP_LIBRARY_SEARCH` 置 0 时照常可用。写入口是 `DELETE /api/knowledge/library/{id}`（删材料）与 `DELETE /api/knowledge/aliases*`（改合并结果），两条都**不受任何检索开关影响**：那是"改我自己的库"，不是"生成时要不要查库"。
+
+**删材料为什么不是软删**：材料正文是导图证据的最终依据。软删（标记删除 + 清正文 + 留 `source_refs`）买的只有一句更好的诊断措辞，代价是一次 schema 迁移、一遍读路径过滤、外加"重新上传同一份 `content_hash` 撞上墓碑"的复活规则——而 `SOURCE_TEXT_UNAVAILABLE` 已经把"删了但引用还在"表达清楚了。所以：未引用直接硬删；被引用先回 409 把代价说清（`detail.cited_by`），确认后 `force=true` 真删，导图里的 `source_refs` 原样保留（值对象、无外键），那些节点的引用变成"来源原文不可用"。
+
+**别名为什么可以删**：`ALIAS_OF` 不是证据，它不参与游走（`CYPHER_WALK` 只走 `:REL`），也不带 `source_id` / `chunk_start`。删掉一条别名只让两个名字重新变成两个实体，挂在它们身上的证据边一条不动——所以这是可逆的语义修正，不需要备份。**但不要用重跑实体消解来"修正"猜错**：它按同一批阈值重新算，删掉的那条会一起回来。
 
 ## 已注册但尚未实现
 
 | 路由 | 当前行为 |
 |---|---|
-| `POST /api/knowledge/search` | 返回空列表与 `implemented: false`，没有接入检索。 |
+| `POST /api/knowledge/search` | 在**用户自己的知识库**里检索（BM25 + 向量混合，RRF 融合），返回 `hits` 与 `implemented: true`；空结果分「没检索到」与「库是空的」两种说。 |
 | `POST /api/agent/tasks` | 返回固定阶段与 `implemented: false`，不会生成导图；真正能跑的是 `/api/agent/runs/stream`。 |
 
 ## 功能接口规划（均未实现）
@@ -204,7 +212,7 @@
 | 多模态文件 | 已落地 `POST /api/ingestion/files`（文档 + 图片 + WAV）；来源查询接口待确定 | 上传或解析 PDF、Word、PPT、图片、WAV 音频已可用；音频已有逐句时间戳，但节点引用还不能指回"第几秒"，页码级定位也缺。 |
 | 生成任务 | `POST /api/generation-tasks`、`GET /api/generation-tasks/{id}`、`GET .../{id}/events` | 多来源输入、持久任务状态与进度；输出仍转换为统一导图结构。当前只有 agent 这一条 SSE 流，没有持久任务。 |
 | 优化 | 已有 `/api/optimization/suggest`，持久化和应用接口待确定 | 未来补齐矛盾、缺失、重组、跨节点关系候选及依据，不直接覆盖。 |
-| 知识库 | 已落地只读入口 `GET /api/knowledge/library` 与 `.../library/{id}`；写入侧只有"生成时入库" | 材料列表、被引用次数、正文预览可用；检索（`POST /api/knowledge/search`）仍是桩，检索真正参与生成要等记忆模块。 |
+| 知识库 | 已落地 `GET /api/knowledge/library` 与 `.../library/{id}`（读），`DELETE .../library/{id}`（删材料）与 `GET/DELETE /api/knowledge/aliases*`（实体别名的清单与修正） | 材料列表、被引用次数、正文预览、删材料可用；别名可列可删（删掉的是"模型把两个名字认成一个"的错判）。**产生别名的入口还没有**（`graph_resolve.resolve_entities` 是运维 API，产品不调）——所以"跨材料同名不同写法合不起来"这一档仍然存在；检索（`POST /api/knowledge/search`）已接上（`implemented: true`，见 F13）。 |
 | AI 代理 | `POST /api/agent/runs/stream`、`GET /api/agent/runs` 系列已实现；`POST /api/agent/tasks` 仍是桩 | 工具循环、生成即落画布、"运行结束后落草稿"（`runs` 表，SQLite）与用户偏好（`user_prefs`）已可用；任务化长跑、`runs` 的跨进程/跨机存储（现为本地 SQLite，多 worker 共享同一文件）与多角色仍待设计。 |
 | 协作 | 房间授权接口 + Yjs WebSocket | 房间鉴权、实时同步、在线状态、恢复；最终协议由协作负责人完成设计。 |
 | 更多导出 | `/api/export/puml`、`/markdown`、`/opml` 均已实现；图像导出待开发 | PNG/SVG 渲染要额外依赖，优先用浏览器端截图或交给 PlantUML 服务。 |

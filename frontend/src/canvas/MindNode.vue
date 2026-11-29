@@ -1,9 +1,10 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { Handle, Position } from '@vue-flow/core';
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 
 import type { ChildSide } from '../canvas/layout/tidy';
 import { NODE_SIZE } from '../canvas/layout/tidy';
+import { focusCanvasShell, focusIsHomeless } from '../canvas/canvas-focus';
 import {
   DETAIL_WIDTH,
   canvasArea,
@@ -26,6 +27,41 @@ const emit = defineEmits<{
   cancel: [];
   /** Tab：提交当前文字，并请外面在同一个父节点下再加一个子节点。 */
   next: [label: string];
+  /**
+   * 视图层收起：把这一处的"还有 N 个"放出来，或者把已经摊开的子节点叠回去。
+   *
+   * 两个方向**分成两个事件**（而不是一个 `toggle`）：
+   *
+   * - `toggleFold`：`+N` 用的。它只在"还有没显示的"时才存在，所以语义确定是**展开**。
+   * - `collapse`：`−` 用的。它只在"子节点正显示着"时才存在，所以语义确定是**收起**。
+   *
+   * 一个事件管两个方向的话，"这个节点这一刻该展开还是该收起"的判断就得在两个地方
+   * 各写一遍（模板一次、store 一次），而这两处的边界（预算给的一支要不要能收）恰好
+   * 不一样：点节点本体**不该**把预算给的子节点收掉，点 `−` **正是**要收它们。
+   *
+   * 与 `next` / `commit` 分开是一件事两半：那两个**改内容**（进撤销栈、置脏），
+   * 这两个**改视图**（什么都不算）。合成一个 emit，外面就必须靠参数猜意图。
+   */
+  toggleFold: [];
+  collapse: [];
+  /**
+   * 一级分支上那枚**概括角标**点下去：展开**整支**。
+   *
+   * 与 `toggleFold` 分成两个事件，不是因为方向不同，而是因为**粒度**不同，而这个
+   * 差别恰好由角标上的数字写死：`+N` 写的是"这一处缺几个直接孩子"，点它就只放一层；
+   * 概括角标写的是"这一支还有 21 个"，点下去就该冒出 21 个。合成一个事件，外面就
+   * 必须再猜一次"这枚角标说的是哪一层的数"，而那个判断在模板里做不了（模板只知道
+   * 自己被点了一下）。
+   */
+  expandBranch: [];
+  /**
+   * 点了右上角那枚引用角标：请外面把这个节点的引用清单摆出来。
+   *
+   * 与 `expandBranch` 一样是"角标被点了"，但两者回答的不是同一个问题：
+   * 那个角标说"这一支还有 21 个节点"，这个说"这个节点有 3 处来源引用"。
+   * 合成一个事件的话，画布必须再猜一次被点的是哪一枚。
+   */
+  openRefs: [];
 }>();
 
 const POSITIONS: Record<ChildSide, Position> = {
@@ -208,6 +244,23 @@ const colorAttrs = computed(() => {
   return { 'data-node-color': color, 'data-node-depth': String(props.data.depth) };
 });
 
+/**
+ * 「−」角标什么时候**常驻**。
+ *
+ * 只在这个节点的子节点是**用户要求显示**着的时候（他点开过，或点了「全部展开」）：
+ * 那是他自己打开的一处，收回来的预期最强，入口不该藏起来。其余情况（孩子靠预算显示
+ * 着）它只在悬停 / 键盘聚焦 / 选中时出现——平时画布上不该到处挂着减号。
+ */
+const collapsePinned = computed(() => props.data.foldOpen === true);
+
+/**
+ * 这个节点此刻有没有"可以叠回去"的东西。
+ *
+ * 用 `visibleChildren` 判，不从 `hiddenChildren` 反推：两者都为空时，"叶子"和
+ * "孩子全靠预算显示着"是两种不同的状态，反推会把它们混成一种（叶子也长出减号）。
+ */
+const canCollapse = computed(() => (props.data.visibleChildren ?? 0) > 0);
+
 const card = ref(false);
 let showTimer: ReturnType<typeof setTimeout> | undefined;
 let hideTimer: ReturnType<typeof setTimeout> | undefined;
@@ -320,16 +373,49 @@ async function focusInput() {
 watch(
   () => props.editing,
   async editing => {
-    if (!editing) {
-      settled = false;
-      return;
-    }
+    if (!editing) return;
     draft.value = props.data.fullLabel;
     settled = false;
     await focusInput();
   },
   { immediate: true },
 );
+
+/**
+ * 编辑框**关掉**之后，把掉到 `body` 的焦点还给画布。
+ *
+ * 为什么是"盯 `editing` 变 false"而不是"在提交那一刻还"：焦点丢失不是提交造成的，
+ * 是 `v-if` 卸掉 input 造成的——浏览器（含 jsdom）会把 `activeElement` 扔回 `body`。
+ * 盯着这个 prop 就把所有关闭原因都兜住了：Enter 提交、Esc 取消、点别处失焦、
+ * 父组件因为换图而关掉。
+ *
+ * 不这么做会怎样（第二轮实测表里那一行）：单击节点 → Enter 加兄弟 → 打名字 →
+ * Enter 提交 → **再按 Enter 什么都不发生**。画布的键盘模型要求 `activeElement` 在
+ * 画布外壳里（`MindMapCanvas.ownsStructureKeys`），焦点在 body 上时 Tab / Enter /
+ * Delete / F2 **全部静默失效**，而画面上没有任何东西显示出错了。
+ *
+ * `flush: 'post'`：要等 DOM 更新完（input 真的消失、焦点真的掉到 body）再判。
+ * `focusIsHomeless()` 是"该不该抢"的唯一判据——焦点还在输入框 / 按钮里就放行。
+ */
+watch(
+  () => props.editing,
+  (now, was) => {
+    if (!was || now) return;
+    // Tab（`finishAndNext`）除外：那一下是把编辑接力给**下一个**节点，而它会自己
+    // `focusInput()`。两处都抢的话，最终落在哪儿取决于 rAF 的先后——那种"时灵时不灵"
+    // 比不修更糟。
+    if (handoffToNext) {
+      handoffToNext = false;
+      return;
+    }
+    if (!focusIsHomeless()) return;
+    focusCanvasShell();
+  },
+  { flush: 'post' },
+);
+
+/** 这一次关闭是把编辑接力给下一个节点（Tab），不是"编辑结束"。 */
+let handoffToNext = false;
 
 function finish(commit: boolean) {
   if (settled) return;
@@ -342,6 +428,7 @@ function finish(commit: boolean) {
 function finishAndNext() {
   if (settled) return;
   settled = true;
+  handoffToNext = true;
   emit('next', draft.value);
 }
 
@@ -355,12 +442,16 @@ onBeforeUnmount(() => {
 <template>
   <div
     ref="rootEl"
-    class="relative"
+    class="group relative"
     @mouseenter="scheduleCard"
     @mouseleave="hideCardSoon"
     @focusin="scheduleCard"
     @focusout="hideCard"
   >
+    <!-- `group` 只服务「−」角标的 `group-hover` / `group-focus-within`：它不产生任何
+         样式，所以树与鱼骨的节点仍然是逐像素同一个盒子。注意它必须挂在这个根 div 上，
+         而**注释不能写在根元素外面**——那会让这个组件变成多根（fragment），
+         `$el` 落到注释锚点上，`@mouseenter` 那条悬停卡片的链会静静地断掉。 -->
     <Handle
       v-for="side in data.in"
       :id="`in-${side}`"
@@ -434,7 +525,7 @@ onBeforeUnmount(() => {
         v-if="editing"
         ref="input"
         v-model="draft"
-        class="w-full bg-transparent text-center outline-none"
+        class="nodrag w-full bg-transparent text-center outline-none"
         :maxlength="200"
         @keydown.enter.prevent="finish(true)"
         @keydown.esc.prevent="finish(false)"
@@ -455,15 +546,112 @@ onBeforeUnmount(() => {
 
     <!--
       引用角标：只给"有引用"的节点画，没引用的节点保持干净。
-      用 pointer-events-none 让它不挡节点点击（角标压在节点边缘上）。
+
+      **可点**（原来是 `pointer-events-none` 的纯装饰）。它是"这个节点有依据"唯一
+      的视觉锚点——一枚写着 3 的圆标就长在节点边上，用户会去点它。点了什么都不
+      发生，那枚数字就只是一块贴纸；这里把它接成"把这个节点的引用清单摆出来"
+      （事件走 store 的 `openRefs`，由 `App` 打开右抽屉）。
+
+      `nodrag` + `@mousedown.stop` 两处都要：Vue Flow 的节点容器监听的是 mousedown，
+      只在 click 上 `.stop` 挡不住拖拽——按住角标拖一下会把整个节点拖走。
     -->
-    <div
+    <button
       v-if="(data.refs ?? 0) > 0"
-      class="pointer-events-none absolute -right-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full border border-slate-300 bg-white px-1 text-[10px] font-medium leading-none text-slate-600 shadow-sm"
-      :title="`${data.refs ?? 0} 处来源引用`"
+      type="button"
+      data-test="node-refs"
+      class="nodrag absolute -right-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full border border-slate-300 bg-white px-1 text-[10px] font-medium leading-none text-slate-600 shadow-sm hover:border-slate-900 hover:bg-slate-900 hover:text-white"
+      :title="`${data.refs ?? 0} 处来源引用（点击查看）`"
+      :aria-label="`查看这 ${data.refs ?? 0} 处来源引用`"
+      @mousedown.stop
+      @click.stop="emit('openRefs')"
     >
       {{ data.refs ?? 0 }}
-    </div>
+    </button>
+
+    <!--
+      视图层收起：这一处的两个方向——「+N 还有没显示的」与「− 叠回去」。
+
+      **「+N」常驻，不等 hover**。收起之后屏幕上可能只有 40 个节点，而这枚角标是
+      "树其实有 136 个节点"的现场证据（另一处在顶部那行「显示 40 / 136」）。做成悬停
+      才淡入，用户扫一眼画布就会得出"这棵树就这么大"——那正是折叠退休时要躲开的那件事
+      （`docs/FOLD-RETIRED.md` §1）。数量口径下它还多担一件事：**被截断的位置只由它
+      标出来**（层数口径下边界是一整层，数量口径下边界是一串具体的父节点），所以它必须
+      在**不 hover、不点**的情况下就看得见。
+
+      数字是**没画出来的直接子节点数**，不是整支：点一下当场冒出这么多，点完角标就
+      消失。写 18 而只冒出 3 个，这个数第二次就没人信了。整支的数字在 title 与
+      aria-label 里。
+
+      「−」只在**用户自己展开的地方**常驻（`collapsePinned`），其余情况随 hover /
+      聚焦 / 选中出现：那是"叠回去、保持界面清爽"的入口，不该在画布上到处挂减号。
+
+      `@click.stop`：不要让这一下冒泡成"点空白处清选区"或"点节点展开/收起"；两次点击
+      是同一个幂等动作，但一次点击只该改一次状态。`@focusin.stop` 同理，否则键盘聚焦
+      到它会把悬停卡片弹出来，盖住用户正要看的节点。
+    -->
+    <button
+      v-if="data.hiddenChildren"
+      type="button"
+      data-test="node-folded"
+      class="absolute -bottom-2 right-0 flex h-5 items-center justify-center rounded-full border border-slate-400 bg-white px-1.5 text-[10px] font-medium leading-none text-slate-700 shadow-sm hover:border-slate-900 hover:bg-slate-900 hover:text-white"
+      :title="`还有 ${data.hiddenChildren} 个子节点没显示（这一支还有 ${data.hiddenSubtree ?? data.hiddenChildren} 个节点没画）`"
+      :aria-label="`展开：还有 ${data.hiddenChildren} 个子节点没显示，这一支共 ${data.hiddenSubtree ?? data.hiddenChildren} 个节点没画`"
+      @click.stop="emit('toggleFold')"
+      @focusin.stop
+    >+{{ data.hiddenChildren }}</button>
+    <button
+      v-else-if="canCollapse"
+      type="button"
+      data-test="node-collapse"
+      class="absolute -bottom-2 right-0 flex h-5 w-5 items-center justify-center rounded-full border border-slate-300 bg-white text-[10px] font-medium leading-none text-slate-500 shadow-sm transition-opacity hover:border-slate-900 hover:bg-slate-900 hover:text-white focus:opacity-100"
+      :class="collapsePinned || selected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'"
+      :title="`叠起这 ${data.visibleChildren} 个子节点（数据不动，只是这一屏不画）`"
+      :aria-label="`叠起这 ${data.visibleChildren} 个子节点`"
+      @click.stop="emit('collapse')"
+      @focusin.stop
+    >−</button>
+
+    <!--
+      **一级分支的概括角标**：「还有 21 个 · 训练与并行」。
+
+      它回答的是 `+N` 答不了的那个问题：一枚 `+3` 只证明"这里还有 3 个直接孩子"，
+      证明不了"这一支一共还有 21 个、说的是什么"（`docs/VIEW-COLLAPSE.md` §七）。
+      而"这一支讲完了没有"正是用户判断"要不要展开"的唯一依据。
+
+      与 `+N` 的区分靠**三处同时不同**，缺一处就会有人把两者看混：
+
+        位置   `+N` 在**右下**（节点出口那一侧，说"这里断了"）；这枚在**左上**
+        形状   短胶囊一枚只有数字 vs 长胶囊"数字 · 一句话"
+        配色   白底细边（技术性标记）vs 深底白字（内容性标注）
+
+      一行而不是两行：它是绝对定位的，不参与布局，两行会向上多吃 20px——而在
+      `both` / `down` 两种朝向里，节点上方正好是上一层节点的连线。压住线比截断
+      一句概括更糟（概括本来就限定 8–12 字，`max-w` 之外的部分 `truncate` 掉）。
+
+      常驻、不等 hover：与 `+N` 同一条理由——"这一支有多大"必须在不点、不悬停时
+      就看得见，否则用户扫一眼画布会得出"这棵树就这么大"。
+
+      `@click.stop` + `@focusin.stop` 与 `+N` 同规矩：这一下只该改一次状态，也不该
+      把悬停卡片顶出来盖住它自己。
+
+      没有概括就不画（`v-if` 里的 `data.branchDigest`）：那时它只剩一个数字，而
+      "这一支还有 N 个"与 `+N`、顶部「显示 40 / 136」说的是同一件事——一枚只会
+      重复别人的角标不值得占位置。
+    -->
+    <button
+      v-if="data.branchDigest && data.branchHidden"
+      type="button"
+      data-test="node-branch-digest"
+      class="absolute -top-2 left-0 flex h-5 max-w-[11.5rem] items-center gap-1 rounded-full bg-slate-900/90 px-2 text-[10px] font-medium leading-none text-white shadow-sm hover:bg-slate-700"
+      :title="`这一支还没显示 ${data.branchHidden} 个节点，点一下全部展开；这一支讲的是「${data.branchDigest}」`"
+      :aria-label="`展开这一支：还没显示 ${data.branchHidden} 个节点，这一支讲的是${data.branchDigest}`"
+      @click.stop="emit('expandBranch')"
+      @focusin.stop
+    >
+      <span class="shrink-0 tabular-nums">还有 {{ data.branchHidden }} 个</span>
+      <span class="shrink-0 text-white/50" aria-hidden="true">·</span>
+      <span class="truncate">{{ data.branchDigest }}</span>
+    </button>
 
     <!--
       悬停卡片：`Teleport` 到 `body`、`position: fixed`。

@@ -240,7 +240,14 @@ const intentHint = computed(() => {
   if (sources.recording) return '正在录音：先松开「按住说话」，再提交。';
   if (materialProblem.value) return materialProblem.value;
   if (pastedMaterial.value && !typed.value) {
-    return '正文已经当材料了：写一句要它怎么整理，不写就用材料标题当中心主题。';
+    // **粘贴进来的正文没有文件名**，`materialTitle` 从它身上抽不出主题，所以
+    // 「不写主题」这条路在这一支上走不通——后端 `AgentRunRequest.goal` 是
+    // `min_length=1`，空 goal 会在开流之前被 422 拒掉。
+    //
+    // 原先这句写的是"不写就用材料标题当中心主题"，与它下面那个灰按钮正好相反：
+    // 用户照着做，点不下去（验收记录 §四.1 的现场）。同样是"没写主题"，传文件的
+    // 那一支（下面那句「没写主题：用材料标题「…」当中心主题」）才是真的可以不写。
+    return '正文已经当材料了，但它没有标题：写一句主题才能生成（比如「会议纪要」）。';
   }
   if (intentState.value === 'create') {
     if (typed.value) {
@@ -266,7 +273,23 @@ const intentHint = computed(() => {
     : `优先改这 ${selectionCount.value} 个节点及其子分支；别处要动也能动，清单里会标出来。`;
 });
 
-const intentHintWarn = computed(() => !!materialProblem.value);
+/**
+ * 悬停提示：**能用就说这次会做什么，不能用就说差什么才能点。**
+ *
+ * 曾经这里只有按钮名（`:title="intentButton"`），于是灰按钮悬停得到的还是"生成导图"
+ * ——同一个词，什么也没解释。验收记录 §四.1 的现场就是它：材料已就绪、主题空，
+ * 按钮灰着，用户找不出缺哪一样（手册还写着"主题可以不写"）。
+ */
+const submitTitle = computed(() => (canSubmit.value ? intentButton.value : intentHint.value));
+
+/**
+ * 提示行该不该用警示色。
+ *
+ * 原来是"只有材料那道闸门算警示"。可是**主题/材料标题不够**同样让按钮灰着——那时
+ * 提示行用的是 `text-slate-400`，11px、灰色，读起来像页脚说明，用户不会把"按钮灰了"
+ * 与它联系起来。
+ */
+const intentHintWarn = computed(() => !!materialProblem.value || (!canSubmit.value && !runBlocked.value));
 
 /** 状态行只在"有一件事要讲"时出现。 */
 const showStatus = computed(() => store.status !== INITIAL_STATUS);
@@ -280,8 +303,42 @@ const showStatus = computed(() => store.status !== INITIAL_STATUS);
  */
 const deepThinking = ref(false);
 
-/** 材料面板（粘贴 / 文件 / 录音 / 来源列表）开着没有。 */
+/**
+ * 材料面板（粘贴 / 文件 / 录音 / 来源列表）开着没有。
+ *
+ * **它是"准备材料"这一步，不是每一轮都要看的东西**：面板挂在对话框最下面、能长到
+ * 视口 60%，展开就把画布底边盖掉半块。而它最不该在的时刻正是"生成完"——刚落地的那
+ * 棵树等着看，面板却还铺在上面（实测 73 个节点被挡掉一半）。
+ *
+ * 可见性由两个输入决定：
+ *
+ *   1. `materialByUser`——他点过「管理材料」/「+」之后，**任何自动收起都不执行**，
+ *      直到他自己点「收起」。这是这个对话框里反复出现的那条纪律的另一半：自动行为
+ *      不许覆盖用户刚做的操作（同 `pinned`、同淡出那三条刹车）。
+ *   2. 自动态——初始收起；生成开始与生成成功各收一次（见 `autoCloseMaterial` 的两个
+ *      调用点）。收起来之后入口不消失：缩略图行里那个按钮变成「管理材料 · N 份」。
+ *
+ * 空状态（没材料、没生成过）**也保持收起**。那是"第一步：准备材料"没错，但画布此刻
+ * 是空的、没有东西可挡，而面板展开会把输入框推到视口上半、并且暗示"必须先传材料"
+ * ——材料是可选的，第一眼要看的是"你要生成什么"。
+ */
 const materialOpen = ref(false);
+/** 这一次是用户自己点开的。为真时自动收起一律让路（见上）。 */
+const materialByUser = ref(false);
+/** 有一次"该收"被 `materialBusy` 拦下了，等他手里那件事做完补办。 */
+const autoClosePending = ref(false);
+
+/**
+ * 面板里正有一件没做完的事：粘贴框里有没点「添加」的正文 / 正在录音 / 有材料在解析。
+ *
+ * 这三种时候**不自动收起**。理由不是"收起来会丢数据"——草稿和解析进度都住在
+ * `stores/sources` 里，收起来一份都不丢——而是"看不见＝以为丢了"：他刚把一份 3.8 万字
+ * 的正文粘进去，标题还没点「添加」，面板自己合上，他下一步就是回去重新粘一遍。
+ */
+const materialBusy = computed(
+  () => !!sources.draftText.trim() || sources.recording || sources.parsing,
+);
+
 const fileInput = ref<HTMLInputElement | null>(null);
 
 async function submitIntent() {
@@ -300,6 +357,10 @@ async function submitIntent() {
   // 这句话发出去之后，"用户要求留着"这件事就结束了：输入框已经空出来，
   // 接下来该按状态判（生成中就收起、成功就淡出）。
   pinned.value = false;
+  // 「管理材料」那个用户意图只对这一轮有效：材料已经随请求发出去了，面板在这一轮
+  // 结束之后该回到收起。不清的话，他最常走的那条路（点「+」传材料 → 生成）会恰好
+  // 把面板留成展开的样子——那正是"生成完一直挡着画布"。
+  materialByUser.value = false;
   // 那句"这段正文已放进材料"的提示随着这一轮发出去就过期了：材料进了请求体，
   // 再摆一个"放回输入框"只会把用户已提交的东西又抄回框里。
   pastedMaterial.value = null;
@@ -513,11 +574,16 @@ watch(() => store.generatedSummary, (now, before) => {
 });
 
 /**
- * 「检查结构」按钮：手动跑一次 `check` + `suggest`，**带上材料**。
+ * 「检查与建议」按钮：手动跑一次 `/optimization/suggest`，**带上材料**。
  *
- * 只有这条路径带 sources：后端拿到原文才会跑第三层引用核验（"点引用跳回原文"的依据
- * 就是它），而材料全文可能上万字——用户没点的时候不该发这么大的请求体。自动那次
- * 不带，只做结构三件套。
+ * 打的**只有** suggest 一个接口，不是 check + suggest 两个：后端的 `SuggestResponse`
+ * 里就带着 `diagnostics = check(content, sources)`，再补一次 `/check` 是同一份结论
+ * 算两遍。按钮以前叫「检查结构」，那是**低报**了它换回来的东西——一次请求同时给
+ * 结构问题、修改建议、补关系、以及第三层引用核验。
+ *
+ * 只有这条路径带 sources：后端拿到原文才会跑引用核验（"点引用跳回原文"的依据就是
+ * 它），而材料全文可能上万字——用户没点的时候不该发这么大的请求体。自动那次不带，
+ * 只做结构三件套。
  */
 function runStructureCheck(): void {
   structure.runFull(sources.readySources);
@@ -917,16 +983,64 @@ function takeDraft(): string {
 }
 
 function closeMaterial(): void {
+  // 他自己收的：意图交还自动态，下一轮该收的时候照收。
+  materialByUser.value = false;
   materialOpen.value = false;
 }
 
 function openMaterial(): void {
+  materialByUser.value = true;
   materialOpen.value = true;
 }
 
+/**
+ * 缩略图行里那个按钮的文案：收起态叫「管理材料」，展开态叫「收起材料」，都带份数。
+ *
+ * 收起之后"这次带了几份"必须还看得见——缩略块本来就在，但一个 132px 宽的块在横向
+ * 滚动区里只能露出一个半，数不出总数；而这个数决定"要不要再补一份"。
+ *
+ * **空状态也用它，但不说"· 0 份"**：那一行是"材料能怎么给"唯一的常驻入口，而
+ * 「管理材料 · 0 份」读起来像一个点了没反应的空容器。第一眼要回答的是"材料从哪来"，
+ * 所以空的时候它就叫「添加材料」，点开就是粘贴框 / 上传 / 录音三件东西。
+ */
+const materialEntryLabel = computed(() => {
+  if (!sources.items.length) return materialOpen.value ? '收起材料' : '添加材料';
+  return `${materialOpen.value ? '收起材料' : '管理材料'} · ${sources.items.length} 份`;
+});
+
+function toggleMaterial(): void {
+  if (materialOpen.value) closeMaterial();
+  else openMaterial();
+}
+
+/**
+ * 该收就收：用户手动开的**永远**不动（`materialByUser`），手里还有活的不动（`materialBusy`）。
+ *
+ * 被第二道闸拦下时记一笔 `autoClosePending`：那不是"这次算了"，而是"等他手里那件事做完
+ * 就收"。闸门一松开（草稿点进来源 / 录音停 / 解析完）由下面那个 watch 补办——否则他粘完
+ * 正文、点「添加」、回头看画布，面板会一直在那儿，等到下一次生成才轮得到它。
+ *
+ * `materialByUser` 拦下的**不记**：用户自己开的，没有"等一会儿再收"这回事。
+ */
+function autoCloseMaterial(): void {
+  if (materialByUser.value) return;
+  if (materialBusy.value) {
+    autoClosePending.value = true;
+    return;
+  }
+  autoClosePending.value = false;
+  materialOpen.value = false;
+}
+
+/** 生成开始：收起来。 */
+watch(running, now => { if (now) autoCloseMaterial(); });
+
+/** 闸门松开了：把那次被拦下的收起补办掉。 */
+watch(materialBusy, busy => { if (!busy && autoClosePending.value) autoCloseMaterial(); });
+
 function pickFiles(): void {
   // 「+」既开材料面板又直接弹文件选择框：它是截图里那个加号，用户点它是想传东西。
-  materialOpen.value = true;
+  openMaterial();
   void nextTick(() => fileInput.value?.click());
 }
 
@@ -1041,12 +1155,19 @@ defineExpose({
 
              「管理材料」放在滚动区**外面**（不是当成最后一个缩略块）：它是个常驻
              入口，材料一多就被推出视野、得先滚到底才点得到，等于没有。
+
+             **这一行不再要求"已经有材料"**。以前整行挂在 `v-if="sources.items.length"`
+             上，于是第一次来的人只看得到一个 `+` 图标（含义只在 title 里），"材料能
+             怎么给"——粘贴正文 / 上传文件 / 录音——一个字都没出现在屏幕上。空状态现在
+             也有一个词：「添加材料」。面板仍然默认收起（理由见 `materialOpen`），
+             变的只是入口在不在。
         -->
         <div
-          v-if="sources.items.length"
           class="flex items-center gap-2 border-b border-slate-100 pr-3"
+          :class="sources.items.length ? '' : 'pl-3'"
         >
           <div
+            v-if="sources.items.length"
             data-test="thumbs"
             class="flex min-w-0 flex-1 flex-nowrap gap-2 overflow-x-auto overflow-y-hidden px-3 py-2"
           >
@@ -1088,9 +1209,12 @@ defineExpose({
           </div>
           <button
             type="button"
-            class="shrink-0 rounded-lg border border-dashed border-slate-300 px-2 text-[11px] text-slate-500 hover:bg-slate-50"
-            @click="openMaterial"
-          >管理材料</button>
+            data-test="manage-materials"
+            class="shrink-0 whitespace-nowrap rounded-lg border border-dashed border-slate-300 px-2 text-[11px] text-slate-500 hover:bg-slate-50"
+            :aria-expanded="materialOpen"
+            :title="materialOpen ? '收起材料面板' : '展开材料面板：粘贴正文 / 上传文件 / 录音'"
+            @click="toggleMaterial"
+          >{{ materialEntryLabel }}</button>
         </div>
 
         <!--
@@ -1234,7 +1358,7 @@ defineExpose({
               class="order-last flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-white before:content-['↑'] disabled:opacity-30"
               :disabled="!canSubmit"
               :aria-label="intentButton"
-              :title="intentButton"
+              :title="submitTitle"
               @click="submitIntent"
             >
               <!-- 箭头用 CSS 伪元素画：`text()` 里只剩按钮语义（"生成导图 / 改这张图"），
@@ -1275,7 +1399,12 @@ defineExpose({
               智能搜索
             </label>
             <!--
-              「检查结构」：手动跑一次 `/optimization/check` + `/suggest`。
+              「检查与建议」：手动跑一次 `/optimization/suggest`（它内部就调 `check`，
+              响应对里带 `diagnostics`，所以不需要再打一遍 `/check`）。
+
+              名字与返回值对齐：它给回来的**不只是结构问题**——还有 dedupe / expand 那
+              几类建议、补关系那一层，以及带上材料之后的引用核验。叫「检查结构」是低报，
+              用户会以为点了只得到"结构对不对"。
 
               自动那次（生成落地之后）只跑 check、不带材料；这里**带上材料**，所以后端
               会连第三层引用核验一起做——那是"点引用能跳回原文"的依据。
@@ -1295,9 +1424,9 @@ defineExpose({
               :disabled="runBlocked || structure.busy"
               :title="structureAlert > 0
                 ? `这张图有 ${structureAlert} 处值得看一眼；打开右侧逐条看`
-                : '检查这张图的结构：单子节点、深度上限、同级重名、引用能否核验。只读，不改任何东西。'"
+                : '检查这张图并给出建议：结构问题（单子节点 / 深度上限 / 同级重名）、修改建议、以及引用能否核验。只读，不改任何东西。'"
               @click="runStructureCheck"
-            >{{ structure.busy ? '检查中…' : structureAlert > 0 ? `检查 · ${structureAlert}` : '检查' }}</button>
+            >{{ structure.busy ? '检查中…' : structureAlert > 0 ? `检查与建议 · ${structureAlert}` : '检查与建议' }}</button>
             <p class="order-4 min-w-0 flex-1 truncate text-right leading-tight text-slate-400" data-test="external-search-hint">
               {{ externalSearchHint }}
             </p>
@@ -1403,7 +1532,8 @@ defineExpose({
 
           它**在 `intent-box` 之外**：面板里的说明会重复输入框提示里的"写一个主题"，
           混在同一个分组里会让"这个框里有几句话在说同一件事"变成一件要数一数才知道的事。
-          默认收起——它是"准备材料"这一步，不是每一轮都要看的东西。
+          默认收起，而且**生成开始 / 生成成功各收一次**——它是"准备材料"这一步，
+          不是每一轮都要看的东西（判据与两道让路闸都在 `materialOpen` 上）。
 
           `max-h` + `overflow-y-auto`：这份列表是**无上限**的（最多 30 份，每份还可能
           展开正文与引用明细）。不给高度上限时它一路往下长，把画布连同视口一起顶出去

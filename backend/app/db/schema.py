@@ -159,6 +159,7 @@ DDL: tuple[str, ...] = (
         subtree_size INTEGER,
         change_count INTEGER,
         node_count   INTEGER,
+        parent_id    TEXT,
         at           TEXT NOT NULL,
         recorded_at  TEXT NOT NULL
     )""",
@@ -313,6 +314,61 @@ DDL: tuple[str, ...] = (
         key   TEXT PRIMARY KEY,
         value TEXT NOT NULL
     )""",
+    # ------------------------------------------------- 记忆：观测 / 命题 / 边（本仓 main 侧）
+    # 这三张表原先由 `app/memory/store.py::ensure_schema()` 在 `repository.connect()`
+    # 调它的那一刻建（SQLite 时代"读时补齐"）。迁到 PG 之后建表只发生在
+    # `init_schema()`，`connect()` 不再调任何模块的 `ensure_schema`——所以 DDL 必须
+    # 收在这里，否则观测/命题那套（`memory/observations.py`、`memory/propositions.py`）
+    # 在运行期会 `relation "memory_observations" does not exist`。
+    # 列定义与 `memory/store.py` 的三个 `_CREATE_*` 常量逐字一致，改列时两处一起改。
+    """CREATE TABLE IF NOT EXISTS memory_observations (
+        id          TEXT PRIMARY KEY,
+        kind        TEXT NOT NULL,
+        source_key  TEXT NOT NULL,
+        map_id      TEXT,
+        run_id      TEXT,
+        at          TEXT NOT NULL,
+        summary     TEXT NOT NULL,
+        payload     TEXT NOT NULL,
+        refs        TEXT NOT NULL,
+        stat        INTEGER NOT NULL DEFAULT 1,
+        consumed_at TEXT,
+        captured_at TEXT NOT NULL
+    )""",
+    # 抽取是幂等的（每次 run 开始抽一次），没有这条唯一索引整张表会随运行次数翻倍，
+    # 而每条观测看起来都合法。
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_observations_key "
+    "ON memory_observations(source_key)",
+    "CREATE INDEX IF NOT EXISTS idx_memory_observations_at ON memory_observations(at)",
+    # 时间路与"还没被归纳用过"共用 `(consumed_at, at)`：前者
+    # `WHERE consumed_at IS NULL ORDER BY at`，后者 `ORDER BY at DESC`。
+    "CREATE INDEX IF NOT EXISTS idx_memory_observations_open "
+    "ON memory_observations(consumed_at, at)",
+    """CREATE TABLE IF NOT EXISTS memory_propositions (
+        item_id       TEXT PRIMARY KEY,
+        reasoning     TEXT NOT NULL DEFAULT '',
+        confidence    INTEGER NOT NULL,
+        decay         INTEGER NOT NULL,
+        status        TEXT NOT NULL,
+        superseded_by TEXT,
+        revision      TEXT NOT NULL,
+        revisions     INTEGER NOT NULL DEFAULT 0,
+        source_run_id TEXT,
+        session_id    TEXT,
+        created_at    TEXT NOT NULL,
+        revised_at    TEXT NOT NULL
+    )""",
+    # 语义路只查 `status='active'` 的命题，这条查询在每次检索里都要跑一遍。
+    "CREATE INDEX IF NOT EXISTS idx_memory_propositions_status "
+    "ON memory_propositions(status, item_id)",
+    """CREATE TABLE IF NOT EXISTS memory_proposition_observations (
+        item_id        TEXT NOT NULL,
+        observation_id TEXT NOT NULL,
+        added_at       TEXT NOT NULL,
+        PRIMARY KEY (item_id, observation_id)
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_memory_proposition_observations_observation "
+    "ON memory_proposition_observations(observation_id)",
 )
 
 #: 按**反序**清空用的表名（子表在前、父表在后，照顾 `library_chunks` 的外键）。
@@ -322,6 +378,9 @@ TABLES_IN_CLEAR_ORDER: tuple[str, ...] = (
     "library_sources",
     "chunk_vectors",
     "external_cache",
+    "memory_proposition_observations",
+    "memory_propositions",
+    "memory_observations",
     "memory_items",
     "memory_sessions",
     "style_profile",
@@ -353,6 +412,12 @@ INCREMENTAL_COLUMNS: dict[str, dict[str, str]] = {
         "reasoning_effort": "TEXT NOT NULL DEFAULT ''",
         "effort_options": "TEXT NOT NULL DEFAULT ''",
     },
+    # `parent_id`：编辑事件里"保存那一刻这个节点挂在谁下面"（`edits.record` 写、
+    # `edits.parent_ids` 读）。本仓 main 侧那一批（放置动作的样本）全靠它，而
+    # PR#33 的 PG 建出的库里没有这一列——不补的话 `record()` 的 INSERT 会
+    # `no such column`，被它自己的 `except` 吞成一条 warning：**事件静默丢失**，
+    # 而现象只是"改动统计一直是 0"。
+    "edit_events": {"parent_id": "TEXT"},
 }
 
 

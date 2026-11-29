@@ -40,10 +40,6 @@ from app.generation.service import (
     _config_full,
     # 「这个模型暂时不可用」的异常类型同源，见下面 `_UNAVAILABLE_STATUSES` 的注释。
     _ModelUnavailable,
-    # 免费平台的每日额度用完（OpenCode 实测 429 + 正文 `FreeUsageLimitError`）。
-    # 与 `_ModelUnavailable` 的分工：前者不换候选（账号级的桶，换模型没用）、
-    # 后者才换。两条出口都必须先查额度再查可用性。
-    FreeQuotaExhausted,
     # 按"响应正文里有没有 FreeUsageLimitError"判定每日额度用完，见它的 docstring。
     _quota_exhausted_error,
     # 模型名的判定与「深度思考」那三档优先级只有一份实现，在 generation 那边：

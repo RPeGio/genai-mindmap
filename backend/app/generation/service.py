@@ -269,6 +269,51 @@ CONTENT_FREEDOM_CONTRACT = (
 # `SUBNODE_EXPAND_PROMPT`）——它们是"一次只写一层"的写法，与整树一次性输出不同。
 # 上一版这里的差别写成"后者不许凭空加内容"，实测把整棵树压成了材料的目录
 # （覆盖率 28.8%），这一段因此改写。
+
+
+def _initial_scale_line(
+    node_limit: int, *, per_branch: int | None = None, branches: int | None = None,
+) -> str:
+    """「这一次的规模」那三句。**唯一**一个按材料换数的句子。
+
+    为什么单独成函数：`MINDMAP_NODE_SCALE` 开启时，这个数由材料决定
+    （`budget.scaled_initial_nodes`），而 `DETAIL_PROMPT` 是一份被回归用例逐字节
+    钉着的常量。两件事只能这样共存——拼接时传默认值，字符串就与改动前相同。
+
+    两种口径，差的是**预算的作用域**：
+
+    - 默认（`per_branch` 为 None）：预算是一个**总量池**，"控制在 N 个节点以内"。
+      这句话在小配额上会把一级分支数一起压掉——模型要么自己砍分支（6 支 × 3 个
+      装不进 10），要么照骨架写完被 `_clip_tree` 的前序裁剪砍成一支（实测
+      `docs/GRAPH-SCALE.md` 第 7 节：39 个节点 3 支 → 裁到 10 个只剩 1 支）。
+    - `per_branch` 给定时：预算**按支摊**，"每条一级分支 M 个节点"，并把"一条都
+      不能少"单独说死。分支数是用户显式选的加骨架定下的，不该被内部预算压掉；
+      材料量该影响的是每支多深，不是几支。
+
+    第二句里"该缩的是每一支的深度，不是支数"是这次改动的全部要点：原句"宁可少两层，
+    也要让每一层都写完整"把深度与完整度对立起来，而它没说清**牺牲的是谁的结构**——
+    模型把它读成整棵树的许可，于是先砍分支。作用域收窄到"每一支内部"之后，同一个
+    取舍就不再伤害分支数。
+    """
+    if per_branch is not None and branches:
+        return (
+            f"第一次生成本身请按每条一级分支 {per_branch} 个节点来铺："
+            f"这次 {branches} 条一级分支，一条都不能少——"
+            "不要为了控制总量合并、跳过或写浅某一支。"
+            f"{INITIAL_MAX_DEPTH + 1} 层（含中心主题）以内。"
+            "该缩的是每一支的深度，不是支数：每一支内部宁可少两层，"
+            "也要让写出来的每一层都写完整。"
+            "更细的内容留给用户点开某个节点后再展开。"
+        )
+    return (
+        f"第一次生成本身请控制在 {node_limit} 个节点、"
+        f"{INITIAL_MAX_DEPTH + 1} 层（含中心主题）以内：宁可少两层，也要让每一层都写完整。"
+        "更细的内容留给用户点开某个节点后再展开。"
+    )
+
+
+_INITIAL_SCALE_LINE = _initial_scale_line(INITIAL_MAX_NODES)
+
 DETAIL_PROMPT = (
     "把用户输入变成一张思维导图。只返回一个 JSON 对象，不要代码围栏。"
     "格式为 {\"title\":\"标题\",\"root\":{\"id\":\"唯一id\","
@@ -291,9 +336,11 @@ DETAIL_PROMPT = (
     # 上面那句是**契约**上限（承载能力），这一句是**这一次**的规模。两句都要在：
     # 只说 1000 时模型会照着写一百多个节点，一次重响应既容易撞输出上限，画布上
     # 也读不完；只说 80 时它会把 80 当硬边界，复杂主题上主动砍内容。
-    f"第一次生成本身请控制在 {INITIAL_MAX_NODES} 个节点、"
-    f"{INITIAL_MAX_DEPTH + 1} 层（含中心主题）以内：宁可少两层，也要让每一层都写完整。"
-    "更细的内容留给用户点开某个节点后再展开。"
+    #
+    # 这一句单独成常量（`_INITIAL_SCALE_LINE`），因为它是**唯一**一个要按材料
+    # 换数的句子（`MINDMAP_NODE_SCALE`，见 `budget.scaled_initial_nodes`）。
+    # 默认值拼进去之后 `DETAIL_PROMPT` 与改动前逐字节相同——回归用例钉着它。
+    + _INITIAL_SCALE_LINE
     # 展开规则必须单独成段，判据只能是「还能不能再拆」。
     #
     # 早先这条规则被塞在分支数量里（「每个分支再给 2-4 个要点」），模型把它读成
@@ -303,7 +350,7 @@ DETAIL_PROMPT = (
     # 反向的坑同样要堵：写成「越深越好」模型会开始制造层级。所以这里给的是
     # **停止条件**（最小可执行单元 / 单一概念），并把层数上限明确成可读性上限、
     # 不是目标：深度由内容决定，不由数字决定。
-    f"层级上限 {MAX_TREE_DEPTH} 是可读性上限，不是要拆到的目标。"
+    + f"层级上限 {MAX_TREE_DEPTH} 是可读性上限，不是要拆到的目标。"
     "一个节点如果还能拆成更具体的子项，就继续拆；拆不动了就停："
     "要么已经是最小可执行单元（能直接照着做），要么本身就是单一概念"
     "（再拆只是把它自己换个说法重复一遍）。"
@@ -339,6 +386,28 @@ DETAIL_PROMPT = (
     "不要停在两级就收；也不要为了凑层数制造节点——拆不动的那一支到此为止是正常的。"
     + CONTENT_FREEDOM_CONTRACT
 )
+
+
+def detail_prompt(
+    node_limit: int | None = None, *,
+    per_branch: int | None = None, branches: int | None = None,
+) -> str:
+    """这一次的 `DETAIL_PROMPT`。
+
+    默认（`None` 或等于 `INITIAL_MAX_NODES`）**返回常量本身**，逐字节不变——这是
+    回归用例与 `MINDMAP_NODE_SCALE` 关闭时的唯一路径。开关打开时只换「这一次的
+    规模」那一句，其余每一个字都不动：规模是**这一次的预算**，而树规则、深度规则、
+    拆到哪一层的判据都不该随材料量变。
+
+    `per_branch` / `branches` 一起给定时预算按支摊（见 `_initial_scale_line`）：
+    说"每条一级分支 M 个节点、这次 K 条"，而不是"总共 N 个节点"。只给 `node_limit`
+    时仍是总量池那一句——旧口径留在原地，测量脚本的对照臂还用它。
+    """
+    if node_limit is None or node_limit == INITIAL_MAX_NODES:
+        return DETAIL_PROMPT
+    return DETAIL_PROMPT.replace(
+        _INITIAL_SCALE_LINE,
+        _initial_scale_line(node_limit, per_branch=per_branch, branches=branches))
 
 # 没有材料可标出处的那条路（纯主题生成，以及材料太短被降级之后）追加的一句。
 #
@@ -482,12 +551,23 @@ def thinking_options() -> list[dict[str, str]]:
     ]
 
 
-# 一级分支**不再设下限**（2026-11-28 删掉 `MIN_BRANCHES = 3`）：线上实测里它成了
-# 失败的头号来源——免费模型两次把骨架给成 2 条一级分支，每次都判
-# `too_few_branches`，两次失败就把整轮判成 `too_many_failures`，白烧了两个
-# 10 分钟级别的长调用。骨架条数是模型对主题/材料规模的判断，不是要卡的口径；
-# 数量该由提示词引导（`DETAIL_PROMPT` / `_plan_ask` 都已写"按需决定"），代码只留
-# 契约校验。`MindMapContent.validate_tree()` 从来不设门槛，旧图与手工编辑照常。
+# 一级分支下限：少于这个数说明模型把一棵树压成了一条链 —— 那是「层次结构」
+# 最差的一种形态，比光杆根节点好不了多少。下限只加在**模型整图生成**这条路径上，
+# 而且是质量要求、不是合法性要求：`MindMapContent.validate_tree()` 不设门槛，
+# 旧图和用户手工删到一条分支的图照常能存能开；demo 是固定占位结构（本来就只有
+# 一个子节点），也显式跳过。同步接口、流式接口共用这一个值，改一处就全改 ——
+# 否则同一个模型结果会被一个入口判成功、另一个判失败。
+#
+# **它已经不再是一条"判死"判据。** 另一支（PR#33 的 dev）曾整个删掉它，理由是
+# 线上实测里"骨架不足就 `too_few_branches`"是整轮失败的头号来源：免费模型两次把
+# 骨架给成 2 条，两次失败就把整轮判成 `too_many_failures`，白烧两个十分钟级的长
+# 调用。合并后的处置是三分支（见 `agent/tools.py::_generate_deep` 对 `plan.flat`
+# 的判据）：① 纯主题（无材料）仍判失败——那是模型确实没话说；② 有材料、第一次
+# 不足：**换输入重问一次**（`_retry_few_branches`）；③ 重问仍不足：**按实际条数
+# 交付**并给一条 `BRANCHES_BELOW_MIN` warn。这个常量现在只剩"重问门槛"与
+# "交付时的最低质量口径"两个用途。
+MIN_BRANCHES = 3
+
 
 class GenerationError(Exception):
     pass
@@ -1613,8 +1693,23 @@ def _usage_entry(source: Source) -> dict[str, Any]:
     return entry
 
 
+def _branch_shortfall(count: int) -> GenerationError:
+    """一级分支不足时的错误文案：说清现状、下限与下一步怎么做。
+
+    只说「不合格」用户没法行动；这里给出两条出路——换个说法重问，或者补充材料，
+    因为这两种情况正是模型给不出分支的两大原因（主题太窄、材料太少）。
+    """
+    if count == 0:
+        return GenerationError(
+            "模型只返回了一个根节点，没有任何分支，请换一种说法或补充材料后重试")
+    return GenerationError(
+        f"模型只给了 {count} 条一级分支，少于要求的 {MIN_BRANCHES} 条；"
+        "请换一种说法，或补充更多材料后重试")
+
+
 def validate_generated_content(
     result: Any, *, sources: list[Source] | None = None,
+    enforce_min_branches: bool = True,
     evidence: Sequence[EvidenceSpan] | None = None,
 ) -> tuple[MindMapContent, list[Diagnostic]]:
     """以真实输入重建来源摘要，剔除模型伪造的关联，再执行契约与原文校验。
@@ -1627,10 +1722,12 @@ def validate_generated_content(
     （`tests/test_source_refs.py`、`tests/test_citation_contract.py`）钉着这两件事，
     任何将来的整树出口也该复用同一份实现，而不是各写一遍。
 
-    一级分支**不再设下限**（`MIN_BRANCHES` 已删）：条数是模型对主题/材料规模的
-    判断，由提示词引导，不由代码卡死——线上实测里这道门槛是 `too_many_failures`
-    的头号来源（免费模型两次给 2 条分支，两次失败整轮判死）。demo 占位结构与
-    用户已保存的旧图本来也不走这道关。
+    一级分支的下限由 `enforce_min_branches` 控制（缺省 `True`）。**它不是判死判据**：
+    另一支曾整个删掉它（理由是线上"骨架不足即失败"造成整轮 `too_many_failures`），
+    合并后的处置是三分支——纯主题仍判失败、有材料先重问一次、重问仍不足则按实际
+    条数交付并给 `BRANCHES_BELOW_MIN` warn。`agent/tools.py` 在走③那条路时显式传
+    `enforce_min_branches=False`，所以"已经降级过的树"不会在这里被第二次判死。
+    demo 占位结构与用户已保存的旧图本来也不走这道关。
 
     `evidence` 是本次运行累积的命中区间（`RunContext.evidence`）：它回答的是
     "这条引用落在本次可见的那几段原文里吗"，而不是"逐字在不在原文里"。不给
@@ -1697,6 +1794,8 @@ def validate_generated_content(
                 "画布上只显示标题，长内容应该在 detail 里"
             ),
         ))
+    if enforce_min_branches and len(content.root.children) < MIN_BRANCHES:
+        raise _branch_shortfall(len(content.root.children))
     if sources is not None:
         # `evidence or None`：空序列与"没给"必须是同一条路。留着空列表会让
         # `verify_source_refs` 进到"有 evidence"的分支，虽然判定结果相同，但
@@ -1707,20 +1806,21 @@ def validate_generated_content(
     return content, diagnostics
 
 
-def diagnose_density(content: MindMapContent, *, minimum: int = 2) -> list[Diagnostic]:
-    """标出要点过少的分支。
+# 这里曾经还有一个 `diagnose_density(content, minimum=2) -> list[Diagnostic]`：
+# 按"一级分支的子节点数少于 minimum"产出 `SPARSE_BRANCH`，零调用方，已于本轮删除。
+#
+# 删它不是因为那个码没用，而是因为它**是同一件事的第二份、更弱的实现**：
+# `agent/tools.py::_generate_deep` 的分片路径在同一次生成里已经按"这一支要求几个
+# 要点、实际拿到几个"产出 `SPARSE_BRANCH`（`_audit_branches` + `need`），而且比这里
+# 多两件东西——它知道**要求**是多少（不是一个固定的 2），也说得清**为什么不足**
+# （补调过一次仍不够 / 额度不够），并把"从没展开过"和"展开失败"的分支排除掉，
+# 不重复告警（见 tools.py 里那段 `skipped_set` / `failed_set` 的注释）。
+#
+# 至于"要不要把它接进 `optimization.service.check()` 的规则层"：不接。`check()` 是
+# **已落库的图**的事后体检，判据必须是相对的、与生成过程无关的（`SHALLOW_BRANCH`
+# 就是"和同级比太浅"）；而密度是**生成期**的交付判据（模型被要求写 N 个要点，没写够）。
+# 把"这次没按量交"搬进事后体检，会在每一张导入图、每一张手改图上误报。
+# 也没有为它加前端 `DIAGNOSTIC_LABELS` 条目：生成链上的诊断在 `AgentPanel` 只渲染
+# `message`（后端给的中文整句），码本身不上屏，加标签是装饰。理由写在
+# `docs/WIRING-GAPS.md` 的第七节。
 
-    只作为提示，不构成失败：材料本身稀疏时，某个分支只有一个要点是合理的，
-    强行要求补写会逼模型编造。所以它产出 warn 级诊断，由调用方决定怎么用。
-    """
-    diagnostics: list[Diagnostic] = []
-    for branch in content.root.children:
-        count = len(branch.children)
-        if count >= minimum:
-            continue
-        diagnostics.append(Diagnostic(
-            level=DiagnosticLevel.warn, code="SPARSE_BRANCH", node_id=branch.id,
-            message=(f"分支「{branch.label}」只有 {count} 个要点，"
-                     f"少于建议的 {minimum} 个；材料稀疏时可以保留，不必强行补写"),
-        ))
-    return diagnostics

@@ -358,3 +358,122 @@ def test_node_limit_is_capped_for_the_first_generation():
     assert _node_limit() > INITIAL_MAX_NODES
     assert INITIAL_MAX_NODES == 80
     assert INITIAL_MAX_DEPTH == 3
+
+
+# ---------------------------------------------------------------- 5. 规模随材料伸缩
+
+
+def test_node_scale_is_off_by_default(monkeypatch):
+    """开关不设 = 关：默认路径必须与改动前逐字节相同（80 个节点）。"""
+    monkeypatch.delenv(budget.NODE_SCALE_ENV, raising=False)
+    assert budget.node_scale_enabled() is False
+    for value in ("1", "on", "TRUE", "yes"):
+        monkeypatch.setenv(budget.NODE_SCALE_ENV, value)
+        assert budget.node_scale_enabled() is True
+    monkeypatch.setenv(budget.NODE_SCALE_ENV, "0")
+    assert budget.node_scale_enabled() is False
+
+
+def test_scaled_nodes_are_decided_by_the_largest_vote():
+    """三条判据各在某一格上失效，取最大值才在三个点位上都是合理的数。
+
+    这三个点位就是 `scripts/measure_scale.py` 那三批材料，数字必须与报告一致。
+    """
+    # 小：492 字 1 份、抽不出章节 → 字数 0.6、份数 2，都低于下限 → 10
+    assert budget.scaled_initial_nodes(material_chars=492, sources=1, chapters=0) == 10
+    # 中：5,616 字 16 份、章节 0 —— 字数说 7，份数说 32
+    assert budget.scaled_initial_nodes(material_chars=5616, sources=16, chapters=0) == 32
+    # 大：66,536 字 4 份 30 章 —— 字数说 83、章节说 150，撞上限 80
+    assert budget.scaled_initial_nodes(material_chars=66536, sources=4, chapters=30) == 80
+    # 每条判据单独拿出来也能撑起一个数（否掉"其实只有字数在起作用"）
+    assert budget.scaled_initial_nodes(material_chars=40_000, sources=0, chapters=0) == 50
+    assert budget.scaled_initial_nodes(material_chars=0, sources=16, chapters=0) == 32
+    assert budget.scaled_initial_nodes(material_chars=0, sources=0, chapters=30) == 80
+
+
+def test_scaled_nodes_never_exceed_the_readability_ceiling():
+    """上限是 `INITIAL_MAX_NODES`：材料再多也不涨（那是 `node_expand` 的事）。"""
+    for chars in (100_000, 500_000, 10_000_000):
+        assert budget.scaled_initial_nodes(
+            material_chars=chars, sources=4, chapters=30) == INITIAL_MAX_NODES
+    assert budget.scaled_initial_nodes(
+        material_chars=0, sources=0, chapters=0) == budget.MIN_INITIAL_NODES
+    assert budget.scaled_initial_nodes(
+        material_chars=100_000, sources=0, chapters=0, ceiling=32) == 32
+
+
+def test_detail_prompt_only_swaps_the_scale_line():
+    """开关打开时只换「这一次要多大」那一句；关着时**就是**原来那个常量。"""
+    from app.generation.service import DETAIL_PROMPT, detail_prompt
+
+    assert detail_prompt() is DETAIL_PROMPT
+    assert detail_prompt(INITIAL_MAX_NODES) is DETAIL_PROMPT
+    scaled = detail_prompt(32)
+    assert "32 个节点" in scaled
+    assert f"{INITIAL_MAX_NODES} 个节点" not in scaled
+    # 除了那一个数字，逐字节相同
+    assert len(scaled) == len(DETAIL_PROMPT)
+    assert scaled.replace("32 个节点", f"{INITIAL_MAX_NODES} 个节点") == DETAIL_PROMPT
+
+
+# ------------------------------------------------------- 6. 手动配额（四格实验的旋钮）
+
+
+def test_node_cap_is_unset_by_default(monkeypatch):
+    """不设 = `None`（没接管），不是 80。
+
+    混成 80 会让"默认路径没变"这件事无法证明：`None` 走的是"两个开关都不成立 →
+    返回 ceiling"那条分支，80 走的是"cap 接管成 80"——后者是这次新增的代码路径。
+    """
+    monkeypatch.delenv(budget.NODE_CAP_ENV, raising=False)
+    assert budget.node_cap() is None
+    for value in ("", "   ", "abc", "0", "-1", "32.5"):
+        monkeypatch.setenv(budget.NODE_CAP_ENV, value)
+        assert budget.node_cap() is None, value
+
+
+def test_node_cap_reads_a_positive_integer(monkeypatch):
+    monkeypatch.setenv(budget.NODE_CAP_ENV, "32")
+    assert budget.node_cap() == 32
+    for value in ("48", " 48 ", "+48"):
+        monkeypatch.setenv(budget.NODE_CAP_ENV, value)
+        assert budget.node_cap() == 48, value
+
+
+def test_node_cap_never_escapes_the_readability_ceiling(monkeypatch):
+    """手动配额与 `scaled_initial_nodes` 同一套边界：超过 80 装不下，低于 10 装不下结构。"""
+    monkeypatch.setenv(budget.NODE_CAP_ENV, "500")
+    assert budget.node_cap() == INITIAL_MAX_NODES
+    monkeypatch.setenv(budget.NODE_CAP_ENV, "3")
+    assert budget.node_cap() == budget.MIN_INITIAL_NODES
+
+
+def test_initial_nodes_default_path_is_unchanged(monkeypatch):
+    """**两个开关都不设时逐字节等于改动前**：就是那个常数 80，一个判据都不查。"""
+    monkeypatch.delenv(budget.NODE_CAP_ENV, raising=False)
+    monkeypatch.delenv(budget.NODE_SCALE_ENV, raising=False)
+    for chars, count, chapters in ((0, 0, 0), (492, 1, 0), (5616, 16, 0),
+                                   (66536, 4, 30), (10_000_000, 40, 200)):
+        assert budget.initial_nodes(material_chars=chars, sources=count,
+                                    chapters=chapters) == INITIAL_MAX_NODES
+
+
+def test_initial_nodes_scale_still_works_without_a_cap(monkeypatch):
+    """只开伸缩：与改动前那三个点位一致（10 / 32 / 80）。"""
+    monkeypatch.delenv(budget.NODE_CAP_ENV, raising=False)
+    monkeypatch.setenv(budget.NODE_SCALE_ENV, "1")
+    assert budget.initial_nodes(material_chars=492, sources=1, chapters=0) == 10
+    assert budget.initial_nodes(material_chars=5616, sources=16, chapters=0) == 32
+    assert budget.initial_nodes(material_chars=66536, sources=4, chapters=30) == 80
+
+
+def test_node_cap_wins_over_the_scale_vote(monkeypatch):
+    """配额是实验变量：同一批材料上它必须能取到 48（伸缩判据只会给 32）。"""
+    monkeypatch.setenv(budget.NODE_SCALE_ENV, "1")
+    monkeypatch.setenv(budget.NODE_CAP_ENV, "32")
+    assert budget.initial_nodes(material_chars=5616, sources=16, chapters=0) == 32
+    monkeypatch.setenv(budget.NODE_CAP_ENV, "48")
+    assert budget.initial_nodes(material_chars=5616, sources=16, chapters=0) == 48
+    # 关掉伸缩也还是 48：配额不依赖另一个开关的状态
+    monkeypatch.setenv(budget.NODE_SCALE_ENV, "0")
+    assert budget.initial_nodes(material_chars=5616, sources=16, chapters=0) == 48

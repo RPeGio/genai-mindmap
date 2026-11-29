@@ -18,7 +18,6 @@ import asyncio
 import json
 import os
 import unittest
-from typing import Any
 from unittest.mock import patch
 
 import httpx
@@ -28,7 +27,6 @@ from app.agent.contracts import (
     AgentRunRequest,
     Completion,
     RunBudget,
-    RunContext,
     ThinkingEvent,
     ToolCall,
     ToolResult,

@@ -13,7 +13,6 @@ from app.generation.service import (
     GenerationError,
     _demo_content,
     chat_async,
-    diagnose_density,
     ensure_input_within_context,
     estimate_input_tokens,
     parse_model_json,
@@ -277,40 +276,52 @@ class ParseModelJsonTest(unittest.TestCase):
             parse_model_json("完全不是 JSON")
 
 
-class BranchFloorRemovedTest(unittest.TestCase):
-    """一级分支**没有下限**（`MIN_BRANCHES = 3` 已删，2026-11-28）。
+class BranchFloorTest(unittest.TestCase):
+    """一级分支的下限：合并之后是**三段处置**，不是一条"判死"。
 
-    为什么删：线上实测里这道门槛成了失败的头号来源——免费模型两次把骨架给成
-    2 条一级分支，每次判 `too_few_branches`，两次失败就把整轮判成
-    `too_many_failures`，白烧两个 10 分钟级别的长调用。条数是模型对主题/材料
-    规模的判断，由提示词引导（"按需决定分支数量"），代码不再卡死。
+    两条线并行解过同一个线上问题（免费模型两次把骨架给成 2 条一级分支，每次判
+    `too_few_branches`，两次失败把整轮判成 `too_many_failures`，白烧两个十分钟级
+    的长调用）：dev 分支的办法是**整个删掉下限**（`ge=3` → `ge=1`，代码不再卡）；
+    本仓 main 的办法是**分三种情形**（见 `agent/tools.py::_generate_deep`）：
+    ① 纯主题（无材料）仍判失败——那是模型确实没话说；② 有材料、第一次不足：换
+    输入重问一次（`_retry_few_branches`）；③ 重问仍不足：**按实际条数交付**并给
+    一条 `BRANCHES_BELOW_MIN` warn。
 
-    这组用例钉的是"删得干净"：条数不再是错误，一棵一条链的树照常通过校验；
-    契约校验（`MindMapContent.validate_tree()`）从来就没有这道门槛，旧图与
-    手工编辑后的图行为不变。
+    合并取的是后者（有材料时不再整轮判死，前者的诉求已经被③覆盖），所以这组用例
+    钉的是"三段处置各自成立"，而不是"删得干净"。
     """
 
-    def test_single_branch_passes(self):
-        """一条分支就是一条链——过去判死，现在照常交付。"""
-        content, diagnostics = validate_generated_content(_tree(1))
-        self.assertEqual(len(content.root.children), 1)
+    def test_the_floor_still_rejects_a_bare_skeleton_by_default(self):
+        """缺省 `enforce_min_branches=True`：1–2 条的树仍判失败。
+
+        **这不是把 dev 那个决定撤掉**：它只作用在"整树一次成型"这条出口上，而产品
+        路径（`_generate_deep`）在骨架那一步已经做过三分支处置——走到这里时会显式
+        传 `enforce_min_branches=False`（见 `tools.py` 的 `branches_degraded`）。直接
+        调用这个函数的旧入口仍然保留质量门槛。
+        """
+        for branches in (1, 2):
+            with self.subTest(branches=branches), self.assertRaises(GenerationError):
+                validate_generated_content(_tree(branches))
+
+    def test_the_degraded_path_passes_with_the_flag_off(self):
+        """降级过的那棵树（`branches_degraded=True`）到这里不再被第二次判死。"""
+        content, diagnostics = validate_generated_content(
+            _tree(2), enforce_min_branches=False)
+        self.assertEqual(len(content.root.children), 2)
         # 密度诊断不在这条出口里：它只是提示，由调用方（agent 的生成收尾）决定要不要带。
         self.assertEqual(diagnostics, [])
 
-    def test_two_branches_pass(self):
-        content, _ = validate_generated_content(_tree(2))
-        self.assertEqual(len(content.root.children), 2)
-
     def test_prompt_still_asks_for_children_on_the_root(self):
-        """代码门槛删了，提示词里的引导还在：根节点必须有子节点——
+        """条数的硬门槛退到三段处置里了，提示词里的引导还在：根节点必须有子节点——
         光杆根节点不是"条数不够"，是"没有内容"，这句必须留。"""
         self.assertIn("根节点都必须有子节点", DETAIL_PROMPT)
         self.assertIn("按主题的实际需要决定", DETAIL_PROMPT)
         self.assertNotIn("不少于 3 条", DETAIL_PROMPT)
 
     def test_demo_single_child_placeholder_still_passes(self):
-        """demo 是固定占位结构，本来就只有一个子节点，照常通过。"""
-        content, _ = validate_generated_content(_demo_content("测试").model_dump())
+        """demo 是固定占位结构，本来就只有一个子节点——生成侧显式跳过这道关。"""
+        content, _ = validate_generated_content(
+            _demo_content("测试").model_dump(), enforce_min_branches=False)
         self.assertEqual(len(content.root.children), 1)
 
     def test_contract_still_accepts_a_single_branch_tree(self):
@@ -440,41 +451,6 @@ class ThinkingModelTest(unittest.TestCase):
         labels = [entry["label"] for entry in THINKING_MODELS.values()]
         self.assertEqual(len(labels), len(set(labels)))
         self.assertEqual(labels, ["通用", "第一性原理", "费曼", "5W1H", "批判性"])
-
-
-class DensityDiagnosticTest(unittest.TestCase):
-    """`diagnose_density()` 的规则：只出 warn 提示，不构成失败。"""
-
-    @staticmethod
-    def _content(sparse_children: int, dense_children: int) -> MindMapContent:
-        return MindMapContent.model_validate({
-            "title": "测试",
-            "root": {"id": "r", "label": "根", "children": [
-                {"id": "sparse", "label": "稀疏分支", "children": [
-                    {"id": f"s{index}", "label": f"要点{index}", "children": []}
-                    for index in range(1, sparse_children + 1)]},
-                {"id": "dense", "label": "充实分支", "children": [
-                    {"id": f"d{index}", "label": f"要点{index}", "children": []}
-                    for index in range(1, dense_children + 1)]},
-            ]},
-        })
-
-    def test_sparse_branch_is_reported_with_its_count(self):
-        diagnostics = diagnose_density(self._content(0, 2))
-        self.assertEqual(len(diagnostics), 1)
-        item = diagnostics[0]
-        self.assertEqual(item.code, "SPARSE_BRANCH")
-        self.assertEqual(item.level.value, "warn")
-        self.assertEqual(item.node_id, "sparse")
-        self.assertIn("稀疏分支", item.message)
-        self.assertIn("0 个要点", item.message)
-
-    def test_minimum_is_configurable(self):
-        diagnostics = diagnose_density(self._content(0, 2), minimum=3)
-        self.assertEqual([item.node_id for item in diagnostics], ["sparse", "dense"])
-
-    def test_dense_tree_has_no_diagnostic(self):
-        self.assertEqual(diagnose_density(self._content(2, 3)), [])
 
 
 if __name__ == "__main__":

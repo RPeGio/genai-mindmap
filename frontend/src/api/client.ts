@@ -1,4 +1,10 @@
 import type {
+  AliasClearance,
+  AliasDeletion,
+  AliasListing,
+  AliasApplyRequest,
+  AliasApplyResult,
+  AliasPreview,
   AgentEvent,
   AgentRunRequest,
   AuthUser,
@@ -6,14 +12,17 @@ import type {
   CheckResponse,
   CreateTextSourceResponse,
   Credentials,
+  Diagnostic,
   EditEventPayload,
   EditEventRow,
   EditHealth,
   EditSummary,
   ImportResult,
+  LibraryDeletion,
   LibraryList,
   LibrarySource,
   MapRecord,
+  MindMapContent,
   DiagramContent,
   ModelSettings,
   Pref,
@@ -119,6 +128,21 @@ export function listMindMaps(): Promise<MapRecord[]> {
 
 export function getMindMap(id: string): Promise<MapRecord> {
   return request<MapRecord>(`/mindmaps/${encodeURIComponent(id)}`);
+}
+
+/**
+ * **删掉一张导图。不可恢复**（连带它的改动账本）。
+ *
+ * 204 没有 body，`request` 对 204 返回 `undefined`，所以返回类型是 `void`——给一个
+ * `{deleted: true}` 只会让调用方多一种"成功但字段为假"的可能，而删掉的东西没有
+ * 可回报的形状。
+ *
+ * 界面**必须先二次确认**（`HistoryDrawer` 与 `App` 的列表都是两段式）：这个仓库里
+ * 唯一其它"彻底删除"是知识库的材料，那次在 409 上还能被引用计数拦一下；删导图没有
+ * 任何东西会拦它。
+ */
+export function deleteMindMap(id: string): Promise<void> {
+  return request<void>(`/mindmaps/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
 /** 编辑日志的事件 → 请求体里的形状（前端的 camelCase 只活在内存里）。 */
@@ -358,13 +382,11 @@ export function markRunSaved(runId: string): Promise<void> {
 function optimizationBody(
   content: DiagramContent,
   sources?: Source[],
-): { content: DiagramContent; sources?: Source[] } {
-  const body: { content: DiagramContent; sources?: Source[] } = { content };
+): { content: DiagramContent; sources?: Source[]; link?: boolean } {
+  const body: { content: DiagramContent; sources?: Source[]; link?: boolean } = { content };
   if (sources && sources.length) body.sources = sources;
   return body;
-}
-
-/**
+}/**
  * 只读诊断：单子节点 / 深度上限 / 同级重名，给了 `sources` 时还会按原文核验引用。
  *
  * **它不改任何东西**（后端 docstring：“只读诊断”）：不落库、不写回树、不调模型。
@@ -388,25 +410,145 @@ export async function checkOptimization(
 /**
  * 候选修改（**用户确认后才应用**；后端目前没有自动应用接口）。
  *
- * 与 `checkOptimization` 分成两个函数，不是把两者合并成一次往返：`suggest` 现在还是
- * 纯规则（把 `DUPLICATE_LABEL` 翻成 `dedupe`），但后端正在给它加模型层——那时它就有
- * 成本了。分开之后"免费的自动体检"与"点了才发的建议"各走各的路径。
+ * 与 `checkOptimization` 分成两个函数，不是把两者合并成一次往返：`check` 是免费的
+ * 只读诊断，`suggest` 现在有两处会花钱——模型层（近义判定）与 link 层（"这个节点
+ * 该挂在谁下面"）。分开之后"免费的自动体检"与"点了才发的建议"各走各的路径。
+ *
+ * `options.link` 明确传 `false` 时这一层一次调用都不发（后端 `link` 字段）；
+ * 不传 = 由后端按部署开关决定（缺省开，见 `optimization/router.py` 的注释）。
+ * 这里**不主动传 true**：默认值只有一处（服务端），前端再写一份就会在两边漂。
  */
 export async function suggestOptimization(
   content: DiagramContent,
   sources?: Source[],
+  options: { link?: boolean } = {},
 ): Promise<SuggestResponse> {
+  const payload = optimizationBody(content, sources);
+  if (options.link !== undefined) payload.link = options.link;
   const body = await request<Partial<SuggestResponse>>('/optimization/suggest', {
     method: 'POST',
-    body: JSON.stringify(optimizationBody(content, sources)),
+    body: JSON.stringify(payload),
   });
   return {
     suggestions: Array.isArray(body?.suggestions) ? body.suggestions : [],
     diagnostics: Array.isArray(body?.diagnostics) ? body.diagnostics : [],
+    // `null` 与"没这个字段"都表示这次没跑 link 那一层，界面据此不加那一段话。
+    link: body?.link ?? null,
+  };
+}
+
+// ---- 自动修复（三条"修法唯一"的规则）----
+
+/**
+ * 一条修复动作。`kind` 是 `merge_duplicate` / `collapse_chain`（后端
+ * `RepairKind`），`code` 是它对应的诊断码——一次合并可能同时被两个码解释，
+ * 所以两者分开（与后端同一条口径）。
+ */
+export interface RepairStep {
+  code: string;
+  kind: string;
+  node_id: string;
+  /** 一句人话，界面逐条显示"改了什么"。后端保证它写清了新标题是什么。 */
+  message: string;
+  /**
+   * 反操作（`RepairUndo`：槽位 + 字段快照 + 重定向记录）。
+   *
+   * **前端不读它**。撤销走 store 的快照栈（一步回到修复之前），不逐条重放
+   * `RepairUndo`——理由写在 `stores/mindmap.ts::replaceContent`。所以这里故意
+   * 声明成 `unknown` 而不是把后端那个结构抄一遍：抄一份没人读的类型，只会在后端
+   * 改字段时给出假的"我懂它"。
+   */
+  undo?: unknown;
+}
+
+/** 看到了但没修的那一条（超出契约上限、或诊断在处理途中过期）。 */
+export interface RepairSkip {
+  code: string;
+  node_id?: string | null;
+  reason: string;
+}
+
+export interface RepairResult {
+  /** 修好的树。**整体替换**，不是补丁：修复会删节点、改标题、搬子树。 */
+  content: MindMapContent;
+  applied: RepairStep[];
+  skipped: RepairSkip[];
+  /** 修完之后重跑的 `check()`：界面据此说"还剩几条"。 */
+  diagnostics: Diagnostic[];
+  steps: number;
+  /** 一句人话（无修复时是空串），例如"合并了 3 处同级重名"。 */
+  summary: string;
+}
+
+/**
+ * 把树修到不动点（`POST /optimization/repair`）。
+ *
+ * ## 它不进 openapi 快照，但接口是通的
+ *
+ * 后端那条路由挂着 `include_in_schema=False`（理由见 `optimization/router.py`：
+ * 这一轮 `openapi.json` 与 `schema.d.ts` 由另一条线在改，不能重导）。那一个参数
+ * **只影响文档与生成的类型**，不影响路由本身——所以这里手写上面那几个类型，
+ * 请求照常打到 `POST /api/optimization/repair`。等快照能重导的那一轮，把这段换成
+ * 生成的类型，`include_in_schema` 一起删掉（两步都要做）。
+ *
+ * ## 为什么不带 `codes`
+ *
+ * 后端缺省就是三条全修。规则之间是有交互的（合并会改同名集合、压链会改 label，
+ * 所以它两段交替到不动点），分三次点会得到"每点一次都还没修完"。要细分的时候
+ * 让后端定义清楚"只修合并"是什么意思，而不是让前端凭 `codes` 参数猜。
+ *
+ * ## 失败形状
+ *
+ * 诊断类响应（check/suggest）拿不到时降级成"零条"；这个**不能降级**：返回体里没有
+ * `content` 就等于"没有可落地的树"，静默返回一棵原样的树会让用户以为修过了。
+ */
+export async function repairOptimization(content: DiagramContent): Promise<RepairResult> {
+  const body = await request<Partial<RepairResult>>('/optimization/repair', {
+    method: 'POST',
+    body: JSON.stringify({ content }),
+  });
+  if (!body?.content) {
+    throw new ApiError(200, 'empty_repair', '后端没有返回修复结果，这次修复没有落地。');
+  }
+  const applied = Array.isArray(body.applied) ? body.applied : [];
+  return {
+    content: body.content as MindMapContent,
+    applied,
+    skipped: Array.isArray(body.skipped) ? body.skipped : [],
+    diagnostics: Array.isArray(body.diagnostics) ? body.diagnostics : [],
+    // 后端给了就信它，没给就按 `applied` 数：这条数字界面要显示，不能是 NaN。
+    steps: typeof body.steps === 'number' ? body.steps : applied.length,
+    summary: typeof body.summary === 'string' ? body.summary : '',
   };
 }
 
 // ---- 文档上传 ----
+
+/**
+ * 上传的超时（毫秒）。**不是性能预算，是"别让界面永远等下去"的那条线。**
+ *
+ * 取 180 秒的理由：后端解析 Word/PPT 要先用 Docling（进程内单例，冷启动实测
+ * 102.6 秒），而 `_parse_lock` 是串行的——第二个并发上传还要排在后面。所以超时
+ * 必须宽到不误杀第一次的冷启动，又要窄到用户不会对着"正在解析…"看十分钟。
+ *
+ * `.md` / `.adoc` 现在走文本直通（0.6 ms），不受这条线影响；它保护的是真会慢的
+ * 那几档（docx/pdf/扫描件）。
+ */
+export const UPLOAD_TIMEOUT_MS = 180_000;
+
+/** 把两个信号合成一个：任一 abort 就 abort。`AbortSignal.any` 出了 ES2024，不指望。 */
+function anySignal(signals: Array<AbortSignal | undefined>): AbortSignal {
+  const fused = new AbortController();
+  for (const signal of signals) {
+    if (!signal) continue;
+    if (signal.aborted) {
+      fused.abort();
+      break;
+    }
+    signal.addEventListener('abort', () => fused.abort(), { once: true });
+  }
+  return fused.signal;
+}
 
 /**
  * 上传文档，由后端解析成文本来源。
@@ -414,18 +556,43 @@ export async function suggestOptimization(
  * 不走 request()：它固定带 `Content-Type: application/json`，而 multipart 的
  * boundary 必须由浏览器自己生成。手动设头的结果是后端拆不出 file 字段，
  * 所以这里只给 method 和 body，让 fetch 自己填类型。
+ *
+ * **带超时**：这条 fetch 曾经是裸的。后端的 Docling 第一次解析要 102 秒，而前端
+ * 除了「正在解析…N 秒」之外什么都不说、永远不放弃——用户看到的是一颗永远不会亮的
+ * 「生成导图」和一句没有下文的等待（`docs/ACCEPTANCE-WALKTHROUGH-2026-11-28.md`
+ * §四.2，3 次实测 2 次卡在这里）。超时之后抛一个**可分辨**的错误码，调用方据此
+ * 落到「重试解析」，而不是停在 `parsing` 上不动。
  */
-export async function uploadDocument(file: File, signal?: AbortSignal): Promise<Source> {
+export async function uploadDocument(
+  file: File,
+  signal?: AbortSignal,
+  timeoutMs: number = UPLOAD_TIMEOUT_MS,
+): Promise<Source> {
   const form = new FormData();
   form.append('file', file);
+
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(), timeoutMs);
+  const fused = anySignal([signal, timeout.signal]);
 
   let response: Response;
   try {
     response = await fetch(`${BASE}/ingestion/files`, {
-      method: 'POST', body: form, signal, credentials: 'include',
+      method: 'POST', body: form, signal: fused, credentials: 'include',
     });
   } catch {
+    if (timeout.signal.aborted) {
+      throw new ApiError(
+        0,
+        'upload_timeout',
+        `上传超过 ${Math.round(timeoutMs / 1000)} 秒还没有结果，这次解析没有完成。`
+        + '第一次解析 Word / PDF / PPT 要先加载解析器，可能要等一两分钟；'
+        + '也有可能这个文件太大。可以点「重试解析」，或者换一份更小的文件。',
+      );
+    }
     throw new ApiError(0, 'network_error', '无法连接后端，请确认服务已启动。');
+  } finally {
+    clearTimeout(timer);
   }
 
   if (!response.ok) throw await toApiError(response);
@@ -603,9 +770,82 @@ export function listLibrary(limit = 50): Promise<LibraryList> {
   return request<LibraryList>(`/knowledge/library?limit=${limit}`);
 }
 
-/** 单份材料的正文预览（后端最多回 4000 字，`truncated` 标明是否截断）。 */
-export function readLibrarySource(id: string): Promise<LibrarySource> {
-  return request<LibrarySource>(`/knowledge/library/${encodeURIComponent(id)}`);
+/**
+ * 单份材料的正文。
+ *
+ * 不传 `limit` 时后端回前 4000 字（预览口径，知识库面板用的就是它）。
+ * 传 `limit` 可以要更多，上限由后端 schema 挡（超出是 422，不是静默夹断）——
+ * "点引用跳原文"必须能拿到引用位置之前的正文，而 `SourceRef.start/end` 是
+ * 全文码点偏移，只给前 4000 字的话引用落在第 20000 字处就什么都看不见。
+ */
+export function readLibrarySource(id: string, limit?: number): Promise<LibrarySource> {
+  const query = limit == null ? '' : `?limit=${Math.floor(limit)}`;
+  return request<LibrarySource>(`/knowledge/library/${encodeURIComponent(id)}${query}`);
+}
+
+/**
+ * 删掉库里的一份材料。**被导图引用时会先被拦一次**（409 `source_cited`，`detail.cited_by`
+ * 是被几张图引用）：那几张图不会坏，但引用这些材料的节点打开时是"来源原文不可用"，
+ * 且正文没了就再也没法回填。确认之后带 `force=true` 再调一次才真删。
+ *
+ * 409 不是错误分支里最难写的那种——它带着可执行的下一步（"带 force 再来一次"），
+ * 所以界面要能读到 `detail.cited_by` 并把代价写清楚，而不是显示一句"删除失败"。
+ */
+export function deleteLibrarySource(id: string, force = false): Promise<LibraryDeletion> {
+  const query = force ? '?force=true' : '';
+  return request<LibraryDeletion>(
+    `/knowledge/library/${encodeURIComponent(id)}${query}`,
+    { method: 'DELETE' },
+  );
+}
+
+/**
+ * 库里现存的实体别名（`alias → canonical`）。`configured=false` 是"图存储没开"，
+ * 与"没有别名"必须分开显示：前者要去配 Neo4j，后者要去跑实体消解。
+ */
+export function listAliases(limit = 500): Promise<AliasListing> {
+  return request<AliasListing>(`/knowledge/aliases?limit=${Math.floor(limit)}`);
+}
+
+/**
+ * 删掉一条别名。`canonical` 只用于"同一别名指向两个主名"的情形（同名不同类型的
+ * 节点），给上它只删这一对。
+ *
+ * 别名不参与证据：删掉之后这两个名字重新是两个实体，挂在它们身上的证据边一条不动。
+ * 所以"删错别名"是可逆的语义修正，不需要备份——但**不要用重跑实体消解来改**，
+ * 那会按同一批阈值把它重新猜回来。
+ */
+export function deleteAlias(alias: string, canonical?: string): Promise<AliasDeletion> {
+  const query = canonical ? `?canonical=${encodeURIComponent(canonical)}` : '';
+  return request<AliasDeletion>(
+    `/knowledge/aliases/${encodeURIComponent(alias)}${query}`,
+    { method: 'DELETE' },
+  );
+}
+
+/** 清空全部别名（"这一批合并全错了"的退路，别拿它当常规修正手段）。 */
+export function clearAliases(): Promise<AliasClearance> {
+  return request<AliasClearance>('/knowledge/aliases', { method: 'DELETE' });
+}
+
+export function startAliasPreview(): Promise<AliasPreview> {
+  return request<AliasPreview>('/knowledge/aliases/candidates', { method: 'POST' });
+}
+
+export function readAliasPreview(jobId: string): Promise<AliasPreview> {
+  return request<AliasPreview>(`/knowledge/aliases/candidates/${encodeURIComponent(jobId)}`);
+}
+
+export function cancelAliasPreview(jobId: string): Promise<AliasPreview> {
+  return request<AliasPreview>(`/knowledge/aliases/candidates/${encodeURIComponent(jobId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function applyAliasPreview(body: AliasApplyRequest): Promise<AliasApplyResult> {
+  return request<AliasApplyResult>('/knowledge/aliases/apply', {
+    method: 'POST', body: JSON.stringify(body),
+  });
 }
 
 // ---- 导出 ----

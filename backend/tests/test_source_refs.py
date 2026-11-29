@@ -255,7 +255,7 @@ def test_demo_does_not_invent_references(sources):
     两个节点各报一条 UNSOURCED_NODE——这是提示而非失败，占位树照常可用。
     """
     content, diagnostics = validate_generated_content(
-        _demo_content("材料摘要").model_dump(), sources=sources)
+        _demo_content("材料摘要").model_dump(), sources=sources, enforce_min_branches=False)
 
     assert content.root.source_refs == content.root.children[0].source_refs == []
     assert [d.code for d in diagnostics] == ["UNSOURCED_NODE", "UNSOURCED_NODE"]

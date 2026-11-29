@@ -61,6 +61,20 @@ export const DIAGNOSTIC_LABELS: Record<string, string> = {
   SHALLOW_BRANCH: '这一支太浅',
   NEAR_DUPLICATE_LABEL: '同级近义',
   MISSING_DETAIL: '缺少说明',
+  // 跨支（后端 `optimization/cross_branch.py` 与 `optimization/service.py`）。
+  // 两条码是一对：先说"这句话写了两遍"（逐字同名），再说"这两处被改写成了近义、
+  // 而图上没有一条关系指认它们"。标题里都带「跨分支」，因为它们的共性是**位置**
+  // ——两处挂在不同的父下面，而上面那三条（重名 / 近义 / 缺失）都只说内容。
+  CROSS_BRANCH_DUPLICATE: '跨分支重名',
+  CROSS_BRANCH_UNLINKED: '跨分支同核未指认',
+  // 生成侧独有（后端 `agent/tools.py::_generate`，`check()` 里没有对应物）：它读的是
+  // **这一次生成的上限**（8 / 30 视走哪条路），而树上没有这个上下文，所以它只能在这一
+  // 刻报。说的不是缺陷，是"配额可能压住了几条该指认的"。
+  CROSS_REFERENCE_AT_LIMIT: '指认写到上限',
+  // 渲染口径（后端 `optimization/label_length.py`，生成收尾与 `check()` 同一个码）。
+  // 它说的是"这个标题在画布上会被 `line-clamp-2` 截成半句"，不是结构缺陷——所以
+  // 标题里带「标题」，与上面那些说内容的码分得开。
+  LABEL_OVERLONG_IN_DELIVERY: '标题会截成半句',
   // 引用核验（optimization/source_refs.py）
   EVIDENCE_UNUSED: '引文没被用上',
   UNSOURCED_NODE: '没有可核验的引用',
@@ -100,6 +114,7 @@ export const SUGGESTION_KIND_LABELS: Record<string, string> = {
   drop: '剔除无依据',
   expand: '再展开一层',
   add_detail: '补说明',
+  cross_map: '同类图参照',
 };
 
 /**
@@ -115,6 +130,12 @@ export const SUGGESTION_KIND_LABELS: Record<string, string> = {
 export const MANUAL_KINDS: Record<string, string> = {
   expand: '这一类要按需展开：选中那个节点，点工具条上的「展开」',
   add_detail: '这一类要走 AI 生成：选中节点后用「改这个节点」让它补说明',
+  cross_map: '依据来自你库里别的图：点开那张图，看它是怎么展开这一节的',
+  // `link` 的动作是**改层级**（把这个节点挂到另一个父下面）。它现在只显示、
+  // 不给按钮：撤销只救回这一次会话，而"应用它到底改成什么"还没有样本可以定义
+  // （`optimization/link.py` 的 docstring 写过这一条）。所以这里不说"后端没定义"
+  // ——它定义了候选，缺的是触发它的那一按；说清手动怎么改。
+  link: '这一类要手动挪：选中节点拖动，或者剪切后粘到候选父下面',
 };
 
 export function suggestionKindLabel(kind: string): string {

@@ -386,6 +386,33 @@ export function pruneDanglingRefs(content: DiagramContent): DiagramContent {
  * 与 `LIMITS.label`（200，契约硬上限、旧图读取口径）是两件事：生成侧要求 16 字，
  * 但旧图里那句 20–30 字的长标题必须照常读、照常存。前端用它只做**提示**（"这个
  * 标题有点长，画布上会折行"），不做校验——把 16 写进校验会让用户改不动旧节点。
+ *
+ * ## 这个 16 是跨语言副本，由后端用例对账
+ *
+ * 后端是 Python、这里是 TypeScript，没有 import 关系，所以这一行**必须**有人钉住：
+ * `backend/tests/test_shared_constants.py::test_frontend_generated_label_hint` 读本文件、
+ * 正则取出这个字面量，断言它等于 `GENERATED_LABEL_MAX_CHARS`。改部署侧那个数而
+ * 忘了这里，红的是后端测试。
+ *
+ * 为什么不走 `thinking-options.json` 那条生成物管线（后端脚本 → json → 前端 import）：
+ * 那条路是为"首屏就要用的**列表**"建的，产物是一个文件加一次导出、一次守卫用例。
+ * 这里只有一个标量、只喂一句提示文案，为它复制一整条管线是拿结构换一个数字。
+ * 值真变成"界面要靠它算"的那天，再升级成生成物不迟。
+ *
+ * ## 前端当前**零消费者**，这件事要说清楚
+ *
+ * 全仓搜这个名字只有两处：这一行定义，和后端那条用例的正则。上面写的"前端用它只做
+ * 提示"是**位置已经留好、提示本身还没接线**——不写清这一点，几轮之后会有人读成
+ * "界面上已经在提示标题太长了"，那是注释在描述一个不存在的功能。
+ *
+ * 为什么不删：删掉等于让 16 在前端彻底隐形。将来真要做那句提示，最顺手的写法就是就地
+ * 写一个 16——那一刻没有任何红灯照得到它，而 `mindmap/shape.ts::shapeLabel` 栽的正是
+ * 同一个坑（手抄一份、注释承诺同步、从来没人钉）。留着它：位置对、值有对账、来历写在
+ * 这里，接线那天只需把比较用上。
+ *
+ * 顺带一个常被误会的点：前端零引用**不会**进 `scripts/acc3/find_unwired.py` 的清单。
+ * 那个判据只扫 `backend/app/` 下的 Python 文件（`*.py`），与 TypeScript 无关。所以留它
+ * 的成本是这一行注释，不是闸门红灯。
  */
 export const GENERATED_LABEL_HINT = 16;
 
@@ -495,19 +522,52 @@ export function setNodeVisual(
   };
 }
 
+/**
+ * 在 `parentId` 的第 `index` 个位置插一个子节点。返回新树与新节点，方便界面立刻
+ * 选中它并进入编辑。
+ *
+ * `index` 越界时夹到 `[0, children.length]`（与 `moveNode` 同一口径）：越界说明调用方
+ * 的算术出了洞，而"夹一下"与"抛错"之间——前者最坏是插在末尾（一个合法结果），后者会
+ * 让一个按键把整个组件树炸掉。
+ *
+ * 下标不是可选参数：`addChild` 的"追加到末尾"是一条**语义**（"又一个孩子"），而
+ * 空白处双击要的是"插在这个位置"（见 `drop-plan.ts::planInsert`）。两者合成一个
+ * 函数会让调用方每次都猜"我该传什么"，而"末尾"在插入语境里恰好是最不容易出错的那个
+ * 默认值——错的那个方向会被当成对的。
+ *
+ * **新节点一律 `origin: 'manual'`**：它是人在这里按出来的。这一条只在创建处写一次，
+ * 三种入口（Tab 加子节点 / Enter 加兄弟 / 空白处双击插入）全部经过这里或
+ * `addSibling`，所以"手动加一个节点却没标来历"这件事在这里是不可表达的——而不是
+ * 靠每个调用方记得加一行。`origin` 的相反面（生成产出）由后端在它自己的出口写，
+ * 前端不猜。
+ */
+export function addChildAt(
+  root: MindNode,
+  parentId: string,
+  index: number,
+  label = '新节点',
+): { root: MindNode; node: MindNode } {
+  if (!findNode(root, parentId)) throw new Error('父节点不存在');
+
+  const node: MindNode = { id: newId(), label, children: [], origin: 'manual' };
+  return {
+    root: replaceChildren(root, parentId, children => {
+      const at = Math.max(0, Math.min(index, children.length));
+      return [...children.slice(0, at), node, ...children.slice(at)];
+    }),
+    node,
+  };
+}
+
 /** 加子节点。返回新树与新节点，方便界面立刻选中它并进入编辑。 */
 export function addChild(
   root: MindNode,
   parentId: string,
   label = '新节点',
 ): { root: MindNode; node: MindNode } {
-  if (!findNode(root, parentId)) throw new Error('父节点不存在');
-
-  const node: MindNode = { id: newId(), label, children: [] };
-  return {
-    root: replaceChildren(root, parentId, children => [...children, node]),
-    node,
-  };
+  const parent = findNode(root, parentId);
+  if (!parent) throw new Error('父节点不存在');
+  return addChildAt(root, parentId, parent.children.length, label);
 }
 
 /**
@@ -522,7 +582,7 @@ export function addSibling(
   const parent = findParent(root, id);
   if (!parent) return addChild(root, root.id, label);
 
-  const node: MindNode = { id: newId(), label, children: [] };
+  const node: MindNode = { id: newId(), label, children: [], origin: 'manual' };
   return {
     root: replaceChildren(root, parent.id, children => {
       const at = children.findIndex(child => child.id === id);
@@ -560,6 +620,111 @@ export function subtreeIds(node: MindNode): Set<string> {
     stack.push(...current.children);
   }
   return ids;
+}
+
+/**
+ * 把一个节点（连同它整支）挪到别处：成为 `parentId` 的第 `index` 个孩子。
+ * 返回新的根，原树不动。
+ *
+ * **先摘后插**，顺序不能换：同层移动时，先插会让"自己原来占的那一格"留在兄弟
+ * 数组里参与下标计算，于是落到第 `index + 1` 位——每一次"往上挪一位"都会变成
+ * "原地不动"。摘掉之后剩下的那个数组，才是 `index` 说的坐标系。
+ *
+ * 三个前置条件都抛错而不是静默返回原树：它们全部是**调用方的判据出了洞**才会
+ * 触发的分支（自环、挂进自己的子树、目标不存在），静默返回会让"拖了没反应"
+ * 变成一条查不出来的路径。
+ */
+export function moveNode(
+  root: MindNode,
+  id: string,
+  parentId: string,
+  index: number,
+): MindNode {
+  if (id === root.id) throw new Error('根节点不能移动');
+  const node = findNode(root, id);
+  if (!node) throw new Error('要移动的节点不存在');
+
+  const detached = removeNode(root, id);
+  // 摘完之后还找不到父节点，说明父节点就在**被摘走的那一支**里——那是最直接的
+  // 环（自己挂到自己下面），也是唯一一种摘完就消失的情形。
+  if (!findNode(detached, parentId)) throw new Error('不能把它挂到自己的子树里');
+
+  return replaceChildren(detached, parentId, children => {
+    const at = Math.max(0, Math.min(index, children.length));
+    return [...children.slice(0, at), node, ...children.slice(at)];
+  });
+}
+
+/**
+ * 「我要当 `targetId` 的父」：目标那一支挂到自己的 children 末尾，自己顶替目标
+ * 在它父节点下的位次。返回新的根，原树不动。
+ *
+ * 这个动作看着像"两步移动"，但它与 `moveNode` 是**同一类不可变改写**、不是两次
+ * 独立操作：中间态（目标被摘下、自己还没插进去）永远不会被谁看到，所以撤销栈里
+ * 它只是**一步**，而用户按 Ctrl+Z 退回去的也应该是整件事。
+ *
+ * 位次取「目标原来的那一格」而不是"末尾"：拖到目标的左边时，画面上期望的是
+ * 「我在它刚才的位置，它被我挤到右边一层」。落到末尾会让整支兄弟的顺序莫名变化
+ * ——用户改的是一处父子关系，不该顺带重排它旁边那些不相干的节点。
+ */
+export function reparentAbove(
+  root: MindNode,
+  draggedId: string,
+  targetId: string,
+): MindNode {
+  if (draggedId === root.id) throw new Error('根节点不能移动');
+  if (targetId === root.id) throw new Error('根节点不能成为别人的子节点');
+  const dragged = findNode(root, draggedId);
+  if (!dragged) throw new Error('要移动的节点不存在');
+
+  // 先摘自己，再找目标：目标可能挂在自己的祖先链上（"把父顶下去当自己的子"），
+  // 摘完之后它的父链才是松手之后的样子。
+  const detached = removeNode(root, draggedId);
+  const target = findNode(detached, targetId);
+  if (!target) throw new Error('不能把上级挂到自己的子树里');
+  const parent = findParent(detached, targetId);
+  if (!parent) throw new Error('根节点不能成为别人的子节点');
+
+  const at = parent.children.findIndex(child => child.id === targetId);
+  const withoutTarget = removeNode(detached, targetId);
+  const adopted: MindNode = { ...dragged, children: [...dragged.children, target] };
+  return replaceChildren(withoutTarget, parent.id, children => [
+    ...children.slice(0, at), adopted, ...children.slice(at),
+  ]);
+}
+
+/**
+ * 「断开与父节点的关系」：把这一支摘下来，挂到**根的最后**，成为一级分支。
+ *
+ * 为什么"断关系"在树上只能是这一个结果（`docs/NODE-EDIT.md` §一）：content 是一棵树，
+ * 树里没有"无父节点"这个概念——除了根。想让一个节点不再属于原来那一支，唯一的合法
+ * 去处就是根。所以"断成孤儿、单独悬在画布上"要么引入第二个概念（游离节点集合）+ 三套
+ * 形状各写一遍遍历，要么就只能借"根的孩子"这个位置来承载。
+ *
+ * 挂在**末尾**而不是原来父节点的位次上：它在根下面本来就没有"原来的位次"。而末尾是
+ * 最不容易被误读的一格——新出现的一级分支出现在这一串的最下面，与"新加的东西排在后面"
+ * 这条既有直觉一致（`addChild` 也是末尾）。
+ *
+ * 与 `moveNode(root, id, root.id, n)` 的差别只有一处：这里**不重排**兄弟，也不碰
+ * 任何别的节点；它只做"摘下来 + 挂到根末尾"，返回 `formerParentId` 是因为界面要说出
+ * "从「甲」下面断开"这句话，而那句话的输入只有这里知道。
+ */
+export function detachToRoot(
+  root: MindNode,
+  id: string,
+): { root: MindNode; formerParentId: string; index: number } {
+  if (id === root.id) throw new Error('根节点不能断开');
+  const parent = findParent(root, id);
+  const node = findNode(root, id);
+  if (!parent || !node) throw new Error('要断开的节点不存在');
+
+  const detached = removeNode(root, id);
+  const index = detached.children.length;
+  return {
+    root: { ...detached, children: [...detached.children, node] },
+    formerParentId: parent.id,
+    index,
+  };
 }
 
 /** 字数按码点算，和 Pydantic 的 len() 以及画布上的截断保持一致。 */

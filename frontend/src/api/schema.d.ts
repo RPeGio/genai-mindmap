@@ -180,7 +180,17 @@ export interface paths {
         /** Update Map */
         put: operations["update_map_api_mindmaps__map_id__put"];
         post?: never;
-        delete?: never;
+        /**
+         * Delete Map
+         * @description 删掉一张导图。**不可恢复**，所以界面必须二次确认（`HistoryDrawer`）。
+         *
+         *     为什么现在才有：写手册时实测 `DELETE /api/mindmaps/{id}` 返回 405，而库里有
+         *     24 张图是"试几个主题"留下的。没有删除按钮的列表等于让用户攒垃圾数据，而他
+         *     连自己攒了都不知道——列表里没有任何一处提示"这些删得掉"。
+         *
+         *     账本（`edit_events`）跟着一起删，判据在 `repository.delete_map` 的注释里。
+         */
+        delete: operations["delete_map_api_mindmaps__map_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -278,6 +288,15 @@ export interface paths {
         /**
          * Suggest For Map
          * @description 给出候选修改列表。用户确认后才能应用（当前无自动应用接口）。
+         *
+         *     **`async` 是因为 link 那一层要等模型**：它产出计划书 3.3.2 举例的那类建议
+         *     （"这两个分支有因果关系，建议连一条线"）。规则层（expand / dedupe /
+         *     add_detail）照旧同步算完，等模型的只有最后这一步，产出顺序也是
+         *     "规则在前、link 在后"——用户先看到不用等的那些。
+         *
+         *     一条建议都没给时 `link.status` 会说明是哪一环停的（`no_targets` /
+         *     `already_best` / `model_failed`…）。没有这个字段的话，"补关系没结果"与
+         *     "补关系没接上"在响应里长得一模一样。
          */
         post: operations["suggest_for_map_api_optimization_suggest_post"];
         delete?: never;
@@ -732,10 +751,16 @@ export interface paths {
         put?: never;
         /**
          * Search Knowledge
-         * @description 知识库检索（F12/F13）。
+         * @description 知识库检索（F12/F13）：在**用户自己的知识库**里找相关片段。
          *
-         *     当前实现返回空结果且 `implemented=false`，前端应据此禁用相关入口，
-         *     不要把它当成"已经接好了知识库"。
+         *     返回的 `source_id` 是库里的**持久 id**，可以拿它去
+         *     `GET /api/knowledge/library/{source_id}` 取全文（`start` / `end` 是片段在该份
+         *     原文里的码点偏移，用来看"为什么是这段"）。
+         *
+         *     空结果有两种原因，界面必须分开说：`hits` 为空而库里有材料 → "没检索到"；
+         *     库本身是空的 → "先去用一份材料生成一张图"（入库发生在生成时，见
+         *     `knowledge/remember.py`）。接口不能替调用方猜，所以 `implemented` 只说
+         *     "这条路接上了没有"，恒为 true。
          */
         post: operations["search_knowledge_api_knowledge_search_post"];
         delete?: never;
@@ -779,12 +804,36 @@ export interface paths {
         };
         /**
          * Read Library Source
-         * @description 单份材料的正文预览（前 4000 字，`truncated` 说明是否截断）。
+         * @description 单份材料的正文，默认前 4000 字（`truncated` 说明是否截断）。
+         *
+         *     `limit` 给"点引用跳原文"用：`SourceRef.start/end` 是全文码点偏移，界面要
+         *     定位到第 N 字就必须能拿到那之前的正文。传 `total_chars`（列表里就有）即可
+         *     拿到整份；上限 `MAX_READ_CHARS` 由 schema 的 `le` 直接挡成 422，而不是在
+         *     服务层悄悄夹一下——一个越界的 `limit` 是调用方的错，静默纠正会让它以为
+         *     自己拿到的是全文。
          */
         get: operations["read_library_source_api_knowledge_library__source_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete Library Source
+         * @description 删掉库里的一份材料。**这是"传错了材料"唯一的出口**。
+         *
+         *     三件事分开说，因为用户的下一步不同：
+         *
+         *       - 没这份材料（404）：它已经被删了，刷新列表即可；
+         *       - 还被 N 张导图引用（409，`detail.cited_by=N`）：先看这句话再决定。删掉之后
+         *         那几张图**不会坏**，但引用那些材料的节点打开时是"来源原文不可用"——
+         *         `source_refs` 是值对象，没有外键，删材料不会把它们清掉，也没法再回填原文。
+         *         确认要删就带 `force=true` 再来一次；
+         *       - 删掉了（200）：`cited_by` 说的是删除前的引用数，界面用它可以如实告诉用户
+         *         "有 N 张图受影响"。
+         *
+         *     为什么不静默硬删：材料正文是导图证据的最终依据，而这个删除不可逆。为什么不
+         *     "软删"（留墓碑 + 清正文）：那是拿一次 schema 迁移和一遍读路径过滤，换一句更好
+         *     的诊断措辞——`SOURCE_TEXT_UNAVAILABLE` 已经把"删了但引用还在"表达清楚了。
+         */
+        delete: operations["delete_library_source_api_knowledge_library__source_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -816,6 +865,126 @@ export interface paths {
          */
         post: operations["fetch_url_source_api_knowledge_fetch_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/knowledge/aliases/candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Alias Preview
+         * @description 创建只读候选任务；计算可能消耗向量额度。
+         */
+        post: operations["start_alias_preview_api_knowledge_aliases_candidates_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/knowledge/aliases/candidates/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Alias Preview */
+        get: operations["read_alias_preview_api_knowledge_aliases_candidates__job_id__get"];
+        put?: never;
+        post?: never;
+        /** Cancel Alias Preview */
+        delete: operations["cancel_alias_preview_api_knowledge_aliases_candidates__job_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/knowledge/aliases/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Apply Alias Preview */
+        post: operations["apply_alias_preview_api_knowledge_aliases_apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/knowledge/aliases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Aliases
+         * @description 库里的实体别名（`alias → canonical`）。**"模型把两个名字认成一个"唯一看得见的地方**。
+         *
+         *     别名是推断出来的：实体消解按构词关系与向量相似度猜"这两个名字指同一个
+         *     东西"，产品入口让用户核对出处、逐对确认后才写入。猜错的时候，`neighbors` 会给出几条**有证据、有位置、
+         *     还通得过校验**的假路径——比少一条路难发现得多。所以这一层必须有可读的清单，
+         *     也必须有删掉错的那一条的入口（`DELETE /api/knowledge/aliases/{alias}`）。
+         *
+         *     读不到图（没配密码 / 连不上）时返回空列表 + `configured=false`，不抛 5xx：
+         *     知识库面板不该因为图存储没开就打不开。
+         */
+        get: operations["list_aliases_api_knowledge_aliases_get"];
+        put?: never;
+        post?: never;
+        /**
+         * Clear Aliases
+         * @description 清空全部别名边——**"这一批合并全错了"的退路**，不是常规修正手段。
+         *
+         *     只错一两条时用 `DELETE /api/knowledge/aliases/{alias}`。整体清空之后想恢复只能
+         *     重跑实体消解，而重跑会按同一批阈值重新猜一遍：删掉的那些猜错的会一起回来。
+         *     实体与 `REL` 一条不碰，所以清空之后图就是"从没合并过"的样子。
+         */
+        delete: operations["clear_aliases_api_knowledge_aliases_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/knowledge/aliases/{alias}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Alias
+         * @description 删掉一条别名边（`alias → canonical`），实体与证据边一条不碰。
+         *
+         *     删完之后这两个名字重新是两个实体：挂在它们身上的 `REL` 原样留着，路径从"被合并
+         *     后的一条"回到各自的原样——所以这个动作是可逆的语义修正，不需要备份。
+         *
+         *     `canonical` 可选：同名不同类型的节点上，一个别名可能指向两个主名，给上它只删
+         *     这一对。不给就把这个别名的全部指向都删掉（界面按"这一对"删，见
+         *     `GET /api/knowledge/aliases` 的返回项）。
+         *
+         *     **不要用重跑实体消解来"修正"猜错**：它按同一批阈值重新算，删掉的那条会一起回来。
+         */
+        delete: operations["delete_alias_api_knowledge_aliases__alias__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -977,6 +1146,129 @@ export interface components {
             /** Goal */
             goal: string;
         };
+        /** AliasApplyRequest */
+        AliasApplyRequest: {
+            /** Job Id */
+            job_id: string;
+            /** Candidate Ids */
+            candidate_ids: string[];
+        };
+        /** AliasApplyResult */
+        AliasApplyResult: {
+            /** Relationships Created */
+            relationships_created: number;
+            /** Created */
+            created: components["schemas"]["AliasPair"][];
+            /** Skipped */
+            skipped: number;
+        };
+        /** AliasCandidate */
+        AliasCandidate: {
+            /** Id */
+            id: string;
+            /** Alias */
+            alias: string;
+            /** Canonical */
+            canonical: string;
+            /** Similarity */
+            similarity: number;
+            /** Reason */
+            reason: string;
+            /**
+             * Notice
+             * @default
+             */
+            notice: string;
+            /** Alias Evidence */
+            alias_evidence: components["schemas"]["AliasEvidence"][];
+            /** Canonical Evidence */
+            canonical_evidence: components["schemas"]["AliasEvidence"][];
+            /** Selectable */
+            selectable: boolean;
+        };
+        /**
+         * AliasClearance
+         * @description 清空别名的结果。与 `AliasDeletion` 分开：清空没有"哪一条"这个字段。
+         */
+        AliasClearance: {
+            /** Deleted */
+            deleted: number;
+        };
+        /** AliasDeletion */
+        AliasDeletion: {
+            /** Alias */
+            alias: string;
+            /** Deleted */
+            deleted: number;
+        };
+        /**
+         * AliasEntry
+         * @description 一条已落库的实体别名：`alias` 是 `canonical` 的另一个叫法。
+         */
+        AliasEntry: {
+            /** Alias */
+            alias: string;
+            /** Canonical */
+            canonical: string;
+            /** Source */
+            source: string;
+            /** Similarity */
+            similarity: number;
+            /** Created At */
+            created_at: string;
+        };
+        /** AliasEvidence */
+        AliasEvidence: {
+            /** Source Id */
+            source_id: string;
+            /** Filename */
+            filename: string;
+            /** Start */
+            start: number;
+            /** End */
+            end: number;
+            /** Quote */
+            quote: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "graph_edge" | "text_match";
+        };
+        /** AliasListing */
+        AliasListing: {
+            /** Items */
+            items?: components["schemas"]["AliasEntry"][];
+            /** Total */
+            total: number;
+            /** Configured */
+            configured: boolean;
+        };
+        /** AliasPair */
+        AliasPair: {
+            /** Alias */
+            alias: string;
+            /** Canonical */
+            canonical: string;
+        };
+        /** AliasPreview */
+        AliasPreview: {
+            /** Job Id */
+            job_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "running" | "done" | "failed" | "cancelled" | "applying" | "applied";
+            /** Stage */
+            stage: string;
+            /** Error */
+            error: string | null;
+            /** Warnings */
+            warnings: string[];
+            /** Items */
+            items: components["schemas"]["AliasCandidate"][];
+        };
         /**
          * AudioSentence
          * @description 音频里的一句话，以及它在**原始录音**中的位置。
@@ -1024,8 +1316,18 @@ export interface components {
              * @default 0
              */
             truncated: number;
-            /** Sources */
+            /**
+             * Sources
+             * @description 按原文核验节点引用时用的来源清单（最多 50 份）。`id` 必须是**生成侧落库之后的持久 id**——生成时材料会入库并换 id，换算结果在 SSE `sources` 帧的 `mapping`（旧→新）与 `sources`（最终清单）里。拿上传应答里的请求内 uuid 传进来，会得到满屏 SOURCE_TEXT_UNAVAILABLE。
+             */
             sources?: components["schemas"]["Source"][] | null;
+            /** Map Id */
+            map_id?: string | null;
+            /**
+             * Link
+             * @description 是否跑「补关系」层（每个目标一次模型调用，最多 2 个目标）。缺省按 MINDMAP_OPTIMIZATION_LINK，未设时为开。
+             */
+            link?: boolean | null;
         };
         /** CheckResponse */
         CheckResponse: {
@@ -1131,7 +1433,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "add" | "remove" | "update" | "move" | "edge" | "style" | "accept" | "generate";
+            kind: "add" | "remove" | "update" | "move" | "edge" | "style" | "accept" | "generate" | "repair";
             /** Node Id */
             node_id?: string | null;
             /** Field */
@@ -1167,7 +1469,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "add" | "remove" | "update" | "move" | "edge" | "style" | "accept" | "generate";
+            kind: "add" | "remove" | "update" | "move" | "edge" | "style" | "accept" | "generate" | "repair";
             /** Node Id */
             node_id?: string | null;
             /** Field */
@@ -1232,6 +1534,11 @@ export interface components {
          *       - `sum(by_field) == by_kind["update"] + by_kind["style"]`。
          *
          *     对不上就说明有写入路径绕过了契约，而不是"统计有点怪"。
+         *
+         *     第二条**不会**因为加了 `kind="repair"` 而失效：`repair` 事件里改文字的确实带
+         *     `field`，但 `by_field` 只统计 `kind in ('update','style')` 的行（与 `label_shrunk`
+         *     排除 `repair` 同一条理由：那不是人写的）。所以 `sum(by_kind) == total` 与
+         *     `sum(by_field) == update + style` 两条都照旧是等式，`by_kind` 只是多了一个桶。
          *
          *     改动量与"本来可以不改"的分母分列四组，全部是原始量（比例让读的人自己除）：
          *     分母 `generated_nodes`、分子 `changed_events`、以及"这次生成一处都没被改"的
@@ -1651,10 +1958,31 @@ export interface components {
             /** Updated At */
             updated_at?: string | null;
         };
-        /** KnowledgeHit */
+        /**
+         * KnowledgeHit
+         * @description 一条**库内**检索命中：来源身份 + 原文区间 + 片段。
+         *
+         *     形状与 `EvidenceHit` 刻意分开，不要合并：那个回答"在这次请求带来的材料里
+         *     哪一段最相关"，候选集由调用方给定、`source_id` 是请求内 uuid；这个回答
+         *     "我的知识库里有什么"，候选集是库、`source_id` 是**持久 id**——拿它可以
+         *     `library.load()` 回查原文，也可以 `GET /api/knowledge/library/{id}` 点开。
+         *
+         *     `start` / `end` 是 `snippet` 在那份来源全文里的**码点**偏移（与 `SourceRef`
+         *     同口径），前端要定位高亮就靠它，别用 UTF-16 下标。
+         *
+         *     分数三列与 `EvidenceHit` 同一个意思（`score` 是融合分、只在本次检索内可比；
+         *     `score_bm25` / `score_vector` 是两路原始分，没走那一路时是 None 而不是 0）。
+         */
         KnowledgeHit: {
             /** Source Id */
-            source_id?: string | null;
+            source_id: string;
+            /** Filename */
+            filename?: string | null;
+            kind?: components["schemas"]["SourceKind"] | null;
+            /** Start */
+            start: number;
+            /** End */
+            end: number;
             /**
              * Snippet
              * @default
@@ -1665,15 +1993,34 @@ export interface components {
              * @default 0
              */
             score: number;
+            /** Score Bm25 */
+            score_bm25?: number | null;
+            /** Score Vector */
+            score_vector?: number | null;
+            /**
+             * Method
+             * @default lexical
+             * @enum {string}
+             */
+            method: "lexical" | "hybrid";
+            /** Rerank Score */
+            rerank_score?: number | null;
         };
         /**
          * LabelShrunk
-         * @description 标题被改短的统计，**只统计 `actor="user"`**。
+         * @description 标题被改短的统计，**只统计 `actor="user"` 且 `kind != "repair"`**。
          *
          *     过滤 actor 的理由：`agent` 的改动是"模型自己又改了一遍"（生成直接落画布时那批
          *     改动记在 `agent` 名下），它不反映用户的偏好。混进来时 `count` 会比用户的真实
          *     条数多（实测 B 图 3 条 user 的缩短被算成 4 条，多出来的那条是 agent 的 13→10
          *     字），而"用户的缩短偏好"正是这个数字要回答的东西。
+         *
+         *     过滤 `kind` 的理由：一键修复的 `actor` 也是 `user`（扳机是用户按的），而
+         *     `SINGLE_CHILD` 那条修法**是改文字**——"外层 / 内层"两层合成一个标题，必然比
+         *     外层原来那个短。不过滤它，"规则把两层标题拼成一个"就会被读成"用户嫌标题太长"，
+         *     而那条规则本身已经把标题改短过一次：拿它去论证"生成侧该写短一点"是循环论证。
+         *
+         *     两条过滤各挡一样东西：`actor` 挡模型，`kind` 挡规则。
          *
          *     `avg_before` / `avg_after` 是**字数**（码点），只有 `count` 为 0 时才是 `None`。
          *     两个平均值的差（18.3 → 9.1）就是"缩短了多少"，比只看 count 有信息量得多：
@@ -1695,6 +2042,22 @@ export interface components {
          * @enum {string}
          */
         LayoutKind: "tree" | "vertical" | "logic" | "timeline" | "fishbone" | "manual";
+        /**
+         * LibraryDeletion
+         * @description 删一份材料的结果。`cited_by` 是**删除前**引用它的已保存导图数。
+         *
+         *     带上这个数是为了让界面能说清发生了什么："删掉了，原来有 2 张导图引用它，
+         *     那些引用现在显示「来源原文不可用」"。只回一个 `deleted: true` 的话，用户就
+         *     只能在下次打开那张图时自己发现。
+         */
+        LibraryDeletion: {
+            /** Source Id */
+            source_id: string;
+            /** Deleted */
+            deleted: boolean;
+            /** Cited By */
+            cited_by: number;
+        };
         /**
          * LibraryEntry
          * @description 列表里的一份材料。**不含正文**，与 `library.list_sources` 同口径。
@@ -1742,6 +2105,43 @@ export interface components {
             truncated: boolean;
             /** Total Chars */
             total_chars: number;
+        };
+        /**
+         * LinkStatus
+         * @description `kind="link"` 这一层**这一趟到底跑没跑、跑出了什么**。
+         *
+         *     为什么它必须出现在响应里：link 是唯一"有可能一条都不给"的建议类型——不花钱
+         *     的规则层几乎总有三五条，而 link 要先挑目标、再逐目标调一次模型，任何一环不
+         *     成立结果都是空列表。空列表与"这个功能没接上"在界面上长得一模一样，所以把
+         *     原因单独带出来：`status` 说清是哪一环停的，`targets` 说清问的是哪几个节点。
+         *
+         *     值域（`no_targets` / `disabled` / `no_choices` / `model_failed` /
+         *     `no_candidates` / `already_best` / `ok`）与 `service.suggest_link` 的判定一一
+         *     对应，新增值时必须同时更新那句话，否则用户会看到"原因：unknown"。
+         */
+        LinkStatus: {
+            /**
+             * Status
+             * @default ok
+             */
+            status: string;
+            /** Targets */
+            targets?: string[];
+            /**
+             * Calls
+             * @default 0
+             */
+            calls: number;
+            /**
+             * Dropped
+             * @default 0
+             */
+            dropped: number;
+            /**
+             * Detail
+             * @default
+             */
+            detail: string;
         };
         /**
          * MapRecord
@@ -1834,6 +2234,10 @@ export interface components {
              * @enum {string}
              */
             diagram_type: "tree" | "flowchart" | "fishbone";
+            /** Branch Digests */
+            branch_digests?: {
+                [key: string]: string;
+            };
         };
         /** MindMapContent */
         "MindMapContent-Output": {
@@ -1861,6 +2265,10 @@ export interface components {
              * @enum {string}
              */
             diagram_type: "tree" | "flowchart" | "fishbone";
+            /** Branch Digests */
+            branch_digests?: {
+                [key: string]: string;
+            };
         };
         /**
          * ModelSettings
@@ -1926,6 +2334,12 @@ export interface components {
              */
             expandable: "yes" | "no" | "unknown";
             /**
+             * Origin
+             * @default unknown
+             * @enum {string}
+             */
+            origin: "generated" | "manual" | "unknown";
+            /**
              * Collapsed
              * @default false
              */
@@ -1959,6 +2373,12 @@ export interface components {
              * @enum {string}
              */
             expandable: "yes" | "no" | "unknown";
+            /**
+             * Origin
+             * @default unknown
+             * @enum {string}
+             */
+            origin: "generated" | "manual" | "unknown";
             /**
              * Collapsed
              * @default false
@@ -2405,7 +2825,7 @@ export interface components {
             hits?: components["schemas"]["KnowledgeHit"][];
             /**
              * Implemented
-             * @default false
+             * @default true
              */
             implemented: boolean;
         };
@@ -2571,6 +2991,7 @@ export interface components {
             suggestions?: components["schemas"]["app__contracts__diagnostic__Suggestion"][];
             /** Diagnostics */
             diagnostics?: components["schemas"]["Diagnostic"][];
+            link?: components["schemas"]["LinkStatus"] | null;
         };
         /**
          * SuggestionKind
@@ -2583,7 +3004,7 @@ export interface components {
          *     节点级的两件事，混进 `fill` 会让按钮文案说不清要点哪里。
          * @enum {string}
          */
-        SuggestionKind: "dedupe" | "merge" | "link" | "fill" | "drop" | "expand" | "add_detail";
+        SuggestionKind: "dedupe" | "merge" | "link" | "fill" | "drop" | "expand" | "add_detail" | "cross_map";
         /**
          * TestModelSettingsRequest
          * @description `POST /settings/model/test` 的请求体：可选的临时覆盖。
@@ -3001,6 +3422,35 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["MapRecord"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_map_api_mindmaps__map_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                map_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -3874,7 +4324,9 @@ export interface operations {
     };
     read_library_source_api_knowledge_library__source_id__get: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+            };
             header?: never;
             path: {
                 source_id: string;
@@ -3894,6 +4346,61 @@ export interface operations {
             };
             /** @description 库里没有这份材料（`code=not_found`） */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description 知识库暂时读不出来（`code=library_unavailable`） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_library_source_api_knowledge_library__source_id__delete: {
+        parameters: {
+            query?: {
+                /** @description 已经看到引用后果，仍然删掉（那几张图里的引用会变成「来源原文不可用」） */
+                force?: boolean;
+            };
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryDeletion"];
+                };
+            };
+            /** @description 库里没有这份材料（`code=not_found`） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 这份材料还被导图引用（`code=source_cited`，`detail.cited_by` 是被几张图引用）——加 `?force=true` 才真删 */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3957,6 +4464,226 @@ export interface operations {
             };
             /** @description 抓取失败：地址打不开、正文为空（`code=fetch_failed`） */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    start_alias_preview_api_knowledge_aliases_candidates_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AliasPreview"];
+                };
+            };
+        };
+    };
+    read_alias_preview_api_knowledge_aliases_candidates__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AliasPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_alias_preview_api_knowledge_aliases_candidates__job_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AliasPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    apply_alias_preview_api_knowledge_aliases_apply_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AliasApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AliasApplyResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_aliases_api_knowledge_aliases_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AliasListing"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    clear_aliases_api_knowledge_aliases_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AliasClearance"];
+                };
+            };
+            /** @description 图谱存储暂时不可用（`code=graph_unavailable`） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_alias_api_knowledge_aliases__alias__delete: {
+        parameters: {
+            query?: {
+                canonical?: string | null;
+            };
+            header?: never;
+            path: {
+                alias: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AliasDeletion"];
+                };
+            };
+            /** @description 库里没有这条别名（`code=not_found`） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description 图谱存储暂时不可用（`code=graph_unavailable`） */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

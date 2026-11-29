@@ -73,12 +73,25 @@ function treeWithRelations(): MindMapContent {
   };
 }
 
+/**
+ * 装载带关系线的示例树并**全展开**。
+ *
+ * 三个端点（`b1a` / `b2a` / `b3a`）都在第 2 层。视图层默认只摊开一层，端点被收起时
+ * `relationEdges` 找不到坐标就跳过那条线——那是收起的正确行为（线不许画在看不见的
+ * 节点上），但这一组用例测的是"relations 这条通道能不能画出来"，所以显式全展开。
+ * 收起的读数在 `tests/view-collapse.spec.ts`。
+ */
+function loadRelations(store: ReturnType<typeof useMindMapStore>): void {
+  store.preview(treeWithRelations(), 'right');
+  store.expandAllInView();
+}
+
 describe('关系线的数据通道', () => {
   it('store 把 relations 转成 mindRelation 类型的边，id 带 relation: 前缀', () => {
     const pinia = createPinia();
     setActivePinia(pinia);
     const store = useMindMapStore();
-    store.preview(treeWithRelations(), 'right');
+    loadRelations(store);
 
     const relationEdges = store.edges.filter(edge => edge.type === 'mindRelation');
     expect(relationEdges).toHaveLength(2);
@@ -94,7 +107,7 @@ describe('关系线的数据通道', () => {
     const pinia = createPinia();
     setActivePinia(pinia);
     const store = useMindMapStore();
-    store.preview(treeWithRelations(), 'right');
+    loadRelations(store);
     store.select('b2a');
 
     expect(store.contentRelations).toHaveLength(2);
@@ -106,17 +119,28 @@ describe('关系线的数据通道', () => {
     const pinia = createPinia();
     setActivePinia(pinia);
     const store = useMindMapStore();
-    store.preview(treeWithRelations(), 'right');
+    loadRelations(store);
     store.select('b1');
 
     expect(store.selectedRelations).toEqual([]);
   });
 });
 
-describe('关系线在画布上真的画出来', () => {
+/**
+ * 真挂 `@vue-flow/core` 的那两组给了 10 秒显式上限（判 **A 规模型**，与
+ * `canvas-edges.spec.ts` 同一尺度、同一批读数）。
+ *
+ * 实测：那条"挂载之后出现两个 edge-mindRelation"单文件串行 169ms ／ 全量并行·空闲
+ * 1619ms ／ 全量并行 + 后端 pytest 1857ms —— 放大 ~11× 全在"单跑 → 全量并行"这一层。
+ * 成本是 Vue Flow 挂载本身（一条 `it` 一次 `mount`），而这条用例要证明的正是"真挂上去
+ * 之后 DOM 里有没有那两个 `<g>`"，mock 掉就没有断言了（b 用完，c 不适用：它必须每轮跑）。
+ *
+ * 10 秒 = 满载 1857 × 5.4；按 CI runner 慢 1.3–2× 折算仍有 2.7–4.2× 余量。
+ */
+describe('关系线在画布上真的画出来', { timeout: 10_000 }, () => {
   it('挂载之后出现两个 edge-mindRelation，并带 kind 的中文标签', async () => {
     const wrapper = mountCanvas();
-    useMindMapStore().preview(treeWithRelations(), 'right');
+    loadRelations(useMindMapStore());
     await settle(wrapper);
 
     const groups = wrapper.findAll('g.vue-flow__edge-mindRelation');
@@ -152,7 +176,8 @@ describe('关系线在画布上真的画出来', () => {
   });
 });
 
-describe('删掉一条关系', () => {
+// 上限理由同上（这组里第二条真挂载画布）。
+describe('删掉一条关系', { timeout: 10_000 }, () => {
   it('edits.removeRelation 只动 relations，树一个字节不变', () => {
     const content = treeWithRelations();
     // `removeRelation` 收/返的是 `DiagramContent`（三种形状的联合），但这条用例
@@ -167,7 +192,7 @@ describe('删掉一条关系', () => {
   it('store.deleteRelation 之后画布上那条线消失', async () => {
     const wrapper = mountCanvas();
     const store = useMindMapStore();
-    store.preview(treeWithRelations(), 'right');
+    loadRelations(store);
     await settle(wrapper);
     expect(wrapper.findAll('g.vue-flow__edge-mindRelation')).toHaveLength(2);
 

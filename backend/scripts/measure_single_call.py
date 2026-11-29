@@ -24,6 +24,7 @@ CI 的 shell 是进程级作用域，未必继承了用户级那几项，`subpro
 来源要入库才能拿到持久 id，而把 measure 的数据写进开发库会让"库里有几份来源"再也
 说不清。
 """
+# requires-optional: winreg
 from __future__ import annotations
 
 import argparse
@@ -80,7 +81,10 @@ DEFAULT_MATERIAL = (
 
 
 def _user_env(name: str) -> str:
-    import winreg
+    try:
+        import winreg
+    except ImportError:  # 仅 Windows 有：Linux/CI 上没有 HKCU\Environment 这一层可读
+        return ""
 
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:

@@ -4,15 +4,18 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import MindMapCanvas from './canvas/MindMapCanvas.vue';
 import type { Direction } from './canvas/layout/tidy';
 import AgentPanel from './components/AgentPanel.vue';
+import AliasResolver from './components/AliasResolver.vue';
 import ChatDock from './components/ChatDock.vue';
+import EditLedger from './components/EditLedger.vue';
 import HistoryDrawer from './components/HistoryDrawer.vue';
 import MessageFab from './components/MessageFab.vue';
 import NodeToolbar from './components/NodeToolbar.vue';
 import SettingsPanel from './components/SettingsPanel.vue';
+import SourceContextDrawer from './components/SourceContextDrawer.vue';
 import StructureCheck from './components/StructureCheck.vue';
 import { SOURCE_LABELS } from './sources/input';
-import { ApiError, exportFilename, exportLabel, exportMindMap, getHealth, listLibrary, readLibrarySource, type ExportFormat } from './api/client';
-import type { LibraryEntry, LibrarySource } from './api/types';
+import { ApiError, clearAliases as clearAllAliasesRequest, deleteAlias as deleteAliasRequest, deleteLibrarySource, exportFilename, exportLabel, exportMindMap, getHealth, listAliases, listLibrary, readLibrarySource, type ExportFormat } from './api/client';
+import type { AliasEntry, LibraryEntry, LibrarySource } from './api/types';
 import type { SampleMap } from './dev/samples';
 import type { DemoPreset } from './demo/presets';
 import { displayBody, bodySource, useMindMapStore } from './stores/mindmap';
@@ -22,7 +25,7 @@ import { usePrefsStore } from './stores/prefs';
 import { resolveRefs, type ResolvedRef } from './mindmap/refs';
 import { agentDetailVisible } from './mindmap/run-status';
 import { EDGE_KINDS, EDGE_KIND_LABELS, NODE_COLORS, NODE_COLOR_LABELS } from './mindmap/edits';
-import type { DiagramContent, EdgeKind, RelationKind } from './api/types';
+import type { DiagramContent, EdgeKind, NodeOrigin, RelationKind } from './api/types';
 import { containerNoun, kindOf, topBranchesOf } from './mindmap/shape';
 
 const store = useMindMapStore();
@@ -41,6 +44,71 @@ const selectedRefs = computed(() =>
 
 /** 正在右侧抽屉里查看的引用；null 表示抽屉关着。 */
 const activeRef = ref<ResolvedRef | null>(null);
+
+/**
+ * 全图引用覆盖率的一句话说明，只在"这个节点没有引用"时出现。
+ *
+ * 它答两件事，**分开答**，因为它们不是一件事：
+ *
+ *   1. 这个数在说什么——"有多少条结论能核对到原文"，**不是质量分数**。不说这句，
+ *      50% 会被读成一个及格分。
+ *   2. 那 12 个没有引用的节点各自该做什么。**按 `origin` 分组给出计数**：
+ *      `generated` 的下一步是"补材料再生成一次"，`manual` 的下一步是"什么都不用做"，
+ *      `unknown` 的下一步是"界面不替你判断"。
+ *
+ * 这里曾经是「生成时模型没在材料里找到对应句子，**或者**这个节点是你自己加的」：
+ * 把两件下一步动作不同的事并列成一句免责声明。那不是措辞问题——当时契约里没有
+ * 能分开它们的字段，所以界面只能替数据模型道歉。`Node.origin` 落地之后，那句话
+ * 既没有依据也没有必要：能数出来的就不该并列，数不出来的（`unknown`）就直说不知道。
+ */
+const citationSummary = computed(() => {
+  const { total, cited, uncited } = store.refCoverageStat;
+  const gaps = total - cited;
+  if (!total || gaps <= 0) return '';
+  // 每一段的结尾都是"用户能做什么"。顺序按动作的紧迫度：能补的先说。
+  const parts: string[] = [];
+  if (uncited.generated) {
+    parts.push(`${uncited.generated} 个是生成时没在材料里找到对应句子`
+      + '（补材料再生成一次，它们就可能带上出处）');
+  }
+  if (uncited.manual) {
+    parts.push(`${uncited.manual} 个不来自生成链路（本来就没有原文可引，不必处理）`);
+  }
+  if (uncited.unknown) {
+    parts.push(`${uncited.unknown} 个没有来历记录（界面不判断它们）`);
+  }
+  const split = parts.join('；');
+  if (!cited) {
+    return `这张图 ${total} 个节点都没有原文引用${split ? `：${split}` : ''}。`;
+  }
+  const percent = Math.round((cited / total) * 100);
+  return `这张图 ${total} 个节点里有 ${cited} 个带原文引用（${percent}%）。`
+    + `这个数说的是"有多少条结论能核对到原文"，不是质量分数${split ? `：${split}` : ''}。`;
+});
+
+/**
+ * 「这个节点没有引用」那一句，按它的来历分三个版本。
+ *
+ * 三句都只回答一个问题：**没有引用是不是问题**。同一句"没有原文引用"，对
+ * `generated` 是一个可以补的洞，对 `manual` 是一个定义（它本来就没有原文），
+ * 对 `unknown` 是一个我们不知道的答案。合成一句就只能并列——而并列是道歉。
+ *
+ * `manual` 那一句**不写"你自己加的"**：编辑轮里模型 `add_node` 加的节点同样是
+ * `manual`（"不来自生成链路"），写成人加的会让那句话在一半场合下是假的，而用户
+ * 无从分辨。剩下的那一半信息在改动记录里（`actor: user | agent`，带时间）。
+ *
+ * `unknown` 那一句**不写"这张图是旧的"**：`unknown` 有三种来源（这个字段之前保存的
+ * 旧图、第三方格式导入的图、演示模式的占位内容），界面分不出是哪种——给一个它认不出
+ * 的原因，就是把"不知道"又写成了"归因"。
+ */
+const NO_CITE_NOTE: Record<NodeOrigin, string> = {
+  generated: '它是生成时写的：模型没在材料里找到对应句子。补一份材料、或把主题写得更贴原文，再生成一次就可能带上出处。',
+  manual: '它不来自生成链路，本来就没有原文可引——不必处理。',
+  unknown: '它没有来历记录，界面不判断原因。没有引用不代表内容有错——要出处就把材料加进来再生成一次。',
+};
+
+const noCiteNote = computed(() =>
+  NO_CITE_NOTE[selected.value?.node.origin ?? 'unknown']);
 
 const copied = ref('');
 
@@ -479,13 +547,13 @@ function loadDemoPreset(preset: DemoPreset): void {
   flash('ok', `已载入预置导图：${preset.label}`);
 }
 
-// ---- 知识库（只读） ----
+// ---- 知识库 ----
 /**
- * 库里有什么材料、每份被几张已保存导图引用、点开看正文预览。
+ * 库里有什么材料、每份被几张已保存导图引用、点开看正文预览、删掉传错的那份。
  *
- * 只读：不提供删除、不提供"从这里选材料去生成"。后者的开关是
- * `MINDMAP_LIBRARY_SEARCH`，与本面板无关——线上那个开关关着，这个入口照样能用。
- * 材料是在**生成时**入库的，所以刚上传还没生成过的文件不会出现在这里。
+ * 不提供"从这里选材料去生成"：那个开关是 `MINDMAP_LIBRARY_SEARCH`，与本面板无关
+ * ——线上那个开关关着，这个入口照样能用。材料是在**生成时**入库的，所以刚上传
+ * 还没生成过的文件不会出现在这里。
  */
 const libraryOpen = ref(false);
 const libraryEntries = ref<LibraryEntry[]>([]);
@@ -521,6 +589,13 @@ async function openLibrary(): Promise<void> {
   libraryPreview.value = null;
   libraryOpening.value = null;
   libraryPreviewError.value = '';
+  libraryDeleteNotice.value = '';
+  libraryDeleteError.value = '';
+  // 别名折叠区每次重开都回到收起状态、清掉上一次的提示：抽屉关掉之后那些话已经
+  // 不属于任何一次操作了，留在界面上只会让人以为刚发生了什么。
+  aliasesOpen.value = false;
+  aliasesError.value = '';
+  aliasNotice.value = '';
   await loadLibrary();
   await nextTick();
   libraryCloseButton.value?.focus();
@@ -611,6 +686,134 @@ function librarySize(entry: LibraryEntry): string {
   return `${entry.chars} 字 · ${entry.chunks} 段`;
 }
 
+// ---- 删除材料（`library.forget` 的产品入口） ----
+
+/** 正在删的那一份；空串表示没有在删。按钮据此禁用，避免连点两次。 */
+const libraryDeleting = ref('');
+const libraryDeleteNotice = ref('');
+const libraryDeleteError = ref('');
+
+/**
+ * 删掉一份材料。
+ *
+ * `cited_by > 0` 时先问一次：正文是导图证据的**最终依据**，删掉之后那些节点的引用
+ * 只能显示「来源原文不可用」，而且不可逆——正文没了就再也没法回填。列表里本来就有
+ * 这个数，所以确认框里的 N 不必再请求一次才知道。
+ */
+async function removeLibrarySource(entry: LibraryEntry): Promise<void> {
+  if (entry.cited_by > 0 && !window.confirm(
+    `「${entry.filename || '未命名材料'}」被 ${entry.cited_by} 张导图引用。\n`
+    + '删掉之后那些节点会显示「来源原文不可用」，且无法恢复。确定删除？',
+  )) return;
+  await runLibraryDelete(entry, entry.cited_by > 0);
+}
+
+async function runLibraryDelete(entry: LibraryEntry, force: boolean): Promise<void> {
+  libraryDeleting.value = entry.source_id;
+  libraryDeleteError.value = '';
+  libraryDeleteNotice.value = '';
+  try {
+    const result = await deleteLibrarySource(entry.source_id, force);
+    // 正在预览的就是它：退回列表，否则会停在一份已经不存在的材料上。
+    if (libraryOpening.value?.source_id === entry.source_id) backToLibrary();
+    libraryDeleteNotice.value = result.cited_by > 0
+      ? `已删除「${entry.filename || '未命名材料'}」，原来有 ${result.cited_by} 张导图引用它——那些节点的引用现在显示「来源原文不可用」。`
+      : `已删除「${entry.filename || '未命名材料'}」。`;
+    await loadLibrary();
+  } catch (error) {
+    const failure = error as ApiError;
+    if (failure.code === 'source_cited') {
+      // 列表里的计数可能刚好被另一张新图超过（后端判的是这一刻的计数）。这时不让
+      // 用户对着"删除失败"发愣：把新的代价说清，再问一次。
+      if (window.confirm('这份材料刚被更多导图引用。删掉之后那些引用会失效，且无法恢复。仍然删除？')) {
+        await runLibraryDelete(entry, true);
+      }
+      return;
+    }
+    libraryDeleteError.value = `删除没能完成：${failure.message}`;
+  } finally {
+    libraryDeleting.value = '';
+  }
+}
+
+// ---- 实体别名（模型猜出来的"这两个名字是同一个东西"） ----
+
+/**
+ * 别名清单。**这是"模型把实体认错了、能不能改回来"唯一的界面入口**。
+ *
+ * 别名不参与证据：删掉一条只移除名称之间的别名关系，挂在它们身上的证据边一条不动。
+ * 新的候选预览与逐对确认由 AliasResolver 负责，确认或撤回后刷新这里的清单。
+ */
+const aliasesOpen = ref(false);
+const aliasEntries = ref<AliasEntry[]>([]);
+const aliasConfigured = ref(true);
+const aliasesBusy = ref(false);
+const aliasesError = ref('');
+const aliasNotice = ref('');
+/** 正在删的那一条，键是 `别名→主名`。 */
+const aliasDeleting = ref('');
+
+function aliasKey(edge: AliasEntry): string {
+  return `${edge.alias}→${edge.canonical}`;
+}
+
+/** 落库时的依据。凭子串进去的那批最该复查，所以把依据直接写在行上。 */
+function aliasReasonLabel(edge: AliasEntry): string {
+  const basis = edge.source === 'substring' ? '构词关系' : edge.source === 'embedding' ? '向量相似' : (edge.source || '未知依据');
+  return edge.similarity > 0 ? `${basis} ${Math.round(edge.similarity * 100) / 100}` : basis;
+}
+
+async function toggleAliases(): Promise<void> {
+  aliasesOpen.value = !aliasesOpen.value;
+  if (aliasesOpen.value) await loadAliases();
+}
+
+async function loadAliases(): Promise<void> {
+  aliasesBusy.value = true;
+  aliasesError.value = '';
+  try {
+    const payload = await listAliases();
+    aliasEntries.value = payload.items;
+    aliasConfigured.value = payload.configured;
+  } catch (error) {
+    aliasEntries.value = [];
+    aliasesError.value = `别名清单没能读取：${(error as Error).message}`;
+  } finally {
+    aliasesBusy.value = false;
+  }
+}
+
+async function removeAlias(edge: AliasEntry): Promise<void> {
+  aliasDeleting.value = aliasKey(edge);
+  aliasesError.value = '';
+  aliasNotice.value = '';
+  try {
+    await deleteAliasRequest(edge.alias, edge.canonical);
+    aliasNotice.value = `已删掉「${edge.alias} → ${edge.canonical}」：这两个名字重新是两个实体，证据边没动。`;
+    await loadAliases();
+  } catch (error) {
+    aliasesError.value = `这条别名没能删除：${(error as Error).message}`;
+  } finally {
+    aliasDeleting.value = '';
+  }
+}
+
+async function clearAliasTable(): Promise<void> {
+  if (!window.confirm('清空全部别名？实体与证据边不受影响，但合并结果会全部消失，只能重跑实体消解恢复（重跑会按同一批阈值重新猜一遍）。')) return;
+  aliasesBusy.value = true;
+  aliasesError.value = '';
+  aliasNotice.value = '';
+  try {
+    const result = await clearAllAliasesRequest();
+    aliasNotice.value = `已清空 ${result.deleted} 条别名。`;
+    await loadAliases();
+  } catch (error) {
+    aliasesError.value = `别名没能清空：${(error as Error).message}`;
+  } finally {
+    aliasesBusy.value = false;
+  }
+}
+
 function formatStamp(value: string): string {
   const when = new Date(value);
   if (Number.isNaN(when.getTime())) return '—';
@@ -670,6 +873,28 @@ function newMap() {
 async function openSaved(id: string) {
   if (!confirmDiscard('打开另一张导图')) return;
   await store.openMap(id);
+}
+
+/**
+ * **删除一张已保存的导图**。列表里点「删除」只是进入确认态，真正发请求的是这里。
+ *
+ * 为什么不用 `window.confirm`（`confirmDiscard` 那一套）：这个动作不可恢复，而
+ * 系统模态在 Electron / PWA 里样式不受控、在测试里要 stub、并且**说不出"会连什么
+ * 一起删"**。两段式按钮能把理由写在按钮旁边，而且"点了第一次"这件事本身是可见的
+ * 状态（材料列表里的「彻底删除」用的是同一套交互）。
+ */
+const pendingDeleteId = ref<string | null>(null);
+
+async function deleteSaved(id: string) {
+  const ok = await store.deleteMap(id);
+  // 失败时保留确认态？不——`store.deleteMap` 已经把原因写进 `status`，再留着一个
+  // 红色按钮等于催他再点一次同样的失败。
+  if (ok) pendingDeleteId.value = null;
+}
+
+/** 这一行是不是"当前打开的那张图"：删除时会连它上面的未保存修改一起丢掉。 */
+function isOpenMap(id: string): boolean {
+  return store.mapId === id;
 }
 
 function formatTime(iso: string): string {
@@ -873,6 +1098,19 @@ function openHistoryList(): void {
  */
 watch(() => prefs.error, message => {
   if (message) flash('error', message);
+});
+
+/**
+ * 点了节点上的引用角标：把右抽屉打开，露出这个节点的引用清单。
+ *
+ * 抽屉原本只在"点了抽屉开关"或"选中节点时已经在开着"的情况下可见。角标是
+ * 主动动作（"我要看这个节点的依据"），把它接成"点开一个本来就藏着的东西"
+ * 会让用户以为没反应——所以这一次必须自己把面板打开。
+ *
+ * 用计数器而不是监听选中：点画布上的节点只该换详情，不该把抽屉硬推出来。
+ */
+watch(() => store.refsTick, () => {
+  sideOpen.value = true;
 });
 
 // ---- 新外壳的三件事：历史 / 新对话 / 消息流 ----------------------------------
@@ -1236,7 +1474,8 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
           </details>
 
           <!--
-            结构检查（`/optimization/check` + `/suggest`）：诊断逐条 + 候选建议。
+            检查与建议（手动那一下打 `/optimization/suggest`，它内含 `/check`）：诊断逐条 +
+            候选建议。这里只是它的**常驻位置**，文案与判据都在 `StructureCheck.vue` 里。
 
             **放在右抽屉里，不给它自己的浮层**。上一轮刚解决的是"诊断/建议不许挡住
             画布"：抽屉是覆盖式的（`absolute` 挂在 `<main>` 上，不参与主区 flex），
@@ -1250,6 +1489,23 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             `v-if`——那会让"有没有东西可说"这件事在 App 与组件里各写一遍。
           -->
           <StructureCheck />
+
+          <!--
+            账本：**这张图有史以来改过什么**（跨会话，来自 `edit_events` 表）。
+
+            与上面那块「本次生成明细」不是一个东西：那块是"刚才那 25 秒"，数据在
+            chat store 里，关掉页面就没了；账本读的是已落库的事件，含每一次手工编辑与
+            每一次一键修复。两者唯一的共同点是"都长得像日志"。
+
+            排在 `StructureCheck` 之后、节点详情之前：检查结果是"这张图现在有什么
+            问题"（结论，常常在生成之后很久才被点开），账本是"它怎么变成现在这样"
+            （来路）。先结论后来路——来路展开一次往往有几十行。
+
+            **它自己判可见性与空态**（没保存过、没事件、读不到都各有话说），这里不给
+            `v-if`，理由与 `StructureCheck` 那段相同：那会让"有没有东西可说"这件事在
+            App 与组件里各写一遍。
+          -->
+          <EditLedger />
 
           <template v-if="selected">
           <p class="text-xs text-slate-400">{{ pathText }}</p>
@@ -1392,9 +1648,38 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
               </li>
             </ul>
           </section>
-          <p v-else class="border-t border-slate-200 pt-3 text-xs text-slate-400">
-            这个节点没有来源引用。
-          </p>
+          <!--
+            **没有引用的节点：不许写成一次失败。**
+
+            一次生成里总有节点拿不到引文（实测薄批 78–80%、厚批 86% 的覆盖率）。
+            只写一句"这个节点没有来源引用"，用户看到的是一枚**洞**：是不是引用功能
+            坏了、是不是这条点不开、是不是漏生成了一步。
+
+            能做的是两件事，**分两句说**：
+
+              1. 这一个节点为什么没有引用——按 `Node.origin` 分三种说法（见
+                 `NO_CITE_NOTE`）。`manual` 的节点本来就没有原文可引，"没有引用"
+                 对它不是缺陷；`generated` 的是可以补的洞；`unknown` 的不归因。
+              2. 把全图口径摆出来（`citationSummary`），这样"这个节点没依据"读起来
+                 才是一张图的属性，而不是一个坏掉的功能。
+
+            第二句的结尾永远是"用户能做什么"。第二件（曾经那句"……或者这个节点是
+            你自己加的"）之所以删掉，不是因为它不准确，而是因为它把一个**免责**
+            写成了**归因**：用户读完只知道自己被解释了，不知道下一步。
+          -->
+          <section
+            v-else
+            class="flex flex-col gap-1 border-t border-slate-200 pt-3"
+            data-test="ref-empty"
+          >
+            <p class="text-xs text-slate-500">这个节点没有原文引用。</p>
+            <p class="text-xs leading-relaxed text-slate-500" data-test="ref-empty-why">
+              {{ noCiteNote }}
+            </p>
+            <p v-if="citationSummary" class="text-xs leading-relaxed text-slate-400">
+              {{ citationSummary }}
+            </p>
+          </section>
 
           <!--
             附加关系（流程图的条件分支 / 汇合 / 回退）。
@@ -1663,44 +1948,15 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
     </div>
 
     <!--
-      原文抽屉：从右侧滑出，不挤掉详情面板。只有本次会话解析过的来源才有原文，
-      从已保存导图打开时只能看摘录——这一点在底部明确写出来，别让用户以为功能坏了。
+      引用原文抽屉：点引用 → 看那句 → 看上下文（定位到 `start/end` 并高亮）。
+      组件自己决定正文从哪来（本次会话解析过的 `Source.text` 优先，否则按
+      `source_id` 从知识库取整份），所以这里只负责"打开哪一条"与"关掉"。
     -->
-    <aside
+    <SourceContextDrawer
       v-if="activeRef"
-      class="fixed inset-y-0 right-0 z-40 flex w-[480px] max-w-full flex-col border-l border-slate-200 bg-white shadow-2xl"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="ref-title"
-    >
-      <header class="flex items-start justify-between gap-3 border-b border-slate-200 p-4">
-        <div class="min-w-0">
-          <h2 id="ref-title" class="truncate text-sm font-semibold">{{ activeRef.name }}</h2>
-          <p class="mt-0.5 text-xs text-slate-500">{{ activeRef.where || '未标注位置' }}</p>
-        </div>
-        <button
-          type="button"
-          class="shrink-0 text-xs text-slate-500 hover:text-slate-900"
-          @click="activeRef = null"
-        >
-          关闭
-        </button>
-      </header>
-      <div class="flex-1 overflow-y-auto p-4">
-        <p v-if="activeRef.excerpt" class="whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-700">
-          {{ activeRef.before }}<mark class="rounded bg-amber-200 px-0.5 text-slate-900">{{ activeRef.hit }}</mark>{{ activeRef.after }}
-        </p>
-        <p v-else-if="activeRef.quote" class="whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-700">
-          {{ activeRef.quote }}
-        </p>
-        <p v-else class="text-sm text-slate-400">这条引用没有摘录，也没有可回查的原文。</p>
-
-        <p v-if="!activeRef.source" class="mt-4 rounded-md bg-slate-50 p-3 text-xs leading-relaxed text-slate-500">
-          原文没有随导图保存，这里只能看到生成时记下的摘录。
-          {{ activeRef.start != null ? '打开这张图时重新解析同一份来源，才能回到原文。' : '' }}
-        </p>
-      </div>
-    </aside>
+      :item="activeRef"
+      @close="activeRef = null"
+    />
 
     <!-- 遮罩：点空白处也算关闭。抽屉本身 z-40，盖在它上面 -->
     <div
@@ -1794,10 +2050,10 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             还是空的。带着材料生成一次导图，用到的材料就会出现在这里。
           </p>
           <ul v-else class="mt-3 divide-y divide-slate-100">
-            <li v-for="entry in libraryEntries" :key="entry.source_id" class="py-2">
+            <li v-for="entry in libraryEntries" :key="entry.source_id" class="flex items-start gap-2 py-2">
               <button
                 type="button"
-                class="flex w-full items-start justify-between gap-3 text-left hover:bg-slate-50"
+                class="flex min-w-0 flex-1 items-start justify-between gap-3 text-left hover:bg-slate-50"
                 @click="openLibrarySource(entry)"
               >
                 <span class="min-w-0">
@@ -1816,11 +2072,97 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
                   {{ citationLabel(entry.cited_by) }}
                 </span>
               </button>
+              <!--
+                删除单独一个按钮：它是"传错了材料"唯一的出口。被引用时先弹一次确认
+                （正文是证据的最终依据，删掉不可逆），未引用则直接删。
+
+                **文案带宾语**（「删除材料」而不是「删除」）：这个抽屉里同时还有别名行的
+                删除，左边的历史抽屉里还有导图的删除——三个按钮都只写「删除」时，读屏
+                与按文本定位的工具只能靠"第几个"来区分，而文档顺序是会变的。
+              -->
+              <button
+                type="button"
+                data-test="library-source-delete"
+                class="mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-[11px] text-rose-600 hover:bg-rose-50 hover:text-rose-800 disabled:opacity-50"
+                :disabled="libraryDeleting === entry.source_id"
+                :title="entry.cited_by > 0 ? `被 ${entry.cited_by} 张导图引用：删除前会让你确认` : '这份材料还没有被任何导图引用'"
+                :aria-label="`删除材料「${entry.filename || '未命名材料'}」（不可恢复）`"
+                @click="removeLibrarySource(entry)"
+              >
+                {{ libraryDeleting === entry.source_id ? '删除中…' : '删除材料' }}
+              </button>
             </li>
           </ul>
-          <p v-if="!libraryBusy && !libraryListError" class="mt-4 text-xs leading-relaxed text-slate-400">
-            这里只是看：材料正文随库保存，删改请走运维脚本。上传后还没生成过的文件不会出现在这里。
+          <p v-if="libraryDeleteNotice" class="mt-3 rounded-md bg-emerald-50 p-3 text-xs leading-relaxed text-emerald-700">
+            {{ libraryDeleteNotice }}
           </p>
+          <p v-if="libraryDeleteError" class="mt-3 rounded-md bg-rose-50 p-3 text-xs leading-relaxed text-rose-700">
+            {{ libraryDeleteError }}
+          </p>
+          <p v-if="!libraryBusy && !libraryListError" class="mt-4 text-xs leading-relaxed text-slate-400">
+            材料正文随库保存；上一步生成时没用到的文件不会出现在这里。
+          </p>
+
+          <!--
+            实体别名：先预览候选、逐对确认，再可按名称对撤回错误的别名关系。
+          -->
+          <section class="mt-4 border-t border-slate-100 pt-3">
+            <div class="flex items-center justify-between gap-3">
+              <h3 class="text-xs font-semibold text-slate-700">实体别名</h3>
+              <button type="button" class="text-xs text-slate-500 hover:text-slate-900" @click="toggleAliases()">
+                {{ aliasesOpen ? '收起' : '查看' }}
+              </button>
+            </div>
+            <p class="mt-1 text-xs leading-relaxed text-slate-400">
+              别名表示「这两个名字可能指同一个东西」（左 → 右是"别名 → 主名"）。可先核对候选出处再添加；猜错了删掉那一条，实体与证据边都不受影响。
+            </p>
+            <template v-if="aliasesOpen">
+              <AliasResolver v-if="aliasConfigured" @changed="loadAliases()" />
+              <p v-if="aliasesBusy && aliasEntries.length === 0" class="mt-2 text-xs text-slate-400">正在读取…</p>
+              <p v-else-if="aliasesError" class="mt-2 rounded-md bg-rose-50 p-3 text-xs leading-relaxed text-rose-700">
+                {{ aliasesError }}
+              </p>
+              <p v-else-if="!aliasConfigured" class="mt-2 text-xs leading-relaxed text-slate-400">
+                图存储没有启用（缺 MINDMAP_NEO4J_PASSWORD），这一层暂时不可用。
+              </p>
+              <p v-else-if="aliasEntries.length === 0" class="mt-2 text-xs leading-relaxed text-slate-400">
+                还没有别名。可在上方查找候选，核对并确认后结果会出现在这里。
+              </p>
+              <template v-else>
+                <ul class="mt-2 divide-y divide-slate-100">
+                  <li
+                    v-for="edge in aliasEntries"
+                    :key="aliasKey(edge)"
+                    class="flex items-center justify-between gap-3 py-1.5"
+                  >
+                    <span class="min-w-0 break-words text-xs text-slate-700">
+                      {{ edge.alias }} → {{ edge.canonical }}
+                      <span class="text-slate-400">（{{ aliasReasonLabel(edge) }}）</span>
+                    </span>
+                    <button
+                      type="button"
+                      data-test="alias-delete"
+                      class="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-rose-600 hover:bg-rose-50 hover:text-rose-800 disabled:opacity-50"
+                      :disabled="aliasDeleting === aliasKey(edge)"
+                      :aria-label="`删除别名 ${edge.alias} → ${edge.canonical}`"
+                      @click="removeAlias(edge)"
+                    >
+                      {{ aliasDeleting === aliasKey(edge) ? '删除中…' : '删除别名' }}
+                    </button>
+                  </li>
+                </ul>
+                <p v-if="aliasNotice" class="mt-2 text-xs leading-relaxed text-emerald-700">{{ aliasNotice }}</p>
+                <button
+                  type="button"
+                  class="mt-2 text-xs text-slate-500 underline decoration-slate-300 hover:text-slate-900 disabled:opacity-50"
+                  :disabled="aliasesBusy"
+                  @click="clearAliasTable()"
+                >
+                  清空全部别名
+                </button>
+              </template>
+            </template>
+          </section>
         </template>
       </div>
     </aside>
@@ -1896,14 +2238,58 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
                 版本 {{ item.version }} · {{ mapShapeLine(item.content) }} ·
                 {{ formatTime(item.updated_at) }}
               </p>
+              <!-- 确认态的行内说明：说清"会连什么一起删"，而不是只说"确定吗"。 -->
+              <p
+                v-if="pendingDeleteId === item.id"
+                data-test="map-delete-hint"
+                class="mt-1 text-xs leading-relaxed text-rose-700"
+              >
+                彻底删除「{{ item.content.title }}」，连同它的改动记录。不可恢复。
+                <span v-if="isOpenMap(item.id) && store.dirty">
+                  这张图上有未保存的修改，删掉也一起没了。
+                </span>
+              </p>
             </div>
-            <button
-              type="button"
-              class="shrink-0 rounded-md border border-slate-300 px-3 py-1 text-xs text-slate-700 hover:bg-slate-50"
-              @click="openSaved(item.id)"
-            >
-              打开
-            </button>
+            <div class="flex shrink-0 items-center gap-1">
+              <template v-if="pendingDeleteId === item.id">
+                <button
+                  type="button"
+                  data-test="map-delete-confirm"
+                  class="rounded-md bg-rose-600 px-3 py-1 text-xs text-white hover:bg-rose-700 disabled:opacity-50"
+                  :disabled="store.deleting === item.id"
+                  @click="deleteSaved(item.id)"
+                >
+                  {{ store.deleting === item.id ? '删除中…' : '确认删除' }}
+                </button>
+                <button
+                  type="button"
+                  data-test="map-delete-cancel"
+                  class="rounded-md px-2 py-1 text-xs text-slate-500 hover:bg-slate-50"
+                  @click="pendingDeleteId = null"
+                >
+                  取消
+                </button>
+              </template>
+              <template v-else>
+                <button
+                  type="button"
+                  class="shrink-0 rounded-md border border-slate-300 px-3 py-1 text-xs text-slate-700 hover:bg-slate-50"
+                  @click="openSaved(item.id)"
+                >
+                  打开
+                </button>
+                <button
+                  type="button"
+                  data-test="map-delete"
+                  class="shrink-0 rounded-md px-2 py-1 text-xs text-slate-400 hover:text-rose-600"
+                  :title="`彻底删除导图「${item.content.title}」（不可恢复）`"
+                  :aria-label="`彻底删除导图「${item.content.title}」（不可恢复）`"
+                  @click="pendingDeleteId = item.id"
+                >
+                  删除导图
+                </button>
+              </template>
+            </div>
           </li>
         </ul>
       </div>
