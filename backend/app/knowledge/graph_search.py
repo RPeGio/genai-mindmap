@@ -89,11 +89,11 @@
 路径为空——四种情况都**原样返回文本路的结果**（同一个列表对象，不是复制一份再改），
 所以"开着但图里没东西"与"没开"在输出上逐字节相同。
 
-### 为什么默认仍是 0（2026-11 本机实测，不是没量过）
+### 为什么默认仍是 0（两轮实测：2026-11 的第一轮，与本轮的复现 + 前置改造）
 
-四份 `docs/` 材料全量入库（130 块 / 1406 实体 / 993 边 / 267 条别名边，DeepSeek 抽取，
-165k token），在 Neo4j 5.26 Community（256m 堆 / 128m pagecache）上跑两套对照，
-配置固定 `hybrid=1 parent=1 library=1 rerank=0`，只切这一个开关：
+**第一轮**（四份 `docs/` 材料，130 块 / 1406 实体 / 993 边 / 267 条别名边，DeepSeek
+抽取，165k token；Neo4j 5.26 Community 256m 堆）：配置固定
+`hybrid=1 parent=1 library=1 rerank=0`，只切这一个开关——
 
 | 指标 | crossdoc 14 条（28 对）graph=0 → 1 | manual 28 条 graph=0 → 1 |
 |---|---|---|
@@ -103,22 +103,50 @@
 | 跨文档 bridge@10 | 57.1 % —— 相同 | — |
 | 逐条延迟（平均） | +86ms（BM25，1.35×）/ +85ms（hybrid，1.21×） | — |
 
-**没有一处在正向**，跨文档套上 coverage 还掉了一点。原因在测出来的分布里，不在融合
-逻辑：14 条跨文档问法里只有 8 条命中了图里的实体，命中的是「浏览器」「候选」「agent」
-「向量检索」这类**泛称**（`GENERIC_TERMS` 挡不住它们，因为它们确实是材料里的节点），
-走出两跳邻域后一共 58 条图命中，**落在标注目标区间上的是 0 条**（`bridge` 与
-`full_bridge` 逐位相同就是这个意思）。融合按名次 RRF 给它们让出席位，挤掉的正是文本路
-的第 6–10 名，coverage 因此小幅下降。
+当时的读法是"实体命中精度不够"：14 条跨文档问法里只有 8 条命中图实体，命中的是
+「浏览器」「候选」「agent」这类**泛称**，`GENERIC_TERMS` 挡不住它们（它们确实是材料里
+的节点），走出两跳后一共 58 条图命中、**落在标注区间上的是 0 条**。
 
-同一张图上 `search_graph` 自己是有产出的（8 条问法共 58 条命中、单次 40–250ms），
-所以这不是"图没建起来"，而是**实体命中精度不足以把"跨文档"这件事做对**：图能把两份
-材料连起来（`tests/test_graph_neo4j_live.py` 钉着"至少一条问法的命中跨两份材料"），但连
-出来的那条路不是答题需要的那一段。要它转正，先得让 query→实体的匹配从"泛称子序列"
-变成"专名/术语"，那是另一轮的事。
+**本轮的复现与前置改造**（`docs/GRAPH-ENTITY-MATCH.md` 有完整读数）：
 
-复现：`python scripts/evaluate_retrieval.py --suite crossdoc --parent 1 --hybrid 1
---library 1 --rerank 0 --graph 0|1`（`MINDMAP_EVAL_DB_PATH` 指向建图用的那个库，否则边上的
-`source_id` 解不出正文，两遍会逐位相同——这是这套对照最容易踩的坑）。
+  - **复现**：换一张更大的图（4285 实体 / 3655 边）重跑同一组对照，`recall@1/3/5/10` 与
+    `mrr@3` 仍然逐位相同，`coverage@10` 掉 2.0pp，逐条 +177ms。**「逐位相同」本身是这套
+    指标的必然**：`recall@k` 是二值量，而图证据落区间 0 条——它不可能改变"有没有命中"。
+    所以"太整齐"不是"评测没分叉"，是"图给的东西一条都没落对"的指纹。
+  - **前置一（本轮做了）**：query→实体从「把图里前 500 个名字往 query 里塞」反过来，改成
+    "从 query 切短语 → 精确查图 → 专名优先排序"（`query_terms` / `_rank_proper`，
+    开关 `MINDMAP_GRAPH_ENTITY_MODE`，默认 `proper`，`legacy` 保留旧口径以便并排量）。
+    机制读数：落区间 **0–2 条 → 7 条**，其中 **4 条是文本路 top-10 没覆盖的增量**；
+    命中的实体从「导图」「agent」「pg」变成「向量检索」「rrf」「pgvector」「版本冲突」。
+  - **前置二（本轮补了机器可验证的那一半）**：`--graph 0` 这条基线不再只靠"数字相同"
+    自证——`tests/test_graph_search.py::test_baseline_off_calls_the_graph_zero_times`
+    直接数调用次数，开关关着时图存储的三个读接口**一次都不被调用**。
+  - **端到端仍然没有收益，而且原因换了位置**：同一张重建图上三组并报（`--graph 0` /
+    `graph=1 legacy` / `graph=1 proper`），`recall@10` 71.4 / 75.0 / **67.9** %，
+    `full_bridge@10` 42.9 / 50.0 / **35.7** %。`legacy` 微正、`proper` 微负的差别不是
+    "谁匹配得准"，是**席位**：`fuse_hits` 让图名次从 1 起算（`1/61`），而文本竞争者从
+    第 6 名起算（`1/66`），于是图命中只要够 5 条就无条件占满剩余 5 席，挤掉文本第 6–10
+    名。`proper` 平均 5.6 条命中/问法（79/14），几乎每条问法都塞满；`legacy` 平均 3.5 条
+    （49/14），塞不满的场次里文本还能留几条。把图名次对称化之后，`proper` 的读数**回到与
+    关闭图时逐位相同**——图证据一条都进不了 top-10。**二选一：要么插队，要么落榜。**
+
+所以默认值仍然是 **0**，但理由更新了：**不是"嵌入这条路没用"，是"图证据在 top-10 这个
+预算下没有兑换率"**。下一步要做的不是嵌入，是**融合准入**（图证据只补"文本 top-k 没有
+覆盖的那份材料/那一章" + 名次不插队 + 一个可解释的准入分）。那是一个独立设计，本轮没有
+做——在它做出正收益之前，`MINDMAP_GRAPH_SEARCH` 不该翻默认值。
+
+复现（**三组必须在同一分钟、同一个库状态下跑完**：`--library 1` 的库批会读全库，
+库里多几份无关材料就能让绝对值漂 14pp——见 `docs/GRAPH-ENTITY-MATCH.md` 第三节）：
+
+```
+python scripts/evaluate_retrieval.py --suite crossdoc --graph 0 --entity-mode proper \
+    --hybrid 0 --parent 1 --library 1 --rerank 0
+python scripts/evaluate_retrieval.py --suite crossdoc --graph 1 --entity-mode legacy  ...
+python scripts/evaluate_retrieval.py --suite crossdoc --graph 1 --entity-mode proper  ...
+```
+
+另有一条坑：`MINDMAP_EVAL_DB_PATH` 要指向建图用的那个库，否则边上的 `source_id` 解不
+出正文，"开着图"与"没开"会逐位相同而看不出原因（丢证据是 `logger.debug`）。
 
 
 Neo4j 抛错时降级成纯文本检索并记 warning，**不让整次检索失败**：`graph_store` 的读
@@ -145,6 +173,8 @@ Neo4j 抛错时降级成纯文本检索并记 warning，**不让整次检索失�
 from __future__ import annotations
 
 import logging
+import os
+import re
 from typing import Literal
 
 from app.contracts.source import Source
@@ -152,6 +182,7 @@ from app.db.errors import DatabaseError
 from app.knowledge import graph_store, library
 from app.knowledge.graph_resolve import (
     GENERIC_TERMS,
+    _identifier_key,
     _is_ordered_subsequence,
     _longest_common_run,
 )
@@ -172,8 +203,10 @@ logger = logging.getLogger(__name__)
 # 也找得到），3 跳开始大量经过泛称节点。`graph_store.MAX_HOPS` 是硬上限 5。
 HOPS = 2
 
-# 从库里取多少个实体名参与"query 里提到了谁"。与 `graph_resolve.DEFAULT_LIMIT`
-# 同一个数、同一个取舍：按边数降序取前 N 个，边少的合并/匹配价值低。
+# 从库里取多少个实体名参与"query 里提到了谁"。**只有 `legacy` 模式用它**（见
+# `ENTITY_MODE_ENV`）：`proper` 模式按名字精确查，不受这个上限约束。
+# 与 `graph_resolve.DEFAULT_LIMIT` 同一个数、同一个取舍：按边数降序取前 N 个，边少的
+# 合并/匹配价值低。
 ENTITY_CANDIDATES = 500
 
 # 一次检索最多从几个实体出发游走。每个实体一条变长路径查询，4 条是
@@ -187,6 +220,58 @@ PATH_LIMIT = 50
 # 检索层不该又把它当实体（那种名字一个 bigram 都凑不出，匹配上纯属巧合）。
 MIN_ENTITY_CHARS = 2
 
+# query → 实体名的匹配方式（`MINDMAP_GRAPH_ENTITY_MODE`）：
+#
+#   - `proper`（默认）：从 query 里切候选短语，**精确等于**图里的实体名。见
+#     `query_terms` / `_rank_proper`。
+#   - `legacy`：旧行为——把 `entity_degrees` 的前 500 个名字挨个判断"它是不是这句
+#     话的子序列"。这条路的实测后果写在模块 docstring 的「为什么默认仍是 0」里：
+#     一棵 50 字的中文问法里能命中的只有「导图」「agent」「pg」这一档泛称。
+#
+# 保留 `legacy` 不是为了兼容，是为了**可比**：两种口径要能在同一批 case 上并排量。
+ENTITY_MODE_ENV = "MINDMAP_GRAPH_ENTITY_MODE"
+ENTITY_MODE_PROPER = "proper"
+ENTITY_MODE_LEGACY = "legacy"
+ENTITY_MODES = (ENTITY_MODE_PROPER, ENTITY_MODE_LEGACY)
+
+# 候选短语的最长字数。中文专名几乎都落在 6 字以内（再长的机构全称在问句里出现时，
+# 它通常已经被缩写）；这个上限同时把"一条 50 字问法的 n-gram 数"从 O(n²) 按到 5n。
+MAX_TERM_CHARS = 6
+
+# 一次检索最多查多少个候选短语。实测 14 条跨文档问法平均 165 个、最多约 260 个，
+# 400 是"再长的问题也不会溢出"与"一次 UNWIND 的索引查找量"之间的折中。
+MAX_TERMS = 400
+
+# 拉丁名字的最短字符数。**比中文的 `MIN_ENTITY_CHARS` 严一格**：两字符的拉丁缩写
+# 在本项目的材料里全是泛称（`ai` / `pg` / `op` / `gen`），而它们恰好是旧口径下最常
+# 被误命中的那几个；三字符开始才出现真术语（`rrf` / `sse` / `api`——`api` 仍是噪声，
+# 由长度排序把它压到后面）。
+MIN_LATIN_CHARS = 3
+
+# 中文连续段与拉丁标识符的切分。拉丁那一侧保留 `.` `_` `-` `/` `:`：实体名里有
+# `search_parent` / `neo4j 5.26` / `mindmap.ts` / `graph_ingest`，按空格与标点切会
+# 把它们拆成两个都不在图里的碎片。**允许数字开头**：图里真有 `409` / `d4` / `2c2g`
+# 这一档名字，而 `neo4j 5.26` 这种名字的第二个 token 是 `5.26`——把数字开头挡掉，
+# 它就永远拼不出来。
+_LATIN_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-/:]*")
+_CJK_RUN = re.compile(r"[\u4e00-\u9fff]+")
+
+# query 里的**类型线索**：用于消解"同名不同类"（「苹果」公司 vs 水果）。键是库里
+# `graph_extract.ENTITY_TYPES` 的取值，值是这句话里出现就能指认该类型的词。
+# 判据只用于**排序与降权**，不用于排除：线索是词表近似，而"图里这个名字确实有多个
+# 类型"是事实——拿近似去删事实，正是本仓库反复拒绝的那类做法。
+TYPE_HINTS: dict[str, tuple[str, ...]] = {
+    "组织": ("公司", "集团", "机构", "管理局", "总局", "部门", "委员会", "办公室",
+             "中心", "单位", "大学", "学院", "医院", "银行", "局", "部", "委", "办",
+             "厅", "署", "室", "厂", "店"),
+    "人物": ("先生", "女士", "教授", "经理", "主任", "董事", "总裁", "老师", "医生",
+             "律师", "记者", "作家", "部长", "主席", "厂长", "总监"),
+    "地点": ("位于", "省", "市", "县", "区", "国", "路", "街", "园区", "基地"),
+    "事件": ("发布", "会议", "事故", "诉讼", "起诉", "招标", "验收"),
+    "概念": ("理论", "方法", "算法", "协议", "标准", "规范", "模型", "框架", "机制"),
+}
+
+
 # 图命中的 `origin` 取值。字段在 `service.EvidenceHit` 上，这里是唯一的写入方。
 ORIGIN_GRAPH: Literal["graph"] = "graph"
 
@@ -196,8 +281,14 @@ def _rrf(rank: int) -> float:
     return 1.0 / (RRF_K + max(int(rank), 1))
 
 
+def _entity_mode() -> str:
+    """query→实体的匹配口径。不认识的值按默认走（写错开关不该让检索失败）。"""
+    raw = (os.getenv(ENTITY_MODE_ENV, "") or "").strip().lower()
+    return raw if raw in ENTITY_MODES else ENTITY_MODE_PROPER
+
+
 def _mentions(name: str, query: str) -> bool:
-    """query 里提没提到这个实体名。
+    """query 里提没提到这个实体名。**`legacy` 口径**（见 `ENTITY_MODE_ENV`）。
 
     复用 `graph_resolve` 的两个现成判定，**不新写匹配逻辑**：
 
@@ -211,7 +302,7 @@ def _mentions(name: str, query: str) -> bool:
         **这里比 `graph_resolve._abbreviation_ratio` 的第三闸（`2 * run >= len`）严
         一格**，因为两处判的是不同的东西：那里比两个**名字**（真简称总有一大块字连着，
         `董秘` 的「董」是一半，够用）；这里比"名字 vs 一句话"，而两个字的短名在
-        `>=` 下只需要一个连续字就能过关——那正好是巧合最密集的一档。实测：`谁准`
+        `>=` 下只需要一个连续字就能过关——那正是巧合最密集的一档。实测：`谁准`
         在 `谁来批准预算` 上 `run == 1`，`>=` 放行、`>` 拒绝，而 `财务部` 的 `run == 3`
         两处都过。
 
@@ -222,6 +313,11 @@ def _mentions(name: str, query: str) -> bool:
     **不用 `_abbreviation_ratio` 整体**：它的第二闸是 `len(短)/len(长) >= 0.4`，那是
     "两个名字谁是谁的缩写"的度量。拿 query 当长名时这条恒不成立（一个问题通常比
     实体名长得多），会把正常命中的实体全部挡掉。
+
+    ★ **这条路真正的毛病不在判定形状，在方向**：它把图里的名字往 query 里塞，于是
+    候选池就是 `entity_degrees` 的 top-500，而"这句话里的专名"未必在那个池子里（实测
+    `search_parent` / `rrf` / `batchid` 分别排在第 518 / 516 / 737 名）。`proper` 口径
+    反过来：从 query 切短语，问图里有没有。
     """
     if len(name) < MIN_ENTITY_CHARS:
         return False
@@ -232,20 +328,135 @@ def _mentions(name: str, query: str) -> bool:
     return 2 * _longest_common_run(name, query) > len(name)
 
 
-def entities_in_query(query: str) -> list[str]:
-    """query 里提到的、图里确实存在的实体名（按度数降序，最多 `MAX_ENTITIES` 个）。
+def query_terms(query: str) -> list[str]:
+    """从 query 里切出"可能是实体名"的候选短语（已归一化、去重，最多 `MAX_TERMS` 个）。
 
-    候选来自 `graph_store.entity_degrees`：`ORDER BY degree DESC, name` 是 Cypher 里
-    定死的顺序，所以同一张图、同一个 query 拿到的实体列表逐次相同——确定性从这一行
-    开始，一直传到 `_evidence_blocks` 的排序键。
+    两类来源，分开处理是因为它们的构词法不同：
 
-    别名自然包含在内：`entity_degrees` 按名字聚合、不区分主名与别名，而
-    `graph_store.neighbors` 起点会换成整个别名组（`_alias_group`），所以从别名问、
-    从主名问拿到的是同一批路径。
+      - **拉丁标识符**（`search_parent` / `neo4j 5.26` / `rrf`）：按 token 切，并把
+        **相邻两个 token 用一个空格连起来**也当候选——库里的名字就是这样存的
+        （`normalize_name` 只折叠空白、不删空格），而问句里「Neo4j 5.26」正好是两个
+        token。两字符及以下的拉丁缩写直接丢掉（`ai` / `pg` / `op` / `gen`）。
+      - **中文**：对每个连续汉字段取 2–`MAX_TERM_CHARS` 字的全部子串。中文没有分词
+        依赖（见 `graph_store` 的「中文不拆词」），而实体名就是"材料里连着的那几个
+        字"——用子串而不是分词，让"专名在句中被虚词断开"不妨碍匹配。超过
+        `MAX_TERM_CHARS` 的长名（`国家市场监督管理总局`）不收：它出现在问句里时通常
+        已经是简称，而按全称收会让 n-gram 的数量再涨一个量级。
+
+    归一化交给 `graph_store.normalize_name`（全角折平、折叠空白、英文小写），与库里的
+    存储形态**同一个函数**——两边各写一份归一化，迟早一处在 `ＡＢＣ` 上过得去、
+    另一处过不去。
+
+    这不产生"实体"，只是候选：图里没有就等于没命中（`_name_index`）。
     """
-    question = (query or "").strip()
-    if not question:
+    question = query or ""
+    if not question.strip():
         return []
+    seen: set[str] = set()
+    terms: list[str] = []
+
+    def add(raw: str) -> None:
+        key = graph_store.normalize_name(raw)
+        if len(key) < MIN_ENTITY_CHARS or key in seen:
+            return
+        if _identifier_key(key) is not None and len(key) < MIN_LATIN_CHARS:
+            return
+        seen.add(key)
+        terms.append(key)
+
+    tokens = _LATIN_TOKEN.findall(question)
+    for index, token in enumerate(tokens):
+        add(token)
+        if index + 1 < len(tokens):
+            add(f"{token} {tokens[index + 1]}")
+    for segment in _CJK_RUN.findall(question):
+        limit = min(len(segment), MAX_TERM_CHARS)
+        for length in range(MIN_ENTITY_CHARS, limit + 1):
+            for start in range(0, len(segment) - length + 1):
+                add(segment[start:start + length])
+                if len(terms) >= MAX_TERMS:
+                    return terms
+    return terms
+
+
+def _name_index(terms: list[str]) -> dict[str, tuple[int, tuple[str, ...]]]:
+    """候选短语 → 图里真实存在的那些名字的 `(度数, 类型)`。
+
+    `graph_store.existing_names` 一次 `UNWIND`（走 `(name, type)` 索引前缀，**不受
+    top-N 限制**）。它读不到库（没配 / 刚失败）时返回空，这里再退回 `entity_degrees`
+    的枚举加精确匹配：那条路只能看见度数前 `ENTITY_CANDIDATES` 个名字，但"能不能用图"
+    不该因为一次读失败而变——两种失败在 `graph_store` 的读接口里本来就被折成同一个
+    空值（见那个模块 docstring 的「写与读的降级不对称」）。
+    """
+    if not terms:
+        return {}
+    try:
+        found = graph_store.existing_names(terms)
+    except (DatabaseError, OSError) as exc:
+        logger.debug("图实体精确查询失败，退回按度数枚举：%s", type(exc).__name__)
+        found = {}
+    if found:
+        return found
+    wanted = set(terms)
+    return {name: (degree, ())
+            for name, degree in graph_store.entity_degrees(limit=ENTITY_CANDIDATES)
+            if name in wanted}
+
+
+def _type_clues(query: str) -> set[str]:
+    """query 里出现过的类型线索（「公司」「教授」→ 组织 / 人物）。
+
+    只用来给"同名不同类"定排序权重（见 `_rank_proper`），不排除任何名字：「苹果」在
+    这份材料里到底是公司还是水果，靠一张词表猜是错误的来源；而"这个名字有歧义"是
+    事实。所以歧义名保留，只在还有别的候选时沉到最后。
+    """
+    return {kind for kind, words in TYPE_HINTS.items()
+            if any(word in query for word in words)}
+
+
+def _rank_proper(index: dict[str, tuple[int, tuple[str, ...]]],
+                 query: str) -> list[str]:
+    """把"图里真有、且这句话里出现了"的名字排成专名优先的顺序。
+
+    四道闸，每一道挡一类实测噪声（本机图上是 4016 个实体名、3210 个带边实体）：
+
+      1. **泛称与太短**：`GENERIC_TERMS` 里的词（预算/流程/数据…），以及两字符的拉丁
+         缩写（`ai` / `pg` / `op` / `gen`——它们在旧口径下是最常被误命中的几个）。
+         中文两字名**不排除**：`中国` / `欧盟` / `关羽` 都是真专名，用长度一刀切会把
+         它们一起切掉；它们由下面的长度排序自然沉底。
+      2. **长名覆盖短名**：命中的 `检索` / `向量` 是 `向量检索` 的子串时丢掉短的。
+         同一句里这两个词指同一个东西，而长名给出的两跳邻域才是那句问句要的那一块。
+      3. **歧义降权**：同名多类型（`types` 两种以上）且 query 里的类型线索指不明时
+         排到最后——它仍然参选（`neighbors` 是名字级的，无从按类型走），只是不占前
+         `MAX_ENTITIES` 个席位。
+      4. **长度优先，度数其次，名字兜底**：长度是"具体程度"的代理
+         （`candidaterevision` 比 `候选` 具体得多），度数是"这个名字在图上有多中心"，
+         最后一项只为确定性——同一个 query 跑三次必须给出同一个顺序。
+
+    排序键是全序，所以同一张图、同一个 query 的结果逐次相同；确定性从这里一直传到
+    `_evidence_blocks` 的排序键。
+    """
+    clues = _type_clues(query)
+    ranked: list[tuple[bool, int, int, str]] = []
+    for name, (degree, types) in index.items():
+        if len(name) < MIN_ENTITY_CHARS:
+            continue
+        if name in GENERIC_TERMS:
+            continue
+        key = _identifier_key(name)
+        if key is not None and len(key) < MIN_LATIN_CHARS:
+            continue
+        ambiguous = len(types) > 1 and not (set(types) & clues)
+        ranked.append((ambiguous, -len(name), -int(degree), name))
+    ranked.sort()
+    ordered = [item[3] for item in ranked]
+    # 长名覆盖短名。只在**同一批命中**里比：库里别的名字与该不该用这个名字无关。
+    return [name for name in ordered
+            if not any(name != other and name in other for other in ordered)]
+
+
+def _generic_entities(question: str) -> list[str]:
+    """`legacy` 口径：图里 top-N 度数名字里，哪些"像"是这句话的子序列。"""
     names: list[str] = []
     for name, _degree in graph_store.entity_degrees(limit=ENTITY_CANDIDATES):
         if _mentions(name, question):
@@ -253,6 +464,35 @@ def entities_in_query(query: str) -> list[str]:
             if len(names) >= MAX_ENTITIES:
                 break
     return names
+
+
+def entities_in_query(query: str) -> list[str]:
+    """query 里提到的、图里确实存在的实体名（专名优先，最多 `MAX_ENTITIES` 个）。
+
+    `proper` 口径（默认）：`query_terms` 切候选短语 → `graph_store.existing_names` 精确
+    查图 → `_rank_proper` 排序。**一个专名都没命中就返回 `[]`**，不回退泛称：回退等于
+    把"图里恰好有『导图』这个节点"当成"这句话在问这张图"。实测旧口径下 71 条图命中里
+    落在标注区间的是 **0 条**，而它们照样占掉融合的席位（`fuse_hits` 的竞争者段），
+    所以"宁可空"不是保守，是这一轮量出来的结论。
+
+    `legacy` 口径（`MINDMAP_GRAPH_ENTITY_MODE=legacy`）：旧行为——把 `entity_degrees`
+    的前 500 个名字挨个判断"它是不是这句话的子序列"。保留它是为了让两种口径能在同一
+    批 case 上并排量（见 `docs/GRAPH-ENTITY-MATCH.md`）。
+
+    别名自然包含在内：两个口径都按名字聚合、不区分主名与别名，而
+    `graph_store.neighbors` 起点会换成整个别名组（`_alias_group`），所以从别名问、
+    从主名问拿到的是同一批路径。
+    """
+    question = (query or "").strip()
+    if not question:
+        return []
+    if _entity_mode() == ENTITY_MODE_LEGACY:
+        return _generic_entities(question)
+    index = _name_index(query_terms(question))
+    if not index:
+        logger.debug("图检索：query 没有精确命中任何图实体")
+        return []
+    return _rank_proper(index, question)[:MAX_ENTITIES]
 
 
 def _evidence_blocks(paths) -> list[tuple[str, int, int]]:

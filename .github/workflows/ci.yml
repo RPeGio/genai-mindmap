@@ -101,6 +101,51 @@ jobs:
       - name: 探针脚本卫生
         run: python scripts/check_script_hygiene.py --gate
 
+      # 「这串字符本身是不是凭据」这一类。2026-11-28 的真实漏洞：五个脚本把真
+      # API key 写成了 `os.environ.get` 的默认值，从 11-23 起在公开历史里，其中
+      # 三处被 `docs/` 当复算入口引用。而当时仓库里已有十六道闸——一道都没抓到它，
+      # 发现它的人是用户。
+      #
+      # 原因是那十六道判的都是"代码与说法/接线/覆盖"对不对，没有一道判"这串字符
+      # 是不是凭据"。那是另一类命题，所以需要另一套判据：四档形状（sk-/AKIA/
+      # gh[pousr]_/xox/私钥头、变量名=真值、环境变量字面量默认值、连接串带口令），
+      # 机制与每一档的取舍写在 `scripts/check_no_secrets.py` 的 docstring 里。
+      #
+      # 它是**棘轮**不是绝对零：白名单 `scripts/no_secrets_baseline.json` 逐条写着
+      # "这处形状命中但它是安全的"，与 `acc3/find_unwired.py --gate` 同一套语义
+      # ——新增即红、基线失效也红、缺 reason 红、evidence 丢了红。
+      #
+      # **输出一律打码**（前5+星号+后4）。这不是洁癖：CI 日志会留档，一道为了
+      # 防泄漏而建的闸不能自己变成泄漏渠道。这条有单测钉着。
+      #
+      # 为什么它在这里不需要额外依赖：只 import 标准库（`re` / `json` /
+      # `hashlib` / `subprocess` / `pathlib` / `dataclasses`）。
+      #
+      # 为什么它在干净 checkout 上确定：判据是 `git ls-files` 的清单 + 文件字节，
+      # 不读运行时、不读数据库、不发请求。`ls-files` 天然带上 `.gitignore` 口径，
+      # 所以带真钥的 `run-backend.bat`（被忽略、本机文件）不在扫描范围内——它属于
+      # "别进仓库"，不是"改掉"。
+      - name: 密钥（当前文件）
+        run: python scripts/check_no_secrets.py --gate
+
+      # 上一步只看当前提交。**而今天那五处就是从历史里翻出来的**：它们在
+      # `a7f2dac` 已被改成延迟读，当前文件一处不剩——只扫当前文件的闸门会说"干净"，
+      # 而密钥在那之前已经在公开历史里待了五天，进了别人的 clone。
+      #
+      # 单列一步而不是并进上一步，因为**处置不同**：当前文件里的密钥能改掉，
+      # 历史里的只能 revoke + 换钥。并成一条会让一盏红灯同时说两件事。
+      #
+      # 形态也因此不同：不是"零泄漏"（历史上那几枚永远在，除非重写历史），而是
+      # 棘轮——基线冻结已知指纹，**再出现新的就红**。它抓的正是"密钥进来又删掉"
+      # 那种当前文件扫描永远看不见的形状。
+      #
+      # 全量历史实测 4.9 秒（918 提交 / 4053 文本 blob），前提是上面那个 checkout
+      # 已经是 `fetch-depth: 0`。基线里的 `pending-rotation` 条目不判红，但每次
+      # 运行都会把"这枚钥还没换"打印出来——把未处置判红会让人关掉这道闸，把未处置
+      # 写成 revoked 则是撒谎。
+      - name: 密钥（历史）
+        run: python scripts/check_no_secrets.py --history --gate
+
       # 「文档说的事与代码对不对」这一类，一天之内撞了五次（`mindmap_generate` 被写成
       # "已删除"、`knowledge/search` 被写成"仍是桩"、写成"没有登录/权限"、"开发骨架"、
       # "画布只有一套布局"）。它们不会让任何用例变红：用例钉的是**代码**，错的是
@@ -143,21 +188,47 @@ jobs:
 
       # 「这个诊断码有没有事后出口」这一类，机制与取舍在
       # `scripts/check_diagnostic_sides.py` 的 docstring 里。它把 `app/**/*.py` 里所有
-      # `Diagnostic(code=...)` 按文件分区，凡是**只在 `check()` 之外**产生的码（生成侧
+      # `Diagnostic(...)` / `_Verdict(...)` 构造中的码（AST；关键字与位置参数、三元、
+      # 函数内局部变量都认）按文件分区，凡是**只在 `check()` 之外**产生的码（生成侧
       # 写得出来、用户点「检查结构」时看不见），都必须在
       # `docs/DIAGNOSTIC-TWO-SIDES.md` 里有一份判定，否则红。
       #
       # 为什么这里**不需要额外依赖、也不 import `app`**：那一半是运行期的（把
-      # `backend/data/acc_trees*` 下 72 棵真树跑一遍 `check()`），而 `data/` 不进 git
+      # `backend/data/acc_trees*` 下真树跑一遍 `check()`），而 `data/` 不进 git
       # （`.gitignore` 里 `data/`），CI 的干净 checkout 上一个真树都没有。脚本因此
       # 先看有没有树、没有就**声明"运行期未测量"**而不是打印"产出 0 个码"，并且整段
-      # 不 import `app`——判据只剩 `app/**/*.py` 的字面量与 `docs/` 的文本，纯标准库。
+      # 不 import `app`——判据只剩 `app/**/*.py` 的语法树与 `docs/` 的文本，纯标准库。
       # 要跑运行期那一半在本机跑（有真树时它自己就会跑）。
       #
-      # 放在「文档断言」之后：两条都是静态文本/文档判据，也都是"关于代码的话"与代码
-      # 对不对得上；读数是本地与干净 checkout 逐行一致（72 条 other_only 两侧相同）。
+      # **读数不写在这条注释里**：几个码、几条 other_only 都是脚本现算的，本地与干净
+      # checkout 结论相同（它只读文本与 AST）。上一轮把"72"写在这里，而那一轮的判据
+      # 本身漏了 12 个码——手写数比没有数更容易骗人。
       - name: 诊断码两侧覆盖
         run: python scripts/check_diagnostic_sides.py --require-documented
+
+      # 「这道闸红过一次吗」这一类。上面每一条判据都有两种脆性：**形状型的**（"判定
+      # 必须写在 §二 那张表里"）能靠检查形状挡住；**语义型的**（"这一句文档和这份代码
+      # 说的是不是一件事""这个 locale 下 `is` 还成不成立""只查码名算不算查过"）没有
+      # 形状可查——它唯一能自证的方式是**反例**：把应当相反的输入喂进去，看它是不是
+      # 真的红。本仓已经有过三次"闸是绿的但它没在判"，三次都是人肉发现的；其中最贵的
+      # 一次是 `check_diagnostic_sides.py` 的 4 条用例全都断言"判据返回了问题列表"，
+      # 于是 12 个诊断码从名单里静默消失、闸一直绿。
+      #
+      # 判据三层都由 AST 现算，没有手写名单：谁是闸（`check_*` / `acc3/*` 里有非零
+      # 退出路径的，加上 `measure_*` 里带 `--gate` / `--require-*` 且 `store_true` 的）；
+      # 谁算了反例（`tests/` 里名字含 reject/red 且**断言入口非零退出**的用例）；
+      # 不接受什么（只断言内部函数返回问题列表的形态）。机制与取舍在
+      # `scripts/check_gate_rejects.py` 的 docstring 里，四档分类与自评在
+      # `docs/DIAGNOSTIC-TWO-SIDES.md` §七/§八。
+      #
+      # 为什么它自己在名单里：它也有 `--gate`，所以它也要有一条"断言它会红"的用例
+      # （`tests/test_rejects_gate_rejects.py`）——否则它在违自己的规矩。
+      #
+      # 为什么这里是确定性的：判据是 `scripts/` 与 `tests/` 的 AST，只 import 标准库
+      # （`ast` / `argparse` / `pathlib`），不读运行时、不读数据库、不发请求、不读 git
+      # 状态。所以干净 checkout 上与本地结论相同。
+      - name: 每条闸都有 rejects 用例
+        run: python scripts/check_gate_rejects.py --gate
 
       # env 里的 DSN 必须显式给：conftest 的默认值指向开发机的
       # postgresql://postgres@127.0.0.1:55433/mindmap_test（那是本机自定义端口，

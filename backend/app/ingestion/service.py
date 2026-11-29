@@ -495,13 +495,22 @@ def _parse_unstamped(kind: SourceKind, filename: str | None, raw: bytes) -> Sour
     if kind is SourceKind.image:
         # 和 PDF 逐页走同一个多模态调用，只是提示词不同。图片没有文本层可以
         # 兜底，所以视觉不可用时只能报错——返回空正文会让下游生成一棵空树。
-        from app.ingestion import vision_pdf
+        from app.ingestion import media, vision_pdf
 
         try:
             text = vision_pdf.describe_image(raw)
         except vision_pdf.VisionUnavailable as exc:
             raise NotSupportedSource(str(exc)) from exc
+        # **字节在这里唯一一次落盘**，且排在 OCR 之后：识别失败的图片不该在媒体仓
+        # 里留下一份永远没人引用的字节（那是一次静默的磁盘泄漏，而且它长得和"这张
+        # 图被用过了"一模一样）。`media_ref` 为空表示"没存下来"，语义见
+        # `Source.media_ref`——它不阻断这次上传，因为用户要的是导图。
+        #
+        # 落盘这一行在 `_parse_unstamped` 而不是在路由层：这里是"图片材料"这条路的
+        # 唯一出口，与 `write_content_hash` 在 `parse_bytes` 出口盖指纹是同一条规矩
+        # （加第五种模态时不会漏掉它）。
         return Source(kind=SourceKind.image, filename=filename, text=text,
+                      media_ref=media.save_image(raw, _suffix_of(filename)),
                       status="parsed")
 
     if kind is SourceKind.audio:

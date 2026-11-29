@@ -57,6 +57,7 @@ import type {
   MindMapTheme,
   MindNode,
   MindRelation,
+  NodeImage,
   NodePosition,
   NodeStyle,
   Pref,
@@ -94,6 +95,10 @@ export const checks = {
   // ---- 键集合 ----
   contentKeys: true satisfies SameKeys<MindMapContent, Schemas['MindMapContent-Output']>,
   nodeKeys: true satisfies SameKeys<MindNode, Schemas['Node-Output']>,
+  // 配图：键集合 + 形状都要对。`alt` 在后端是必填的（`min_length=1`），
+  // 镜像写成可选就等于允许 `![](...)` 那种"看起来配了图"的空 alt。
+  nodeImageKeys: true satisfies SameKeys<NodeImage, Schemas['NodeImage']>,
+  nodeImageShape: true satisfies SameShape<NodeImage, Schemas['NodeImage']>,
   themeKeys: true satisfies SameKeys<MindMapTheme, Schemas['Theme']>,
   styleKeys: true satisfies SameKeys<NodeStyle, Schemas['NodeStyle']>,
   positionKeys: true satisfies SameKeys<NodePosition, Schemas['Position']>,

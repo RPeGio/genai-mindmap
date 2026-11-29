@@ -183,8 +183,8 @@ class TestRequestSelectsDiagramType:
 # ---------------------------------------------------------------- 2. 不带图型时的回归
 
 
-def _load_baseline_tools():
-    """把 `2ed92ac` 的 `tools.py` 取出来当模块载入（不落盘到 app/ 下）。"""
+def _load_baseline_tools(tmp_path: Path):
+    """把 `2ed92ac` 的 `tools.py` 取出来当模块载入（不落盘到仓库里）。"""
     source = subprocess.run(
         ["git", "show", f"{BASELINE_REV}:backend/app/agent/tools.py"],
         cwd=REPO, capture_output=True, text=True, encoding="utf-8", check=True,
@@ -192,7 +192,11 @@ def _load_baseline_tools():
     name = "baseline_tools_2ed92ac"
     if name in sys.modules:
         return sys.modules[name]
-    module_path = BACKEND / f"_{name}.py"
+    #: 临时文件写在 `tmp_path` 里，不写在 `backend/` 下。原来写 `BACKEND / f"_{name}.py"`
+    #: 再 `finally` 删掉：正常结束干净，被硬杀（Ctrl-C / OOM / 超时）就漏一个未跟踪的
+    #: `backend/_baseline_tools_2ed92ac.py`。而 CI 上的闸读的是**工作区**——`ruff check .`
+    #: 会扫它。这不是洁癖：一次硬杀留下的文件能让下一轮的红长在一个不存在的问题上。
+    module_path = tmp_path / f"_{name}.py"
     module_path.write_text(source, encoding="utf-8")
     # 那个年代的 tools.py 会 `from app.generation.service import MIN_BRANCHES`。
     # dev 分支一度把它删掉（分支数不设下限），合并之后它回来了（三分支处置，见
@@ -270,7 +274,7 @@ def _origins_in(node: dict) -> list[str]:
 
 
 class TestRequestWithoutDiagramTypeIsUnchanged:
-    def test_generation_matches_the_pre_request_layer_version(self):
+    def test_generation_matches_the_pre_request_layer_version(self, tmp_path):
         """请求不带 `diagram_type`（老前端）时，产出与 `2ed92ac` **逐字节一致**。
 
         比三份东西：回给模型的那句话、`data` 的键与值、候选树的整份 `model_dump()`。
@@ -289,7 +293,7 @@ class TestRequestWithoutDiagramTypeIsUnchanged:
         """
         from app.agent.tools import EXTERNAL_DISABLED_NOTE
 
-        baseline = _load_baseline_tools()
+        baseline = _load_baseline_tools(tmp_path)
         old_content, old_data, old_tree = _snapshot(
             baseline, request_diagram_type=None, arguments={})
 
@@ -325,7 +329,7 @@ class TestRequestWithoutDiagramTypeIsUnchanged:
                json.dumps(_strip_origin(old_tree["root"]), ensure_ascii=False,
                           sort_keys=True)
 
-    def test_tool_schema_is_byte_identical_when_no_type_is_fixed(self):
+    def test_tool_schema_is_byte_identical_when_no_type_is_fixed(self, tmp_path):
         """请求没定图型时，下发给模型的工具定义与 `2ed92ac` 一字不差。
 
         这一条守的是"老前端看不到任何变化"：参数还在、描述还是那句"diagram_type
@@ -344,7 +348,7 @@ class TestRequestWithoutDiagramTypeIsUnchanged:
             parameters["properties"]["branches"]["description"] = "<inert>"
             return clone
 
-        baseline = _load_baseline_tools()
+        baseline = _load_baseline_tools(tmp_path)
         old = baseline._TOOL_SPECS["mindmap_generate_deep"]().schema()
         new = _generate_deep_spec().schema()
 

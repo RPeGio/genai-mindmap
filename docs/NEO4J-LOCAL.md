@@ -78,8 +78,17 @@ Invoke-CimMethod -ClassName Win32_Process -MethodName Create `
 ```
 MINDMAP_NEO4J_URI=bolt://127.0.0.1:7687
 MINDMAP_NEO4J_USER=neo4j
-MINDMAP_NEO4J_PASSWORD=MindmapGraph2026
+MINDMAP_NEO4J_PASSWORD=<口令>
 ```
+
+口令**不写在这份文档里**（2026-11-28 起写成 `<口令>`）：这是公开仓库，而这三个
+变量在 `run-backend.bat` 里本来就有真值——那份文件被 `.gitignore` 忽略，正是
+因为它装着真值。文档里复述一遍，等于把忽略它的理由作废。
+
+`<口令>` 的取值在 `run-backend.bat` 里（本机，不进仓库），或者你自己 `ALTER ROLE`
+重设一个。这条改动之前的版本里这里写的是真口令，`docs/` 与仓库历史都有记录——
+**是否要换钥由这条口令的实际暴露面决定**，闸门（`backend/scripts/check_no_secrets.py`）
+的 history 基线里留了一条 `pending-rotation` 提醒这件事还没做完。
 
 密码**没有代码默认值**（忘了配就是"不用图"，不是"连到别处去"）。
 `MINDMAP_GRAPH_EXTRACTION=1` 也必须显式给：入图那一步只切块、不抽实体时，

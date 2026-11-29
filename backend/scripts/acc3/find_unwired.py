@@ -69,9 +69,109 @@ TESTS = BACKEND_DIR / "tests"
 SCRIPTS = BACKEND_DIR / "scripts"
 BASELINE = Path(__file__).resolve().parent / "unwired_baseline.json"
 
-_FRAMEWORK_DECORATORS = ("router.", "app.", "field_validator", "model_validator",
+_FRAMEWORK_DECORATORS = ("field_validator", "model_validator",
                          "validator", "property", "staticmethod", "classmethod",
                          "lru_cache", "cached_property", "on_event", "middleware")
+
+#: 造出"路由容器"的两种工厂。哪个变量名绑的是它，由下面的 `_router_names()` 现扫，
+#: 不由名字猜——`r = APIRouter()` 里的 `r` 与 `router` 同权。
+_ROUTER_FACTORIES = ("APIRouter", "FastAPI")
+
+#: 不在装饰器里、而用调用注册路由的两种写法：`app.add_api_route("/x", handler)`。
+_ROUTE_REGISTRARS = ("add_api_route", "add_route")
+
+
+def _callee(call: ast.Call) -> str:
+    """`ast.Call` 的被调用名：`APIRouter(...)` → `APIRouter`，`fastapi.APIRouter(...)`
+    也一样（只取最后一个点后的名字——这里要的是"哪一族"，不是全限定名）。"""
+    func = call.func
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return ""
+
+
+def _router_names(root: Path) -> set[str]:
+    """全树里"哪个名字绑着 APIRouter / FastAPI 实例"的集合。
+
+    ## 为什么这是判据、而不是"再猜一种写法"
+
+    原来的判据是装饰器文本的**前缀**（`router.` / `app.`）。那不是在问"这条路由存在
+    吗"，是在问"它是不是写成了 `router.xxx` 这一种样子"。于是 `r = APIRouter(); @r.get`
+    与 `@api_router.get` 两种**真路由**被算成零引用公开函数——假红，而且是会让人往基线
+    里加豁免的那种假红（加进去之后它永远不会再报警）。
+
+    换法不是"多认几个前缀"（那只是把前缀表加长，换汤不换药），而是从语法上取事实：
+    `X = APIRouter(...)` / `X = FastAPI(...)` 在这棵树里出现几次，`X` 就几个。纯赋值
+    扫描，不做类型推断，也不需要 import 解析。
+
+    边界（诚实写清）：跨模块导入的容器名认不出——`from app.x import router as r` 之后
+    的 `@r.get`，本文件里没有 `r = APIRouter(...)`。所以装饰器判据保留旧前缀作兜底，
+    两路取并集：**新路补上漏的，旧路不许因这次改动而变红**。
+    """
+    out: set[str] = set()
+    for path in root.rglob("*.py"):
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                value = node.value
+                targets = node.targets
+            elif isinstance(node, ast.AnnAssign):
+                value = node.value
+                targets = [node.target]
+            else:
+                continue
+            if not isinstance(value, ast.Call) or _callee(value) not in _ROUTER_FACTORIES:
+                continue
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    out.add(target.id)
+    return out
+
+
+def _registered_endpoints(root: Path) -> set[str]:
+    """`add_api_route(...)` / `add_route(...)` 的第二个位置参数（或 `endpoint=`）里那个名字。
+
+    `app.add_api_route("/api/x", handler)` 是**真注册**，但它不是装饰器，所以只看
+    `node.decorator_list` 的判据永远看不见它。被这样注册的函数算 route，不算零引用。
+    """
+    out: set[str] = set()
+    for path in root.rglob("*.py"):
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError):
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or _callee(node) not in _ROUTE_REGISTRARS:
+                continue
+            candidates = list(node.args[1:2]) + [
+                keyword.value for keyword in node.keywords
+                if keyword.arg == "endpoint"]
+            for candidate in candidates:
+                if isinstance(candidate, ast.Name):
+                    out.add(candidate.id)
+    return out
+
+
+def _is_route_decorator(decorator: ast.expr, routers: set[str]) -> bool:
+    """这个装饰器是不是"把函数挂到路由容器上"。
+
+    两路取并集：
+      1. 接收者的名字在 `routers` 里（`@r.get` / `@api_router.post` / `@router.get`）；
+      2. 旧判据：文本以 `router.` / `app.` 开头（兜住跨模块导入的别名）。
+    """
+    base = decorator.func if isinstance(decorator, ast.Call) else decorator
+    if not isinstance(base, ast.Attribute):
+        return False
+    receiver = base.value
+    if isinstance(receiver, ast.Name) and receiver.id in routers:
+        return True
+    return ast.unparse(decorator).startswith(("router.", "app."))
+
 
 
 @dataclass
@@ -97,8 +197,16 @@ class Entry:
         return f"{self.name}"
 
 
-def _public_defs(path: Path) -> list[tuple[str, int, list[str]]]:
-    """模块顶层的公开函数：`(名字, 行号, 分类标签)`。"""
+def _public_defs(path: Path, routers: set[str] | None = None,
+                 endpoints: set[str] | None = None) -> list[tuple[str, int, list[str]]]:
+    """模块顶层的公开函数：`(名字, 行号, 分类标签)`。
+
+    `routers` 与 `endpoints` 由 `scan()` 从**全树**现扫出来（见 `_router_names` /
+    `_registered_endpoints`）。缺省空集时退化成"只认旧前缀"——那是为了让它仍然可以
+    单独被调用（用例要喂一份最小的假模块）。
+    """
+    routers = routers or set()
+    endpoints = endpoints or set()
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
     except (OSError, SyntaxError):
@@ -122,15 +230,18 @@ def _public_defs(path: Path) -> list[tuple[str, int, list[str]]]:
         tags: list[str] = []
         for decorator in node.decorator_list:
             text = ast.unparse(decorator)
-            if any(text.startswith(prefix) for prefix in ("router.", "app.")):
+            if _is_route_decorator(decorator, routers):
                 tags.append("route")
             elif text.split("(")[0] in _FRAMEWORK_DECORATORS or any(
                     text.startswith(prefix) for prefix in _FRAMEWORK_DECORATORS):
                 tags.append("decorated")
+        if node.name in endpoints:
+            tags.append("route")
         if node.name in exported:
             tags.append("exported")
         found.append((node.name, node.lineno, tags))
     return found
+
 
 
 _TOKEN = re.compile(r"\b[A-Za-z_]\w*\b")
@@ -191,8 +302,11 @@ def scan() -> list[Entry]:
     literal_index = _literal_index(APP)
     test_index = _reference_index(TESTS)
     script_index = _reference_index(SCRIPTS)
+    # 路由容器的名字与被 `add_api_route` 注册的函数名，都从 `app/**` 现扫。
+    routers = _router_names(APP)
+    endpoints = _registered_endpoints(APP)
     for path in sorted(APP.rglob("*.py")):
-        for name, line, tags in _public_defs(path):
+        for name, line, tags in _public_defs(path, routers, endpoints):
             entry = Entry(name=name, path=path.relative_to(APP.parent).as_posix(),
                           line=line, tags=tags)
             # v1 口径减掉定义行自己那一次（`def name(` 里的名字）。

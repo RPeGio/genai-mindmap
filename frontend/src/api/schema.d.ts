@@ -456,6 +456,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ingestion/media/{digest}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Media
+         * @description 取回一份**材料图片**的字节（`Node.image` 的引用落到这里）。
+         *
+         *     为什么不新开一个 `media` 路由：媒体是材料的字节，`/api/ingestion/media/...`
+         *     这句话本身就说清了它属于谁；而新开一个 router 要在 `main.py` 多注册一行，
+         *     那一行是所有并发改动都会碰到的地方（`app/main.py` 是共享文件）。
+         *
+         *     路径参数**不做任何转义处理**：`media.path_of` 用一条正则判 digest 的形状
+         *     （64 位十六进制 + 扩展名），不合法直接 404。那是目录穿越的唯一防线——这道
+         *     路由把用户给的字符串拼进文件路径，而 `../../` 在这里是一次真实的读文件。
+         */
+        get: operations["get_media_api_ingestion_media__digest__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/tasks": {
         parameters: {
             query?: never;
@@ -1457,7 +1485,41 @@ export interface components {
         };
         /**
          * EditEventRow
-         * @description 落库后的一行：载荷 + 自增 id + 服务端写入时刻。
+         * @description 落库后的一行：载荷 + 自增 id + 服务端写入时刻 + **谁改的**。
+         *
+         *     ## `actor` 与 `owner` 是两个问题
+         *
+         *     `actor` 回答"谁有能动性"（人 vs 模型），只有两个值，它**永远分不出张三和李四**。
+         *     "哪一个人"在 `owner` 列上：`user:<id>` / `guest:<id>` / `None`。
+         *
+         *     `owner` 是表上已有的列（`db/schema.py` 的 `edit_events` DDL），不是这一次新加的：
+         *     `mindmaps/router.py::_record_edits` 从 2026-11 起就在传 `current_owner()`，实测真
+         *     库里已有 9 条带 `guest:` 的行。所以这一环补的是**读**——契约把它暴露出来、界面
+         *     把它念出来，而不是"开始记"。
+         *
+         *     **为什么不再加一列 `actor_user_id`。** 那会让同一个事实有两个列，而本仓最贵的
+         *     故障一直是"两个真相"（见 `auth/owner.py` 开头"一张表一个 owner 列"）。`owner`
+         *     在 `edit_events` 上就是"谁做的这一次改动"：`record()` 的 docstring 写着这个名字，
+         *     `memory/summarize.py` 已经按它做归属归纳——它已经是那个真相了。
+         *
+         *     ## 三态，不许把"不知道"变成"错误"
+         *
+         *     - `user:<uuid>`：登录用户改的。`actor_name` 是他 `users.username`。
+         *     - `guest:<uuid>`：游客身份改的（`auth/identity.py` 的游客 cookie）。**能区分
+         *       A 和 B**，但它是"这台设备的一个身份"，没有名字，所以 `actor_name` 是 `None`。
+         *     - `None`：**这一条发生在记身份之前**。列本身是 `NOT NULL DEFAULT ''`（与
+         *       `runs` / `user_prefs` / `memory_items` 同一个惯例），空串在这里的含义只有一个，
+         *       就是"当时没记"；契约层把它翻成 `None`，因为"空串"在 JSON 里会读成一个值。
+         *
+         *     历史行**不补猜**：拿 `mindmaps.owner`（图的创建者）去填历史事件的 `owner` 是
+         *     编造——一张图可以被多个用户改过，"图是谁建的"和"这一条是谁改的"是两件事。
+         *     实测真库 574 行：565 行空串（563 条 `user` + 2 条 `agent`）、9 行已带 `guest:`。
+         *     空串一律读成 `None`，界面念"未知用户"。**这比猜一个名字诚实，也是唯一不造假的
+         *     做法**——把不知道标成错误和标成别人，是两种不同的伤害，这里两种都不选。
+         *
+         *     `actor_is_me` 是给人称用的：界面在"你"和用户名之间切换，判据只能在服务端算
+         *     ——游客身份是 HttpOnly cookie 里的 uuid，前端拿不到也没法可靠比对，
+         *     让它猜就会把"别人改的"念成"你改的"，那是这一环最不能出的错。
          */
         EditEventRow: {
             /**
@@ -1494,6 +1556,12 @@ export interface components {
             id: number;
             /** Map Id */
             map_id: string;
+            /** Owner */
+            owner: string | null;
+            /** Actor Name */
+            actor_name: string | null;
+            /** Actor Is Me */
+            actor_is_me: boolean;
             /** Recorded At */
             recorded_at: string;
         };
@@ -2353,6 +2421,7 @@ export interface components {
             role?: ("step" | "decision" | "start" | "end" | "data" | "database") | null;
             /** Source Refs */
             source_refs?: components["schemas"]["SourceRef"][];
+            image?: components["schemas"]["NodeImage"] | null;
             pos?: components["schemas"]["Position"] | null;
         };
         /** Node */
@@ -2393,7 +2462,50 @@ export interface components {
             role?: ("step" | "decision" | "start" | "end" | "data" | "database") | null;
             /** Source Refs */
             source_refs?: components["schemas"]["SourceRef"][];
+            image?: components["schemas"]["NodeImage"] | null;
             pos?: components["schemas"]["Position"] | null;
+        };
+        /**
+         * NodeImage
+         * @description 节点上的一张图：**引用 + alt**（不是位图本身）。
+         *
+         *     ## 为什么是引用，不是"图节点"
+         *
+         *     "多模态混合生成"的现实形态是**模型判断某个节点该配材料里的哪张图**，而不是
+         *     模型画出一张图——这个仓库没有文生图，把它写进契约等于定一个没人能兑现的字段。
+         *     所以这里存的是一个**指得回来源的地址**，位图本身待在材料的媒体仓里
+         *     （`app/ingestion/media.py`），与"图片作为材料"共用同一份字节。
+         *
+         *     三条不能走的替代路：
+         *
+         *       - **不加 `NodeKind = "image"` 的节点类型**。那要改三处遍历（树/流程/鱼骨）、
+         *         两处渲染、四种导出，而换来的能力与"给节点挂一张图"完全一样——代价是
+         *         "每个消费者都要学会一个新形状"。而且它会**丢掉标题**：一个纯图节点在画布上
+         *         没有字，而文字是这张图唯一的可搜、可导出、可评的东西。
+         *       - **不塞 `style`**（那是导入侧的"用户画的那个颜色/形状"，逐像素还原用）。
+         *       - **不放 `metadata`**——`Node` 没有这个字段，而"图"是内容不是来源描述。
+         *
+         *     ## `ref` 的两种取值，与"图存哪"的答案
+         *
+         *       - **本次输入里某份图片材料的 `source_id`**（生成链路的唯一产物）。校验是
+         *         **结构判**：`_scan_tree` 要求它出现在 `source_usage` 里、且那份来源的
+         *         `kind == "image"`。于是"模型编一张不存在的图"与"张冠李戴到一份文本文档上"
+         *         在契约层就被按住，不需要任何语义比较。
+         *       - **`http(s)://` 绝对地址**（用户手改、或将来接外部图）。不参与来源校验：
+         *         它不依赖我们的坐标体系。`IMAGE_REF_HTTP_PREFIXES` 是白名单。
+         *
+         *     ## 为什么 `alt` 必填
+         *
+         *     它是**这张图说了什么**的文字化，而这张导图有三条路会丢掉图本身：导出成 markdown
+         *     给别人看（图是引用，对方未必能取到）、读屏软件、以及"图没存下来"的部署故障。
+         *     三条路上 `alt` 是唯一还在的东西。允许 `None` 等于允许一个 `![](...)`，那比没有
+         *     图更糟：它看起来配了图。
+         */
+        NodeImage: {
+            /** Ref */
+            ref: string;
+            /** Alt */
+            alt: string;
         };
         /**
          * NodeStyle
@@ -2896,6 +3008,8 @@ export interface components {
             metadata?: components["schemas"]["SourceMetadata"];
             /** Content Hash */
             content_hash?: string | null;
+            /** Media Ref */
+            media_ref?: string | null;
         };
         /**
          * SourceKind
@@ -2984,6 +3098,8 @@ export interface components {
             char_count: number;
             /** Url */
             url?: string | null;
+            /** Media Ref */
+            media_ref?: string | null;
         };
         /** SuggestResponse */
         SuggestResponse: {
@@ -3832,6 +3948,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    get_media_api_ingestion_media__digest__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                digest: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

@@ -9,6 +9,22 @@
  *  `contract-check.ts` 的编译期断言保持一致（见 `docs/CONTRACT_V2.md`）。 */
 import type { components } from './schema';
 
+/**
+ * 节点上的一张图：**引用 + alt**，镜像后端 `NodeImage`。
+ *
+ * 为什么是引用而不是位图：位图待在材料的媒体仓里（内容寻址，一台机器一份），
+ * 契约里存的是"指得回来源的地址 + 这张图说了什么"。
+ *
+ * `alt` 在后端是**必填**的，镜像也写成必填：一张没有 alt 的图在导出、读屏、
+ * 以及"字节丢了"三种情形下什么都不剩——那比没有图更糟，因为它看起来配了图。
+ */
+export interface NodeImage {
+  /** 本次输入里某份图片材料的 `source_id`，或 `http(s)` 绝对地址。 */
+  ref: string;
+  /** 一句话说清这张图里有什么（≤200 字，后端已折行、截断）。 */
+  alt: string;
+}
+
 export interface MindNode {
   id: string;
   /** 一句话标题（生成侧 ≤16 字）。画布上只画它；超长的旧图仍按 24 字截断显示。 */
@@ -74,6 +90,19 @@ export interface MindNode {
    * 字符区间以 `Source.text` 为准，用 Unicode 码点计（不是 UTF-16 下标）。
    */
   source_refs?: SourceRef[];
+  /**
+   * 节点配的一张图（契约字段，**引用 + alt，不是位图**）。
+   *
+   * `ref` 两种取值：本次输入里某份**图片材料**的 `source_id`，或 `http(s)` 绝对地址。
+   * 前者取回字节要走 `GET /api/ingestion/media/<digest>`——digest 从
+   * `source_usage[].media_ref` 查，所以"只拿到摘要"的读者也能走完 id → 字节。
+   *
+   * **这一版界面还不画它**（画布上的图片位置、缩略尺寸、与 16 字标题盒子的相处、
+   * 多图懒加载都需要单独一轮设计），但镜像必须声明：`contract-check.ts` 的
+   * `SameKeys` 要求键集合一致，而漏了它，「把导图原样送回后端」会把配图整批丢掉
+   * ——与 `source_refs` 当初漏字段时一模一样的坑。
+   */
+  image?: NodeImage | null;
   /**
    * 契约 v2 的视图字段：折叠状态、样式、手动坐标。
    *
@@ -559,6 +588,16 @@ export interface SourceUsage {
    * 下次打开就没了"。
    */
   url?: string | null;
+  /**
+   * 图片材料的字节位置（媒体仓里的 digest）。
+   *
+   * 与 `url` 放这里的理由逐字相同：保存的导图**不带** `Source`，重新打开一张图时
+   * 手里只有这份摘要，而 `NodeImage.ref` 指向的是 `source_id`——没有 `media_ref`
+   * 这一步就断了，节点上那条引用会变成一个谁也解不开的 id。
+   *
+   * 它不参与校验：一条配图引用合不合法判的是"这份来源的 `kind` 是不是 image"。
+   */
+  media_ref?: string | null;
 }
 
 /** 来源定位，供节点溯源。 */
@@ -612,6 +651,16 @@ export interface Source {
    * 因此长期失败——一个常年红的检查等于没有检查，所以顺手补齐。
    */
   content_hash?: string | null;
+  /**
+   * 图片材料的字节位置（媒体仓里的 digest，`sha256 + 扩展名`）。
+   *
+   * 只有 `kind === 'image'` 的来源会有它，其余恒为 null。为什么要镜像这个字段：
+   * 后端的 `Source` 已经下发它（`ingestion/media.py` 在 OCR 之后把字节落盘），
+   * 而镜像缺字段时 `contract-check.ts` 的 `SameKeys` 会红，且「把来源原样送回
+   * 后端」会把它丢掉——于是同一次运行里，生成侧看到的材料有图、而前面上传那一步
+   * 交回来的没了。
+   */
+  media_ref?: string | null;
   /** 描述性元数据：检索前过滤用（作者、时间、分类、标签）。 */
   metadata?: SourceMetadata;
 }
@@ -1359,7 +1408,12 @@ export interface EditEventPayload {
   at: string;
 }
 
-/** 落库后的一行：载荷 + 自增 id + 入库时刻（`GET /mindmaps/{id}/edits`）。 */
+/**
+ * 落库后的一行：载荷 + 自增 id + 入库时刻 + **谁改的**（`GET /mindmaps/{id}/edits`）。
+ *
+ * `actor`（在 `EditEventPayload` 里）只回答"人还是模型"，永远分不出张三和李四；
+ * "哪一个人"在这里三个字段上。三态与理由见后端 `contracts/edits.py::EditEventRow`。
+ */
 export interface EditEventRow extends EditEventPayload {
   id: number;
   /**
@@ -1368,6 +1422,22 @@ export interface EditEventRow extends EditEventPayload {
    */
   recorded_at: string;
   map_id: string;
+  /**
+   * 谁做的这次改动，原样：`user:<id>` / `guest:<id>` / `null`。
+   *
+   * `null` **不是错误**：它说的是"这一条发生在记身份之前"（真库里 574 行里 565 行
+   * 是这样）。别拿 `mindmaps.owner` 去补——图是谁建的和这条是谁改的是两件事。
+   */
+  owner: string | null;
+  /** 那个人的名字（登录用户的 `username`）。游客与 `null` 的 owner 都是 `null`。 */
+  actor_name: string | null;
+  /**
+   * 这一条是不是**当前请求这个人**做的。
+   *
+   * 判据只能在服务端算：游客身份是 HttpOnly cookie 里的 uuid，前端拿不到也没法可靠
+   * 比对——让它猜就会把"别人改的"念成"你改的"。`owner` 为 `null` 时恒为 `false`。
+   */
+  actor_is_me: boolean;
 }
 
 /**

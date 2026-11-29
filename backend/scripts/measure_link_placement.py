@@ -84,7 +84,7 @@ def _config() -> None:
     defaults = {
         "MINDMAP_LLM_MODE": "model",
         "MINDMAP_LLM_BASE_URL": "https://api.deepseek.com",
-        "MINDMAP_LLM_API_KEY": "sk-7961cf33c9c94110b749e800adfb067d",
+        "MINDMAP_LLM_API_KEY": os.environ["MINDMAP_LLM_API_KEY"],
         "MINDMAP_LLM_MODEL": "deepseek-chat",
         "MINDMAP_EMBEDDING_PROTOCOL": "openai",
         "MINDMAP_EMBEDDING_BASE_URL": (

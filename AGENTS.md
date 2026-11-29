@@ -56,6 +56,7 @@ cd frontend && npm run dev
 - **用 `git show` 读历史的测试，CI 必须配 `fetch-depth`，且不能拿 `pytest.skip` 兜"读不到"。** `test_edges` / `test_agent_diagram_type` / `test_external_directions` 都靠 `git show <commit>:path` 载旧模块做逐字节比对，最远的基线距 HEAD 一百多个提交；`actions/checkout` 默认只拉 1 个提交，那些测试在 CI 上从被引入那天起一直红（或被 `skip` 静默跳过），而本地是完整克隆、永远绿。`fetch-depth: 0` 之后才转绿。`skip` 把"环境配错了"伪装成"这条测试不适用"，比红更糟——红会有人去查，跳过不会。
 - **判据要取在 CI 会看到的那棵树上。** 本地有 `backend/data/`、`backend/.env`、`node_modules`、运行中的服务；干净 checkout 上这些都不存在。凡是"跑一遍看红不红"的判断，先问一句：它读的东西在 `git ls-files` 里吗——不在，本地绿不是结论。这条已经咬过人两次，形态不同、成因一样：`git show` 读历史却缺 `fetch-depth`（`test_edges` 从被引入那天起在 CI 上红，本地完整克隆永远绿），以及 `_two_arch_*.py` 六个脚本在模块顶层读 `backend/data/`（`check_script_hygiene.py --gate` **连红五次**，`7ac8400 / f8bbc0a / b540fd8 / 00a623b / 157f0b5`）。闸门侧的对策是**闸门自己物化干净树**（那道闸的 `load` 档：`git ls-files` 复制到临时目录再加载），不是写一条"记得先建干净 worktree"——"记得"在这个仓库已经证明不管用，`--gate` 取不到干净树时宁可红。
 - **"干净 checkout"是二维的：树对齐了还要机器对齐。** 上一条修完之后 CI 又红了一次，那四类与 `git` 无关：硬编码 `D:\genai-mindmap\...` 绝对路径、本机 `pip install` 过但 `requirements.txt` 没声明的包（`playwright` / `soundfile` / `sherpa_onnx`）、Windows 专属模块（`winreg`）、以及模块加载时就写仓库文件的脚本。所以写探针脚本的四条硬规矩：**读文件放 `main()` 里不放顶层**；**路径以 `__file__` 为锚，不写本机绝对路径**；**可选依赖 / 平台专属模块包 `try: ... except ImportError:`**，缺的时候由 `main()` 说清缺什么、装什么、`raise SystemExit(2)`，不要打印"跳过"然后 exit 0（那与"算过了、没有异常"在终端上没有区别）；**顶层不放副作用**（`--gate` 会把 `_*.py` 加载一遍）。可选依赖还要在脚本头部写 `# requires-optional: X`，并登记进 `docs/OPTIONAL-DEPS.md`——`try` 只让加载不崩，它不回答"这个脚本缺什么才能跑"。这些都是机器判据：`check_script_hygiene.py --gate` 的 `load` / `deps` 两档。
+- **判据不许依赖本机 locale。** 上一条讲"树"（`git ls-files` 物化），这条讲机器上的**语言环境**，而它的失效方向更阴：数据库错误的消息文本由 PG 按 `lc_messages` 渲染——本机是 `Chinese (Simplified)_China.936`（「重复键值违反唯一约束」），CI 的 `postgres:16` 是英文（`duplicate key value violates unique constraint`）。于是 `"unique" in str(exc).lower()` 判"唯一键撞了"会得出**本机红、CI 绿**：方向与"本地绿 CI 红"相反，那个红在报表上长得像环境问题，于是被忽略——而它是真缺陷（`app/auth/store.py::create_user`，`ff334d8e` 报的）。判据取**协议层常量**：`exc.sqlstate == "23505"`（`app/db/errors.py::is_unique_violation`）。同族的三处一起记住：排序与大小写（`COLLATE` 取决于 `initdb` 的 locale，唯一与 locale 无关的是 `lower()` 上的唯一索引）、时间格式（服务器时区与 `DateStyle`）、文本与数字的比较口径。守卫是 `tests/test_db_error_judgement.py`：造一条中文消息 + `sqlstate=23505` 的异常，于是英文 CI 上也能跑出本机那个红；同一个文件里还有一条静态闸，`app/` 里再出现"用消息文本判数据库错误"就红。
 - **只有改到 case 标注过的章节，才要同步 `backend/scripts/eval_cases_manual.py` 的 `MANUAL_SOURCE_HASHES`。** `docs/AGENT_PLAN.md`、`docs/RAG-DECISIONS.md`、`docs/PLAN.md`、`docs/ARCHITECTURE.md` 四份是评估语料，但指纹只覆盖 `sections` / `targets` 标注到的那几章（`evaluate_retrieval.annotated_hashes`）：改到标注章节 → 28 条手工标注失效，装载当场报错不静默跳过；改别的小节、往末尾追加变更记录 → 指纹不变，不该报错，也不该顺手把指纹改成新的。
 - **引用校验只保证"逐字出自那个来源"，不保证"那个来源支持这个论断"。** 写提示词或诊断文案时不要暗示它有语义校验。
 - **降级要留下"降过级"的痕迹。** 无 key 退纯 BM25、检索空就留空、向量批失败——每一项单看都对，合起来就是"坏了和本来就没有长得一样"。
@@ -63,6 +64,10 @@ cd frontend && npm run dev
 ## Commit Message
 
 Conventional Commits。标题保留英文类型前缀，冒号后的描述用中文，例如 `fix: 修正父块去重的坐标系`。正文注明实际使用的 AI 工具与模型；多个就分别列，不确定版本如实写"未确认版本"，不要猜。
+
+**为什么这一条留着**（2026-11-29 判过一次，结论是保留，不改措辞）：它与"正文有完整推理"不重复。推理段说**为什么这么改**，这一段说**谁产出的**——而 `docs/DIAGNOSTIC-TWO-SIDES.md` §七 C 档那些"只能人"的判定，可靠性正取决于"是谁在什么模型上读的"。删掉这一维，那些行就只剩"某个人说过"。
+
+**它的真实档位是"靠人"，不是"靠闸"**：`scripts/` 里没有读 `git log` 的检查。2026-11-29 实测，最近 8 笔里有 3 笔漏写（`4cfcf85`、`1935fd5`、`1ba35a1`），漏写不报错、也没人发现，是事后人读出来的。按本仓库自己的规矩（没有机器判据的要求最后都会腐烂），review 的人读提交消息时看这两行——那就是它现在唯一的闭环。要给它一条闸，判据得是"某个范围之后的每笔提交都含这两行"且范围写死（历史遗留不能连坐），那是另一件事。
 
 ```text
 fix: 修正父块去重的坐标系
@@ -78,3 +83,23 @@ AI 模型：claude-sonnet-4-5
 - **不要 `grep` / `cat` 整个大文件找东西。** `backend/app/agent/tools.py`（6700+ 行）、`backend/app/knowledge/service.py`（2762 行）、`frontend/src/stores/mindmap.ts`（3000+ 行）。先按符号定位（`grep -n` 找 `def` / `export` 行），再按行号精读。
 - **不要用 `python -c` / 内联脚本批量改文件。** 要改就逐处编辑，一次一处。
 - **不要跑 `npm run build` 验证前端改动**（它 = `vue-tsc --noEmit && vite build`，慢，且 build 期报错会盖掉类型错误）。用 `npm run type-check` + `npm test`；build 交给 CI。
+
+---
+
+## 并行会话：提交要在**一次 git 调用**里完成
+
+多个 agent 共用同一个 worktree 时，**暂存区是共享的**。`git add` 之后、`git commit`
+之前，别的会话一次**无路径**的 `git commit` 会把你的暂存区一起提交 —— 于是你的产物
+被记到了别人的提交上。2026-11-29 发生过三次（`d58fad9` / `3a1ce66` 等）。
+
+**正解不是 `add && commit`（PowerShell 5.1 还不认 `&&`），而是让 git 自己原子完成：**
+
+```
+git commit -F 消息文件 -- 具体文件1 具体文件2
+```
+
+`git commit` 带 `-- <paths>` 时只提交这些路径的改动，**不碰暂存区里别人的东西**。
+一次调用、原子、且不依赖 shell 的运算符。
+
+而 `git add -A` / `git add .` 本来就不能用（会吞掉所有人未提交的工作）：
+提交必须**点名文件**。

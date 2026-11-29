@@ -86,17 +86,27 @@ def _path(nodes: list[str], evidence: list[tuple[str, int, int]],
 
 
 def install_graph(monkeypatch, *, entities: list[str], paths: dict[str, list[GraphPath]],
-                  configured: bool = True) -> None:
-    """把图存储换成替身：只实现 `search_graph` 真正用到的那三个读接口。"""
+                  configured: bool = True,
+                  types: dict[str, tuple[str, ...]] | None = None) -> None:
+    """把图存储换成替身：只实现 `search_graph` 真正用到的那几个读接口。
+
+    `types` 是"同名多类型"的替身（`{"苹果": ("组织", "概念")}`），只影响 `proper` 口径
+    的排序；不传时每个名字都是"单一类型"（空元组，等于不知道类型）。
+    """
     monkeypatch.setattr(graph_store, "configured", lambda: configured)
     monkeypatch.setattr(
         graph_store, "entity_degrees",
         lambda *, limit=500: [(name, 10) for name in entities])
+    table = {name: (10, tuple((types or {}).get(name, ()))) for name in entities}
+    monkeypatch.setattr(
+        graph_store, "existing_names",
+        lambda names: {name: table[name] for name in names if name in table})
 
     def fake_neighbors(name, *, hops=2, limit=50):
         return list(paths.get(name, []))
 
     monkeypatch.setattr(graph_store, "neighbors", fake_neighbors)
+
 
 
 def _hit(source_id: str, start: int, end: int, quote: str, score: float,
@@ -152,6 +162,117 @@ def test_generic_terms_and_scattered_chars_do_not_match(monkeypatch):
     install_graph(monkeypatch, entities=["预算", "谁准", "财务部"], paths={})
     assert graph_search.entities_in_query("谁来批准预算") == []
     assert graph_search.entities_in_query("财务部批准预算") == ["财务部"]
+
+
+# ------------------------------------------- 1.5 query→实体：专名口径（本轮新增）
+
+
+def test_query_terms_splits_latin_identifiers_and_cjk_ngrams():
+    """候选短语：拉丁按 token（含相邻两 token 的空格拼接），中文按 2–6 字子串。
+
+    两件事一起钉：`MapRecord` 归一成小写（与库里存法一致），以及**拉丁 token 里的
+    `.` `_` `/` 不被切掉**——切掉之后 `search_parent` 会变成 `search` / `parent` 两个
+    都不在图里的碎片，而库里存的正是带下划线的那个名字。
+    """
+    terms = graph_search.query_terms("MapRecord 的 apply_ops 与 Neo4j 5.26 怎么配合")
+    assert "maprecord" in terms
+    assert "apply_ops" in terms
+    assert "neo4j 5.26" in terms, "相邻两个拉丁 token 要能拼成一个候选"
+    assert "配合" in terms, "中文 2 字子串"
+    assert "怎么配合" in terms, "中文 4 字子串"
+    assert all(len(term) >= 2 for term in terms)
+
+
+def test_query_terms_drops_two_char_latin_abbreviations():
+    """两字符的拉丁缩写不进候选：`ai` / `pg` / `op` 在材料里全是泛称。
+
+    判据来自实测：旧口径下 14 条跨文档问法命中的 8 个实体里，`ai` / `pg` / `gen`
+    占了一半，而它们的两跳邻域跨了整张图。
+    """
+    terms = graph_search.query_terms("AI 与 pg 还有 op 都算泛称")
+    assert "ai" not in terms and "pg" not in terms and "op" not in terms
+    assert "泛称" in terms
+
+
+def test_proper_matching_takes_long_names_first(monkeypatch):
+    """精确命中之后按长度排，长的在前：`向量检索` 比 `向量` / `检索` 具体。"""
+    install_graph(monkeypatch,
+                  entities=["向量检索", "向量", "检索", "混合检索"],
+                  paths={})
+    matched = graph_search.entities_in_query("混合检索里的向量检索用的什么")
+    assert set(matched) == {"混合检索", "向量检索"}, "长名覆盖它的子串"
+    assert len(matched[0]) == len(matched[1]) == 4
+    assert "向量" not in matched and "检索" not in matched
+
+
+def test_proper_matching_needs_an_exact_name(monkeypatch):
+    """`proper` 口径不靠子序列：`导图` 在库里，但这句话里没有它当专名的位置。
+
+    这是本轮最关键的一条——旧口径下「导图」这种两字枢纽节点会被任何含"导图"两个字
+    的问句命中，然后从它出发的两跳路径铺满整张图（实测 71 条命中、0 条落在标注区间）。
+    现在只认"从 query 切出来的短语恰好等于图里某个名字"，且不命中就是空。
+    """
+    install_graph(monkeypatch, entities=["导图", "流程图"], paths={})
+    assert graph_search.entities_in_query("这张图怎么长出来的") == []
+    assert graph_search.entities_in_query("导图怎么长出来的") == ["导图"]
+
+
+def test_ambiguous_name_sinks_behind_unambiguous_ones(monkeypatch):
+    """同名多类型（「苹果」公司 / 水果）：类型线索指不明时排到最后。
+
+    它仍然参选（`neighbors` 是名字级的，无从按类型走），只是不占前 `MAX_ENTITIES`
+    个席位。构造时让**歧义那个名字更长**，否则"长的在前"会替降权顶掉这个观测点。
+    query 里出现「公司」这条线索时它不再被降权。
+    """
+    install_graph(monkeypatch, entities=["苹果种植基地", "气候"], paths={},
+                  types={"苹果种植基地": ("组织", "概念")})
+    assert graph_search.entities_in_query("苹果种植基地与气候") == ["气候", "苹果种植基地"]
+    assert graph_search.entities_in_query("苹果种植基地这家公司与气候") == [
+        "苹果种植基地", "气候"]
+
+
+
+def test_legacy_mode_keeps_the_subsequence_matching(monkeypatch):
+    """`MINDMAP_GRAPH_ENTITY_MODE=legacy` 回到旧口径（子序列），两种口径可并排量。"""
+    install_graph(monkeypatch, entities=["财务部", "预算"], paths={})
+    monkeypatch.setenv(graph_search.ENTITY_MODE_ENV, graph_search.ENTITY_MODE_LEGACY)
+    assert graph_search._entity_mode() == graph_search.ENTITY_MODE_LEGACY
+    assert graph_search.entities_in_query("财务部批准预算") == ["财务部"]
+    monkeypatch.setenv(graph_search.ENTITY_MODE_ENV, graph_search.ENTITY_MODE_PROPER)
+    assert graph_search.entities_in_query("财务部的职责") == ["财务部"]
+
+
+def test_unknown_entity_mode_falls_back_to_proper(monkeypatch):
+    """开关写错不该让检索层换一套口径（那会变成"静默的量错"）。"""
+    monkeypatch.setenv(graph_search.ENTITY_MODE_ENV, "properr")
+    assert graph_search._entity_mode() == graph_search.ENTITY_MODE_PROPER
+
+
+def test_baseline_off_calls_the_graph_zero_times(monkeypatch):
+    """「不用图谱」的基线：`MINDMAP_GRAPH_SEARCH=0` 时图路**一次都不被调用**。
+
+    §3.4 的第二条前置是"补一条不用图谱的基线"，而这条基线的可信度全在一件事上：
+    关掉开关之后**没有任何一条图证据混进结果**。这里直接数调用次数——比"两边数字
+    相同"硬，因为"相同的数字"也可能是"两边都用了图、只是路径不同"。
+    """
+    calls: list[str] = []
+
+    def counting(name, *, hops=2, limit=50):
+        calls.append(name)
+        return []
+
+    install_graph(monkeypatch, entities=["财务部"], paths={})
+    monkeypatch.setattr(graph_store, "neighbors", counting)
+    monkeypatch.setattr(graph_store, "existing_names",
+                        lambda names: calls.append("existing") or {})
+    monkeypatch.setattr(graph_store, "entity_degrees",
+                        lambda *, limit=500: calls.append("degrees") or [("财务部", 10)])
+    monkeypatch.delenv("MINDMAP_GRAPH_SEARCH", raising=False)
+
+    hits = search_parent([_text_source()], "合同金额多少", 3)
+    assert hits, "文本路照常出结果"
+    assert calls == [], f"开关关着时图路一条查询都不该发，实际发了：{calls}"
+
 
 
 # ---------------------------------------------------------------- 2、3 禁止拼接与包络
@@ -615,12 +736,22 @@ def test_graph_order_is_stable_across_runs(monkeypatch):
 
 
 def test_entity_candidates_are_bounded(monkeypatch):
-    """一次检索最多从 `MAX_ENTITIES` 个实体出发（每个实体是一条路径查询）。"""
+    """一次检索最多从 `MAX_ENTITIES` 个实体出发（每个实体是一条路径查询）。
+
+    **顺序契约在本轮变了**：`proper` 口径按 `(歧义, -长度, -度数, 名字)` 排，等长同度
+    时落到字典序——不再是"按度数取前 N、同度按名字"（那是 `legacy` 口径）。所以这里
+    钉的是三件事：个数上限、全部来自命中集、以及**同样输入给出同样顺序**（确定性比
+    具体顺序更重要：换成什么顺序都可以，跑两次不一样就不行）。
+    """
     names = ["甲公司", "乙公司", "丙公司", "丁公司", "戊公司", "己公司"]
     install_graph(monkeypatch, entities=names, paths={})
-    matched = graph_search.entities_in_query("甲公司与乙公司、丙公司、丁公司、戊公司")
+    question = "甲公司与乙公司、丙公司、丁公司、戊公司"
+    matched = graph_search.entities_in_query(question)
     assert len(matched) == graph_search.MAX_ENTITIES
-    assert matched == names[:graph_search.MAX_ENTITIES]
+    assert set(matched) <= set(names)
+    assert matched == sorted(matched), "等长同度的名字按字典序定序"
+    assert matched == graph_search.entities_in_query(question)
+
 
 
 # ---------------------------------------------------------------- 9 熔断（降级要够快）

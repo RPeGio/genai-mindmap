@@ -290,6 +290,44 @@ emit({ kind: 'add', nodeId: id, after: clip(...), depth: entry.depth,
 事件写失败**不让保存失败**（`edits.record` 内部吞掉并记 warning）。为了让统计写进去
 而让用户看到"保存失败"、进而重试撞 409，方向完全错了。
 
+## 二·八、谁改的：`owner` 从"只写"变成"也读"
+
+`actor` 只有 `user` / `agent`。它回答"**谁有能动性**"，**永远分不出张三和李四**——
+这不是 bug，是分工（`repair` 那条同一条逻辑：`actor` 答能动性，`kind` 答动作）。
+"哪一个人"在同表另一列 `owner` 上：`user:<id>` / `guest:<id>` / 空串。
+
+这一列 2026-11 就在写了：`router._record_edits` 传 `current_owner()`。
+但 `EditEventRow` 没有它、`recent()` 也不读它——于是"这张图是谁改的"只能连数据库查。
+**不是没记，是没读。** 2026-11 的协作第 ① 环补的就是这条读路径：契约加
+`owner` / `actor_name` / `actor_is_me`，`recent()` 用 `LEFT JOIN users` 取 `username`。
+
+三态（与 `docs/SCOPE.md` §3.1.1 同一张表，两处写同一件事是因为两边的读者不同）：
+
+| 库里 `owner` | 契约 `EditEventRow` | 界面念 |
+|---|---|---|
+| `user:<uuid>` | 原串 + `actor_name` | 用户名；是当前读者时念「你」 |
+| `guest:<uuid>` | 原串，`actor_name` 为 `null` | 「游客」 |
+| `''`（历史行） | `null` | 「未知用户」 |
+
+四条判据，每条挡一种具体的错：
+
+1. **不新增 `actor_user_id` 列。** 同一事实两列是本仓最贵的故障形态（`auth/owner.py`
+   开头"一张表一个 owner 列"），而 `memory/summarize.py` 已经在按 `edit_events.owner`
+   做归属归纳——它已经是那个真相。加第二列会让"哪一列是真的"变成下一个要判的问题。
+2. **历史行读成 `null`，不补猜。** 拿 `mindmaps.owner`（图的创建者）去填历史事件的
+   `owner` 是编造：一张图可以被多个人改过。与 `origin` 字段同一取向——unknown 写
+   unknown。界面上念「未知用户」，不是「错误」，也不是某个人的名字。
+3. **`LEFT JOIN` 不是 `INNER JOIN`。** `users` 里查不到的 id（账号被删、跨库迁来的
+   行）用内连接会让那些行从明细里**静默消失**——"账本少 200 条"比"200 条不知道是
+   谁"糟得多，因为前者看起来像"那段时间没人改过"。
+4. **`actor_is_me` 由服务端算。** 游客身份是 HttpOnly cookie 里的 uuid，前端拿不到
+   也没法可靠比对；让它猜就会把"别人改的"念成"你改的"。而 `owner` 为空时它恒为
+   `false`——空串与"还没有身份的人"相等，只写 `owner == me` 会把历史行念成"你"。
+
+**单人场景仍念「你」**：绝大多数图只有一个人改过，念用户名会把语气从"你看你改的"
+变成"你看张三改的"，而那个人就是正在看屏幕的人。多人协作时（`actor_is_me` 为假）
+才念名字——**同一个界面，两种场景各说自己的话**，不需要一个开关。
+
 ## 四、刻意不记的三件事
 
 | 不记 | 理由 |

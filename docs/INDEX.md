@@ -24,7 +24,8 @@
 
 | 你要干什么 | 读哪份 | 为什么是它 |
 |---|---|---|
-| 第一次进这个仓库，想把它跑起来 | [README.md](../README.md) | 60 秒跑起来、三道闸的命令、功能状态表、目录导览 |
+| **第一次进这个仓库，想把一张图真的跑出来** | [QUICKSTART.md](QUICKSTART.md) | 五步、每步都能立刻验证（含"不设密钥也能起"那条路）。它是唯一一份**逐步带判据**的上手文档 |
+| 想要一页概览、不想照步骤做 | [README.md](../README.md) | 60 秒跑起来、三道闸的命令、功能状态表、目录导览 |
 | 想知道"它现在到底能做到什么" | [PROJECT-STATUS.md](PROJECT-STATUS.md) | 现状总览，**比任何人的记忆都权威**；`START_HERE.md` 是它的易错点版 |
 | 想知道一次生成从头到尾发生了什么 | [FLOW.md](FLOW.md) | 端到端流程，标着每一段的代码位置 |
 | 想知道某个功能实现了没有 | [FEATURES_AND_OWNERS.md](FEATURES_AND_OWNERS.md) | 逐功能的实现日期、能力与端点，其余文档引它为准 |
@@ -83,6 +84,7 @@
 | reference | `docs/BRANCH-CAP.md` | 一级分支条数：不设限的来龙去脉，与"按偏好"那套的设计留档 | — |
 | reference | `docs/BRANCH-DIGEST.md` | 一级分支的概括角标：这一支还有多少、讲的是什么 | — |
 | reference | `docs/CHECK-INTERFACE-GAP.md` | 结构体检只收树型：那 12 条鱼骨 / 流程诊断卡在哪一层 | — |
+| reference | `docs/COLD-START.md` | cold-start.spec：从 git clone 到第一张图 | — |
 | reference | `docs/CONTRACT_V2.md` | MindMapContent v2 契约 | — |
 | reference | `docs/CROSS-BRANCH-DUPLICATES.md` | 跨支重复 17 处：逐条分类、D 判据的意图、该改哪一头 | — |
 | reference | `docs/DEEPSEEK-TOOL-APIS.md` | DeepSeek 工具 API 五件套：是什么，以及我们哪些已经有了 | — |
@@ -109,9 +111,11 @@
 | reference | `docs/GENERATE-REPAIR-SELFCHECK.md` | 生成收尾的两件便宜事：确定性修复 + 结构自检 | — |
 | reference | `docs/GENERATION-PIPELINE-NOTES.md` | 生成链路的边界与流式：一轮修复记录 | — |
 | reference | `docs/GENERATION-VERIFY.md` | 生成之后的核对：一次搜索能核对到什么程度 | — |
+| reference | `docs/GRAPH-ENTITY-MATCH.md` | 图检索的 query→实体：从泛称到专名，以及重测 | — |
 | reference | `docs/GRAPH-OUTLINE.md` | 第三档骨架：目录不可用时，用图谱定骨架 | — |
 | reference | `docs/GRAPH-SCALE.md` | 图该多大：节点数要不要随材料量伸缩 | — |
 | reference | `docs/GRAPH-TWO-PASS.md` | 图谱两段式：用知识图谱定节点，而不是章节骨架 | — |
+| reference | `docs/GRAPH-ZERO-VERDICT.md` | 「图检索零收益」的复现与真相 | — |
 | reference | `docs/HANDOFF.md` | 交接文档（需要对方知悉或确认的决策） | — |
 | reference | `docs/IMPORT.md` | 导入：把别人的导图变成我们的三种图型之一 | — |
 | entry | `docs/INDEX.md` | 文档索引：人读前两节，机器读第三节 | — |
@@ -128,6 +132,7 @@
 | reference | `docs/LLM-OUTLINE-ACCURACY.md` | PDF 纯文本交给 LLM 分层：准确率实测 | — |
 | reference | `docs/MEMORY-PROPOSITION.md` | 观察 → 命题：两级压缩（只做"记"，不做"学"） | — |
 | reference | `docs/MIXED-SKELETON.md` | 混合材料的骨架：有章节的走章节、没章节的走图谱 | — |
+| reference | `docs/MULTIMODAL-MIX.md` | 多模态混合生成：做到哪、判据是什么 | — |
 | reference | `docs/NEO4J-LOCAL.md` | 这台机器上的 Neo4j：怎么起、怎么确认活着 | — |
 | reference | `docs/NODE-DRAG.md` | 拖动改结构：坐标仍然只有布局一个来源，拖动只表达"关系" | — |
 | reference | `docs/NODE-EDIT.md` | 断关系 / 删除 / 新增节点：三个动作各自的判据 | — |
@@ -148,6 +153,7 @@
 | ai-only | `docs/PROMPT-IMPERATIVES.md` | 提示词里那些祈使句：三问核查、10 条判定、以及一条落地的判据 | — |
 | reference | `docs/PROPOSAL-REPLACEMENTS.md` | 可直接贴进申报书的替换文字（一页版） | — |
 | reference | `docs/PROPOSAL.md` | 项目申报书原文（存档） | — |
+| entry | `docs/QUICKSTART.md` | QUICKSTART：从 git clone 到浏览器里有一张图 | — |
 | reference | `docs/RAG-DECISIONS.md` | RAG 与召回：一轮评估记录与取舍 | — |
 | reference | `docs/REACHABILITY.md` | 第四档：函数被调用了，但那个组件从入口到不了 | — |
 | reference | `docs/RESEARCH-AGENT-MEMORY.md` | LightMem 调研：agent 记忆该怎么实现，我们该不该做 | — |

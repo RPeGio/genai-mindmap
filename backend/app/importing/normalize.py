@@ -706,16 +706,19 @@ def _limit_warnings(stats: _Survey, tally: _Tally, *, kept_note: str) -> list[Im
 
 
 def _refs_warning(raw: RawMap) -> ImportWarning | None:
-    """⑤：引用与来源摘要一律清空。三种形状都要说这一句。"""
+    """⑤：引用、来源摘要与配图一律清空。三种形状都要说这一句。"""
     refs_cleared = raw.counters.get("source_refs", 0)
     usage_cleared = raw.counters.get("source_usage", 0)
-    if not (refs_cleared or usage_cleared):
+    images_cleared = raw.counters.get("image", 0)
+    if not (refs_cleared or usage_cleared or images_cleared):
         return None
     parts = []
     if refs_cleared:
         parts.append(f"{refs_cleared} 处节点引用")
     if usage_cleared:
         parts.append(f"{usage_cleared} 条来源摘要")
+    if images_cleared:
+        parts.append(f"{images_cleared} 张节点配图")
     return ImportWarning(
         code=SOURCE_REFS_CLEARED,
         message=(f"导入的引用已清空（{'、'.join(parts)}）：外部文件的字符偏移与"

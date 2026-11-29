@@ -43,13 +43,40 @@ InFailedSqlTransaction = pg_errors.InFailedSqlTransaction
 UndefinedTable = pg_errors.UndefinedTable
 UndefinedColumn = pg_errors.UndefinedColumn
 
+#: 唯一约束违反的 SQLSTATE。**PG 的错误码是协议层常量，与 locale 无关**；而
+#: `str(exc)` 里那行说明文字是服务器按 `lc_messages` 渲染的母语文本——本机是
+#: `Chinese (Simplified)_China.936`（「重复键值违反唯一约束」），CI 的
+#: `postgres:16` 是英文（`duplicate key value violates unique constraint`）。
+#:
+#: 所以"这条是不是唯一键撞了"只有两种成立问法：`exc.sqlstate == UNIQUE_VIOLATION`
+#: 或 `isinstance(exc, UniqueViolation)`（后者本质上就是前者，psycopg 按码注册类）。
+#: **按 `str(exc)` 判会得到方向相反的假象**：本机红、CI 绿。那个红在报表上长得
+#: 像"环境问题"，于是被忽略——而它是真的缺陷（2026-11-30 `ff334d8e` 实证）。
+UNIQUE_VIOLATION = "23505"
+
+
+def is_unique_violation(exc: BaseException) -> bool:
+    """这条异常是不是"唯一约束撞了"。
+
+    判据只看 `sqlstate`，一个字都不看消息文本（理由见 `UNIQUE_VIOLATION`）。
+
+    取 `getattr` 而不是 `isinstance(exc, UniqueViolation)`：判据要能对**任何**带
+    `sqlstate` 的异常成立——测试用一个中文消息的假对象就能钉住"判据不依赖 locale"，
+    不必先造出一条真的 PG 连接。等价性由 `test_the_sqlstate_judgement_agrees_with_the_class`
+    钉住：真 `UniqueViolation` 实例走两边都判 True。
+    """
+    return getattr(exc, "sqlstate", None) == UNIQUE_VIOLATION
+
+
 __all__ = [
     "DatabaseError",
     "InFailedSqlTransaction",
     "IntegrityError",
     "OperationalError",
     "ProgrammingError",
+    "UNIQUE_VIOLATION",
     "UndefinedColumn",
     "UndefinedTable",
     "UniqueViolation",
+    "is_unique_violation",
 ]

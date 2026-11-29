@@ -48,6 +48,14 @@ DEFAULT_URI = "bolt://127.0.0.1:7687"
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
 
+WIPE_GUARD_ENTITIES = 1200
+"""库里实体数超过这个值就拒绝清空（见 `_wipe`）：挡"本机但装着真实数据"的实例。
+
+上限的取法：本层任何单个用例最多造 1001 个实体（`bulk_edges(500)` 的 500 条边
+两端），所以 1200 不会把测试自己的残留挡在外面；而真实图（`docs/` 四份 md 灌满是
+1406 起、含库材料是 4285）一律被挡。
+"""
+
 
 def expect(entities: int, edges: int, isolated: int) -> dict:
     """`stats()` 的三项核心计数，别名两项固定为 0。
@@ -79,17 +87,38 @@ def _settings() -> dict:
 
 
 def _wipe(settings: dict) -> None:
-    """清掉测试实例里的图。只删本层造的标签，不碰别的数据。"""
+    """清掉测试实例里的图。只删本层造的标签，不碰别的数据。
+
+    **清之前先看这个库里有多少实体**（`WIPE_GUARD_ENTITIES`）。这一层曾经在一个装着
+    真实实测图的实例上跑过（loopback 保护只挡"不是本机"，挡不住"本机上有数据"），
+    一次 `DETACH DELETE` 把 4285 个实体与 3655 条边清掉了——那些边是花十几次 LLM
+    抽取攒的，没有备份可恢复。所以现在默认**拒绝**清一个看起来有真实数据的库，
+    要清必须显式 `MINDMAP_TEST_NEO4J_ALLOW_WIPE=1`。
+
+    阈值取 1200：本层任何一个用例最多造 1001 个实体（`test_bulk_writes_500_edges_quickly`
+    的 500 条边两端），留出余量之后"测试自己造的图"照旧能清，"真实图"（上一轮实测
+    那份是 1406，灌满材料之后是 4285）会被挡住。
+    """
     from neo4j import GraphDatabase
 
     driver = GraphDatabase.driver(settings["uri"],
                                   auth=(settings["user"], settings["password"]),
                                   connection_timeout=5.0)
     try:
+        existing = driver.execute_query(
+            f"MATCH (n:{graph_store.ENTITY_LABEL}) RETURN count(n) AS n",
+            database_=settings["database"]).records[0]["n"]
+        if existing > WIPE_GUARD_ENTITIES and \
+                os.getenv(ALLOW_WIPE_ENV, "").strip() not in {"1", "true", "yes"}:
+            pytest.skip(
+                f"这个 Neo4j 里有 {existing} 个实体（> {WIPE_GUARD_ENTITIES}），"
+                "像是真实数据而不是测试残留；拒绝清空。"
+                f"确认这是专用实例、丢了也不要，再设 {ALLOW_WIPE_ENV}=1 重跑。")
         driver.execute_query("MATCH (n:Entity) DETACH DELETE n",
                              database_=settings["database"])
     finally:
         driver.close()
+
 
 
 @pytest.fixture(scope="session")
@@ -374,6 +403,45 @@ def test_stats_counts_isolated_entities(graph):
 
 def test_stats_on_empty_graph_is_zero(graph):
     assert stats() == expect(0, 0, 0)
+
+
+# ------------------------------------------------- 5.5 按名字精确查（query→实体）
+
+def test_existing_names_finds_names_beyond_the_top_n(graph):
+    """`existing_names` 回答的是"这些名字在图上吗"，**不受度数前 N 名限制**。
+
+    这条是 `graph_search` 专名口径的地基：旧的 query→实体匹配从 `entity_degrees` 的
+    前 500 名里挑，而实测本机图上 `search_parent` / `rrf` / `batchid` 排在第 516–737
+    名——它们永远没机会被匹配上。这里造一个小图，用 `entity_degrees` 的**上限 1** 模拟
+    那个截断：枚举只看得到度数最高的那个名字，精确查则三个都在。
+    """
+    add_edge("动词", "宾语", "搭配", source_id="s1", chunk_start=0, chunk_end=5)
+    add_edge("宾语", "补语", "搭配", source_id="s1", chunk_start=10, chunk_end=15)
+    upsert_entity("孤岛术语", "概念")
+
+    assert [name for name, _degree in graph_store.entity_degrees(limit=1)] == ["宾语"]
+    found = graph_store.existing_names(["动词", "宾语", "孤岛术语", "查无此名"])
+    assert set(found) == {"动词", "宾语", "孤岛术语"}
+    assert found["宾语"][0] == 2, "两个方向各一条边"
+    assert found["孤岛术语"] == (0, ("概念",))
+
+
+def test_existing_names_keeps_both_types_of_one_name(graph):
+    """同名双类型按名字并成一行，并如实报出两个类型（由调用方决定排哪儿）。"""
+    upsert_entity("苹果", "组织")
+    upsert_entity("苹果", "概念")
+    found = graph_store.existing_names(["苹果"])
+    assert set(found) == {"苹果"}
+    _degree, types = found["苹果"]
+    assert types == ("概念", "组织"), "排序后返回，保证跨次运行一致"
+
+
+def test_existing_names_normalizes_the_input(graph):
+    """入参先归一化（全角/空白/大小写），与库里的存储形态同一个函数。"""
+    upsert_entity("Map Record", "概念")
+    assert set(graph_store.existing_names(["  map record  "])) == {"map record"}
+    assert set(graph_store.existing_names(["Ｍａｐ　Ｒｅｃｏｒｄ"])) == {"map record"}
+
 
 
 # ------------------------------------------------------------ 6. 批量写入

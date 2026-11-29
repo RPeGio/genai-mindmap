@@ -1,4 +1,4 @@
-from fastapi import APIRouter, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, File, HTTPException, Response, UploadFile, status
 
 from starlette.concurrency import run_in_threadpool
 
@@ -7,6 +7,7 @@ from app.contracts.source import (
     CreateTextSourceResponse,
     SourceKind,
 )
+from app.ingestion import media
 from app.ingestion.service import (
     AUDIO_SUFFIXES,
     DOCUMENT_SUFFIXES,
@@ -104,3 +105,35 @@ def list_supported_formats():
             "maxUploadBytes": MAX_UPLOAD_BYTES,
             "maxAudioBytes": MAX_AUDIO_BYTES,
             "maxImageBytes": MAX_IMAGE_BYTES}
+
+
+@router.get(
+    "/media/{digest}",
+    # 响应体是二进制，openapi 里只该出现一个 `*/*` 的壳：让 FastAPI 去生成
+    # `image/png` 这类 schema 需要它认识每一种格式，而真正的 Content-Type 由
+    # `read_image` 从 digest 的扩展名给出（一处定义，见 `ingestion/media.py`）。
+    response_class=Response,
+    responses={200: {"content": {"*/*": {}}}},
+)
+def get_media(digest: str):
+    """取回一份**材料图片**的字节（`Node.image` 的引用落到这里）。
+
+    为什么不新开一个 `media` 路由：媒体是材料的字节，`/api/ingestion/media/...`
+    这句话本身就说清了它属于谁；而新开一个 router 要在 `main.py` 多注册一行，
+    那一行是所有并发改动都会碰到的地方（`app/main.py` 是共享文件）。
+
+    路径参数**不做任何转义处理**：`media.path_of` 用一条正则判 digest 的形状
+    （64 位十六进制 + 扩展名），不合法直接 404。那是目录穿越的唯一防线——这道
+    路由把用户给的字符串拼进文件路径，而 `../../` 在这里是一次真实的读文件。
+    """
+    found = media.read_image(digest)
+    if found is None:
+        raise HTTPException(status_code=404, detail="这份图片不在媒体仓里")
+    payload, media_type = found
+    return Response(
+        content=payload,
+        media_type=media_type,
+        # 内容寻址的必然结果：同一个 digest 永远是同一份字节，所以它可以被缓存到
+        # 浏览器关掉为止。`immutable` 省掉的是"每次打开一张图都回来问一次"。
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )

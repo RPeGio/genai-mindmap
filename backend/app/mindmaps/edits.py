@@ -13,6 +13,7 @@ import logging
 from contextlib import closing
 from typing import Mapping, Sequence
 
+from app.auth import owner as owner_module
 from app.contracts.edits import (
     EditEventIn,
     EditEventRow,
@@ -418,19 +419,48 @@ def health() -> EditHealth:
 
 
 def recent(map_id: str, limit: int = RECENT_DEFAULT) -> list[EditEventRow]:
-    """最近的改动明细，新的在前。
+    """最近的改动明细，新的在前。**每一行都带"谁改的"**。
 
     统计给的是分布；明细回答"那 42 条具体是什么"。没有它，一个反常的平均值只能连
     数据库才查得下去——而这张表存在的意义就是让人不连数据库也能看见。
 
     `at DESC, id ASC` 而不是 `id DESC`：同一批事件的 `at` **完全相同**（一次操作
     共享一个时刻，见前端 `collectEdits`），按 id 降序会把批内顺序整个翻过来，
-    读起来像"先删了标题再改的标题"。跨批次仍然新的在前，因为那时 `at` 不同。
+    读起来像"先改的标题再删的标题"。跨批次仍然新的在前，因为那时 `at` 不同。
+
+    ## "谁改的"在这里才第一次被读出来
+
+    `owner` 列从 2026-11 就在写（`record()` 的形参 + `router._record_edits` 传
+    `current_owner()`），但**此前没有任何读路径**：`SELECT *` 能拿到它，`EditEventRow`
+    却没有这个字段，于是它谁也不认识。这正是 `docs/SCOPE.md` §3.1 第 ① 环说的
+    "记不住是谁改的"——**不是没记，是没读**。补在这里而不是在 DDL 上，是因为
+    加一列会修不了这件事：数据已经在了。
+
+    三件事一次做完：
+
+      1. `LEFT JOIN users` 取 `username`：显示名人人都要，而在 `users` 表里。
+         用 `LEFT` 不是 `INNER`——游客与历史行没有对应用户，`INNER` 会把它们整行
+         从明细里删掉，那比"不知道是谁"糟得多；
+      2. `owner` 的空串翻成 `None`：列是 `NOT NULL DEFAULT ''`（与 `runs` /
+         `user_prefs` 同一个惯例），但空串在 JSON 里会读成一个值。它的全部含义是
+         "这一条发生在记身份之前"（`contracts/edits.py::EditEventRow`）；
+      3. `actor_is_me` 在服务端算：游客身份是 HttpOnly cookie 里的 uuid，前端拿不到
+         也没法可靠比对——让它猜就会把"别人改的"念成"你改的"。
+
+    **`current_owner()` 只在这里读，`record()` 仍然由调用方显式传**，两处不对称是
+    刻意的：写侧可能在后台线程里（读不到 `ContextVar`，见 `auth/owner.py` 第 2 条），
+    而读侧只从 HTTP 路由进（`router.list_edits`），请求上下文一定在。把写侧也改成
+    读 `ContextVar`，等于给"事件全部静默丢失"再开一条路。
     """
     size = max(1, min(limit, RECENT_LIMIT))
+    me = owner_module.current_owner()
     with closing(repository.connect()) as conn:
         rows = conn.execute(
-            "SELECT * FROM edit_events WHERE map_id = ? ORDER BY at DESC, id ASC LIMIT ?",
+            """SELECT e.*, u.username AS actor_name
+                 FROM edit_events AS e
+                 LEFT JOIN users AS u ON e.owner = 'user:' || u.id
+                WHERE e.map_id = ?
+                ORDER BY e.at DESC, e.id ASC LIMIT ?""",
             (map_id, size),
         ).fetchall()
     return [
@@ -440,6 +470,12 @@ def recent(map_id: str, limit: int = RECENT_DEFAULT) -> list[EditEventRow]:
             before=row["before"], after=row["after"], depth=row["depth"],
             subtree_size=row["subtree_size"], change_count=row["change_count"],
             node_count=row["node_count"],
+            # `or None`：空串只有一个意思——这一条发生在记身份之前。
+            owner=row["owner"] or None,
+            actor_name=row["actor_name"],
+            # `bool(owner)` 不能省：没有身份的人（owner 也是空串）与历史行相等，
+            # 不加这层就会把"谁都不知道"念成"你"。
+            actor_is_me=bool(row["owner"]) and row["owner"] == me,
             at=row["at"], recorded_at=row["recorded_at"],
         )
         for row in rows

@@ -162,8 +162,17 @@ _DOCS_REF_EXEMPT: dict[str, str] = {
 _ARTIFACT_REF = re.compile(r"(?:backend/)?(?:scripts/)?(_[A-Za-z0-9_.-]+\.json)(?![\w-])")
 
 #: `.env.example` 的变量声明。部署的人照着它设环境变量。
+#:
+#: 这条原来是 `^\s*([A-Z][A-Z0-9_]+)\s*=`——代理"一行以大写名开头的赋值"。`export
+#: NAME=1` 这种**同样会让部署的人以为设上了**的写法它读不到，于是那条"代码里没人读
+#: 这个变量"的检查静默漏判（假绿）。宽一个 `export` 就够了；`NAME ?= 1`（make 风格）
+#: 不认是有意的：这不是 Makefile，认它只会把注释里的示例读成声明。
+#:
+#: 顺带纠一处文档错位：`docs/SCRIPT-HYGIENE.md` 第 9 条曾把这条写成"模块级大写赋值、
+#: `X: Final = …` 会漏"。这条正则的匹配对象是 `.env.example`，`Final` 在那里不存在；
+#: 本仓库也**没有**"模块级常量"这个判据。第 9 条已按真实语义改写。
 _ENV_EXAMPLE = BACKEND_DIR / ".env.example"
-_ENV_DECL = re.compile(r"^\s*([A-Z][A-Z0-9_]+)\s*=", re.M)
+_ENV_DECL = re.compile(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]+)\s*=", re.M)
 
 #: 变量名在源码里的形态：字符串字面量。**两种写法都要认**——`os.getenv("X")`
 #: 与 `REMEMBER_ENV = "X"` 之后 `os.getenv(REMEMBER_ENV)`。只认前者会把
