@@ -400,7 +400,7 @@ emits: { submit: [] }
 t=0      提交。组合器开始 translateY(deltaY)
          deltaY = (视口高 - 16) - rect.bottom   // 目标 = 底部 16px
          同时：大标题与胶囊 200ms 淡出、状态条淡出
-         同时：textarea 失焦、按钮进 busy（转圈），**组合器本身不改变高度**
+         同时：textarea 失焦、按钮进 busy（转圈）；组合器**只向下移动，不换行不折叠**
 t=600ms  位移结束。`router.replace({ name: 'app' })`
          AppView 挂载，组合器的 DOM 一次就落在最终位置（无入场动画、无 transform）
 t=600+0  顶栏 180ms 淡入
@@ -415,7 +415,7 @@ t=600+80 工具条与坞内其它按钮 180ms 淡入（错开，一次只动一�
 只要这三条里破一条，"无缝"就没了，而**这件事与位移本身无关**——
 位移做对了、落点没对齐，看起来仍然是"跳了一下"。反过来也一样。
 
-四条纪律：
+五条纪律：
 
 - **位移用 `transform`，不用 `bottom`**。`bottom` 会触发重排，600ms 里每一帧都重排，
   在 2C2G 的部署机上就是掉帧。
@@ -472,14 +472,16 @@ CSS 侧：
 它不 import store，store 才 import 它——这样存储层可以单测。
 
 ```ts
-export type LocalMapRecord = {
+/** 抽屉列表要的那一半。**不含 content**——列表页不许反序列化任何一张图。 */
+export type LocalMapMeta = {
   id: string;          // `local-<时间戳>-<随机>`
-  title: string;       // 抽屉列表要显示，不能每次反序列化整张图
+  title: string;       // 图名，从 content 的 title 或首个根节点取
   version: number;     // 单调 +1，用于「本地这张图被改过」的判定
   updated_at: string;  // ISO
-  bytes: number;       // 写入时算好，列表页不必反序列化
-  content: DiagramContent;
+  units: number;       // 这条记录序列化后的 UTF-16 code unit 数，写入时算好
 };
+
+export type LocalMapRecord = LocalMapMeta & { content: DiagramContent };
 
 export const LOCAL_MAP_PREFIX = 'mindmap.local.map.';
 export const LOCAL_INDEX_KEY  = 'mindmap.local.index';
@@ -494,6 +496,10 @@ export function localUsage(): { used: number; budget: number };
 export class LocalQuotaError extends Error {}
 ```
 
+> `units` 与 `LOCAL_BUDGET_UNITS` 用同一个口径（code unit），**不要混进"字节"**。
+> 中文在 UTF-8 里是 3 字节、在 UTF-16 里是 1 个 code unit，两个数的比例随内容浮动，
+> 混用会让"还剩多少空间"在两份代码里算出不同的答案。
+
 ### 6.2 配额策略（用户拍板：写前预检，超限拒绝并保住已有数据）
 
 - **一个 key 一张图**（`mindmap.local.map.<id>`）+ **一个索引 key**（`mindmap.local.index`，
@@ -503,7 +509,7 @@ export class LocalQuotaError extends Error {}
 
   ```
   1. next = JSON.stringify(record)
-  2. if (localUsage().used - oldBytes + next.length > LOCAL_BUDGET_UNITS) → throw LocalQuotaError
+  2. if (localUsage().used - oldUnits + next.length > LOCAL_BUDGET_UNITS) → throw LocalQuotaError
   3. localStorage.setItem(mapKey, next)         // 先写正文
   4. try { localStorage.setItem(indexKey, ...) } catch → 回滚 setItem(mapKey) 并抛
   ```
@@ -540,9 +546,9 @@ async function save(): Promise<SaveResult> {
 ### 6.4 历史抽屉的两段
 
 ```
-本机  (3)                      ← 只在游客与账号都显示；账号态下是本机草稿
+本机  · 共 3 张                 ← 游客与账号都显示；账号态下是本机草稿
   · 标题 · 2 分钟前
-账号  (12)                     ← 仅账号显示；游客不渲染这一段（不是渲染成空）
+账号  · 共 12 张                ← 仅账号显示；游客不渲染这一段（不是渲染成空）
   · 标题 · 昨天
 ```
 
@@ -550,6 +556,10 @@ async function save(): Promise<SaveResult> {
 - 游客态**不渲染**「账号」段。渲染成空段再写"登录后可见"就是第 0.1 节第 2 条禁止的句子。
 - 顶栏的 `保存` 对游客写"本地保存"的状态（`data-test="save-hint"` 已有），
   账号写"已保存 / 有改动"。**都是两三个字，不写句子。**
+- 两段的列表项**长得一样**（标题 + 相对时间），只有段标题不同。账号段可以多一个
+  "删除"入口；本机段的删除就是真的删掉一条 `localStorage` 记录，**没有回收站**，
+  所以确认框要写明"这张图会从这台设备上删除"——这是第 0.1 节第 2 条允许的那类字：
+  它在说**后果**，不是解释系统怎么运作。
 
 ---
 
@@ -648,7 +658,8 @@ cd ..\backend; .\.venv\Scripts\python.exe -m pytest -o addopts="" -q
 
 判据：
 - `npm run type-check` 绿；
-- `npm test` 绿——**这一步 `App.vue` 还没拆，所以 27 处 `mount(App)` 全绿**；
+- `npm test` 绿——**这一步 `App.vue` 还没拆，所以全部 `mount(App)` 的 spec 都绿**
+  （现场数：`Select-String -Path tests/*.spec.ts,tests/helpers/*.ts -Pattern 'mount\(App'`）；
 - `node scripts/check_reachability.mjs --gate` 绿（`router/index.ts` 与两个 view 都必须
   从 `main.ts` 有 **value 边**可达；`defineAsyncComponent` 是 dynamic 边，五档判定不同，
   所以 `/app` 与 `/welcome` 用静态 import，别偷懒用懒加载）；
