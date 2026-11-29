@@ -80,7 +80,9 @@ from app.contracts.mindmap import (
     FlowStage,
     MindMapContent,
     Node,
+    is_external_image_ref,
 )
+from app.ingestion.media import media_url
 
 # 文末那一节的标题。markdown 用它做二级标题，opml 用它做最后那棵 outline 的
 # `text`。两处共读一个常量：改一处忘一处时，导出的两种格式会出现两个名字。
@@ -270,6 +272,114 @@ def _opml_note(detail: str | None) -> str:
     return f" _note={quoteattr(_one_line(detail))}"
 
 
+# ------------------------------------------------------------ 节点配图
+#
+# **四种格式都承载"引用"，没有一种承载位图本身。** 这不是偷懒，是"导出"这个词的
+# 边界：导出的是**结构**（这是一张什么图、有哪些节点、谁连着谁），而图是引用——把
+# 20MB 的位图塞进一份 markdown（或做成一个 zip）之后，它就不再是"一份能贴进语雀 /
+# 能导入 XMind 的导图"了。位图待在材料的媒体仓里（`ingestion/media.py`），取回走
+# `GET /api/ingestion/media/{digest}`。
+#
+# 四种格式的能力差别是**语言层面的**，不是实现选择：
+#
+#   - markdown：`![alt](url)` 原生支持图片，渲染器直接出图。**这是唯一能"看到图"的一种。**
+#   - json：`model_dump` 会把 `image` 与 `source_usage[].media_ref` 一起写进去——
+#     天然支持，一行代码都不用加。它承载的是**引用 + alt**，不是字节。
+#   - opml：`<outline>` 有 `url` 属性（OPML 2.0 规范），XMind / 幕布见到不认识也
+#     不报错；alt 放自定义的 `_imageAlt`（与 `_note` 同一条先例：OmniOutliner 用了
+#     几十年的约定，其余阅读器当普通属性忽略）。
+#   - puml：PlantUML 的 **mindmap 语法**里没有图片。`<img:url>` 是 creole 的写法，
+#     在 `@startmindmap` 里不保证被解析，而失败形态是**整份文件语法错误**（比少一张
+#     图糟得多）。所以只用注释行 `' 图：alt → url`：文件仍然可解析、能出图，那句
+#     话还能 grep 到——与附加边、`detail` 在 puml 里的落点是同一套取舍。
+#
+# **没有图的图，输出逐字节不变**：三个辅助函数都在第一行返回空，四个格式的既有
+# 输出一个字符都没动（`tests/test_export.py::ByteIdenticalTest` 钉着）。
+
+
+def _image_urls(content: MindMapContent | FishboneContent | FlowContent) -> dict[str, str]:
+    """`source_id` → 取图的地址。只有真的存下来了的图片材料才进这张表。
+
+    为什么要这张表而不是让每个节点自己存 URL：`Node.image.ref` 存的是 `source_id`
+    （"这是哪份材料"），而地址是**怎么取**（`/api/ingestion/media/<digest>`）。存地址
+    会让"换一部署路径前缀"变成一次数据迁移，而存 id 的代价就是这里查一次表。
+
+    `media_ref` 为空的来源不进表（`media_url` 返回 `None`）：那张图的字节没存下来，
+    这时导出一个指向空气的地址，比只给 `alt` 更糟——读的人会以为链接坏了。
+    """
+    urls: dict[str, str] = {}
+    for usage in content.source_usage:
+        url = media_url(usage.media_ref)
+        if url:
+            urls[usage.source_id] = url
+    return urls
+
+
+def _image_target(node: Node, urls: dict[str, str]) -> tuple[str, str | None] | None:
+    """节点的图 → `(alt, 地址或 None)`；没有图返回 `None`。
+
+    地址为 `None` 有两种来源，导出时区别对待（见三个 `_*_image`）：外部 http(s) 地址
+    直接用 `ref` 本身；材料引用的字节没存下来时没有地址可给，此时**只出 alt**。
+    """
+    image = node.image
+    if image is None:
+        return None
+    if is_external_image_ref(image.ref):
+        return image.alt, image.ref
+    return image.alt, urls.get(image.ref)
+
+
+def _markdown_image(node: Node, urls: dict[str, str], pad: str) -> list[str]:
+    """节点的图在 Markdown 里的落点：紧跟节点行（`detail` 引用块之后）的一行图片。
+
+    位置与缩进跟 `_markdown_quote` 完全一致（`pad + "  "` 由调用方给）：它渲染在
+    那一项内部，而不是掉到列表外面变成全图共有的一张图。
+
+    **没有地址时写成斜体 `图：alt`**，不写 `![]()`：一个取不到的地址在渲染器里是
+    一个破图标，而"这张图说了什么"（alt）是唯一还成立的信息。这不是降级——是这张
+    图本来就只剩这句话了。
+    """
+    target = _image_target(node, urls)
+    if target is None:
+        return []
+    alt, url = target
+    if url:
+        return [f"{pad}![{_escape_markdown(alt)}]({_one_line(url)})"]
+    return [f"{pad}_图：{_escape_markdown(alt)}（这张图的字节不在媒体仓里）_"]
+
+
+def _puml_image(node: Node, urls: dict[str, str]) -> list[str]:
+    """节点的图在 PlantUML 里的落点：一行注释（理由见本节抬头）。
+
+    只写注释而不写 `<img:...>`：`@startmindmap` 里 creole 的图片标签不保证被解析，
+    而语法错误的代价是整份文件打不开。注释行保住"文件可用"，也让那张图能被 grep
+    到——与附加边在 puml 里的处理是同一个取舍。
+    """
+    target = _image_target(node, urls)
+    if target is None:
+        return []
+    alt, url = target
+    tail = f" → {_one_line(url)}" if url else "（字节不在媒体仓里）"
+    return [f"' 图：{_sanitize_comment(alt)}{tail}"]
+
+
+def _opml_image(node: Node, urls: dict[str, str]) -> str:
+    """节点的图在 OPML 里的落点：`url` 属性 + `_imageAlt`（含前导空格，直接拼在标签里）。
+
+    `url` 是 OPML 2.0 规范里的属性，XMind / 幕布会当链接保留；`_imageAlt` 是自定义
+    约定（`_note` 的先例），不认识它的阅读器当一个普通属性忽略——那也是合法的
+    XML，不是非法结构。
+
+    **没有 `image` 时返回空串**，所以既有输出一个字节都不变。
+    """
+    target = _image_target(node, urls)
+    if target is None:
+        return ""
+    alt, url = target
+    return (f" url={quoteattr(_one_line(url))}" if url else "") + \
+        f" _imageAlt={quoteattr(_one_line(alt))}"
+
+
 def _edge_suffix(edge: Edge) -> str:
     """边行末尾那段说明：有 label 用它，没有就用 kind 的中文说法，都没有就空。
 
@@ -339,11 +449,14 @@ def _puml_tree(content: MindMapContent) -> str:
     ]
     lines.append(f"* {_sanitize(_node_text(content.root))}")
     lines += _puml_note(content.root.detail)
+    urls = _image_urls(content)
+    lines += _puml_image(content.root, urls)
 
     def walk(node: Node, depth: int) -> None:
         for child in node.children:
             lines.append(f"{_depth_marks(depth)} {_sanitize(_node_text(child))}")
             lines.extend(_puml_note(child.detail))
+            lines.extend(_puml_image(child, urls))
             walk(child, depth + 1)
 
     # 根节点已输出，子节点从第 2 层开始
@@ -397,12 +510,15 @@ def _markdown_tree(content: MindMapContent) -> str:
     lines: list[str] = [f"# {_escape_markdown(content.title)}", ""]
     lines.append(f"- {_escape_markdown(_node_text(content.root))}")
     lines += _markdown_quote(content.root.detail, "  ")
+    urls = _image_urls(content)
+    lines += _markdown_image(content.root, urls, "  ")
 
     def walk(node: Node, depth: int) -> None:
         pad = "    " * depth
         for child in node.children:
             lines.append(f"{pad}- {_escape_markdown(_node_text(child))}")
             lines.extend(_markdown_quote(child.detail, pad + "  "))
+            lines.extend(_markdown_image(child, urls, pad + "  "))
             walk(child, depth + 1)
 
     walk(content.root, 1)
@@ -436,12 +552,14 @@ def _opml_tree(content: MindMapContent) -> str:
 
     def outline(node: Node, depth: int) -> list[str]:
         pad = "  " * depth
-        parts = [f"{pad}<outline text={quoteattr(_one_line(_node_text(node)))}{_opml_note(node.detail)}>"]
+        parts = [f"{pad}<outline text={quoteattr(_one_line(_node_text(node)))}"
+                 f"{_opml_note(node.detail)}{_opml_image(node, urls)}>"]
         for child in node.children:
             parts.extend(outline(child, depth + 1))
         parts.append(f"{pad}</outline>")
         return parts
 
+    urls = _image_urls(content)
     lines: list[str] = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<opml version="2.0">',
@@ -470,8 +588,8 @@ def _opml_tree(content: MindMapContent) -> str:
 
 def _fishbone_lines(
     content: FishboneContent,
-) -> list[tuple[int, str, str | None, FishboneBone | None]]:
-    """鱼骨图 → `(层号, 文字, 详情, 骨)`：0 是鱼头，1 是骨，2 起是骨下面的原因。
+) -> list[tuple[int, str, str | None, FishboneBone | None, Node | None]]:
+    """鱼骨图 → `(层号, 文字, 详情, 骨, 节点)`：0 是鱼头，1 是骨，2 起是骨下面的原因。
 
     鱼头用 `problem ?? title`：`title` 是文件名（"报销慢的原因分析"），`problem` 才是
     这张图的论点（"为什么报销要 11 天"）。导出给别人看时，后者才是那句话。
@@ -484,16 +602,22 @@ def _fishbone_lines(
     它们不是"画在骨上那行字"（那是 `root.label`），而是同一根骨上另外两个字段
     ——markdown 把它们写进骨行下面一行 HTML 注释（`_markdown_bone_comment`），
     opml / puml 的调用方忽略这一项。
+
+    第五项是**那个 `Node` 对象**（鱼头没有，它不是一个节点）：配图挂在节点上，
+    而前三项给的是文字与详情、骨那一项给的是容器。三个消费者都要按它查
+    `node.image`（见 `_image_target`），多带一个引用比让它们各自去骨/子树里
+    按文字回找便宜也更准。
     """
     head = content.problem.strip() or content.title
-    out: list[tuple[int, str, str | None, FishboneBone | None]] = [(0, head, None, None)]
+    out: list[tuple[int, str, str | None, FishboneBone | None, Node | None]] = [
+        (0, head, None, None, None)]
     for bone in content.bones:
         label = bone.root.label.strip() or bone.category
-        out.append((1, label, bone.root.detail, bone))
+        out.append((1, label, bone.root.detail, bone, bone.root))
         stack = [(child, 2) for child in reversed(bone.root.children)]
         while stack:
             node, depth = stack.pop()
-            out.append((depth, _node_text(node), node.detail, None))
+            out.append((depth, _node_text(node), node.detail, None, node))
             stack.extend((child, depth + 1) for child in reversed(node.children))
     return out
 
@@ -505,9 +629,12 @@ def _puml_fishbone(content: FishboneContent) -> str:
         f"' 图型：{DIAGRAM_LABELS.get(content.diagram_type, content.diagram_type)}"
         f"（{content.diagram_type}）",
     ]
-    for depth, text, detail, _bone in _fishbone_lines(content):
+    urls = _image_urls(content)
+    for depth, text, detail, _bone, node in _fishbone_lines(content):
         lines.append(f"{_depth_marks(depth + 1)} {_sanitize(text)}")
         lines += _puml_note(detail)
+        if node is not None:
+            lines += _puml_image(node, urls)
     lines.append("@endmindmap")
     return "\n".join(lines) + "\n"
 
@@ -571,7 +698,8 @@ def _markdown_fishbone(content: FishboneContent) -> str:
         shape_marker(content.diagram_type),
         "",
     ]
-    for depth, text, detail, bone in _fishbone_lines(content):
+    urls = _image_urls(content)
+    for depth, text, detail, bone, node in _fishbone_lines(content):
         pad = "    " * depth
         lines.append(f"{pad}- {_escape_markdown(text)}")
         if bone is not None:
@@ -582,6 +710,8 @@ def _markdown_fishbone(content: FishboneContent) -> str:
                 # Python-Markdown 当成缩进代码块，`>` 变成字面文本。
                 lines.append(f"{pad}  {comment}")
         lines += _markdown_quote(detail, pad + "  ")
+        if node is not None:
+            lines += _markdown_image(node, urls, pad + "  ")
     return "\n".join(lines) + "\n"
 
 
@@ -593,22 +723,29 @@ def _opml_fishbone(content: FishboneContent) -> str:
     "文件格式错误"，很难追到根因。
     """
     rows = _fishbone_lines(content)
-    head: dict = {"text": rows[0][1], "note": rows[0][2], "children": []}
+    head: dict = {"text": rows[0][1], "note": rows[0][2], "image": rows[0][4],
+                  "children": []}
     stack: list[tuple[dict, int]] = [(head, 0)]
-    for depth, text, detail, _bone in rows[1:]:
+    for depth, text, detail, _bone, node in rows[1:]:
         while len(stack) > 1 and stack[-1][1] >= depth:
             stack.pop()
-        item: dict = {"text": text, "note": detail, "children": []}
+        item: dict = {"text": text, "note": detail, "image": node, "children": []}
         stack[-1][0]["children"].append(item)
         stack.append((item, depth))
+
+    urls = _image_urls(content)
 
     def emit(item: dict, depth: int) -> list[str]:
         pad = "  " * depth
         text = quoteattr(_one_line(item["text"]))
         note = _opml_note(item["note"])
+        image = item["image"]
+        # 鱼头没有节点（`problem` 是一个字符串字段），所以 `image` 为 None——
+        # `_opml_image` 需要 `Node`，这里只能显式跳过。
+        extra = _opml_image(image, urls) if image is not None else ""
         if not item["children"]:
-            return [f"{pad}<outline text={text}{note} />"]
-        parts = [f"{pad}<outline text={text}{note}>"]
+            return [f"{pad}<outline text={text}{note}{extra} />"]
+        parts = [f"{pad}<outline text={text}{note}{extra}>"]
         for child in item["children"]:
             parts.extend(emit(child, depth + 1))
         parts.append(f"{pad}</outline>")
@@ -727,14 +864,17 @@ def _puml_flow(content: FlowContent) -> str:
         "两层附加边在文件末尾按 A --> B : label 记录（不在图上）。",
     ]
     lines.append(f"* {_sanitize(content.title)}")
+    urls = _image_urls(content)
     for index, stage in enumerate(content.stages):
         lines.append(f"** {_sanitize(_flow_stage_heading(stage, index))}")
         lines += _puml_note(stage.root.detail)
+        lines += _puml_image(stage.root, urls)
         stack = [(child, 3) for child in reversed(stage.root.children)]
         while stack:
             node, depth = stack.pop()
             lines.append(f"{_depth_marks(depth)} {_sanitize(_node_text(node))}")
             lines += _puml_note(node.detail)
+            lines += _puml_image(node, urls)
             stack.extend((child, depth + 1) for child in reversed(node.children))
 
     if content.edges:
@@ -778,17 +918,20 @@ def _markdown_flow(content: FlowContent) -> str:
         f"# {_escape_markdown(content.title)}",
         shape_marker(content.diagram_type),
     ]
+    urls = _image_urls(content)
     for index, stage in enumerate(content.stages):
         lines += ["", f"### {_escape_markdown(_flow_stage_heading(stage, index))}", ""]
         quotes = _markdown_quote(stage.root.detail, "")
         if quotes:
             lines += quotes + [""]
+        lines += _markdown_image(stage.root, urls, "")
         stack = [(child, 0) for child in reversed(stage.root.children)]
         while stack:
             node, depth = stack.pop()
             pad = "    " * depth
             lines.append(f"{pad}- {_escape_markdown(_node_text(node))}")
             lines.extend(_markdown_quote(node.detail, pad + "  "))
+            lines.extend(_markdown_image(node, urls, pad + "  "))
             stack.extend((child, depth + 1) for child in reversed(node.children))
 
     # 每个阶段块尾部都留了一个空行（阶段之间的分隔），最后一节要多删一个，
@@ -821,16 +964,18 @@ def _opml_flow(content: FlowContent) -> str:
 
     def outline(node: Node, depth: int) -> list[str]:
         pad = "  " * depth
-        parts = [f"{pad}<outline text={quoteattr(_one_line(_node_text(node)))}{_opml_note(node.detail)}>"]
+        parts = [f"{pad}<outline text={quoteattr(_one_line(_node_text(node)))}"
+                 f"{_opml_note(node.detail)}{_opml_image(node, urls)}>"]
         for child in node.children:
             parts.extend(outline(child, depth + 1))
         parts.append(f"{pad}</outline>")
         return parts
 
+    urls = _image_urls(content)
     for index, stage in enumerate(content.stages):
         lines.append(
             f"      <outline text={quoteattr(_one_line(_flow_stage_heading(stage, index)))}"
-            f"{_opml_note(stage.root.detail)}>")
+            f"{_opml_note(stage.root.detail)}{_opml_image(stage.root, urls)}>")
         for child in stage.root.children:
             lines.extend(outline(child, 4))
         lines.append("      </outline>")
@@ -863,7 +1008,15 @@ def to_json(content: MindMapContent) -> str:
     JSON 把这些全部保住，所以它是"导出 → 改 → 导入"的保底：结构、视觉、边、
     图型、主题、布局一条不少。唯一**不**保留的是 `source_refs` 与 `source_usage`
     ——导入侧会清空它们（外部文件的字符偏移指向的是别处的原文），这是刻意的，
-    见 `app/importing/normalize.py` 的第 ⑤ 条。
+    见 `app/importing/normalize.py` 的第 ⑤ 条。**`image` 同理不保留**：它指向的是
+    本次材料的 `source_id`，而导入会把 id 全部换新、`source_usage` 清空——带回来
+    的引用必然是一条指向不存在的来源的线（契约会硬拒）。所以它跟着 `source_refs`
+    一起清，并在导入结果里报一条 `image_cleared`。**这条要说清楚：JSON 仍然是最
+    无损的格式，但"导出 → 改 → 导入"这条路从来只保证结构与文字，不保证来源引用。**
+
+    `image` 与 `source_usage[].media_ref` **会**原样写进这份文件（`model_dump` 的
+    功劳，一行代码都没加）：它存的是引用与 alt，不是位图。位图留在媒体仓里，
+    `to_json` 一个字节都不复制。
 
     `model_dump(mode="json")` 而不是手拼 dict：契约加字段时这里自动跟上，不会
     出现"导出少一个字段、导入时它悄悄变默认值"。
