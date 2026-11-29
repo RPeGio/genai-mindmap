@@ -986,6 +986,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', onBeforeUnload);
   // 计时器必须跟着组件走：它是**展示**用的，没有组件可展示时继续跑只是泄漏。
   if (noticeTimer) clearTimeout(noticeTimer);
+  // 常驻通道更要关：一条 SSE 是**服务端**的一根连接（`channel` 里每图最多 64 条），
+  // 页面卸载了还留着它，等于让"打开的标签页数"成为服务端的一笔账。
+  store.stopLive();
 });
 
 /** 标题用 change 提交（失焦或回车时），不在每次按键上都记一步撤销。 */
@@ -1114,6 +1117,19 @@ watch(() => prefs.error, message => {
 watch(() => store.refsTick, () => {
   sideOpen.value = true;
 });
+
+/**
+ * 常驻通道（协作五环的第 ⑤ 环）：**打开一张图就连上它的变更，换图就换一条**。
+ *
+ * 判据是"我改了，他不用刷新就能看到"。开关放在界面这一层而不是 store 的 `loadMap`
+ * 里，理由是那条路径被几十条用例直接调用：自动开一条流会让它们凭空多出一次 `fetch`，
+ * 而多出来的那一次会以"断言里的请求多了一条"的形式失败——一个与被测行为无关的红。
+ * 界面这一层最知道"现在开着哪张图"，所以由它决定。
+ *
+ * `mapId` 变成 `null`（新建 / 空画布 / 图被删）时 `startLive` 自己会走 `stopLive`，
+ * 所以这里不必再判空。
+ */
+watch(() => store.mapId, () => store.startLive());
 
 // ---- 新外壳的三件事：历史 / 新对话 / 消息流 ----------------------------------
 

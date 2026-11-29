@@ -559,6 +559,30 @@ export type MergeReport = components['schemas']['MergeReport'];
  */
 export type SaveReceipt = MapRecord & { merge?: MergeReport | null };
 
+// ---- 常驻通道（`GET /api/mindmaps/{id}/events`，协作五环的第 ⑤ 环）----
+
+/**
+ * 一条推送（镜像后端 `contracts/live.py::MapChange`）。
+ *
+ * **它说的是"有事发生"，不是"发生了什么"**：帧里只有一个版本号，收到之后自己
+ * `GET` 一次最新内容。树不跟着帧走，是因为那会造出第二个内容通道，而两条通道的
+ * 等值性没有机制保证——迟早给出两份不同的树。
+ *
+ * `kind` 三档：
+ *  - `hello`：连接建立时服务端发的第一帧，带**当前**版本。它与本地版本一比就知道
+ *    断线期间落后了没有——**断线恢复就是这一帧**（不需要 `since` 参数）；
+ *  - `saved`：有人保存成功了（普通覆盖与自动合并都算），`version` 是新版本；
+ *  - `deleted`：这张图被删了，`version` 恒为 `0`（图不存在，没有版本可言）。
+ *
+ * 手写而不引用生成类型：这条端点的响应是 SSE，`openapi.json` 里只有一个空的
+ * `text/event-stream`，没有 schema 可引。
+ */
+export interface MapChange {
+  map_id: string;
+  version: number;
+  kind: 'hello' | 'saved' | 'deleted';
+}
+
 // ---- 成员（`/api/mindmaps/{id}/members`，协作五环的第 ② 环）----
 
 /**

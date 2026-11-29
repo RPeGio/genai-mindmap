@@ -14,10 +14,12 @@
 翻译也收在一个函数里（`_deny`）：五条路径各写一遍 `if ... 403` 的话，某天改一次文案
 就会漏掉一条，而漏掉的那条会变成 500 或者 200。
 """
+import asyncio
 import logging
 from typing import NoReturn
 
 from fastapi import APIRouter, HTTPException, Query, status
+from fastapi.responses import StreamingResponse
 
 from app.auth import identity as identity_module
 from app.auth import owner as owner_module
@@ -27,7 +29,7 @@ from app.contracts.merge import SaveReceipt
 from app.contracts.mindmap import MapRecord, SaveRequest, UpdateRequest
 from app.contracts.mindmaps import MapMembers, MemberGrant
 from app.core.errors import AppError
-from app.mindmaps import edits, repository
+from app.mindmaps import channel, edits, repository
 
 logger = logging.getLogger(__name__)
 
@@ -143,6 +145,66 @@ def get_map(map_id: str):
     return result
 
 
+# ---------------------------------------------------------------- 常驻通道（第 ⑤ 环）
+#
+# 一条 `GET` 的 SSE：服务端在**这张图被别人保存 / 被删掉**时推一帧版本号，客户端收到
+# 就 `GET` 一次最新内容。判据是"我改了，他不用刷新就能看到"——把一个"实时"的需求
+# 做成一个"搬运一句话"的服务，而不是把 `content` 搬到第二条通道上（理由见
+# `contracts/live.py` 与 `mindmaps/channel.py`）。
+#
+# **为什么挂在导图这个 router 里**：它与保存/删除是同一件事的两面，而这个文件恰好
+# 是那两条写路径的所在——广播点与订阅点隔着一个文件时，最容易发生的漂移是"某人加了
+# 一条新的写路径（比如导入后直接落库）却没加广播"，而那种漏在做接口的人眼里看不见。
+#
+# **读档不收紧**：能 `GET /api/mindmaps/{id}` 的人就能订阅它的变更。通道推出去的信息
+# （一个版本号）严格少于一次 `GET`（整棵树），所以这里比读更严不会有任何安全收益，
+# 只会造出"我能读却看不到它变了"这第二种语义。`contracts/mindmaps.py` 开头那条
+# "`read` 档当期不产生行为差异"在这一环仍然成立；真要按成员收口，通道与 `GET` 必须
+# 一起收，单独收一个是错觉。
+
+
+@router.get("/{map_id}/events",
+            responses={200: {"content": {"text/event-stream": {}}}})
+async def map_events(map_id: str):
+    """订阅这张图的变更（SSE）。第一帧是 `hello`（带当前版本），之后 `saved` / `deleted`。
+
+    ## 为什么是 `async def`
+
+    它要读一次库（`await asyncio.to_thread`）并返回一条长命响应。写成同步函数的话，
+    读库会占着线程池，而这条端点会在每次打开图时被调用一次——那点占用本身不大，
+    但把一个"长期存在的连接"的建立放在线程池里，等于让线程池的容量成为"同时能开
+    多少张图"的上限，而那个上限与本项目别处（生成）共享。
+
+    ## 404 与 429 的分别
+
+    图不存在 → 404（订阅一张不存在的图没有任何"以后会变"的可能）。订阅数超限 →
+    429 + `live_too_many`：它是**可重试**的（另一个人关掉标签页就腾出位置），所以
+    不能与 404 混成同一档。
+    """
+    record = await asyncio.to_thread(repository.get_map, map_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="导图不存在")
+    slot = channel.attach(map_id)
+    if slot is None:
+        raise AppError(code="live_too_many",
+                       message="这张图的实时连接已经占满（同一张图最多 "
+                               f"{channel.MAX_SUBSCRIBERS_PER_MAP} 条）。关掉一些标签页"
+                               "再试；保存与刷新不受影响。",
+                       status=429)
+    return StreamingResponse(
+        channel.changes(map_id, version=record.version, slot=slot),
+        media_type="text/event-stream",
+        headers={
+            # 两个都是**不要缓存**：一条 SSE 被任何一层缓存住，客户端就再也不会收到
+            # 第二帧，而界面上的表现是"实时连上了但不更新"。
+            "Cache-Control": "no-cache",
+            # nginx 看到它才关掉自己的缓冲；`proxy_buffering off` 那条是第二道保险
+            # （生成那条 SSE 用的是同一个头，见 `agent/router.py`）。
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @router.put("/{map_id}", response_model=SaveReceipt)
 def update_map(map_id: str, body: UpdateRequest):
     """保存。**三个人生还**：普通覆盖、自动合并、以及合并不了时的 409。
@@ -171,6 +233,13 @@ def update_map(map_id: str, body: UpdateRequest):
         raise HTTPException(status_code=409, detail="导图已被修改，请重新打开后再保存")
     _record_edits(body, map_id)
     record = repository.get_map(map_id)
+    # 第 ⑤ 环：**读得到新版本之后**才广播。反过来（先广播再读库）会给客户端一个
+    # "收到第 N 版、`GET` 回来还是第 N-1 版"的窗口，而那个窗口恰好出现在两个人
+    # 同时保存的时候——也就是这一帧最该起作用的那一刻。
+    #
+    # 广播的返回值只有"送达了几条订阅"，**不影响这次保存的结果**：没有任何人订阅
+    # 时它是 0，而 0 是正常状态（单人编辑、或对方还没打开这张图）。
+    channel.publish(map_id, record.version)
     return SaveReceipt(**record.model_dump(), merge=outcome.report)
 
 
@@ -193,6 +262,12 @@ def delete_map(map_id: str):
                               "想留住它的内容，可以先「导出」或「另存为」一份再离开。")
     # 204 不写 body：删掉的东西没有可回报的形状，返回 `{"deleted": true}` 只会让
     # 前端多一种"成功但字段为假"的可能。
+    #
+    # 第 ⑤ 环：删掉之后那条通道已经没有任何"下一件事"可说，所以广播一帧 `deleted`
+    # 之后服务端自己结束每条订阅（见 `channel.changes`）。不广播的后果是——打开着
+    # 这张图的另一个人会一直看着一张**服务端已经不存在的图**，而他下一次保存会拿到
+    # 404，看起来像"保存坏了"。
+    channel.announce_deleted(map_id)
 
 
 # ---------------------------------------------------------------- 成员（第 ② 环）

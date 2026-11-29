@@ -2,8 +2,8 @@ import type { Edge as FlowEdge, Node as FlowNode } from '@vue-flow/core';
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 
-import { ApiError, createMindMap, deleteMindMap, getMindMap, getRun, listMindMaps, listRuns, markRunSaved, runAgentStream, updateMindMap } from '../api/client';
-import type { AgentEvent, AgentRunRequest, DiagramContent, DiagramTypeChoice, EdgeKind, MapRecord, MergeReport, MindEdge, MindMapContent, MindNode, MindRelation, NodeColor, OpBatch, RunSummary, SaveReceipt, Source, SourceRef } from '../api/types';
+import { ApiError, createMindMap, deleteMindMap, getMindMap, getRun, listMindMaps, listRuns, markRunSaved, runAgentStream, streamMindMapChanges, updateMindMap } from '../api/client';
+import type { AgentEvent, AgentRunRequest, DiagramContent, DiagramTypeChoice, EdgeKind, MapChange, MapRecord, MergeReport, MindEdge, MindMapContent, MindNode, MindRelation, NodeColor, OpBatch, RunSummary, SaveReceipt, Source, SourceRef } from '../api/types';
 import { directionOf, withDirection } from '../mindmap/direction';
 import {
   detachMessage,
@@ -4043,6 +4043,160 @@ export const useMindMapStore = defineStore('mindmap', () => {
     }
   }
 
+  // ---- 常驻通道（协作五环的第 ⑤ 环）----
+  //
+  // 判据：**我改了，他不用刷新就能看到**。通道只送一个版本号，内容仍从那一条
+  // `GET /mindmaps/{id}` 走（理由见 `api/types.ts::MapChange`）。
+  //
+  // 收到帧之后**换不换画布**是这一节唯一的判断题，三条都不许松：
+  //  1. 本地有未保存改动（`dirty`）就**不换**。换掉等于替用户决定"你手上这几处不要
+  //     了"；对方那一版会在下一次保存时按第 ③ 环的路径并进来——那才是合并的入口，
+  //     而 ⑤ 不许越过 ③ 去动内容。
+  //  2. 正在生成 / 正在保存（`agentRunning` / `saving` / `busy`）也不换：那两条命令
+  //     正在改 `content` 与 `editBase`，中间插一次整体替换会让它们的 diff 基线错位。
+  //  3. 版本不大于本地就什么都不做：自己刚保存的那一帧会以同样的版本回到自己面前
+  //     （服务端不知道是谁保存的），照着它 refetch 只会白跑一次。
+  //
+  // 连接由 `App.vue` 在 mapId 变化时开关（`startLive` / `stopLive`），**不在
+  // `loadMap` 里自动开**：那样每一个既有用例都会凭空多出一条流，而"多了一条流"
+  // 会以"fetch 被多调了一次"的形式污染几十个断言。
+
+  /** 通道状态，只给界面显示（"实时：已连接 / 重连中 / 未连接"）。 */
+  const liveState = ref<'off' | 'connecting' | 'live'>('off');
+
+  /** 最后一次通过通道看到的版本。界面用它回答"这条连接真的收到过东西吗"。 */
+  const liveSeen = ref(0);
+
+  /** 重连退避的起点。第一次 1 秒，之后翻倍，封顶 15 秒。 */
+  const LIVE_RETRY_BASE_MS = 1000;
+  const LIVE_RETRY_MAX_MS = 15000;
+
+  /** 当前订阅的是哪张图。`null` 表示没有连接。 */
+  let liveMap = null as string | null;
+  let liveAbort: AbortController | null = null;
+  let liveTimer: ReturnType<typeof setTimeout> | null = null;
+  let liveAttempt = 0;
+  let liveStopped = true;
+
+  /**
+   * 开始订阅当前打开的图。已经在订阅同一张图时是**空操作**。
+   *
+   * 幂等很重要：`App.vue` 里既有"打开导图"也有"载入上次结果"，两处都会让 `mapId`
+   * 变化；每次变化都重建一条连接的话，一次操作会留下两条流（旧的那条要等到它的
+   * 下一次心跳才发现自己没人要）。
+   */
+  function startLive(): void {
+    const id = mapId.value;
+    if (!id) {
+      stopLive();
+      return;
+    }
+    if (!liveStopped && liveMap === id) return;
+    stopLive();
+    liveStopped = false;
+    liveMap = id;
+    liveAttempt = 0;
+    connectLive();
+  }
+
+  /** 断开订阅。换图、卸载、图被删之后都要调——收尾只有一个入口。 */
+  function stopLive(): void {
+    liveStopped = true;
+    liveMap = null;
+    if (liveTimer !== null) {
+      clearTimeout(liveTimer);
+      liveTimer = null;
+    }
+    liveAbort?.abort();
+    liveAbort = null;
+    liveState.value = 'off';
+  }
+
+  function connectLive(): void {
+    const id = liveMap;
+    if (liveStopped || !id) return;
+    const controller = new AbortController();
+    liveAbort = controller;
+    liveState.value = 'connecting';
+    void streamMindMapChanges(id, change => {
+      void onLiveChange(change);
+    }, controller.signal)
+      .catch(() => { /* 失败也走重连：`streamMindMapChanges` 已经把原因折成 ApiError */ })
+      .finally(() => {
+        if (liveAbort === controller) liveAbort = null;
+        scheduleReconnect();
+      });
+  }
+
+  /**
+   * 断线之后排一次重连。
+   *
+   * 退避而不是立刻重连：后端重启、网络断开、或那张图被删，三种情况下"立刻重连"只会
+   * 变成一个忙等的循环，而它烧的是服务端的线程与日志——一条通道最不值得的那笔账。
+   */
+  function scheduleReconnect(): void {
+    if (liveStopped || !liveMap || liveTimer !== null) return;
+    liveAttempt += 1;
+    const delay = Math.min(LIVE_RETRY_BASE_MS * 2 ** (liveAttempt - 1), LIVE_RETRY_MAX_MS);
+    liveState.value = 'connecting';
+    liveTimer = setTimeout(() => {
+      liveTimer = null;
+      connectLive();
+    }, delay);
+  }
+
+  /**
+   * 收到一帧。`hello` 也走这里——它带的是**当前**版本，所以断线期间错过的改动在
+   * 重连的第一帧就被补上（不需要 `?since=`，也不需要 `Last-Event-ID`）。
+   */
+  async function onLiveChange(change: MapChange): Promise<void> {
+    liveAttempt = 0;
+    if (change.map_id !== mapId.value) return;
+    if (change.kind === 'deleted') {
+      // 服务端会在这帧之后关掉这条流，所以这里先把状态收回去，避免 finally 里又排
+      // 一次注定失败的重连。
+      stopLive();
+      void loadMaps();
+      // `newMap()` 会把 status 写成"新建导图…"，所以这句必须在它**之后**——否则
+      // "图被删了"这条最该被看见的话会被下一行覆盖掉。
+      newMap();
+      status.value = '这张导图已被删除（有人在别处删掉了它）。';
+      return;
+    }
+    liveState.value = 'live';
+    if (change.version <= version.value) {
+      liveSeen.value = version.value;
+      return;
+    }
+    if (dirty.value || saving.value || busy.value || agentRunning.value) {
+      // 不换画布，但**必须说出来**：不说的话，用户在他下一次保存报出合并回执之前
+      // 完全不知道对方动过——而那条回执里可能出现他没想到的冲突。
+      status.value = `另一个人刚保存了这张图（版本 ${change.version}）。你手上有未保存的`
+        + '改动，保存时会自动合并。';
+      return;
+    }
+    await syncFromChannel(change.version);
+  }
+
+  /** 通道说"服务端已经到 `expected` 版了"，于是拉一次最新内容换到画布上。 */
+  async function syncFromChannel(expected: number): Promise<void> {
+    const id = mapId.value;
+    if (!id) return;
+    const session = mapSession;
+    try {
+      const record = await getMindMap(id);
+      // 等待期间用户可能切到别的图：这份响应不能再盖上去（与 `reloadFromServer`
+      // 同一个理由，同一个判据）。
+      if (session !== mapSession || mapId.value !== id) return;
+      loadMap(record.content, record);
+      liveSeen.value = record.version;
+      // `loadMap` 会把 status 改成"已打开导图"——覆盖它，否则那次同步在界面上看不出来。
+      status.value = `已同步到最新版本 ${record.version}（另一个人在这之前保存过）。`;
+    } catch (error) {
+      status.value = error instanceof ApiError ? error.message : '同步最新内容失败。';
+    }
+  }
+
   /** 409 的选项二：把当前内容存成一条新记录，两边的修改都保留。 */
   async function saveAsNew(): Promise<void> {
     const current = content.value;
@@ -5533,6 +5687,11 @@ export const useMindMapStore = defineStore('mindmap', () => {
     markSaved,
     save,
     reloadFromServer,
+    // 常驻通道（第 ⑤ 环）：`App.vue` 按当前打开的那张图开关它
+    liveState,
+    liveSeen,
+    startLive,
+    stopLive,
     saveAsNew,
     dismissConflict,
     openList,
