@@ -21,10 +21,13 @@ top-k 填不满的缺口上补或换，见 `graph_search._fuse_admission`），�
 
 ## 用法（在 `backend/` 下，要 Neo4j 里真有图）
 
-    set MINDMAP_PG_DSN=postgresql://postgres:postgres@127.0.0.1:5432/mindmaps
+    set MINDMAP_PG_DSN=<建图那一刻用的那个连接串>
     set MINDMAP_EVAL_DB_PATH=mindmaps
-    set MINDMAP_NEO4J_PASSWORD=…
+    set MINDMAP_NEO4J_PASSWORD=<图库口令>
     python scripts/measure_graph_admission.py --json data/graph-admission-mechanism.json
+
+口令一律从环境变量取，本文件不写真值（与 `docs/NEO4J-LOCAL.md` 第四节同一条约定：
+这份仓库是公开的，连接串里的真口令写进来就等于把忽略规则的用意作废）。
 
 `MINDMAP_EVAL_DB_PATH` 必须指**建图那一刻**用的那个库：图上的边存的是入库那一刻的
 `source_id`，换一个库就一条证据都解析不出来（丢证据是 `logger.debug`，从读数上看是
