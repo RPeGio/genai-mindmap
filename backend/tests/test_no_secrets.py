@@ -29,6 +29,16 @@ import check_no_secrets as gate  # noqa: E402  （要在 sys.path 之后才能�
 #: 字符——这样它在真实仓库里出现也不会是任何服务的钥（`A` 重复 40 次没有任何熵）。
 FAKE = "sk-" + "A" * 40
 
+#: 本文件里**没有一个完整的凭据形状字面量**，全部在运行时拼。这不只是为了让
+#: 这道闸自己不红：别人拿任何别的密钥扫描器扫这个仓库时，同样不该在测试里
+#: 扫出五个形状命中。用例要的是"形状"，而那可以拼出来。
+SHAPES = [
+    ('aws = "' + "AKIA" + 'IOSFODNN7EXAMPLE"', "aws_akid"),
+    ('t = "' + "ghp_" + "b" * 30 + '"', "github_token"),
+    ('s = "' + "xoxb-" + '1234567890-abcdef' + '"', "slack_token"),
+    ('h = "' + "-----BEGIN " + 'RSA PRIVATE KEY-----"', "private_key"),
+]
+
 
 def _git(repo: Path, *args: str) -> None:
     subprocess.run(
@@ -67,19 +77,15 @@ def test_credential_shape_hits():
     assert hits[0].value == FAKE
 
 
-@pytest.mark.parametrize("line, rule", [
-    ('aws = "AKIAIOSFODNN7EXAMPLE"', "aws_akid"),
-    ('t = "ghp_' + "b" * 30 + '"', "github_token"),
-    ('s = "xoxb-1234567890-abcdef"', "slack_token"),
-    ("-----BEGIN RSA PRIVATE KEY-----", "private_key"),
-])
+@pytest.mark.parametrize("line, rule", SHAPES)
 def test_other_credential_shapes(line, rule):
     assert [h.rule for h in gate.scan_text("a.py", line + "\n")] == [rule]
 
 
 def test_assigned_hit_and_indirection_excluded():
     # 值必须跨过 16 字符线；名字是"前缀 + PASSWORD"的复合形态，`\b` 在那里不成立
-    assert [h.rule for h in gate.scan_text("a.py", 'MINDMAP_NEO4J_PASSWORD=RealPassw0rd2026x\n')] == ["assigned"]
+    line = "MINDMAP_NEO4J_PASSWORD=" + "RealPassw0rd2026x\n"
+    assert [h.rule for h in gate.scan_text("a.py", line)] == ["assigned"]
     # 从环境读：这里没有值，读不到才是"密钥缺失"，由 env_default 那一档管
     assert gate.scan_text("a.py", 'K = os.environ["MINDMAP_LLM_API_KEY"]\n') == []
 
@@ -97,7 +103,8 @@ def test_env_default_narrowing():
 
 
 def test_dsn_password_and_template_excluded():
-    assert [h.rule for h in gate.scan_text("c.yml", "dsn: postgresql://postgres:postgres@localhost:5432/t\n")] == ["dsn_password"]
+    leak = "dsn: postgresql://" + "postgres:postgres@localhost:5432/t\n"
+    assert [h.rule for h in gate.scan_text("c.yml", leak)] == ["dsn_password"]
     # 模板：口令位是变量引用或中文占位，不是值
     assert gate.scan_text("c.yml", "dsn: postgresql://u:${MINDMAP_PG_PASSWORD}@h:5432/d\n") == []
     assert gate.scan_text("d.md", "postgresql://mindmap:口令@127.0.0.1:5432/mindmaps\n") == []
