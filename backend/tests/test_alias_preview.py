@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import subprocess
 import sys
 import threading
 import time
 import types
 from contextlib import contextmanager
+from operator import mul as _mul
 from pathlib import Path
 
 import pytest
@@ -408,6 +410,35 @@ def _without_notices(result: dict) -> dict:
     }
 
 
+@contextmanager
+def _math_sumprod_shim():
+    """在 3.11/3.12 上补一个 `math.sumprod`，只为能载入旧提交的模块。
+
+    这里不是给被测代码兜底：`_dot` 自己的回退已经写在 `graph_resolve.py` 里
+    （那一份才是生产路径）。这一条测的是"默认路径逐字节不变"，而基线提交
+    `a385134` 的模块级写的是硬导入 `from math import sumprod`——`sumprod` 是
+    3.12 新增，在 3.11 上**连 exec 都到不了断言**。
+
+    所以补 shim 而不是 `pytest.skip`：跳过会让"这条守卫在 3.11 上从来没跑过"
+    变成一条看不见的事实，而它守的正是 v0.9.0 那次线上事故的同族缺陷。
+    语义取 CPython 的定义（同长度逐项乘加），只在缺失时生效。
+    """
+    if hasattr(math, "sumprod"):
+        yield
+        return
+    math.sumprod = _sumprod_fallback  # type: ignore[attr-defined]
+    try:
+        yield
+    finally:
+        del math.sumprod  # type: ignore[attr-defined]
+
+
+def _sumprod_fallback(left, right):
+    if len(left) != len(right):
+        raise ValueError("sumprod() requires that both inputs have the same length")
+    return sum(map(_mul, left, right))
+
+
 def test_default_resolver_matches_previous_commit_byte_for_byte(monkeypatch):
     """新预览关闭时仍走原来的分组、缓存与返回值口径（`notice` 除外）。"""
     root = Path(__file__).resolve().parents[2]
@@ -418,7 +449,8 @@ def test_default_resolver_matches_previous_commit_byte_for_byte(monkeypatch):
     ).stdout
     old = types.ModuleType("previous_graph_resolve_for_preview_test")
     monkeypatch.setitem(sys.modules, old.__name__, old)
-    exec(compile(source, "previous_graph_resolve.py", "exec"), old.__dict__)
+    with _math_sumprod_shim():
+        exec(compile(source, "previous_graph_resolve.py", "exec"), old.__dict__)
     monkeypatch.setattr(old, "embedding_configured", lambda: True)
     monkeypatch.setattr(graph_resolve, "embedding_configured", lambda: True)
     vectors = {"甲": [1.0, 0.0], "乙": [1.0, 0.0], "预算审批流程": [0.0, 1.0]}

@@ -219,9 +219,12 @@ def docx_report(path: Path) -> None:
     coverage = outline_coverage([source], entries)
     titles = {entry.title for entry in entries}
 
+    # `#{1,6}` 里的花括号必须拼在外面：3.11 的 f-string 不允许表达式里出现
+    # 反斜杠（PEP 701 才放开，生产 venv 是 3.11）。
+    heading_count = len(re.findall(r"^#{1,6}[ \t]", text, flags=re.M))
     print(f"docx：{path.name}")
     print(f"解析：{len(text):,} 字（Docling → markdown；`#` 开头的行 "
-          f"{len(re.findall(r'^#{1,6}[ \t]', text, flags=re.M))} 条）")
+          f"{heading_count} 条）")
     print(f"目录：{len(entries)} 条，覆盖率 {coverage:.1%}")
     print()
 
