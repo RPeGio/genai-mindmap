@@ -7,6 +7,7 @@ import { useMindMapStore, type MovePreview } from '../stores/mindmap';
 import { boxesOfNodes, chooseViewMode, visibleIds } from './clarity';
 import { CANVAS_SHELL_ID, focusCanvasShell } from './canvas-focus';
 import { INTENT_DELAY_MS, openIntentAllowed } from './intent-gesture';
+import { provideNodeTranslation, showTranslatedLabels } from './node-translation';
 import {
   dropHitOf,
   dropZoneOf,
@@ -47,6 +48,22 @@ import NodeIntentBox from './NodeIntentBox.vue';
  * `fishbone`（骨线）。
  */
 const store = useMindMapStore();
+
+/**
+ * 把「这个节点画哪句字」交给 `MindNode`（判据与理由见 `canvas/node-translation.ts`）。
+ *
+ * 三个 getter 都直接读 store / 模块 ref，而不是先算好一份 Map 传下去：这样**依赖是在
+ * 节点自己求值时被追踪的**，切语言只让 40 个节点的文字重算一次，`nodes` / `edges`
+ * 两个 computed 的引用一次都不变——"切语言不重算布局"那条性质由此在渲染侧也成立。
+ *
+ * `translationLang` 非空只说明"用户在面板上选过一条语向"，译文表里有没有这条节点仍要
+ * 逐条查：只译了 20 条时，其余节点必须老实显示原文，而不是空一块。
+ */
+provideNodeTranslation({
+  get: id => (showTranslatedLabels.value ? store.translations.get(id) ?? null : null),
+  show: () => showTranslatedLabels.value,
+  lang: () => store.translationLang,
+});
 const {
   setCenter, setViewport, getViewport, dimensions, viewport,
   onNodeClick, onNodeDoubleClick, onPaneClick, onMoveEnd, updateNodeInternals,

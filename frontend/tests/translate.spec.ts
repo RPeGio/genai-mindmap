@@ -1,10 +1,19 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia, setActivePinia, type Pinia } from 'pinia';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { defineComponent, h } from 'vue';
 
 import type { MindMapContent, NodeTranslation, TargetLang, TranslateReport, TranslationView } from '../src/api/types';
+import MindNode from '../src/canvas/MindNode.vue';
+import {
+  nodeLabelView,
+  provideNodeTranslation,
+  showTranslatedLabels,
+  TRANSLATED_TITLE_CHARS,
+  type NodeTranslationSource,
+} from '../src/canvas/node-translation';
 import MapTranslate from '../src/components/MapTranslate.vue';
-import { useMindMapStore } from '../src/stores/mindmap';
+import { useMindMapStore, type MindNodeData } from '../src/stores/mindmap';
 
 /**
  * 多语言译文的接线（`backend/app/translate/router.py` 三个端点 → 界面）。
@@ -159,6 +168,7 @@ function mountPanel(pinia: Pinia): VueWrapper {
 afterEach(() => {
   wrappers.splice(0).forEach(wrapper => wrapper.unmount());
   vi.unstubAllGlobals();
+  showTranslatedLabels.value = false;
 });
 
 describe('译文状态：不碰 content、不缓存 stale、不重算布局', () => {
@@ -265,7 +275,12 @@ describe('译文面板', () => {
     expect(staleRows[0].text()).toContain('原文：分支一');
     expect(staleRows[0].find('[data-test="translate-one"]').exists()).toBe(true);
     // 界面把"原文已改"这件事说出来，并给出预期修正的那句话。
-    expect(wrapper.get('[data-test="translate-expectation"]').text()).toContain('不会跟着原文自动更新');
+    // 这一句是本轮重写的：原来只说"标成原文已改"，真跑之后发现用户看到节点变回中文
+    // 会以为译文丢了，所以第③问的答案必须写进界面文案里（画布上那个框先退回原文）。
+    expect(wrapper.get('[data-test="translate-expectation"]').text())
+      .toContain('不会跟着你的修改自动更新');
+    expect(wrapper.get('[data-test="translate-expectation"]').text())
+      .toContain('先退回原文');
 
     await staleRows[0].get('[data-test="translate-one"]').trigger('click');
     await flushPromises();
@@ -276,5 +291,102 @@ describe('译文面板', () => {
     expect(calls.posts[0].body).not.toHaveProperty('force', true);
     expect(store.translateReport?.translated).toBe(1);
     expect(store.translateReport?.skipped).toBe(79);
+  });
+});
+
+/**
+ * 画布上的那一行字：**框里画的是译文还是原文**。
+ *
+ * 这一组是"真跑之后补上的"——在此之前译文只出现在右抽屉的列表里，画布上一条都没有，
+ * 于是"翻译"这个功能在界面上等于一个报表。判据写在 `canvas/node-translation.ts`。
+ */
+describe('画布上的译文', () => {
+  const DATA: MindNodeData = {
+    label: '中心主题',
+    body: '中心主题',
+    fullLabel: '中心主题',
+    depth: 1,
+    out: [],
+    in: [],
+  };
+
+  function mountNode(source: NodeTranslationSource, over: Partial<MindNodeData> = {}) {
+    const Host = defineComponent({
+      setup() {
+        provideNodeTranslation(source);
+        return () => h(MindNode, { id: 'n1', data: { ...DATA, ...over } });
+      },
+    });
+    const wrapper = mount(Host);
+    wrappers.push(wrapper);
+    return wrapper;
+  }
+
+  function sourceOf(map: Map<string, NodeTranslation>, show = true): NodeTranslationSource {
+    return {
+      get: id => (show ? map.get(id) ?? null : null),
+      show: () => show,
+      lang: () => 'en',
+    };
+  }
+
+  const normal = node({ node_id: 'n1', label: 'Central Topic', stale: false });
+  const stale = node({ node_id: 'n1', label: 'Old Topic', stale: true });
+
+  it('四态判据：没有译文 / 开关关着 / 原文已改 / 正常译文', () => {
+    const input = { shown: '中心主题', source: '中心主题', translation: normal, lang: 'en' };
+
+    // 没有译文：画原文，title 就是原文。
+    expect(nodeLabelView({ ...input, translation: null, show: true }))
+      .toMatchObject({ text: '中心主题', translated: false, stale: false, lang: null, title: '中心主题' });
+
+    // 有译文但开关关着：还是原文，title 里带上译文（悬停能看到"译过什么"）。
+    expect(nodeLabelView({ ...input, show: false }))
+      .toMatchObject({ text: '中心主题', translated: false, stale: false, lang: 'en' });
+
+    // stale：**不画过期译文**，退回原文并标记；title 说清"译文已不适用"。
+    const staleView = nodeLabelView({ ...input, translation: stale, show: true });
+    expect(staleView).toMatchObject({ text: '中心主题', translated: false, stale: true });
+    expect(staleView.title).toContain('原文已改');
+
+    // 正常译文：画译文，原文仍在 title 里。
+    const on = nodeLabelView({ ...input, show: true });
+    expect(on).toMatchObject({ text: 'Central Topic', translated: true, stale: false, lang: 'en' });
+    expect(on.title).toContain('中心主题');
+  });
+
+  it('译文只在字符上限处截断，剩下的交给 CSS（裁剪要看得见，不是被字符串悄悄吃掉）', () => {
+    const long = node({ node_id: 'n1', label: 'a'.repeat(TRANSLATED_TITLE_CHARS + 10) });
+    const view = nodeLabelView({ shown: '中心主题', source: '中心主题', translation: long, lang: 'en', show: true });
+    expect(Array.from(view.text)).toHaveLength(TRANSLATED_TITLE_CHARS + 1); // 48 字 + 省略号
+    expect(view.text.endsWith('…')).toBe(true);
+  });
+
+  it('有 provider 时框里真的换了字，并且画出一枚语向角标', () => {
+    showTranslatedLabels.value = true;
+    const wrapper = mountNode(sourceOf(new Map([['n1', normal]])));
+    expect(wrapper.text()).toContain('Central Topic');
+    expect(wrapper.text()).not.toContain('中心主题');
+    expect(wrapper.find('[data-test="node-lang-badge"]').text()).toBe('EN');
+    // 原文没丢：悬停标题里仍然是它。
+    expect(wrapper.get('[tabindex="0"]').attributes('title')).toContain('中心主题');
+  });
+
+  it('原文已改的那条：框里退回原文，角标仍在（用另一套颜色说明"有一份过期的译文"）', () => {
+    showTranslatedLabels.value = true;
+    const wrapper = mountNode(sourceOf(new Map([['n1', stale]])));
+    expect(wrapper.text()).toContain('中心主题');
+    expect(wrapper.text()).not.toContain('Old Topic');
+    const badge = wrapper.get('[data-test="node-lang-badge"]');
+    expect(badge.text()).toContain('EN');
+    expect(badge.classes()).toContain('bg-amber-500');
+  });
+
+  it('没有 provider（单测 / 导出预览）：一个字都不变，仍然是原文', () => {
+    showTranslatedLabels.value = true; // 开关是模块级单例：它开着也不该影响没 provider 的渲染
+    const wrapper = mount(MindNode, { props: { id: 'n1', data: DATA } });
+    wrappers.push(wrapper);
+    expect(wrapper.text()).toContain('中心主题');
+    expect(wrapper.find('[data-test="node-lang-badge"]').exists()).toBe(false);
   });
 });

@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue';
 
 import type { NodeTranslation, TargetLang } from '../api/types';
+import { showTranslatedLabels } from '../canvas/node-translation';
 import { useMindMapStore } from '../stores/mindmap';
 
 /**
@@ -142,6 +143,23 @@ function retranslate(id: string): void {
 function checkLanguages(): void {
   void store.loadLanguages();
 }
+
+/**
+ * 画布上到底画译文还是原文。
+ *
+ * 为什么是一个**显式开关**而不是"有译文就画"：译文是旁路数据，用户可能只是想看看
+ * "译了几条"——那不该顺手把整张图换成英文。开关也给了第 7 问一个答案：切回原文
+ * 不需要换语言（换语言还会再发一次 GET），拨回去就行，坐标与结构一个都不动。
+ *
+ * 开关本身不落库、不进 `content`：它是"这台设备此刻在看什么"，不是这张图的内容。
+ */
+const showCanvas = computed({
+  get: () => showTranslatedLabels.value,
+  set: (on: boolean) => { showTranslatedLabels.value = on; },
+});
+
+/** 有译文可看才允许拨开：一条都没译时拨开只会得到一个什么都不变的面板。 */
+const canShowOnCanvas = computed(() => (summary.value?.translated ?? 0) > 0);
 </script>
 
 <template>
@@ -220,6 +238,28 @@ function checkLanguages(): void {
         </p>
 
         <!--
+          画布的译文开关。放在摘要下面是因为它回答的正是摘要之后那个问题——"译了这些，
+          接下来在我眼前会发生什么"。拨开之后**只有节点上那行字**换掉：坐标、连线、
+          收起/展开状态全都不动（它们是布局算的，与文本无关）。
+        -->
+        <label
+          class="flex items-start gap-1.5 rounded border border-slate-200 bg-slate-50/60 px-2 py-1 leading-relaxed"
+          :class="canShowOnCanvas ? 'cursor-pointer text-slate-700' : 'text-slate-400'"
+        >
+          <input
+            v-model="showCanvas"
+            type="checkbox"
+            data-test="translate-on-canvas"
+            class="mt-0.5"
+            :disabled="!canShowOnCanvas"
+          >
+          <span>
+            <span class="font-medium">画布上显示译文</span>
+            <span class="text-slate-500">——框里换成译文，悬停仍能读到原文；关掉就回到原文，图不变形。</span>
+          </span>
+        </label>
+
+        <!--
           ★ 第四条（`translationSnapshotLag`）：`stale` 是**读时算的**，所以它只对
           "读出来的那一刻那一版内容"成立。快照对不上现在这一版时必须说出来——否则
           用户改完标题，这块面板还在拿上一次 GET 的 `stale: 0` 说话，而那既不是前端
@@ -243,10 +283,16 @@ function checkLanguages(): void {
         <!--
           ★ 用户预期纠正：默认预期是"改了原文，译文跟着变"，而后端是**标出来而不是
           自动更新**。这句话必须写在译文旁边，否则那枚“原文已改”角标会被读成 bug。
+
+          第二句说的是**钱**与**看不见的两处后果**：自动重译按整图算（改一个词就重翻
+          一遍），而框里那行字会退回原文——用户看到节点变回中文时，第一反应是"译文
+          没了"，而不是"它被标成过期了"。
         -->
         <p data-test="translate-expectation" class="leading-relaxed text-[11px] text-slate-500">
-          译文不会跟着原文自动更新：你改了原文，这里会把旧译文标成「原文已改」，要不要
-          重译由你决定。自动重译会在你只改一个词时把整张图重新翻一遍（一次一花钱）。
+          译文是照着某一版原文译的，不会跟着你的修改自动更新：你改了原文，那条译文会被
+          标成「原文已改」，画布上那个框<strong class="font-medium">先退回原文</strong>（免得你读到一句
+          与现状不符的英文），要不要重译由你决定。这里不自动重译，是因为自动重译按整张图算——
+          改一个词就重翻一遍，一次一花钱。
         </p>
 
         <!-- 需要动手的那一批，排在最上面：它是这一块唯一的“下一步”。 -->
