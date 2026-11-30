@@ -36,7 +36,7 @@
 | 模块 | 哪些脚本要它 | 怎么装 | 装不上时什么样 | 它解锁什么 |
 |---|---|---|---|---|
 | `playwright` | `scripts/acc2/probe_ui_colors.py`、`probe_ui_layout.py`、`probe_ui_shapes.py` | `pip install playwright && playwright install chromium` | `main()` 打印"这个探针要 playwright"并 exit 2；闸门侧不红（加载期不 import） | 真浏览器里量节点几何、配色、图标——"代码写了"与"像素画出来了"是两件事 |
-| `sherpa_onnx` | `scripts/asr_local_poc.py` | `pip install sherpa-onnx` | `ImportError("需要 sherpa_onnx（pip install sherpa-onnx）")`，只在本地 ASR 那条路上抛 | 本地语音识别 PoC（SenseVoice + Silero VAD），见 `docs/RESEARCH-ASR-LOCAL.md` |
+| `sherpa_onnx` | `scripts/asr_local_poc.py`、`app/ingestion/asr_engine.py`、`app/ingestion/asr_worker.py` | `pip install sherpa-onnx`（线上走 `deploy/install.sh --with-local-asr`） | `ImportError("需要 sherpa_onnx（pip install sherpa-onnx）")`，只在本地 ASR 那条路上抛 | 本地语音识别（SenseVoice + Silero VAD），见 `docs/RESEARCH-ASR-LOCAL.md` 与 `docs/ASR-LOCAL-ROLLOUT.md` |
 | `soundfile` | `scripts/asr_local_poc.py` | `pip install soundfile` | 同上，`ImportError` 带装法 | 读 wav（`wave` 只认 PCM，`soundfile` 认 float/多声道） |
 | `pymilvus` | `scripts/measure_cross_map.py` | `pip install pymilvus`（19 个传递依赖、约 75 MB） | 脚本打印"未安装"，跳过向量那条路 | 与 Milvus 侧的跨图检索对照，见 `docs/OPTIMIZATION-CROSS-MAP.md` |
 | `winreg` | `scripts/measure_fishbone_categories.py`、`measure_generation_strategy.py`、`measure_graph_outline.py`、`measure_graph_two_pass.py`、`measure_incontext.py`、`measure_latency_breakdown.py`、`measure_section_slice.py`、`measure_shapes.py`、`measure_single_call.py`、`measure_two_arch.py`、`measure_two_tier.py`、`probe_plan_inventory.py`、`probe_skeleton_only.py` | 标准库，**只在 Windows 上存在**（Linux/CI 上 import 就失败） | `_user_env()` 返回 `""`，即"没有从 `HKCU\Environment` 补环境变量"——让脚本只认进程环境 | 读用户级环境变量（这些测量脚本要模型 key，而 agent 的 shell 不继承用户级变量） |
