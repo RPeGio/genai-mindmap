@@ -15,6 +15,18 @@ APP_USER="${APP_USER:-genai}"
 VENV="$OPT_DIR/.venv"
 CONDA_MIRROR="${CONDA_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/anaconda/miniconda}"
 
+# 本地语音转写的额外依赖。**单独装、不进 requirements.txt**：这两个包只服务
+# 一个默认关闭的开关，而 2C2G 机器上多装 40 MB 的 onnxruntime 不该是所有人的
+# 默认账单。没装时 `local_enabled()` 仍是真、只是 `/api/health` 会报
+# `missing_dependency`——那正是这个字段存在的理由。
+WITH_LOCAL_ASR="${WITH_LOCAL_ASR:-0}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --with-local-asr) WITH_LOCAL_ASR=1; shift ;;
+    *) echo "未知参数：$1" >&2; exit 2 ;;
+  esac
+done
+
 log() { printf '\n==> %s\n' "$*"; }
 die() { printf '\n[失败] %s\n' "$*" >&2; exit 1; }
 
@@ -107,6 +119,30 @@ pip_install() { # $@ = pip install 的其余参数
 log "安装后端依赖"
 pip_install --upgrade pip >/dev/null 2>&1 || log "pip 自升级失败，继续用自带版本"
 pip_install -r "$OPT_DIR/backend/requirements.txt" || die "所有 PyPI 源都连不上，见 docs/DEPLOY.md 第 11 节"
+
+# 本地语音转写（可选）。`soundfile` 只有 PoC/探针脚本要，服务侧只收 WAV、自己解头，
+# 所以线上只要 `sherpa-onnx`（它带 onnxruntime）；`soundfile` 留着是因为部署后可能
+# 要用 `scripts/asr_local_poc.py --check` 排障，而那个脚本 import 它。
+if [[ "$WITH_LOCAL_ASR" == "1" ]]; then
+  log "安装本地语音转写依赖（sherpa-onnx）"
+  pip_install sherpa-onnx || die "sherpa-onnx 装不上（见 docs/DEPLOY.md 第 11 节换源）"
+  # 装完必须验一次并让它响亮：装是装上了、但 wheel 与这台机器的 glibc/架构不匹配
+  # 时，`import sherpa_onnx` 才会炸，而那一刻是用户第一次上传语音的时候。
+  # GPU 版的 onnxruntime 也会在这里暴露成别的错误。
+  if "$VENV/bin/python" -c 'import sherpa_onnx' 2>/dev/null; then
+    log "sherpa-onnx 可导入"
+  else
+    die "sherpa-onnx 装了但 import 失败——多半是这台机器的 glibc 太旧或架构不匹配。
+     直接跑一次看完整报错：$VENV/bin/python -c 'import sherpa_onnx'"
+  fi
+  # 模型是数据，放在 deploy/fetch-asr-models.sh 里单独下（228 MB，带 md5 校验）。
+  if [[ -f /var/lib/genai-mindmap/asr-models/silero_vad.onnx ]]; then
+    log "模型已存在"
+  else
+    log "⚠️ 还没有模型：sudo bash deploy/fetch-asr-models.sh"
+    log "   没有模型时 /api/health 会报 asr_local=missing_dependency"
+  fi
+fi
 
 "$VENV/bin/python" -V
 echo "Python 依赖就绪：$VENV"

@@ -126,4 +126,20 @@ app.include_router(settings_router, prefix="/api")
 
 @app.get("/api/health", tags=["基础服务"])
 def health():
-    return {"status": "ok", "version": app.version}
+    """健康检查。`asr_local` 让"开关开了但模型没装"能一眼看出来。
+
+    不加这个字段时，那种状态只能翻日志——而 `deploy/setup-python.sh` 在换
+    Python 版本时会 `rm -rf` 重建 venv、只装 `requirements.txt`，**会静默丢掉
+    sherpa-onnx**。用户看到的是"开了开关，语音还是走云端"或"转写失败"，
+    两种情况在界面上长得一样。
+
+    取值只有三个：`off`（开关关）/ `ready`（开关开且依赖与模型都在）/
+    `missing_dependency`（开关开但缺东西，日志里带具体缺什么）。
+    """
+    from app.ingestion import asr, asr_local
+
+    if not asr.local_enabled():
+        asr_state = "off"
+    else:
+        asr_state = asr_local.status()
+    return {"status": "ok", "version": app.version, "asr_local": asr_state}

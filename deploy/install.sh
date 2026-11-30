@@ -4,6 +4,7 @@
 #   sudo bash deploy/install.sh --domain mindmap.example.com
 #   sudo bash deploy/install.sh --domain mindmap.example.com --with-office
 #   sudo bash deploy/install.sh --domain mindmap.example.com --with-certbot
+#   sudo bash deploy/install.sh --domain mindmap.example.com --with-local-asr
 #
 # 做四件事：系统依赖 → 服务账号与目录 → Python 3.12（uv 装的独立解释器）与依赖
 # → systemd + nginx 配置。前端 dist 不在这里构建（2C2G 上装 node 再打包太慢），
@@ -16,6 +17,9 @@ set -euo pipefail
 DOMAIN=""
 WITH_OFFICE=0
 WITH_CERTBOT=0
+# 本地语音转写：装 sherpa-onnx + 下模型 + 往 env 里补 MINDMAP_ASR_LOCAL=0
+# （**装好但默认不开**——开关留给运维择时，而不是"装完就生效"）。
+WITH_LOCAL_ASR=0
 # 部署的版本号。用 `git archive` 打的包没有 .git，`git describe` 拿不到 tag，
 # 这时必须显式给：--version v0.4.7。它会写进环境变量，/api/health 原样带出，
 # 页面标题旁显示同一个值——"域名上跑的是不是刚部署的那份"一眼可辨。
@@ -28,6 +32,7 @@ while [[ $# -gt 0 ]]; do
     --version) VERSION="${2:-}"; shift 2 ;;
     --with-office) WITH_OFFICE=1; shift ;;
     --with-certbot) WITH_CERTBOT=1; shift ;;
+    --with-local-asr) WITH_LOCAL_ASR=1; shift ;;
     *) echo "未知参数：$1" >&2; exit 2 ;;
   esac
 done
@@ -163,6 +168,20 @@ MINDMAP_EXTERNAL_PROXY=none
 # docling 首次解析会去 HuggingFace 取版面模型；国内直连常超时，用镜像更快。
 # 不需要就删掉这行。
 HF_ENDPOINT=https://hf-mirror.com
+# 本地语音转写。0 = 走云端（DASHSCOPE_API_KEY 那条路，与以前逐字节一致）；
+# 1 = 在本机跑 SenseVoice + Silero VAD，不再调阿里云。
+# 默认 0 的理由不是保守：2C2G 上它要占 390 MB 峰值并和 Docling 抢同一把解析锁，
+# 开不开取决于这台机器到底跑不跑得动——那是运维看着 /api/health 决定的事。
+# `--with-local-asr` 只把依赖和模型装好，**不会**顺手把它打开。
+MINDMAP_ASR_LOCAL=0
+# 模型目录（fetch-asr-models.sh 下到这里）。留空时用
+# /var/lib/genai-mindmap/asr-models/sense-voice，即下面这行的值。
+# MINDMAP_ASR_MODEL_DIR=/var/lib/genai-mindmap/asr-models/sense-voice
+# MINDMAP_ASR_VAD_MODEL=/var/lib/genai-mindmap/asr-models/silero_vad.onnx
+# 子进程空闲多少秒后退出、把 390 MB 还给 Docling。0 = 永不退出（不推荐）。
+# MINDMAP_ASR_IDLE_SECONDS=120
+# 低于这个可用内存就拒绝转写（子进程里还有一道看门狗兜底）。
+# MINDMAP_ASR_MIN_FREE_MB=512
 ENVFILE
   echo "已生成 $ENV_DIR/env —— 记得填 MINDMAP_LLM_* 四项"
 else
@@ -179,6 +198,14 @@ else
     printf '%s\n' \
       '# 由 install.sh 在升级时补上：原有 env 里没有这一行。本机 unix socket 上的 mindmaps 库。' \
       'MINDMAP_PG_DSN=postgresql:///mindmaps?host=/var/run/postgresql' >> "$ENV_DIR/env"
+  fi
+  # 本地转写的开关同理：老机器的 env 里没有这一行，补上并**保持关**。
+  # 不补的话代码默认值也是关，行为一样——但那样"这台机器开了没有"就得去翻代码，
+  # 而 env 是运维唯一会看的地方。
+  if [[ "$WITH_LOCAL_ASR" == "1" ]] && ! grep -q '^MINDMAP_ASR_LOCAL=' "$ENV_DIR/env"; then
+    printf '%s\n' \
+      '# 由 install.sh 在 --with-local-asr 时补上：本地语音转写，默认关。' \
+      'MINDMAP_ASR_LOCAL=0' >> "$ENV_DIR/env"
   fi
 fi
 chown root:"$APP_USER" "$ENV_DIR/env"
@@ -199,7 +226,22 @@ echo "版本号：$VERSION（页面标题旁原样显示这个值；带不带 v 
 
 say "4/6 Python 与依赖（优先系统 3.12/3.11，uv 与清华 conda 镜像作退路）"
 # 单独成脚本，方便装到一半失败时只重跑这一步：sudo bash deploy/setup-python.sh
-OPT_DIR="$OPT_DIR" APP_USER="$APP_USER" bash "$REPO_DIR/deploy/setup-python.sh"
+SETUP_ARGS=()
+[[ "$WITH_LOCAL_ASR" == "1" ]] && SETUP_ARGS+=(--with-local-asr)
+OPT_DIR="$OPT_DIR" APP_USER="$APP_USER" bash "$REPO_DIR/deploy/setup-python.sh" "${SETUP_ARGS[@]}"
+
+if [[ "$WITH_LOCAL_ASR" == "1" ]]; then
+  # 模型是数据不是依赖：228 MB，单独脚本、带 md5 校验、可重复跑。
+  # 下不下来不该让整个安装失败（本地转写是默认关的增强项，云端 ASR 仍可用），
+  # 但必须留下"没下成"的痕迹——否则开机后 /api/health 报 missing_dependency，
+  # 人只会以为是依赖装错了。
+  if ASR_DATA_DIR="$DATA_DIR" bash "$REPO_DIR/deploy/fetch-asr-models.sh"; then
+    echo "本地转写模型就绪"
+  else
+    printf '\n⚠️ 模型没下成，本地转写用不了（云端 ASR 不受影响）。\n'
+    printf '   稍后单独重试：sudo bash deploy/fetch-asr-models.sh\n'
+  fi
+fi
 
 say "5/6 systemd"
 install -m 644 "$REPO_DIR/deploy/genai-mindmap.service" /etc/systemd/system/genai-mindmap.service
