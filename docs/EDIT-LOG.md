@@ -381,7 +381,17 @@ emit({ kind: 'add', nodeId: id, after: clip(...), depth: entry.depth,
 `saved_maps` 查的是 `mindmaps`，所以 `chain_suspect` 不会被它触发成假警报——被污染的
 只有 `edited_maps` 这个分子。
 
-一次同形状的实测（29 张图 = 5 张 `guest:` + 24 张无主，5 条事件，跑的是真脚本）：
+### 那份 29 张的实测是**同形状造的**，不是真库
+
+必须先说清：本机 `mindmaps` 库现在是空的，而它**不是本来就没有数据**——
+2026-11-30 有一次误跑：`MINDMAP_TEST_DSN` 指到了 `mindmaps`，`fresh_db` 每用例
+`DELETE FROM` 全部表，574 条 `edit_events` 与 29 张图被清空。`conftest.py` 的
+`_refuse_non_test_database()`（库名不以 `_test` 结尾就 `pytest.exit(2)`）就是那天补的，
+判据与现场在提交 `506d21b` 的消息里。
+
+所以"真库读数"只能引交接文档记的那份（29 张 / 5 张 `guest:` / 24 张无主），而下面这份
+实测是**按同一个形状造出来的**（5 张 `guest:` 各 6 节点 + 24 张无主 + 5 条事件），跑的是
+真脚本、读的是真接口：
 
 ```
 删前：guest=5  unowned=24  total=29  events=5
