@@ -62,9 +62,10 @@
 | `POST /api/ingestion/files` | multipart，字段名 `file` | `{"source": 来源}`，`source.text` 是解析出的正文 | 扩展名不在白名单 422；文档/图片超 10MB 或音频超 20MB 413；扫描件无文本层、音频无人声、图片视觉不可用、缺语音凭证 422 |
 | `GET /api/ingestion/formats` | 无 | `{"document":[…],"audio":[".wav"],"image":[".png",…],"maxUploadBytes":…,"maxAudioBytes":…,"maxImageBytes":…}` | — |
 | `GET /api/mindmaps` | 无 | 导图记录数组 | — |
-| `POST /api/mindmaps` | `{"content":导图,"events":[改动事件…],"truncated":0}`（后两个可省略） | 201，导图记录 | 结构无效 422；事件形状不对（字段名漂移、未知 kind/field、时间戳以外的多余键）422 |
+| `POST /api/mindmaps` | `{"content":导图,"events":[改动事件…],"truncated":0}`（后两个可省略） | 201，导图记录 | 游客 403 `guest_cannot_save`；结构无效 422；事件形状不对（字段名漂移、未知 kind/field、时间戳以外的多余键）422 |
 | `GET /api/mindmaps/{map_id}` | 无 | 导图记录 | 不存在 404 |
-| `PUT /api/mindmaps/{map_id}` | `{"version":1,"content":导图,"events":[…]}` | 更新后的记录，版本加 1 | 不存在 404；版本过期 409（此时**事件一条都不写**）；结构无效 422 |
+| `PUT /api/mindmaps/{map_id}` | `{"version":1,"content":导图,"events":[…]}` | 更新后的记录，版本加 1 | 游客 403 `guest_cannot_save`；不存在 404；版本过期 409（此时**事件一条都不写**）；结构无效 422 |
+| `DELETE /api/mindmaps/{map_id}` | 无 | 204（不写 body） | 游客 403 `guest_cannot_save`；不存在 404；没有 `manage` 档 403 `map_forbidden`（`write` 成员删不掉：写内容与毁掉整张图是两档） |
 | `GET /api/mindmaps/{map_id}/edits/summary` | 无 | 改动分布：`total` / `last_event_at` / `by_actor` / `by_kind` / `by_field` / `label_shrunk` / `removed_depth` / `removed_subtree`（见下） | 不存在 404（不返回全零报告——"这张图没人改过"是另一件事） |
 | `GET /api/mindmaps/edits/health` | 无 | 跨图死表探测器：`window_start` / `window_end` / `edited_maps` / `saved_maps` / `chain_suspect` / `detail` | — |
 | `GET /api/mindmaps/{map_id}/edits` | 查询参数 `limit`（1–500，默认 50） | 改动明细，新的在前：`id` / `map_id` / `run_id` / `actor` / `kind` / `node_id` / `field` / `before` / `after` / `depth` / `subtree_size` / `change_count` / `at` / `recorded_at` | 不存在 404 |
@@ -129,6 +130,7 @@
 - **列表（`GET /api/mindmaps`）只列你「能读」的图**：创建者、任意档的被授权者（`read` / `write` / `manage`）、以及无主历史行上的部署方。别人建的图不会出现在你的「我的历史」里——2026-11 之前这一条是"列全部"，真库实测 29 张图 / 6 个 owner，一个游客打开抽屉能看到别人的 5 张 + 24 张无主的。
 - **单图读（`GET /api/mindmaps/{id}`）仍然共享**：拿到 id（链接、别人发给你）就能看。列表是**陈列**，寻址是"我知道这个 id"——疏开陈列不等于断开寻址，这是 **unlisted 而不是 private**。所以"把链接发给同事看一眼"照样成立，而"我的历史里冒出别人的图"不再发生。
 - **写按成员判**：`PUT` 的判据是"这张图上你有没有 `write` 档"——**创建者隐式 `manage`**，其他人要由创建者（或 `manage` 成员）显式授权（`POST /api/mindmaps/{id}/members`，按**用户名**加人）。没有权限的人拿到 403 `map_forbidden`（**不是 404**——单图读共享，他拿得到这张图，假装不存在只会让他以为自己的图丢了），正文给两条下一步：让有权的人把你加成「可写」，或者用「另存为」新建一份。删除整张图与管成员要 `manage`（`write` 删不掉——写内容与毁掉一张图是两档）。
+- **游客能读、不能写**：三个写方法（`POST` / `PUT` / `DELETE /api/mindmaps`）对 `kind == "guest"` 一律 403 `guest_cannot_save`，消息是「登录后才能保存到账号。」。他的图从 2026-12 起只存在浏览器里（前端 `save()` 走 `saveLocal()`），服务端不再收。读**一点没少**——列表（过滤后是空的）、单图、`edits` 两条、`members`、SSE 订阅照旧，否则打开一张老书签会拿到一个无法解释的 403，而他手里那个 id 是真的（单图读共享）。判据只有一处：`backend/app/mindmaps/router.py::_refuse_guest`，以 `dependencies=` 挂在三个写端点的装饰器上；成员表那两个写端点**不挂**——游客在那儿要的是 `map_forbidden`，那条文案的下一步是「找图主开权限」，与「去注册」不是同一件事。**它也不进门禁**：`auth/gate.py` 挡的是 `anonymous`，游客在它那里放行是对的，`runs` / `memory` / `prefs` 的游客写入仍然合法。2026-12 之前留下的 `guest:` 行由 `scripts/clean_guest_maps.py` 清（默认 dry-run，见 `EDIT-LOG.md` 四·六）。
 
 **无主的历史行**（`owner` 是空串，迁移前的数据）语义是"无主"而不是"公开"：**只有部署方（第一个注册的账号）能看见、能改、能删**，其他人列表里看不到、`PUT` 403。空串不是 `public`——把它当公共数据会让那批历史图出现在每个游客的历史里。游客创建的图归他那台浏览器，清了 cookie 就找不回来——这是"游客"这个词本身的含义，不是缺陷。**成员授权只发给登录用户**：游客身份是 cookie 里的 uuid，换浏览器就没了，授权给他只会留下一条永远匹配不上任何人的行。口径与判据的唯一实现见 `backend/app/mindmaps/repository.py::_access_verdict`；列表**逐张调它**而不是在 SQL 里再写一遍条件（`repository.list_visible_maps`），`tests/test_map_isolation.py` 的最后一条用例逐张对账"列表等于判据"。
 
