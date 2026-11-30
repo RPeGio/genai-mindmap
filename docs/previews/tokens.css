@@ -1,0 +1,108 @@
+/* ============================================================================
+ * 预览用的令牌层 —— 与 `frontend/src/styles.css` 的 `@theme` 块**一一对应**。
+ *
+ * 这是**临时的双份**，不是最终形态：
+ *   - 最终形态：令牌写进 `frontend/src/styles.css` 的 `@theme {}`（Tailwind v4
+ *     是 CSS-first，没有 tailwind.config.js），组件只引用 `var(--…)`。
+ *   - 预览是纯静态 HTML，没有 Tailwind 的构建步骤，所以这里用普通 `:root`
+ *     再声明一遍。**改这里必须同步改 styles.css，反之亦然**，否则预览与实现
+ *     会静默分叉，而分叉是这一轮最不该出现的事。
+ *
+ * 字体路径：`/fonts/inter-var-latin.woff2` 与实现里逐字相同——预览服的 `/fonts/`
+ * 直接挂到 `frontend/public/fonts/`，所以两处不可能各拿一份分叉的字体文件。
+ * ========================================================================= */
+
+@font-face {
+  font-family: "Inter Variable";
+  src: url("/fonts/inter-var-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  /* —— 强调色：只做填充，不做文字（对比度见 PLAN 2.2） —— */
+  --color-accent: #7dcf19;
+  --color-accent-deep: #356100;
+  --color-accent-wash: #f2fbdf;
+  --color-accent-edge: #a8dd6b;
+
+  /* —— 中性 —— */
+  --color-ink: #0f172a;
+  --color-ink-soft: #334155;
+  --color-ink-mute: #64748b;
+  --color-line: #e2e8f0;
+  --color-canvas: #f8fafc;
+  --color-white: #ffffff;
+
+  /* —— 预览期间新发现需要补的三个（PLAN 2.1 里没有，要回写） ——
+   * `--color-line`(#e2e8f0) 对白底只有 1.19:1，当**可交互控件的描边**太弱：
+   * 鼠标指针停在按钮上时看不出"这里可以点"。所以拆出 `line-strong` 专管
+   * 输入框与次级按钮的边框，`line` 只做分隔线。 */
+  --color-line-strong: #cbd5e1;
+  --color-hover: #f1f5f9;
+  --color-press: #e2e8f0;
+
+  /* —— 状态（与画布节点语义色无关，别混用） —— */
+  --color-danger: #b91c1c;
+  --color-warn: #b45309;
+  --color-ok: #15803d;
+
+  /* —— 字号：舒适档 —— */
+  --text-2xs: 12px;
+  --text-xs: 13px;
+  --text-sm: 14px;
+  --text-base: 16px;
+  --text-lg: 20px;
+  --text-xl: 28px;
+  --text-display: 40px;
+
+  /* —— 圆角 —— */
+  --radius-control: 6px;
+  --radius-card: 10px;
+  --radius-panel: 14px;
+
+  /* —— 阴影 —— */
+  --shadow-card: 0 1px 2px rgb(15 23 42 / 0.06), 0 1px 3px rgb(15 23 42 / 0.04);
+  --shadow-panel: 0 10px 30px -12px rgb(15 23 42 / 0.18);
+
+  /* —— 控件高度 —— */
+  --control-h: 32px;
+
+  /* —— 层级（PLAN 2.4） —— */
+  --z-canvas: 0;
+  --z-canvas-overlay: 10;
+  --z-composer: 20;
+  --z-panel-right: 30;
+  --z-drawer-left: 40;
+  --z-modal: 50;
+  --z-toast: 60;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: "Inter Variable", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--color-ink);
+  background: var(--color-canvas);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* 中文字距：Inter 的拉丁数字被稍微收紧，中文不需要 —— 交给系统字体自己排，
+ * 这里只统一"数字用等宽变体"，让顶栏里的版本号、计数不跳。 */
+.tabular {
+  font-variant-numeric: tabular-nums;
+}

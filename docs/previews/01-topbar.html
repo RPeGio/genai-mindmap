@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>预览 01 · 顶栏 TopBar</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="frame.css">
+<link rel="stylesheet" href="topbar.css">
+</head>
+<body>
+
+<div class="frame">
+
+  <div class="frame-head">
+    <span class="ver">01 · TopBar</span>
+    <span class="sep">工作页 / 欢迎页 / 登录页 共用一套</span>
+    <span class="ask">待定：图名中段用「输入框」还是「点击才编辑的文字」</span>
+  </div>
+
+  <!-- ================================================================
+       主形态：工作页顶栏，原尺寸贴在一个真实页面顶端。
+       48px 高，一条底边。左字标、中图名、右四颗动作。
+       ================================================================ -->
+  <div class="stage">
+    <div class="screen">
+      <header class="topbar">
+        <a class="brand" href="#">
+          <span class="brand-dot"></span>
+          <span class="brand-name">思维导图</span>
+        </a>
+
+        <div class="title-field">
+          <input class="title-input" type="text" value="RAG 是怎么工作的" placeholder="未命名导图" aria-label="图名">
+        </div>
+
+        <div class="actions">
+          <button class="text-btn" type="button" title="没有改动" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/></svg>
+            <span class="lbl">保存</span>
+          </button>
+
+          <button class="primary-btn" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+            <span class="lbl">新对话</span>
+          </button>
+
+          <button class="icon-btn" type="button" aria-label="设置">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+
+          <span class="divider" aria-hidden="true"></span>
+
+          <button class="identity" type="button" data-kind="guest">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            <span class="name">登录</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- 画布只露 120px：足够看出"顶栏接在什么上面"，又不让页面变成画布预览 -->
+      <div class="canvas-strip">
+        <span>画布区域（本版不展示）</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================================
+       状态陈列：同一个顶栏，五种状态并排
+       ================================================================ -->
+  <div class="rack">
+
+    <div class="rack-row">
+      <div class="rack-label">工作页 · 游客<br>图名空 · 无改动</div>
+      <div class="rack-body">
+        <header class="topbar" style="flex: 1;">
+          <a class="brand" href="#"><span class="brand-dot"></span><span class="brand-name">思维导图</span></a>
+          <div class="title-field"><input class="title-input" type="text" placeholder="未命名导图" aria-label="图名"></div>
+          <div class="actions">
+            <button class="text-btn" type="button" title="没有改动" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/></svg>
+              <span class="lbl">保存</span>
+            </button>
+            <button class="primary-btn" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+              <span class="lbl">新对话</span>
+            </button>
+            <button class="icon-btn" type="button" aria-label="设置">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+            <span class="divider" aria-hidden="true"></span>
+            <button class="identity" type="button" data-kind="guest">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              <span class="name">登录</span>
+            </button>
+          </div>
+        </header>
+      </div>
+    </div>
+
+    <div class="rack-row">
+      <div class="rack-label">工作页 · 游客<br>有改动 · 保存可用</div>
+      <div class="rack-body">
+        <header class="topbar" style="flex: 1;">
+          <a class="brand" href="#"><span class="brand-dot"></span><span class="brand-name">思维导图</span></a>
+          <div class="title-field"><input class="title-input" type="text" value="RAG 是怎么工作的" aria-label="图名"></div>
+          <div class="actions">
+            <span class="unsaved">未保存</span>
+            <button class="text-btn" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/></svg>
+              <span class="lbl">保存</span>
+            </button>
+            <button class="primary-btn" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+              <span class="lbl">新对话</span>
+            </button>
+            <button class="icon-btn" type="button" aria-label="设置">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+            <span class="divider" aria-hidden="true"></span>
+            <button class="identity" type="button" data-kind="guest">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              <span class="name">登录</span>
+            </button>
+          </div>
+        </header>
+      </div>
+    </div>
+
+    <div class="rack-row">
+      <div class="rack-label">工作页 · 账号<br>图名长 · 已保存</div>
+      <div class="rack-body">
+        <header class="topbar" style="flex: 1;">
+          <a class="brand" href="#"><span class="brand-dot"></span><span class="brand-name">思维导图</span></a>
+          <div class="title-field"><input class="title-input" type="text" value="产品评审流程：从需求到上线的七个卡点与责任人" aria-label="图名"></div>
+          <div class="actions">
+            <button class="text-btn" type="button" title="已保存" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/></svg>
+              <span class="lbl">保存</span>
+            </button>
+            <button class="primary-btn" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+              <span class="lbl">新对话</span>
+            </button>
+            <button class="icon-btn" type="button" aria-label="设置">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+            <span class="divider" aria-hidden="true"></span>
+            <button class="identity" type="button" data-kind="user">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              <span class="name">chen</span>
+            </button>
+          </div>
+        </header>
+      </div>
+    </div>
+
+    <div class="rack-row">
+      <div class="rack-label">欢迎页 / 登录页<br>只有 设置 + 身份</div>
+      <div class="rack-body">
+        <header class="topbar" style="flex: 1;">
+          <a class="brand" href="#"><span class="brand-dot"></span><span class="brand-name">思维导图</span></a>
+          <div class="title-field"></div>
+          <div class="actions">
+            <button class="icon-btn" type="button" aria-label="设置">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+            <button class="identity" type="button" data-kind="guest">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              <span class="name">登录</span>
+            </button>
+          </div>
+        </header>
+      </div>
+    </div>
+
+    <div class="rack-row">
+      <div class="rack-label">悬停 / 聚焦 / 禁用<br>（静态复现）</div>
+      <div class="rack-body">
+        <button class="text-btn is-hover" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/></svg>
+          <span class="lbl">保存</span>
+        </button>
+        <button class="icon-btn is-hover" type="button" aria-label="设置（悬停）">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+        <button class="primary-btn is-hover" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+          <span class="lbl">新对话</span>
+        </button>
+        <button class="identity is-focus" type="button" data-kind="guest">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          <span class="name">登录</span>
+        </button>
+        <button class="text-btn" type="button" title="没有改动" disabled><span class="lbl">保存</span></button>
+        <button class="identity" type="button" data-kind="unknown">不应出现</button>
+      </div>
+    </div>
+
+  </div>
+
+  <div class="note">
+    <p><b>这一版要你拍板的四件事：</b></p>
+    <ul>
+      <li><b>图名中段</b>：现在是「无边框输入框，hover 出底色、focus 画环」。
+        另一种是「平时是文字、点一下才变输入框」。我不建议后者——它省下的只是"看起来干净"，
+        付出的是"想改名要先点"。但也可能你就是嫌它像个框。</li>
+      <li><b>「保存」要不要带字</b>：现在是图标 + 文字。可以只留图标（省 34px，1280 下中段更宽），
+        代价是纯图标在这个位置有歧义（保存？导出？）。</li>
+      <li><b>「未保存」小字放哪</b>：现在在「保存」左边、橙色 12px。也可以不放字，
+        改成保存按钮上的一个小圆点。</li>
+      <li><b>左上角</b>：8px 强调色方块 + 纯文字字标，不是图形 logo。有 logo 文件我换成图。</li>
+    </ul>
+    <p><b>看不到但已经在 CSS 里的：</b>所有可点元素都有 <code>focus-visible</code> 环
+      （2px 蓝，偏移 1–2px）；hover 只改背景与描边、不做位移；disabled 是「不许点」而不是「变淡」，
+      明度差 3 档以上。</p>
+    <p><b>窄屏（≤720）的取舍：</b>「保存」与「新对话」只留图标（<code>title</code> 与
+      <code>aria-label</code> 带字），身份收成纯图标按钮，「未保存」收成 6px 橙点；
+      字标保留文字——只留色块的话，左上是颗孤零零的绿点，既不像品牌也不像按钮。
+      这是布局预览能展示的部分；真机上这两个动作是否该收进「更多」菜单，需要你定。</p>
+    <p><b>尺寸：</b>栏高 48、控件高 32、图标 18（纯图标）/ 16（带字按钮内）、圆角 6、
+      动作间距 2、左右内边距 16 / 12。</p>
+  </div>
+
+</div>
+
+</body>
+</html>
