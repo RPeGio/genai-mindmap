@@ -1,0 +1,208 @@
+/* ============================================================================
+ * 预览站点的"画框"——**只服务于 docs/previews/，不进 frontend/src**。
+ *
+ * 它负责三件与组件样式无关的事：
+ *   1. 每一版预览页共用的页头（版号、标题、这一版要你决定的问题）；
+ *   2. 状态陈列：同一组件在 hover / focus / disabled / 三档宽度下的对照；
+ *   3. 标注（`.note`）：写给"看的人"的话，不是产品文案。
+ *
+ * 所以这里的字号、颜色可以粗一点——它不会被抄进实现。真正的令牌在 tokens.css。
+ * ========================================================================= */
+
+.frame {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* —— 页头：版号 + 这一版要拍板的问题 —— */
+.frame-head {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--color-line);
+  background: rgb(255 255 255 / 0.92);
+  backdrop-filter: blur(8px);
+  font-size: var(--text-2xs);
+  color: var(--color-ink-mute);
+}
+
+.frame-head .ver {
+  font-weight: 600;
+  color: var(--color-ink);
+  letter-spacing: 0.02em;
+}
+
+.frame-head .sep {
+  color: var(--color-ink-mute);
+}
+
+.frame-head .ask {
+  margin-left: auto;
+  min-width: 0;
+  color: var(--color-ink-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* —— 舞台：组件真实所在的背景 ——
+ * 默认 `flex: none`：组件预览要的是"贴着页头顶端的一小块真实页面"，
+ * 若让它 `flex: 1` 撑满视口，组件与状态陈列之间会裂出一道几百像素的空白，
+ * 量出来的间距全是假的。需要整屏的预览（欢迎页 / 登录页）自己加
+ * `.stage--tall`。 */
+.stage {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  background: var(--color-canvas);
+}
+
+.stage--tall {
+  min-height: 640px;
+}
+
+/* 组件自己的"页面"，宽度受控，用来量边距 */
+.screen {
+  width: 100%;
+  max-width: 1440px;
+  margin: 0 auto;
+  background: var(--color-white);
+}
+
+/* —— 状态陈列：一个组件，多份 —— */
+.rack {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.rack-row {
+  display: grid;
+  grid-template-columns: 132px 1fr;
+  align-items: center;
+  gap: 20px;
+  padding: 14px 24px;
+  border-bottom: 1px solid var(--color-line);
+}
+
+.rack-row:last-child {
+  border-bottom: 0;
+}
+
+.rack-label {
+  font-size: var(--text-2xs);
+  color: var(--color-ink-mute);
+  text-align: right;
+}
+
+.rack-body {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+/* —— 窄屏：状态陈列改成上下两行，组件本体自己横向滚动 ——
+ * 陈列是给"看的人"用的，它不该在手机上把组件压变形；组件在 390 下的真实
+ * 形态由它自己的媒体查询决定（见各组件 css 末尾）。 */
+@media (max-width: 720px) {
+  .frame-head {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .frame-head .ask {
+    flex-basis: 100%;
+    margin-left: 0;
+    white-space: normal;
+  }
+
+  .rack-row {
+    grid-template-columns: 1fr;
+    gap: 8px;
+    padding: 12px 16px;
+  }
+
+  .rack-label {
+    text-align: left;
+  }
+
+  .rack-body {
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    padding-bottom: 2px;
+  }
+
+  .rack-body > .topbar {
+    min-width: 360px;
+  }
+
+  .note {
+    padding: 14px 16px 18px;
+  }
+}
+
+/* —— 标注：写给看的人，不是产品文案 ——
+ * 不给 `background`：它直接贴在白色页面上，中间不再有分隔；`border-top`
+ * 已经足够划开"组件演示"与"说明"。 */
+.note {
+  margin: 0;
+  padding: 16px 24px 20px;
+  border-top: 1px solid var(--color-line);
+  background: var(--color-white);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+  color: var(--color-ink-soft);
+}
+
+/* 行内 `<code>` 与 `<b>` 混排时，中文标点会把行拉得很散；限定在首段不用
+ * 两端对齐，正常左对齐即可。 */
+.note {
+  text-align: left;
+}
+
+.note p {
+  margin: 0 0 10px;
+}
+
+.note p:last-child {
+  margin-bottom: 0;
+}
+
+.note b {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+
+.note code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--color-hover);
+  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font-size: 0.92em;
+}
+
+.note ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.note li + li {
+  margin-top: 2px;
+}
+
+/* —— 预览里的"假指针"：用静态样式复现 hover，不用 JS —— */
+.is-hover {
+  background: var(--color-hover) !important;
+}
+
+.is-focus {
+  outline: 2px solid var(--color-accent-deep);
+  outline-offset: 2px;
+}

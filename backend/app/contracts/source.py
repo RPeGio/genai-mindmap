@@ -272,6 +272,16 @@ class Source(BaseModel):
     # `knowledge.library.ingest` 对收到的正文重算一次，只有两者不一致时才记一条
     # warning 并以正文为准。
     content_hash: str | None = None
+    # **图片材料**的字节在媒体仓里的 digest（`sha256 + 扩展名`，见
+    # `ingestion/media.py`）。只有 `kind == "image"` 的来源可能有它，其余一律 `None`。
+    #
+    # 为什么它必须存在：`Node.image` 存的是引用，而位图得有个地方待着。这份字节
+    # 本来就要被读一遍（OCR 成文本），在那个时刻落盘，等于"节点引用的图就是材料里
+    # 那张图"，不需要第二份副本。
+    #
+    # 为什么是 digest 而不是 URL：URL 是**怎么取**（可能换前缀、换域名），digest 是
+    # **是什么**。存 URL 会让"改一下部署的路径前缀"变成一次数据迁移。
+    media_ref: str | None = None
 
 
 class SourceIdentity(BaseModel):
@@ -325,6 +335,15 @@ class SourceUsage(BaseModel):
     #
     # 它不参与任何校验：引用可信与否由 `source_refs` 决定，这个字段只负责"点得开"。
     url: str | None = None
+    # **图片材料的字节位置**（媒体仓里的 digest）。与 `url` 放这里的理由逐字相同：
+    # 保存的导图不带 `Source`，而 `Node.image.ref` 指向的是 `source_id`——只看摘要
+    # 的读者（导出、重开一张图、对齐评估）必须能从这里走完 `source_id → 字节` 这一步。
+    #
+    # 它不参与校验：一条配图引用合不合法，判的是"这份来源的 `kind` 是不是 image"
+    # （`mindmap._image_source_ids`）。`media_ref` 为空只表示"字节没存下来"，那时
+    # 引用仍然是结构合法的，只是画不出图——导出会给 `alt` 与一个取不到的地址，
+    # 而"图没存下来"该由部署告警，不该让整张图 422。
+    media_ref: str | None = None
 
     @field_validator("url")
     @classmethod

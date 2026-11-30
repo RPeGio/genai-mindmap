@@ -32,7 +32,7 @@ from dataclasses import dataclass
 
 from app.core.errors import AppError
 from app.db.conn import Connection, Row
-from app.db.errors import DatabaseError, IntegrityError
+from app.db.errors import DatabaseError, IntegrityError, is_unique_violation
 
 logger = logging.getLogger(__name__)
 
@@ -388,10 +388,16 @@ def create_user(username: str, password: str) -> User:
                 f"INSERT INTO {USER_TABLE} (id, username, password_hash, created_at, updated_at) "
                 f"VALUES (?, ?, ?, {_NOW}, {_NOW})", (user_id, name, hashed))
     except IntegrityError as exc:
-        # `UNIQUE ... COLLATE NOCASE` 是唯一会在这条 INSERT 上撞的约束（id 是新
+        # 唯一会在这条 INSERT 上撞的约束是那条 `lower(username)` 唯一索引（id 是新
         # uuid，不会撞）。但仍然只认这一种：把任何 IntegrityError 都说成"账号名
         # 被占用"，会让真正的缺陷以一句用户看得懂的话被吞掉。
-        if "unique" not in str(exc).lower():
+        #
+        # **判据取 `exc.sqlstate`，不取 `str(exc)`**：消息文本由 PG 按 `lc_messages`
+        # 渲染，本机是 `Chinese (Simplified)_China.936`（「重复键值违反唯一约束」），
+        # CI 的 `postgres:16` 是英文（`duplicate key value violates unique
+        # constraint`）。按文本判的后果是**本机红、CI 绿**——方向与"本地绿 CI 红"
+        # 相反，那个红会被读成"环境问题"而放着不管，而它是真缺陷。
+        if not is_unique_violation(exc):
             raise
         raise AuthError("auth_username_taken", "这个账号名已经有人用了，换一个。",
                         status=409) from exc

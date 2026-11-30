@@ -290,11 +290,17 @@ def test_parent_ids_are_scoped_to_one_map():
 
 
 def test_response_shape_is_unchanged():
-    """`GET /edits` 的字段集与加这一列之前**逐字相同**。
+    """`GET /edits` 的字段集被钉死：**加字段必须是有意的，且同一次提交里重导快照**。
 
-    这一列故意不进响应模型：`EditEventRow` 是接口响应，给它加字段就要重导
-    `openapi.json` 与 `schema.d.ts`（另一条线正在改那两个文件）。把它钉成用例，
-    免得下次有人"顺手"加进去而没重导快照。
+    这一列（`parent_id`）故意不进响应模型：`EditEventRow` 是接口响应，给它加字段
+    就要重导 `openapi.json` 与 `schema.d.ts`。把它钉成用例，免得下次有人"顺手"
+    加进去而没重导快照。
+
+    钉住它换过一次：2026-11 协作第 ① 环给 `EditEventRow` 加了 `owner` /
+    `actor_name` / `actor_is_me` 三个字段（"谁改的"，见 `contracts/edits.py`），
+    那一次**同时**跑了 `scripts/export_openapi.py` 与 `npm run gen:api`。所以这条
+    断言的语义不是"字段集永不变化"，而是"**变化的那一次，快照跟着变了**"——
+    CI 的 `OpenAPI 快照` 与 `契约类型` 两道闸正是这么判的。
     """
     map_id = _create()
     client.put(
@@ -307,4 +313,6 @@ def test_response_shape_is_unchanged():
         "id", "map_id", "run_id", "actor", "kind", "node_id", "field", "before",
         "after", "depth", "subtree_size", "change_count", "node_count", "at",
         "recorded_at",
+        # 协作第 ① 环：谁改的（`owner` / `actor_name` / `actor_is_me`）。
+        "owner", "actor_name", "actor_is_me",
     }

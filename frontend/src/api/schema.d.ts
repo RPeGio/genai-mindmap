@@ -131,10 +131,27 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Maps */
+        /**
+         * List Maps
+         * @description **我的历史**：只列当前这个人**能读**的导图。
+         *
+         *     "能读"的判据不在这里，在 `repository._access_verdict(need="read")`：创建者、任意档
+         *     的被授权者（`read` / `write` / `manage`）、以及无主历史行上的部署方。所以"B 被加进
+         *     A 的图之后，B 的列表里出现 A 那张"是判据的必然结果，不是这个端点另写的规则。
+         *
+         *     这一行在 2026-11 之前是 `repository.list_maps()`——**列全部**。单人部署下那无所谓，
+         *     一旦有登录页，"我的历史"里出现别人的图就是明文的数据问题（真库实测：29 张图里有
+         *     24 张无主 + 5 张别人的游客图，一个游客打开抽屉能看到全部）。
+         *
+         *     单图读（`GET /mindmaps/{id}`）**没有跟着收紧**：列表是"陈列"，寻址是"我知道这个
+         *     id"。疏开陈列不等于断开寻址——那是 unlisted 而不是 private，拿到链接的人照样看得见。
+         */
         get: operations["list_maps_api_mindmaps_get"];
         put?: never;
-        /** Create Map */
+        /**
+         * Create Map
+         * @description 新建一张图。**游客不许**（403 `guest_cannot_save`，判据见 `_refuse_guest`）。
+         */
         post: operations["create_map_api_mindmaps_post"];
         delete?: never;
         options?: never;
@@ -177,7 +194,19 @@ export interface paths {
         };
         /** Get Map */
         get: operations["get_map_api_mindmaps__map_id__get"];
-        /** Update Map */
+        /**
+         * Update Map
+         * @description 保存。**三个人生还**：普通覆盖、自动合并、以及合并不了时的 409。
+         *
+         *     这一行在第 ③ 环之前是"版本不匹配就 409 让人三选"——那是**人肉合并**：两个人各改
+         *     一处，谁的第二下都会被顶回来，由用户自己判断"哪一处该留"。现在版本不匹配会走
+         *     三方合并（`repository.update_map` 的注释写了三条出口），回执上的 `merge` 说明这次
+         *     合了什么、丢了什么。
+         *
+         *     **游客也进来不了**（403 `guest_cannot_save`）：他自己那张旧图的最后一份在浏览器里
+         *     （前端 `saveLocal()`），服务端那份从这一版起只读不写——否则"游客的图"会同时存在
+         *     两处，而其中一处永远没有人能再读到。
+         */
         put: operations["update_map_api_mindmaps__map_id__put"];
         post?: never;
         /**
@@ -188,9 +217,90 @@ export interface paths {
          *     24 张图是"试几个主题"留下的。没有删除按钮的列表等于让用户攒垃圾数据，而他
          *     连自己攒了都不知道——列表里没有任何一处提示"这些删得掉"。
          *
-         *     账本（`edit_events`）跟着一起删，判据在 `repository.delete_map` 的注释里。
+         *     `write` 成员删不掉：删除要 `manage`。写内容与毁掉整张图是两档——第 ② 环加的是
+         *     "两个人能各改一次"，不是"其中一个人能把它删了"。
+         *
+         *     **游客也删不了**，理由与另外两个写方法同一句：他名下已经不会有服务端的图了
+         *     （`POST` / `PUT` 都关了），这一条是同一口径在第三条写路径上的收口。
          */
         delete: operations["delete_map_api_mindmaps__map_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mindmaps/{map_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Map Events
+         * @description 订阅这张图的变更（SSE）。第一帧是 `hello`（带当前版本），之后 `saved` / `deleted`。
+         *
+         *     ## 为什么是 `async def`
+         *
+         *     它要读一次库（`await asyncio.to_thread`）并返回一条长命响应。写成同步函数的话，
+         *     读库会占着线程池，而这条端点会在每次打开图时被调用一次——那点占用本身不大，
+         *     但把一个"长期存在的连接"的建立放在线程池里，等于让线程池的容量成为"同时能开
+         *     多少张图"的上限，而那个上限与本项目别处（生成）共享。
+         *
+         *     ## 404 与 429 的分别
+         *
+         *     图不存在 → 404（订阅一张不存在的图没有任何"以后会变"的可能）。订阅数超限 →
+         *     429 + `live_too_many`：它是**可重试**的（另一个人关掉标签页就腾出位置），所以
+         *     不能与 404 混成同一档。
+         */
+        get: operations["map_events_api_mindmaps__map_id__events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mindmaps/{map_id}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Members
+         * @description 这张图上谁能读 / 写 / 管。创建者是 `is_owner=true` 那一项（隐式 `manage`）。
+         */
+        get: operations["list_members_api_mindmaps__map_id__members_get"];
+        put?: never;
+        /**
+         * Grant Member
+         * @description 加一个成员，或改他的角色（upsert）。只有创建者与「可管理」成员能调。
+         */
+        post: operations["grant_member_api_mindmaps__map_id__members_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mindmaps/{map_id}/members/{member_owner}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke Member
+         * @description 收回一个人的授权，返回改完之后的成员表。创建者的授权收不掉（要换人请「转让」）。
+         */
+        delete: operations["revoke_member_api_mindmaps__map_id__members__member_owner__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -448,6 +558,34 @@ export interface paths {
          * @description 列出当前支持的文件类型与上传上限，前端可据此限制文件选择框。
          */
         get: operations["list_supported_formats_api_ingestion_formats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ingestion/media/{digest}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Media
+         * @description 取回一份**材料图片**的字节（`Node.image` 的引用落到这里）。
+         *
+         *     为什么不新开一个 `media` 路由：媒体是材料的字节，`/api/ingestion/media/...`
+         *     这句话本身就说清了它属于谁；而新开一个 router 要在 `main.py` 多注册一行，
+         *     那一行是所有并发改动都会碰到的地方（`app/main.py` 是共享文件）。
+         *
+         *     路径参数**不做任何转义处理**：`media.path_of` 用一条正则判 digest 的形状
+         *     （64 位十六进制 + 扩展名），不合法直接 404。那是目录穿越的唯一防线——这道
+         *     路由把用户给的字符串拼进文件路径，而 `../../` 在这里是一次真实的读文件。
+         */
+        get: operations["get_media_api_ingestion_media__digest__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1051,6 +1189,90 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/mindmaps/{map_id}/languages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Languages
+         * @description 逐节点的语言检测。**这是"翻译之前先看一眼"的那条路**。
+         *
+         *     它不花一分钱：纯码点统计，一千个节点是毫秒级。存在的理由是"检测错了用户要能
+         *     看见"——纯汉字的短标题在中文与日文之间分不开（判据见 `translate/detect.py`），
+         *     而用户点翻译之前，应当能先看到"这条被当成了什么语言"。
+         */
+        get: operations["list_languages_api_mindmaps__map_id__languages_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mindmaps/{map_id}/translations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Translations
+         * @description 这张图在某条语向下的译文全貌。`stale` 是**读时算的**，不落库。
+         *
+         *     `missing` 一起给：界面要显示的是"还有多少条是中文"，而它自己数不出来——译文表
+         *     里没有的那些节点，正是它手里没有的东西。
+         */
+        get: operations["get_translations_api_mindmaps__map_id__translations_get"];
+        put?: never;
+        /**
+         * Translate Map
+         * @description 译一次。**幂等**：没过期的译文不会被重译（`force=true` 才重来一遍）。
+         *
+         *     ## 为什么是 `async def`
+         *
+         *     `service.translate_map` 里每一次模型调用都是 await 出去的，而读库那几步走
+         *     `asyncio.to_thread`。写成同步函数的话，一次翻译会占住线程池几十秒——而线程池
+         *     与生成本身共享，那会让"同时有人翻译"变成"别人都生成不动"。
+         */
+        post: operations["translate_map_api_mindmaps__map_id__translations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mindmaps/{map_id}/glossary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Glossary
+         * @description 这张图这条语向的术语表。空的 `terms` 是合法状态：这张图没有术语表。
+         */
+        get: operations["get_glossary_api_mindmaps__map_id__glossary_get"];
+        /**
+         * Put Glossary
+         * @description 整体替换一条语向的术语表。**空列表是合法请求**，等于清空。
+         *
+         *     同步函数（不调模型、只写两张表的几行）：让它与 `get_glossary` 一样跑在线程池里，
+         *     而不是占住事件循环——术语表可能有两百条，逐条 INSERT 是两百次往返。
+         */
+        put: operations["put_glossary_api_mindmaps__map_id__glossary_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -1457,7 +1679,41 @@ export interface components {
         };
         /**
          * EditEventRow
-         * @description 落库后的一行：载荷 + 自增 id + 服务端写入时刻。
+         * @description 落库后的一行：载荷 + 自增 id + 服务端写入时刻 + **谁改的**。
+         *
+         *     ## `actor` 与 `owner` 是两个问题
+         *
+         *     `actor` 回答"谁有能动性"（人 vs 模型），只有两个值，它**永远分不出张三和李四**。
+         *     "哪一个人"在 `owner` 列上：`user:<id>` / `guest:<id>` / `None`。
+         *
+         *     `owner` 是表上已有的列（`db/schema.py` 的 `edit_events` DDL），不是这一次新加的：
+         *     `mindmaps/router.py::_record_edits` 从 2026-11 起就在传 `current_owner()`，实测真
+         *     库里已有 9 条带 `guest:` 的行。所以这一环补的是**读**——契约把它暴露出来、界面
+         *     把它念出来，而不是"开始记"。
+         *
+         *     **为什么不再加一列 `actor_user_id`。** 那会让同一个事实有两个列，而本仓最贵的
+         *     故障一直是"两个真相"（见 `auth/owner.py` 开头"一张表一个 owner 列"）。`owner`
+         *     在 `edit_events` 上就是"谁做的这一次改动"：`record()` 的 docstring 写着这个名字，
+         *     `memory/summarize.py` 已经按它做归属归纳——它已经是那个真相了。
+         *
+         *     ## 三态，不许把"不知道"变成"错误"
+         *
+         *     - `user:<uuid>`：登录用户改的。`actor_name` 是他 `users.username`。
+         *     - `guest:<uuid>`：游客身份改的（`auth/identity.py` 的游客 cookie）。**能区分
+         *       A 和 B**，但它是"这台设备的一个身份"，没有名字，所以 `actor_name` 是 `None`。
+         *     - `None`：**这一条发生在记身份之前**。列本身是 `NOT NULL DEFAULT ''`（与
+         *       `runs` / `user_prefs` / `memory_items` 同一个惯例），空串在这里的含义只有一个，
+         *       就是"当时没记"；契约层把它翻成 `None`，因为"空串"在 JSON 里会读成一个值。
+         *
+         *     历史行**不补猜**：拿 `mindmaps.owner`（图的创建者）去填历史事件的 `owner` 是
+         *     编造——一张图可以被多个用户改过，"图是谁建的"和"这一条是谁改的"是两件事。
+         *     实测真库 574 行：565 行空串（563 条 `user` + 2 条 `agent`）、9 行已带 `guest:`。
+         *     空串一律读成 `None`，界面念"未知用户"。**这比猜一个名字诚实，也是唯一不造假的
+         *     做法**——把不知道标成错误和标成别人，是两种不同的伤害，这里两种都不选。
+         *
+         *     `actor_is_me` 是给人称用的：界面在"你"和用户名之间切换，判据只能在服务端算
+         *     ——游客身份是 HttpOnly cookie 里的 uuid，前端拿不到也没法可靠比对，
+         *     让它猜就会把"别人改的"念成"你改的"，那是这一环最不能出的错。
          */
         EditEventRow: {
             /**
@@ -1494,6 +1750,12 @@ export interface components {
             id: number;
             /** Map Id */
             map_id: string;
+            /** Owner */
+            owner: string | null;
+            /** Actor Name */
+            actor_name: string | null;
+            /** Actor Is Me */
+            actor_is_me: boolean;
             /** Recorded At */
             recorded_at: string;
         };
@@ -1910,6 +2172,57 @@ export interface components {
             /** Edges */
             edges?: components["schemas"]["Edge"][];
         };
+        /**
+         * GlossaryRequest
+         * @description `PUT /mindmaps/{id}/glossary` 的请求体：**整体替换**一种语向的术语表。
+         *
+         *     整体替换而不是逐条增删，判据是"术语表是一份声明"：`mind map → 思维导图` 改成
+         *     `mind map → 心智图` 时，用户改的是一件**决议**，不是一条记录。逐条 PUT 会让
+         *     "删掉一条"与"改成另一条"变成两个动作，中间那一刻的术语表是不完整的，而翻译
+         *     可能正好跑在那一刻。
+         *
+         *     空的 `terms` 是合法请求，等于**清空**这张图这条语向的术语表（用户会说"这张图
+         *     不需要术语表"）。
+         */
+        GlossaryRequest: {
+            /**
+             * Lang
+             * @enum {string}
+             */
+            lang: "zh" | "en" | "ja" | "ko" | "fr" | "de" | "es" | "ru";
+            /** Terms */
+            terms?: components["schemas"]["GlossaryTerm"][];
+        };
+        /**
+         * GlossaryTerm
+         * @description 术语表的一条：源语言的词 → 目标语言里**必须**用的那个词。
+         */
+        GlossaryTerm: {
+            /** Source Term */
+            source_term: string;
+            /** Target Term */
+            target_term: string;
+            /** Note */
+            note?: string | null;
+        };
+        /**
+         * GlossaryView
+         * @description `GET /mindmaps/{id}/glossary` 的响应。一条语向一份，`langs` 里没有的语向
+         *     就是"这张图那条语向没有术语表"。
+         */
+        GlossaryView: {
+            /** Map Id */
+            map_id: string;
+            /**
+             * Lang
+             * @enum {string}
+             */
+            lang: "zh" | "en" | "ja" | "ko" | "fr" | "de" | "es" | "ru";
+            /** Lang Label */
+            lang_label: string;
+            /** Terms */
+            terms?: components["schemas"]["GlossaryTerm"][];
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -2038,6 +2351,30 @@ export interface components {
             avg_after?: number | null;
         };
         /**
+         * LanguageGuess
+         * @description 语言检测的单条结果。**它是要显示给用户的**，这是契约的一部分。
+         *
+         *     为什么必须能显示：短文本的语言检测本身不可靠（节点是短标题，生成侧的上限
+         *     甚至是十几个字），而它错了的失效形态很具体——把中文当日文，翻出来的东西
+         *     用户一眼看去是一片乱码，却没有任何地方能告诉他"这一条被当成了日文"。
+         *     所以检测结果逐条回，且 `confidence` 低的时候候选里带着另一个可能性。
+         */
+        LanguageGuess: {
+            /** Node Id */
+            node_id: string;
+            /** Lang */
+            lang: string;
+            /** Script */
+            script: string;
+            /**
+             * Confidence
+             * @default 0
+             */
+            confidence: number;
+            /** Alternatives */
+            alternatives?: string[];
+        };
+        /**
          * LayoutKind
          * @enum {string}
          */
@@ -2144,6 +2481,50 @@ export interface components {
             detail: string;
         };
         /**
+         * MapMember
+         * @description 这张图上的一个授权项。`is_owner=true` 的那一项是创建者（隐式 `manage`）。
+         */
+        MapMember: {
+            /** Owner Id */
+            owner_id: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "read" | "write" | "manage";
+            /** Name */
+            name?: string | null;
+            /**
+             * Is Me
+             * @default false
+             */
+            is_me: boolean;
+            /**
+             * Is Owner
+             * @default false
+             */
+            is_owner: boolean;
+            /** Created At */
+            created_at?: string | null;
+        };
+        /**
+         * MapMembers
+         * @description `GET /mindmaps/{id}/members` 的响应：创建者 + 显式授权，一次给全。
+         *
+         *     两样东西放一个列表（而不是两个字段），因为界面要回答的只有一句"**谁能读 / 写 / 管
+         *     这张图**"。拆开之后界面要自己合并，而"创建者也是 manage"这件事会在两处各写一遍。
+         */
+        MapMembers: {
+            /** Map Id */
+            map_id: string;
+            /** Owner */
+            owner: string;
+            /** Owner Name */
+            owner_name?: string | null;
+            /** Members */
+            members?: components["schemas"]["MapMember"][];
+        };
+        /**
          * MapRecord
          * @description 一条落库的导图。`content` 与 `SaveRequest.content` 是同一个联合类型——
          *     写进来的是什么形状，读出去就是什么形状（JSON 里 `diagram_type` 与形状都在）。
@@ -2157,6 +2538,27 @@ export interface components {
             content: components["schemas"]["MindMapContent-Output"] | components["schemas"]["FishboneContent-Output"] | components["schemas"]["FlowContent-Output"];
             /** Updated At */
             updated_at: string;
+        };
+        /**
+         * MemberGrant
+         * @description `POST /mindmaps/{id}/members` 的请求体：加一个人，或改他的角色（upsert）。
+         *
+         *     一个端点兼两件事，因为它们是同一个动作的两半：界面上点的是"把 B 设成可写"，而
+         *     "B 之前有没有被授权过"是实现细节。拆成 POST / PATCH，只会让调用方多一次"先查再决定
+         *     发哪个"的往返，而那个往返本身能与别人的改动交错。
+         *
+         *     **按 `username` 而不是 `owner_id` 授权**：`users.id` 不对外暴露（`/auth/me` 只回自己
+         *     那一个），所以按 owner 串授权等于"只有能连库的人才能用这个端点"——那就是"做了但用户
+         *     看不到"。用户名是用户互相知道的那个字符串，输入框里打得出来。
+         */
+        MemberGrant: {
+            /** Username */
+            username: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "read" | "write" | "manage";
         };
         /**
          * MemoryHit
@@ -2207,6 +2609,70 @@ export interface components {
             has_vector: boolean;
             /** Model */
             model?: string | null;
+        };
+        /**
+         * MergeConflict
+         * @description 一处**没能两全**的改动。三样东西缺一不可：哪儿、活了谁的、没了谁的。
+         */
+        MergeConflict: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "field" | "structure" | "order" | "move" | "removed" | "orphan" | "edge" | "relation" | "top";
+            /** Node Id */
+            node_id?: string | null;
+            /** Field */
+            field?: string | null;
+            /** Kept */
+            kept?: string | null;
+            /** Lost */
+            lost?: string | null;
+            /** Detail */
+            detail: string;
+        };
+        /**
+         * MergeReport
+         * @description 一次自动合并的读数。挂在保存回执上（`SaveReceipt.merge`），只在**真的合并过**
+         *     的那一次出现；版本没冲突的普通保存没有它。
+         *
+         *     ## 为什么要回给前端，而不是只写日志
+         *
+         *     合并是**服务端的判断**，用户手上那份内容与合并结果可能不同（他改的是自己看到的
+         *     旧树）。不回传的话，界面上就是"保存成功了，但画布上的东西和服务端的不一样"——
+         *     而那正是这一环要消灭的那种"两个人各改各的"。
+         */
+        MergeReport: {
+            /** Base Version */
+            base_version: number;
+            /** Server Version */
+            server_version: number;
+            /** Result Version */
+            result_version: number;
+            /**
+             * Changed
+             * @default 0
+             */
+            changed: number;
+            /**
+             * Applied
+             * @default 0
+             */
+            applied: number;
+            /**
+             * Dropped
+             * @default 0
+             */
+            dropped: number;
+            /** Conflicts */
+            conflicts?: components["schemas"]["MergeConflict"][];
+            /**
+             * Truncated
+             * @default 0
+             */
+            truncated: number;
+            /** Note */
+            note: string;
         };
         /** MindMapContent */
         "MindMapContent-Input": {
@@ -2353,6 +2819,7 @@ export interface components {
             role?: ("step" | "decision" | "start" | "end" | "data" | "database") | null;
             /** Source Refs */
             source_refs?: components["schemas"]["SourceRef"][];
+            image?: components["schemas"]["NodeImage"] | null;
             pos?: components["schemas"]["Position"] | null;
         };
         /** Node */
@@ -2393,7 +2860,50 @@ export interface components {
             role?: ("step" | "decision" | "start" | "end" | "data" | "database") | null;
             /** Source Refs */
             source_refs?: components["schemas"]["SourceRef"][];
+            image?: components["schemas"]["NodeImage"] | null;
             pos?: components["schemas"]["Position"] | null;
+        };
+        /**
+         * NodeImage
+         * @description 节点上的一张图：**引用 + alt**（不是位图本身）。
+         *
+         *     ## 为什么是引用，不是"图节点"
+         *
+         *     "多模态混合生成"的现实形态是**模型判断某个节点该配材料里的哪张图**，而不是
+         *     模型画出一张图——这个仓库没有文生图，把它写进契约等于定一个没人能兑现的字段。
+         *     所以这里存的是一个**指得回来源的地址**，位图本身待在材料的媒体仓里
+         *     （`app/ingestion/media.py`），与"图片作为材料"共用同一份字节。
+         *
+         *     三条不能走的替代路：
+         *
+         *       - **不加 `NodeKind = "image"` 的节点类型**。那要改三处遍历（树/流程/鱼骨）、
+         *         两处渲染、四种导出，而换来的能力与"给节点挂一张图"完全一样——代价是
+         *         "每个消费者都要学会一个新形状"。而且它会**丢掉标题**：一个纯图节点在画布上
+         *         没有字，而文字是这张图唯一的可搜、可导出、可评的东西。
+         *       - **不塞 `style`**（那是导入侧的"用户画的那个颜色/形状"，逐像素还原用）。
+         *       - **不放 `metadata`**——`Node` 没有这个字段，而"图"是内容不是来源描述。
+         *
+         *     ## `ref` 的两种取值，与"图存哪"的答案
+         *
+         *       - **本次输入里某份图片材料的 `source_id`**（生成链路的唯一产物）。校验是
+         *         **结构判**：`_scan_tree` 要求它出现在 `source_usage` 里、且那份来源的
+         *         `kind == "image"`。于是"模型编一张不存在的图"与"张冠李戴到一份文本文档上"
+         *         在契约层就被按住，不需要任何语义比较。
+         *       - **`http(s)://` 绝对地址**（用户手改、或将来接外部图）。不参与来源校验：
+         *         它不依赖我们的坐标体系。`IMAGE_REF_HTTP_PREFIXES` 是白名单。
+         *
+         *     ## 为什么 `alt` 必填
+         *
+         *     它是**这张图说了什么**的文字化，而这张导图有三条路会丢掉图本身：导出成 markdown
+         *     给别人看（图是引用，对方未必能取到）、读屏软件、以及"图没存下来"的部署故障。
+         *     三条路上 `alt` 是唯一还在的东西。允许 `None` 等于允许一个 `![](...)`，那比没有
+         *     图更糟：它看起来配了图。
+         */
+        NodeImage: {
+            /** Ref */
+            ref: string;
+            /** Alt */
+            alt: string;
         };
         /**
          * NodeStyle
@@ -2434,9 +2944,58 @@ export interface components {
             shape: "rounded" | "rect" | "pill";
         };
         /**
+         * NodeTranslation
+         * @description 一个节点在一种目标语言下的译文，以及它绑定的那个源版本。
+         */
+        NodeTranslation: {
+            /** Node Id */
+            node_id: string;
+            /** Label */
+            label: string;
+            /** Detail */
+            detail?: string | null;
+            /** Source Hash */
+            source_hash: string;
+            /**
+             * Stale
+             * @default false
+             */
+            stale: boolean;
+            /**
+             * Source Lang
+             * @default
+             */
+            source_lang: string;
+            /**
+             * Confidence
+             * @default 0
+             */
+            confidence: number;
+            /**
+             * Updated At
+             * @default
+             */
+            updated_at: string;
+        };
+        /**
          * Position
-         * @description 节点坐标。只有 `layout == "manual"` 时有意义——自动布局的坐标是算出来的，
-         *     存进数据只会在下次换布局时被当成用户意图。
+         * @description 节点坐标，**节点中心**（与前端 `LayoutResult.positions` 同一口径）。
+         *
+         *     它存在的意思是"**这一格是用户亲手摆的**"，不是"这是节点该在的地方"：
+         *
+         *       - **自动布局永远不写它**。算出来的坐标存进数据，下次换布局时会被当成用户意图，
+         *         画出来是一团乱麻——这条约束没有变，它只是被说得更准了（原文是"自动布局保存
+         *         时不得携带坐标"，读起来像"坐标永远不该落库"，而实际要禁的是"把算出来的坐标
+         *         落库"）。
+         *       - **用户拖动落地时才写它**，而且是逐个节点写。所以"这张图里哪些格子是人摆的"
+         *         这个问题在数据里有答案：带 `pos` 的那些。没带的仍然按布局算——"保存过一次"
+         *         不会把没拖过的节点固化在旧位置。
+         *       - 于是它天然是**共享状态**：A 摆过的格子随图保存，B 打开时算出来的就是同一格。
+         *         两个人看到同一张图的坐标，靠的就是这一个字段，不需要另一张表。
+         *
+         *     `layout == "manual"` 是它的**准入门**（`MindMapContent.validate_tree` 两条硬拒）：
+         *     非 manual 的图不许带 `pos`，manual 的图至少有一个。所以"这张图有没有人摆过的
+         *     格子"读 `layout` 就够，不用遍历树。
          */
         Position: {
             /** X */
@@ -2770,6 +3329,30 @@ export interface components {
             notice?: string | null;
         };
         /**
+         * SaveReceipt
+         * @description `PUT /mindmaps/{id}` 的响应：一条落库的导图 + **这一次是不是合并出来的**。
+         *
+         *     `merge` 缺省 `None`，所以"没有冲突的普通保存"这条响应与加这一环之前**逐字段
+         *     相同**（前端老版本读到 `merge: null` 不会误判成冲突）。而 `GET /mindmaps/{id}`
+         *     仍然返回 `MapRecord`——读一次图不该带一份"上次保存怎么合的"。
+         *
+         *     为什么不是"新建一个 `POST /mindmaps/{id}/merge` 端点"：客户端**不知道自己
+         *     赶不赶得上**，它只有一个 `version` 与一棵树。判定在服务端，所以在原来的保存
+         *     路径上分叉，而不是让前端先猜一次该调哪个端点——它猜错的形态是"该合并的时候
+         *     走了覆盖，把对方改动抹了"。
+         */
+        SaveReceipt: {
+            /** Id */
+            id: string;
+            /** Version */
+            version: number;
+            /** Content */
+            content: components["schemas"]["MindMapContent-Output"] | components["schemas"]["FishboneContent-Output"] | components["schemas"]["FlowContent-Output"];
+            /** Updated At */
+            updated_at: string;
+            merge?: components["schemas"]["MergeReport"] | null;
+        };
+        /**
          * SaveRequest
          * @description 保存一份导图，**顺带提交这一次保存里攒下的改动日志**。
          *
@@ -2896,6 +3479,8 @@ export interface components {
             metadata?: components["schemas"]["SourceMetadata"];
             /** Content Hash */
             content_hash?: string | null;
+            /** Media Ref */
+            media_ref?: string | null;
         };
         /**
          * SourceKind
@@ -2984,6 +3569,8 @@ export interface components {
             char_count: number;
             /** Url */
             url?: string | null;
+            /** Media Ref */
+            media_ref?: string | null;
         };
         /** SuggestResponse */
         SuggestResponse: {
@@ -3062,6 +3649,149 @@ export interface components {
              * @enum {string}
              */
             direction: "right" | "left" | "both";
+        };
+        /**
+         * TranslateFailure
+         * @description 一批没译成的原因。**逐批报，不逐条**：模型一次给的是一批，整批不合规时
+         *     "哪几条错了"没有意义（错的是那一次输出，不是某一条源文案）。
+         */
+        TranslateFailure: {
+            /** Node Ids */
+            node_ids?: string[];
+            /** Reason */
+            reason: string;
+        };
+        /**
+         * TranslateReport
+         * @description 一次翻译的读数。它是**交付物的一半**：没有它，"这次到底译了什么"只能靠
+         *     界面猜（而界面在下一轮才接）。
+         *
+         *     `skipped` 与 `translated` 分开：跳过有两种（已经是目标语言 / 译文没过期），
+         *     合起来报一个数会让"为什么这次一条都没动"读不出来。
+         */
+        TranslateReport: {
+            /** Map Id */
+            map_id: string;
+            /**
+             * Lang
+             * @enum {string}
+             */
+            lang: "zh" | "en" | "ja" | "ko" | "fr" | "de" | "es" | "ru";
+            /** Lang Label */
+            lang_label: string;
+            /**
+             * Translated
+             * @default 0
+             */
+            translated: number;
+            /**
+             * Skipped
+             * @default 0
+             */
+            skipped: number;
+            /**
+             * Considered
+             * @default 0
+             */
+            considered: number;
+            /**
+             * Glossary Used
+             * @default 0
+             */
+            glossary_used: number;
+            /** Glossary Missed */
+            glossary_missed?: string[];
+            /** Rewritten Tokens */
+            rewritten_tokens?: string[];
+            /**
+             * Detail Deferred
+             * @default 0
+             */
+            detail_deferred: number;
+            /** Failures */
+            failures?: components["schemas"]["TranslateFailure"][];
+            /**
+             * Batches
+             * @default 0
+             */
+            batches: number;
+            /**
+             * Calls
+             * @default 0
+             */
+            calls: number;
+        };
+        /**
+         * TranslateRequest
+         * @description `POST /mindmaps/{id}/translations` 的请求体。
+         *
+         *     `node_ids` 是**可选子集**：一张图可能有一千个节点，而用户常常只改了一支。
+         *     不给就是"这张图的全部节点"。
+         *
+         *     `force` 的语义只有一条：**连没过期的也重译**。它不给 `stale` 开任何后门——
+         *     过期译文本来就是"默认要重译"的那一批。
+         */
+        TranslateRequest: {
+            /**
+             * Lang
+             * @enum {string}
+             */
+            lang: "zh" | "en" | "ja" | "ko" | "fr" | "de" | "es" | "ru";
+            /** Node Ids */
+            node_ids?: string[] | null;
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
+        };
+        /**
+         * TranslationView
+         * @description `GET /mindmaps/{id}/translations` 的响应：这张图在一种语言下的全貌。
+         *
+         *     `total` / `stale` / `missing` 三个数在这里而不是让界面自己数：界面要显示的
+         *     恰恰是"还有几条没译、几条过期了"，而它手里那份 `nodes` 可能是旧的（翻译是
+         *     异步长任务，回执与视图之间隔着一次保存）。
+         */
+        TranslationView: {
+            /** Map Id */
+            map_id: string;
+            /** Map Version */
+            map_version: number;
+            /**
+             * Lang
+             * @enum {string}
+             */
+            lang: "zh" | "en" | "ja" | "ko" | "fr" | "de" | "es" | "ru";
+            /** Lang Label */
+            lang_label: string;
+            /** Nodes */
+            nodes?: components["schemas"]["NodeTranslation"][];
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
+            /**
+             * Translated
+             * @default 0
+             */
+            translated: number;
+            /**
+             * Stale
+             * @default 0
+             */
+            stale: number;
+            /**
+             * Missing
+             * @default 0
+             */
+            missing: number;
+            /**
+             * Glossary Terms
+             * @default 0
+             */
+            glossary_terms: number;
         };
         /** UpdateRequest */
         UpdateRequest: {
@@ -3420,7 +4150,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MapRecord"];
+                    "application/json": components["schemas"]["SaveReceipt"];
                 };
             };
             /** @description Validation Error */
@@ -3451,6 +4181,136 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    map_events_api_mindmaps__map_id__events_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                map_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                    "text/event-stream": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_members_api_mindmaps__map_id__members_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                map_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MapMembers"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    grant_member_api_mindmaps__map_id__members_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                map_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemberGrant"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MapMembers"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_member_api_mindmaps__map_id__members__member_owner__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                map_id: string;
+                member_owner: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MapMembers"];
+                };
             };
             /** @description Validation Error */
             422: {
@@ -3832,6 +4692,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    get_media_api_ingestion_media__digest__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                digest: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -4764,6 +5655,173 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TestModelSettingsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_languages_api_mindmaps__map_id__languages_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                map_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LanguageGuess"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_translations_api_mindmaps__map_id__translations_get: {
+        parameters: {
+            query: {
+                lang: "zh" | "en" | "ja" | "ko" | "fr" | "de" | "es" | "ru";
+            };
+            header?: never;
+            path: {
+                map_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TranslationView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    translate_map_api_mindmaps__map_id__translations_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                map_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TranslateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TranslateReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_glossary_api_mindmaps__map_id__glossary_get: {
+        parameters: {
+            query: {
+                lang: "zh" | "en" | "ja" | "ko" | "fr" | "de" | "es" | "ru";
+            };
+            header?: never;
+            path: {
+                map_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GlossaryView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_glossary_api_mindmaps__map_id__glossary_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                map_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GlossaryRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GlossaryView"];
                 };
             };
             /** @description Validation Error */

@@ -123,8 +123,17 @@ def test_identity_endpoints_are_open(method: str, path: str):
 
 
 def test_a_guest_cookie_is_enough():
-    """游客也算有身份：免费试用三次要求新访客能直接用，不该先逼他注册。"""
-    assert guest().get("/api/mindmaps").status_code == 200
+    """游客也算有身份：免费试用三次要求新访客能直接用，不该先逼他注册。
+
+    2026-12 之后这条的**证据从写换成了读**：游客不能再往 `mindmaps` 写
+    （403 `guest_cannot_save`，判据在路由层、不在门禁），但门禁对他的态度没变——
+    他不是 `anonymous`，所以放行。所以这里断言的是 `GET`（列表，过滤后是空的）
+    与"不是 401"。若哪天有人把这条口径挪进门禁，游客会先拿到 401 `auth_required`，
+    而那个 `code` 的下一步是"刷新页面"——对一个已经有 cookie 的人是错的方向。
+    """
+    response = guest().get("/api/mindmaps")
+    assert response.status_code == 200
+    assert response.json() == []
 
 
 def test_a_session_cookie_is_enough():
@@ -182,15 +191,28 @@ def test_the_public_whitelist_is_small():
 
 
 def test_the_gate_does_not_swallow_the_body():
-    """被挡住时不能先读走请求体：那会让 401 之后的重试变成"空 body"。"""
+    """被挡住时不能先读走请求体：那会让重试变成"空 body"。
+
+    这条用例的第二次重试口径在 2026-12 变过一次，但它要证明的事更强了：
+
+      - 匿名第一次 POST → 401，**门禁在路由之前**；
+      - 同一个 client 拿到游客身份、用**同一份字节**再发一次 → 403
+        `guest_cannot_save`。**403 而不是 422** 是请求体完好的正面证据：body 缺字段
+        会在解析阶段就 422，走到 `_refuse_guest` 说明它完整到达了路由层；
+      - 注册之后第三次发**同一份字节** → 201。401 那次没有消耗掉它。
+    """
+    body = json.dumps({"content": _tree()}).encode()
+    headers = {"Content-Type": "application/json"}
     client = anonymous()
-    response = client.post(
-        "/api/mindmaps",
-        content=json.dumps({"content": _tree()}).encode(),
-        headers={"Content-Type": "application/json"},
-    )
+    response = client.post("/api/mindmaps", content=body, headers=headers)
     assert response.status_code == 401
-    # 同一个 client 拿到游客身份后，**同一份 body 还能正常提交**。
+    # 同一个 client 拿到游客身份后，**同一份 body 还能走到路由层**（403 不是 422）。
     assert client.get("/api/auth/me").status_code == 200
-    retried = client.post("/api/mindmaps", json={"content": _tree()})
+    refused = client.post("/api/mindmaps", content=body, headers=headers)
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["code"] == "guest_cannot_save"
+    # 注册之后用同一份 body 正常落库。
+    assert client.post("/api/auth/register",
+                       json={"username": "gate_body", "password": "password123"}).status_code == 201
+    retried = client.post("/api/mindmaps", content=body, headers=headers)
     assert retried.status_code == 201, retried.text

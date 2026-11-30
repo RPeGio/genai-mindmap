@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<link rel="icon" href="../../frontend/public/brand/favicon.ico">
+<title>Brand 对照</title>
+<style>
+  body { margin: 0; padding: 32px; font-family: "Inter Variable", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; color: #0f172a; background: #f8fafc; }
+  h2 { font-size: 12px; font-weight: 600; color: #64748b; margin: 0 0 12px; letter-spacing: .04em; text-transform: uppercase; }
+  section { margin-bottom: 34px; }
+  .row { display: flex; gap: 28px; align-items: flex-end; flex-wrap: wrap; }
+  .cell { display: flex; flex-direction: column; gap: 8px; align-items: center; }
+  .cell span { font-size: 11px; color: #64748b; white-space: nowrap; }
+  img { display: block; }
+  .pix { image-rendering: pixelated; }
+  .bar { display: flex; align-items: center; gap: 8px; padding: 7px 14px; border: 1px solid #e2e8f0; border-radius: 6px; background: #fff; width: fit-content; }
+  .bar b { font-size: 14px; font-weight: 600; letter-spacing: -.01em; }
+  .bar img { width: 22px; height: 22px; }
+  .tab { display: flex; align-items: center; gap: 7px; padding: 5px 12px 5px 8px; border: 1px solid #dbe2ea; border-radius: 999px 999px 6px 6px; background: #eef1f5; width: fit-content; font-size: 12px; color: #334155; }
+  .tab img { width: 16px; height: 16px; }
+  .dark { background: #0a1905; border-radius: 10px; padding: 16px; display: inline-flex; align-items: center; gap: 14px; }
+  .hint { font-size: 12px; color: #64748b; margin: 10px 0 0; line-height: 1.75; max-width: 64em; }
+  .files { font-size: 12px; line-height: 1.95; color: #475569; }
+  .files code { background: #eef2f7; border-radius: 3px; padding: 1px 5px; font-size: 11.5px; }
+  .s128 { width: 128px; height: 128px; }
+  .s96 { width: 96px; height: 96px; }
+  .s64 { width: 64px; height: 64px; }
+  .s48 { width: 48px; height: 48px; }
+  .s32 { width: 32px; height: 32px; }
+  .s22 { width: 22px; height: 22px; }
+  .s16 { width: 16px; height: 16px; }
+  .row--top { align-items: flex-start; }
+</style>
+</head>
+<body>
+
+<section>
+  <h2>① 定稿的两张位图（应用内只用这两张）</h2>
+  <div class="row">
+    <div class="cell"><img class="s128" src="../../frontend/public/brand/logo-512.png" alt=""><span>logo-512.png @128</span></div>
+    <div class="cell"><img class="s96" src="../../frontend/public/brand/logo-180.png" alt=""><span>logo-180.png @96</span></div>
+    <div class="cell"><img class="s22" src="../../frontend/public/brand/logo-512.png" alt=""><span>@22 顶栏实际尺寸</span></div>
+    <div class="cell"><img class="s16" src="../../frontend/public/brand/logo-512.png" alt=""><span>@16 标签页</span></div>
+    <div class="cell">
+      <div class="bar"><img src="../../frontend/public/brand/logo-512.png" alt=""><b>思维导图</b></div>
+      <span>顶栏实际形态</span>
+    </div>
+  </div>
+  <p class="hint">
+    两张都是你手转/手裁的位图，应用里只引用这两张：<code>logo-512.png</code> 给顶栏标记（CSS 缩到 22px）
+    与 PWA 高分辨率图标，<code>logo-180.png</code> 给 apple-touch-icon。不再有我重绘的 SVG——
+    上一版矢量化在圆角半径、胶囊松弛度与纸上文字的位置上都跟源图有肉眼可见的差距，那个判断是对的。
+  </p>
+</section>
+
+<section>
+  <h2>② 标签页 —— 手转的 favicon.ico（单档 64×64）</h2>
+  <div class="row">
+    <div class="cell">
+      <div class="tab"><img class="s16 pix" src="../../frontend/public/brand/favicon.ico" alt="">思维导图</div>
+      <span>16px 标签页</span>
+    </div>
+    <div class="cell">
+      <div class="tab"><img class="s32 pix" src="../../frontend/public/brand/favicon.ico" alt="">思维导图</div>
+      <span>32px 高分屏</span>
+    </div>
+    <div class="cell"><img class="s64 pix" src="../../frontend/public/brand/favicon.ico" alt=""><span>ico 内的 64</span></div>
+  </div>
+  <p class="hint">
+    这份 <code>favicon.ico</code> 是你手动转的，只有 64×64 一档；浏览器在 16/32 的标签页上会自己缩。
+    单档意味着缩小由浏览器做（各家算法不同），多档意味着每一档都由设计师控制——这是取舍，
+    你已经选了前者，这一版按你的选择走。
+  </p>
+</section>
+
+<section>
+  <h2>③ 深色底</h2>
+  <div class="row">
+    <div class="dark">
+      <img class="s64" src="../../frontend/public/brand/logo-512.png" alt="">
+      <img class="s32" src="../../frontend/public/brand/logo-512.png" alt="">
+      <img class="s16 pix" src="../../frontend/public/brand/favicon.ico" alt="">
+    </div>
+  </div>
+  <p class="hint">带深底的版本在深色场景里会与背景融成一片——这是它作为"应用图标"的固有属性，
+    不是缺陷。真要做暗色顶栏时，需要单独一版无底图形；现在不做。</p>
+</section>
+
+<section>
+  <h2>④ 文件清单</h2>
+  <div class="files">
+    <div><code>logo-512.png</code> — 512×512 透明底，顶栏标记（22px）与 PWA 高分辨率图标</div>
+    <div><code>logo-180.png</code> — 180×180 透明底，apple-touch-icon（iOS 会自己加圆角）</div>
+    <div><code>favicon.ico</code> — 你手转的，64×64 单档</div>
+    <div><code>logo-source.png</code> — 源图 1254×1254，留作存档；应用不引用它</div>
+    <div><code>docs/previews/make-favicon.py</code> — 备用生成器，<b>默认拒绝覆盖</b>你的 ico</div>
+  </div>
+</section>
+
+</body>
+</html>

@@ -24,7 +24,8 @@
 
 | 你要干什么 | 读哪份 | 为什么是它 |
 |---|---|---|
-| 第一次进这个仓库，想把它跑起来 | [README.md](../README.md) | 60 秒跑起来、三道闸的命令、功能状态表、目录导览 |
+| **第一次进这个仓库，想把一张图真的跑出来** | [QUICKSTART.md](QUICKSTART.md) | 五步、每步都能立刻验证（含"不设密钥也能起"那条路）。它是唯一一份**逐步带判据**的上手文档 |
+| 想要一页概览、不想照步骤做 | [README.md](../README.md) | 60 秒跑起来、三道闸的命令、功能状态表、目录导览 |
 | 想知道"它现在到底能做到什么" | [PROJECT-STATUS.md](PROJECT-STATUS.md) | 现状总览，**比任何人的记忆都权威**；`START_HERE.md` 是它的易错点版 |
 | 想知道一次生成从头到尾发生了什么 | [FLOW.md](FLOW.md) | 端到端流程，标着每一段的代码位置 |
 | 想知道某个功能实现了没有 | [FEATURES_AND_OWNERS.md](FEATURES_AND_OWNERS.md) | 逐功能的实现日期、能力与端点，其余文档引它为准 |
@@ -42,6 +43,7 @@
 
 | 你要查的是 | 看哪份 | 一句话 |
 |---|---|---|
+| **我要写申报书**：协作 / 翻译 / 微调 / 图谱 / 多模态这五项各能写什么、不能写什么 | [DELIVERY-STATUS.md](DELIVERY-STATUS.md) | 一张五行总表 + 每行一条能当场跑出数字的命令；「不能写什么」写得比「能写什么」更细，因为那一侧只有我们知道 |
 | 记忆是给谁的、怎么实现、该不该做 | [RESEARCH-AGENT-MEMORY.md](RESEARCH-AGENT-MEMORY.md) → [MEMORY-PROPOSITION.md](MEMORY-PROPOSITION.md) → [EDIT-NO-RETRIEVAL.md](EDIT-NO-RETRIEVAL.md) | 先是 LightMem 调研的取舍，再是"观察→命题"的两级压缩，最后是"改图时该查不该查"的实测 |
 | 鱼骨图为什么不该进结构体检 | [DIAGNOSTIC-TWO-SIDES.md](DIAGNOSTIC-TWO-SIDES.md) → [FISHBONE-CATEGORIES.md](FISHBONE-CATEGORIES.md) → [CHECK-INTERFACE-GAP.md](CHECK-INTERFACE-GAP.md) | 判据分两侧（生成时能发现 / 事后检查看得见），鱼骨类别可定而不可退化的理由，以及那 12 条缺口卡在哪一层 |
 | "代码在、用例绿、产品里没接上"这一类的全部形状 | [WIRING-GAPS.md](WIRING-GAPS.md) → [CHECK-INTERFACE-GAP.md](CHECK-INTERFACE-GAP.md) → [REACHABILITY.md](REACHABILITY.md) | 三处真缺口 → 12 条接口缺口 → 组件从入口到不了的那一档 |
@@ -51,6 +53,7 @@
 | 生成链路为什么切四步、为什么删了又恢复整树 | [ONE-CALL.md](ONE-CALL.md) → [ONE-PATH.md](ONE-PATH.md) | 当前主路径的实测与红线判定，以及那次删除的决策与订正 |
 | 哪份属于哪一档、为什么 | 本文件第三节 + `check_doc_map.py` 的 docstring | 四档的定义与"不设 `dead`"的理由都在那个 docstring 里 |
 | 要给 AI / agent 立规矩 | [AGENTS.md](../AGENTS.md)、[PROMPT-IMPERATIVES.md](PROMPT-IMPERATIVES.md)、`.agents/skills/*/SKILL.md` | 仓库级规范、提示词里的祈使句、三个可复用的改代码套路 |
+| 要重写前端界面、加页面、改布局 | [FRONTEND-REWRITE-PLAN.md](FRONTEND-REWRITE-PLAN.md) → [FRONTEND-REWRITE-HANDOFF.md](FRONTEND-REWRITE-HANDOFF.md) → [USER-GUIDE-DELTA-2026-11-28.md](USER-GUIDE-DELTA-2026-11-28.md) | 先是施工图（令牌 / 路由 / 下沉时序 / 阶段判据），再是现状盘点到行号，最后是真机逐条核出来的需求清单 |
 
 ---
 
@@ -78,14 +81,17 @@
 | reference | `docs/API.md` | API 与数据契约 | — |
 | reference | `docs/ARCHITECTURE.md` | 系统架构设计 | — |
 | reference | `docs/ARCHITECTURE_ADDENDUM.md` | 架构增量附录 | — |
+| reference | `docs/BACKEND-HANDOFF-2026-11-29.md` | 后端配合交接（2026-11-29） | — |
 | entry | `docs/BACKLOG.md` | 待办台账 | — |
 | reference | `docs/BLIND-SCORING.md` | 四维盲评：修复之后重打（20 条 × 4 维） | — |
 | reference | `docs/BRANCH-CAP.md` | 一级分支条数：不设限的来龙去脉，与"按偏好"那套的设计留档 | — |
 | reference | `docs/BRANCH-DIGEST.md` | 一级分支的概括角标：这一支还有多少、讲的是什么 | — |
 | reference | `docs/CHECK-INTERFACE-GAP.md` | 结构体检只收树型：那 12 条鱼骨 / 流程诊断卡在哪一层 | — |
+| reference | `docs/COLD-START.md` | cold-start.spec：从 git clone 到第一张图 | — |
 | reference | `docs/CONTRACT_V2.md` | MindMapContent v2 契约 | — |
 | reference | `docs/CROSS-BRANCH-DUPLICATES.md` | 跨支重复 17 处：逐条分类、D 判据的意图、该改哪一头 | — |
 | reference | `docs/DEEPSEEK-TOOL-APIS.md` | DeepSeek 工具 API 五件套：是什么，以及我们哪些已经有了 | — |
+| reference | `docs/DELIVERY-STATUS.md` | 五项交付状态：一页看清哪句能写、哪句不能写 | — |
 | entry | `docs/DEPLOY.md` | 部署与依赖 | — |
 | reference | `docs/DETAIL-RETRIEVAL.md` | 第三段（写说明）的证据：每个节点在自己那一章内检索 | — |
 | reference | `docs/DETAIL-SCALE.md` | 每段说明写多长：字数要不要随材料量伸缩 | — |
@@ -105,13 +111,17 @@
 | entry | `docs/FLOW.md` | 端到端流程 | — |
 | archive | `docs/FOLD-RETIRED.md` | 折叠退休：为什么"折而不裁"最后还是把内容拿走了 | [VIEW-COLLAPSE.md](VIEW-COLLAPSE.md) |
 | reference | `docs/FREE-MODELS.md` | 免费的模型档：为什么是动态的，以及实测到的东西 | — |
+| reference | `docs/FRONTEND-REWRITE-HANDOFF.md` | 前端全面重写的交接材料（2026-11-29） | — |
+| reference | `docs/FRONTEND-REWRITE-PLAN.md` | 前端重写方案（2026-11-29） | — |
 | reference | `docs/FULL-CONTEXT.md` | 全塞还是按支检索：一次实测与一条被改掉的提示词 | — |
 | reference | `docs/GENERATE-REPAIR-SELFCHECK.md` | 生成收尾的两件便宜事：确定性修复 + 结构自检 | — |
 | reference | `docs/GENERATION-PIPELINE-NOTES.md` | 生成链路的边界与流式：一轮修复记录 | — |
 | reference | `docs/GENERATION-VERIFY.md` | 生成之后的核对：一次搜索能核对到什么程度 | — |
+| reference | `docs/GRAPH-ENTITY-MATCH.md` | 图检索的 query→实体：从泛称到专名，以及重测 | — |
 | reference | `docs/GRAPH-OUTLINE.md` | 第三档骨架：目录不可用时，用图谱定骨架 | — |
 | reference | `docs/GRAPH-SCALE.md` | 图该多大：节点数要不要随材料量伸缩 | — |
 | reference | `docs/GRAPH-TWO-PASS.md` | 图谱两段式：用知识图谱定节点，而不是章节骨架 | — |
+| reference | `docs/GRAPH-ZERO-VERDICT.md` | 「图检索零收益」的复现与真相 | — |
 | reference | `docs/HANDOFF.md` | 交接文档（需要对方知悉或确认的决策） | — |
 | reference | `docs/IMPORT.md` | 导入：把别人的导图变成我们的三种图型之一 | — |
 | entry | `docs/INDEX.md` | 文档索引：人读前两节，机器读第三节 | — |
@@ -128,6 +138,7 @@
 | reference | `docs/LLM-OUTLINE-ACCURACY.md` | PDF 纯文本交给 LLM 分层：准确率实测 | — |
 | reference | `docs/MEMORY-PROPOSITION.md` | 观察 → 命题：两级压缩（只做"记"，不做"学"） | — |
 | reference | `docs/MIXED-SKELETON.md` | 混合材料的骨架：有章节的走章节、没章节的走图谱 | — |
+| reference | `docs/MULTIMODAL-MIX.md` | 多模态混合生成：做到哪、判据是什么 | — |
 | reference | `docs/NEO4J-LOCAL.md` | 这台机器上的 Neo4j：怎么起、怎么确认活着 | — |
 | reference | `docs/NODE-DRAG.md` | 拖动改结构：坐标仍然只有布局一个来源，拖动只表达"关系" | — |
 | reference | `docs/NODE-EDIT.md` | 断关系 / 删除 / 新增节点：三个动作各自的判据 | — |
@@ -143,11 +154,13 @@
 | reference | `docs/PLAN-REWORDING.md` | 计划书纠错：可直接贴进申报书的替换句 | — |
 | reference | `docs/PLAN-VS-IMPLEMENTATION.md` | 计划书与实现的逐项核对 | — |
 | reference | `docs/PLAN.md` | 项目执行计划 v1.4 | — |
+| reference | `docs/PREFS-HANDOVER.md` | 游客注册时继承偏好，登录时不继承 | — |
 | reference | `docs/PROFILE-ISOLATION.md` | 画像方向按导图隔离 | — |
 | entry | `docs/PROJECT-STATUS.md` | 项目现状总览 | — |
 | ai-only | `docs/PROMPT-IMPERATIVES.md` | 提示词里那些祈使句：三问核查、10 条判定、以及一条落地的判据 | — |
 | reference | `docs/PROPOSAL-REPLACEMENTS.md` | 可直接贴进申报书的替换文字（一页版） | — |
 | reference | `docs/PROPOSAL.md` | 项目申报书原文（存档） | — |
+| entry | `docs/QUICKSTART.md` | QUICKSTART：从 git clone 到浏览器里有一张图 | — |
 | reference | `docs/RAG-DECISIONS.md` | RAG 与召回：一轮评估记录与取舍 | — |
 | reference | `docs/REACHABILITY.md` | 第四档：函数被调用了，但那个组件从入口到不了 | — |
 | reference | `docs/RESEARCH-AGENT-MEMORY.md` | LightMem 调研：agent 记忆该怎么实现，我们该不该做 | — |
@@ -165,6 +178,7 @@
 | reference | `docs/TEST-LOAD-SENSITIVITY-TABLE.md` | 负载敏感性实测表（脚本生成，勿手改） | — |
 | reference | `docs/TEST-LOAD-SENSITIVITY.md` | 负载敏感用例的系统性治理：实测表、可算判据、以及该改的是验证口径 | — |
 | reference | `docs/THIN-MATERIAL-BRANCHES.md` | 薄材料上骨架只给两条：现在怎么处置、复跑到了什么 | — |
+| reference | `docs/TRAINING-SAMPLES.md` | 训练样本：edit_events 能变成什么、现在还差多少 | — |
 | reference | `docs/TWO-ARCH-COMPARISON.md` | 同条件对比：整树一次生成 vs 逐支分片 | — |
 | reference | `docs/USER-GUIDE-DELTA-2026-11-28.md` | 用户手册 × 实际界面：差异清单（2026-11-28） | — |
 | entry | `docs/USER-GUIDE.md` | 用户手册：从装好到做出一张有用的图 | — |
@@ -173,6 +187,7 @@
 | archive | `docs/W1_DAY1.md` | W1 开工清单（11/3 – 11/8） | [PLAN.md](PLAN.md) |
 | reference | `docs/WIRING-GAPS.md` | 三处"代码在、用例绿、产品里没接上"——根因、修法与实跑读数 | — |
 | archive | `docs/archive/NEXT-PLAN.md` | 下一步计划书 | [PROJECT-STATUS.md](PROJECT-STATUS.md) |
+| reference | `docs/previews/README.md` | 前端重写 · 样式预览站 | — |
 | reference | `docs/research/AGENT_MINDMAP_RESEARCH.md` | Agent 做思维导图：外部调研汇总 | — |
 | archive | `docs/research/readmes/Fu-Jie__openwebui-extensions.md` | OpenWebUI Extensions | — |
 | archive | `docs/research/readmes/NJUxlj__Travel-Agent-based-on-Qwen2-RLHF.md` | 基于Qwen2.5+LoRA微调+RLHF+RAG的旅游路径规划智能体 | — |

@@ -33,7 +33,20 @@ DATA = BACKEND / "data"
 BLIND = DATA / "blind"
 SAMPLES = Path(__file__).with_name("acc_samples.json")
 BASE_URL = os.environ.get("MINDMAP_LLM_BASE_URL", "https://api.deepseek.com")
-API_KEY = os.environ.get("MINDMAP_LLM_API_KEY", "sk-7961cf33c9c94110b749e800adfb067d")
+# 密钥只从环境变量来（run-backend.bat 设，那个文件不进 git）。
+def _api_key() -> str:
+    """密钥只从环境变量来（`run-backend.bat` 设，那个文件不进 git）。
+
+    模块顶层不取：这道脚本会被 `check_script_hygiene --gate` 的 load 档在
+    干净 checkout 里 import 一次，而那里没有任何 `MINDMAP_*` 环境变量。
+    """
+    key = os.environ.get("MINDMAP_LLM_API_KEY", "").strip()
+    if not key:
+        raise SystemExit(
+            "需要 MINDMAP_LLM_API_KEY。这个脚本不内置密钥；"
+            "用 run-backend.bat 那个环境起，或者先 set MINDMAP_LLM_API_KEY=..."
+        )
+    return key
 MODEL = os.environ.get("MINDMAP_LLM_MODEL", "deepseek-chat")
 
 PAIRS = ["S08", "S09", "S10", "S14"]      # 上一轮判为"跑题"的四条
@@ -87,7 +100,7 @@ def ask(tag: str, text: str, labels: list[str]) -> dict:
         try:
             with httpx.Client(timeout=120) as client:
                 resp = client.post(f"{BASE_URL}/chat/completions",
-                                   headers={"Authorization": f"Bearer {API_KEY}"},
+                                   headers={"Authorization": f"Bearer {_api_key()}"},
                                    json=payload)
                 resp.raise_for_status()
                 data = json.loads(resp.json()["choices"][0]["message"]["content"])

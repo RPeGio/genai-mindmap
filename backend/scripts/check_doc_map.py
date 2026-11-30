@@ -116,7 +116,23 @@ DEFAULT_TIER = "reference"
 NO_SUBSTITUTE = "—"
 
 #: 第三节的一行：`| 档 | 路径 | 题目 | 替代物 |`
-_ROW = re.compile(r"^\|\s*([a-z-]+)\s*\|\s*`([^`]+)`\s*\|\s*(.*?)\s*\|\s*(.*?)\s*\|\s*$")
+#:
+#: 这条正则原来只认**一种排版**：档名全小写（`[a-z-]+`）、路径必须包在反引号里。
+#: 那是"用写法代理存在"：一行 `| Reference | docs/x.md | … |` 明明在表里，正则匹配
+#: 不上 → 走"有一行解析不了" + 顺带把那份文档算成"[遗漏] 没有登记"，**报两处假红**，
+#: 而真因只是一次大小写笔误。
+#:
+#: 现在宽到"档名任意字母"、路径带不带反引号都认。判据不会因此变松：
+#:
+#: - 档名写错**仍然红**，但红在 `check()` 的第 ③ 条（`[档位] … 不在四档里`）——
+#:   那是它该报的那一条。`parse_section` 不再替它报，也不再把整行丢掉；
+#: - 路径少写反引号只是排版，不是错误。判据问的是"这份文档登记了没有"，不是
+#:   "它有没有被反引号括起来"。
+_ROW = re.compile(
+    r"^\|\s*(?P<tier>[A-Za-z][A-Za-z-]*)\s*"
+    r"\|\s*(?:`(?P<quoted>[^`]+)`|(?P<bare>[^|]+?))\s*"
+    r"\|\s*(?P<title>.*?)\s*"
+    r"\|\s*(?P<substitute>.*?)\s*\|\s*$")
 
 #: markdown 行内链接：`[文字](目标)`。只认 http(s) 之外、且以 `.md` 结尾的目标——
 #: 锚点、图片、外链都不属于"导航到另一份文档"。
@@ -254,8 +270,11 @@ def parse_section(text: str) -> tuple[list[Row], list[str]]:
         if not match:
             problems.append(f"登记段有一行解析不了：{line.strip()[:60]}")
             continue
-        rows.append(Row(tier=match.group(1), path=match.group(2),
-                        title=match.group(3), substitute=match.group(4)))
+        # 路径两路取一：带反引号走 `quoted`，不带走 `bare`。两者都空的话（`| reference | | … |`）
+        # 交给判据①报死链，别在这里静默跳过——空路径是错，但要报成"这一份不存在"。
+        path = (match.group("quoted") or match.group("bare") or "").strip().strip("`").strip()
+        rows.append(Row(tier=match.group("tier"), path=path,
+                        title=match.group("title"), substitute=match.group("substitute")))
     return rows, problems
 
 

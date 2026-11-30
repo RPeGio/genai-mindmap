@@ -125,10 +125,18 @@ def _raw_node(data: dict) -> RawNode:
     return node
 
 
-def _parse_node(data: dict, budget: Budget) -> tuple[RawNode, int, bool]:
-    """节点 dict → RawNode 树。返回 `(根, 引用条数, 是否撞硬上限)`。"""
+def _parse_node(data: dict, budget: Budget) -> tuple[RawNode, int, int, bool]:
+    """节点 dict → RawNode 树。返回 `(根, 引用条数, 配图条数, 是否撞硬上限)`。
+
+    **配图只计数、不带进 `RawNode`**：`image.ref` 指向本次材料的 `source_id`，而导入
+    会把节点 id 全部换新、`source_usage` 清空——带进来的引用是一条指向不存在来源的
+    线，契约层（`_scan_tree`）会硬拒整份文件。与 `source_refs` 同一条理由、同一个
+    处置（`normalize.py` 第 ⑤ 条），计数是为了让用户知道**丢了几张图**，而不是让
+    它静默消失。
+    """
     root = _raw_node(data)
     refs = len(data.get("source_refs") or []) if isinstance(data.get("source_refs"), list) else 0
+    images = 1 if isinstance(data.get("image"), dict) else 0
     over_cap = False
     stack: list[tuple[dict, RawNode]] = [(data, root)]
     while stack:
@@ -145,11 +153,13 @@ def _parse_node(data: dict, budget: Budget) -> tuple[RawNode, int, bool]:
             child_node = _raw_node(child)
             if isinstance(child.get("source_refs"), list):
                 refs += len(child["source_refs"])
+            if isinstance(child.get("image"), dict):
+                images += 1
             node.children.append(child_node)
             stack.append((child, child_node))
         if over_cap:
             break
-    return root, refs, over_cap
+    return root, refs, images, over_cap
 
 
 def _raw_edges(body: dict) -> list[RawEdge]:
@@ -185,20 +195,21 @@ def _shape_of(body: dict) -> str:
 
 def _raw_containers(
     items: object, budget: Budget, *, kind: str,
-) -> tuple[list[RawBone] | list[RawStage], int, bool]:
+) -> tuple[list[RawBone] | list[RawStage], int, int, bool]:
     """`bones` / `stages` 数组 → 中间表示。两种容器的差别只有三个字段名。
 
     `kind` 是 `"bone"` 或 `"stage"`。写成一个循环而不是两份：两者的**边界处理
-    完全一样**（根节点也要占一个 budget、子树按同一个 `_parse_node` 读、引用计数
-    累加），唯一的差别是"类别"与"阶段 id"——分两份的结局一定是某天给其中一个补了
-    `budget` 而另一个忘了。
+    完全一样**（根节点也要占一个 budget、子树按同一个 `_parse_node` 读、引用与
+    配图计数累加），唯一的差别是"类别"与"阶段 id"——分两份的结局一定是某天给
+    其中一个补了 `budget` 而另一个忘了。
     """
     bones: list[RawBone] = []
     stages: list[RawStage] = []
     refs = 0
+    images = 0
     over_cap = False
     if not isinstance(items, list):
-        return bones if kind == "bone" else stages, refs, over_cap
+        return bones if kind == "bone" else stages, refs, images, over_cap
     for item in items:
         if not isinstance(item, dict):
             continue
@@ -211,8 +222,9 @@ def _raw_containers(
         if not budget.take():
             over_cap = True
             break
-        root, root_refs, node_over = _parse_node(root_data, budget)
+        root, root_refs, root_images, node_over = _parse_node(root_data, budget)
         refs += root_refs
+        images += root_images
         if node_over:
             over_cap = True
         if kind == "bone":
@@ -228,7 +240,7 @@ def _raw_containers(
                 root=root, old_id=stage_id, edges=_raw_edges(item)))
         if over_cap:
             break
-    return (bones if kind == "bone" else stages), refs, over_cap
+    return (bones if kind == "bone" else stages), refs, images, over_cap
 
 
 def _unwrap(document: object) -> dict:
@@ -259,7 +271,8 @@ def parse(raw: bytes) -> RawMap:
     over_cap = False
 
     if shape == SHAPE_FLOWCHART:
-        stages, refs, over_cap = _raw_containers(body.get("stages"), budget, kind="stage")
+        stages, refs, images, over_cap = _raw_containers(
+            body.get("stages"), budget, kind="stage")
         if not stages:
             # 契约 `FlowContent.stages` 是 `min_length=1`：一份没有任何阶段的"流程图"
             # 不是图。报 unsupported 而不是让它在归一化末尾 422——那时用户拿到的
@@ -270,6 +283,8 @@ def parse(raw: bytes) -> RawMap:
             counters["source_usage"] = len(usage)
         if refs:
             counters["source_refs"] = refs
+        if images:
+            counters["image"] = images
         return RawMap(
             root=None,
             title=_text(body.get("title")),
@@ -283,12 +298,15 @@ def parse(raw: bytes) -> RawMap:
         )
 
     if shape == SHAPE_FISHBONE:
-        bones, refs, over_cap = _raw_containers(body.get("bones"), budget, kind="bone")
+        bones, refs, images, over_cap = _raw_containers(
+            body.get("bones"), budget, kind="bone")
         usage = body.get("source_usage")
         if isinstance(usage, list) and usage:
             counters["source_usage"] = len(usage)
         if refs:
             counters["source_refs"] = refs
+        if images:
+            counters["image"] = images
         return RawMap(
             root=None,
             title=_text(body.get("title")),
@@ -308,13 +326,15 @@ def parse(raw: bytes) -> RawMap:
             "（需要 {title, root: {id, label, children}}）")
 
     budget.take()
-    root, refs, over_cap = _parse_node(root_data, budget)
+    root, refs, images, over_cap = _parse_node(root_data, budget)
 
     layout = body.get("layout")
     diagram_type = body.get("diagram_type")
     theme = body.get("theme")
     if refs:
         counters["source_refs"] = refs
+    if images:
+        counters["image"] = images
     usage = body.get("source_usage")
     if isinstance(usage, list) and usage:
         counters["source_usage"] = len(usage)

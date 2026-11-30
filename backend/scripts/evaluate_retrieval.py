@@ -284,10 +284,14 @@ class Config:
     hybrid: bool
     parent: bool
     library: bool
+    #: 融合口径（`MINDMAP_GRAPH_FUSION`）。空串 = 不设这一维（跑默认值），这样旧基线
+    #: 的 label 逐字不变，`--check` 不会被一个新字段打挂。
+    fusion: str = ""
 
     def label(self) -> str:
-        return (f"{self.source_mode}/hybrid={int(self.hybrid)}"
+        base = (f"{self.source_mode}/hybrid={int(self.hybrid)}"
                 f" parent={int(self.parent)} lib={int(self.library)}")
+        return f"{base} fusion={self.fusion}" if self.fusion else base
 
 
 @dataclass(frozen=True)
@@ -847,6 +851,10 @@ def crossdoc_metrics(
     depth = max(ks)
     hits_cache = cache if cache is not None else {}
     rows: dict[int, list[tuple[float, float, float]]] = {k: [] for k in ks}
+    # 逐条 query 的明细（只留最深那一档）。`--strata` 用它把评测集切成"文本命中 0"与
+    # "文本命中非 0"两半：那两半的差别才是图证据的价值所在——文本做得到的地方它没
+    # 兑换率，做不到的地方才是它该出手的地方。
+    per_query: list[dict] = []
     for group in groups:
         if group["query"] not in hits_cache:
             hits_cache[group["query"]] = _ranked_hits(
@@ -868,6 +876,12 @@ def crossdoc_metrics(
                 len(strict) / total,
                 1.0 if len(strict) == len(per_material) else 0.0,
             ))
+        per_query.append({
+            "query": group["query"],
+            "doc_cover": rows[depth][-1][0],
+            "bridge": rows[depth][-1][1],
+            "full_bridge": rows[depth][-1][2],
+        })
     metrics: dict[str, dict] = {}
     for k in ks:
         values = rows[k]
@@ -876,6 +890,8 @@ def crossdoc_metrics(
             "bridge": round(sum(v[1] for v in values) / len(values), 6),
             "full_bridge": round(sum(v[2] for v in values) / len(values), 6),
         }
+    # `per_query` 是元数据不是 k 档：`k` 键永远是数字字符串，消费方按 `str(k)` 取。
+    metrics["per_query"] = per_query
     return metrics
 
 
@@ -1076,10 +1092,14 @@ def _ranked_hits(
     """跑一次检索，把命中摊成 `[(指纹, start, end)]`（顺序即名次）。"""
     sources = [] if config.library else [material.source for material in dataset.materials]
     search = search_parent if config.parent else search_sources
+    # 融合口径是环境变量驱动的（`graph_search.FUSION_ENV`，这里写字面量是为了不在脚本
+    # 顶层把 neo4j 拖进依赖图）。只在显式给了 --fusion 时才设，未设就等于"跑默认值"。
+    fusion = {"MINDMAP_GRAPH_FUSION": config.fusion} if config.fusion else {}
     with _env(
         MINDMAP_HYBRID_SEARCH=_flag(config.hybrid),
         MINDMAP_PARENT_RETRIEVAL=_flag(config.parent),
         MINDMAP_SOURCE_MODE=config.source_mode,
+        **fusion,
     ):
         hits = search(sources, query, depth, library=config.library)
     return [(id_map.get(hit.source_id, ""), hit.start, hit.end) for hit in hits]
@@ -1098,8 +1118,12 @@ def score_config(
     """
     depth = max(top_k)
     cache: dict[str, list[tuple[str, int, int]]] = {}
+    refs = {material.content_hash: material.ref for material in dataset.materials}
     per_hash: dict[str, list[dict[int, dict[str, float]]]] = {
         material.content_hash: [] for material in dataset.materials}
+    # 逐 case 明细：`--strata` 靠它在**另一份运行**上分桶（"文本命中 0 的那一半"要先
+    # 知道哪些 query 在纯文本路下一条都没落区间）。只留最深那一档，够分桶也不再涨体积。
+    per_case: list[dict] = []
     for case in dataset.cases:
         if case.query not in cache:
             cache[case.query] = _ranked_hits(dataset, config, case.query, depth, id_map)
@@ -1108,7 +1132,15 @@ def score_config(
             for rank, (fingerprint, start, end) in enumerate(cache[case.query], start=1)
             if fingerprint == case.source_hash
         ]
-        per_hash.setdefault(case.source_hash, []).append(evaluate_case(case, ranked, top_k))
+        scores = evaluate_case(case, ranked, top_k)
+        per_hash.setdefault(case.source_hash, []).append(scores)
+        per_case.append({
+            "query": case.query,
+            "source": refs.get(case.source_hash, case.source_hash[:8]),
+            f"recall@{depth}": scores[depth]["recall"],
+            f"coverage@{depth}": scores[depth]["coverage"],
+            f"hits@{depth}": len([rank for rank, _s, _e in ranked if rank <= depth]),
+        })
 
     metrics: dict[str, dict[str, float]] = {name: {} for name in METRIC_NAMES}
     for k in sorted({int(value) for value in top_k}):
@@ -1135,9 +1167,11 @@ def score_config(
         "hybrid": config.hybrid,
         "parent": config.parent,
         "library": config.library,
+        "fusion": config.fusion,
         "cases": len(dataset.cases),
         "metrics": metrics,
         "by_material": by_material,
+        "per_case": per_case,
     }
     # 跨文档套额外算一组「覆盖了几份材料」：`cases` 已经被摊成 (query × 材料) 对，
     # 那一侧的 recall 只回答"每条证据各自命中没有"，回答不了"两份都拿到了没有"。
@@ -1187,6 +1221,11 @@ def _run_matrix(
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "elapsed_seconds": round(time.perf_counter() - started, 2),
         "embedding_configured": bool(embedding_configured()),
+        # 两维可能改变"图路能捞到什么"的开关，进报告：读数离开这两个取值就不可比。
+        "graph_search": os.getenv("MINDMAP_GRAPH_SEARCH", ""),
+        "graph_entity_mode": os.getenv("MINDMAP_GRAPH_ENTITY_MODE", ""),
+        # 融合口径：同一批图命中在两种口径下的席位规则完全不同，读数不可比。
+        "graph_fusion": os.getenv("MINDMAP_GRAPH_FUSION", ""),
         "top_k": sorted({int(value) for value in top_k}),
         "case_count": len(dataset.cases),
         # 无信息检索的地板：真实 recall@1 减去它才是检索自己的贡献。
@@ -1625,14 +1664,35 @@ def _k_list(raw: str) -> list[int]:
     return values
 
 
+def _fusion_list(raw: str) -> list[str]:
+    """`--fusion` 的取值展开。空串 = 不设这一维（跑默认值，label 不带后缀）。"""
+    tokens = [(item or "").strip().lower() for item in (raw or "").split(",")]
+    values: list[str] = []
+    for token in tokens:
+        if not token:
+            continue
+        if token in {"both", "all"}:
+            candidates = ["legacy", "admission"]
+        elif token in {"legacy", "admission"}:
+            candidates = [token]
+        else:
+            raise SystemExit(f"--fusion 只认 legacy/admission/both，收到：{token}")
+        for candidate in candidates:
+            if candidate not in values:
+                values.append(candidate)
+    return values or [""]
+
+
 def build_configs(args: argparse.Namespace) -> list[Config]:
-    """四个维度做**笛卡尔积**，顺序固定：mode → hybrid → parent → library。"""
+    """四个维度做**笛卡尔积**，顺序固定：mode → hybrid → parent → library → fusion。"""
     return [
-        Config(source_mode=mode, hybrid=hybrid, parent=parent, library=library)
+        Config(source_mode=mode, hybrid=hybrid, parent=parent, library=library,
+               fusion=fusion)
         for mode in _mode_list(args.source_mode)
         for hybrid in _bool_list(args.hybrid)
         for parent in _bool_list(args.parent)
         for library in _bool_list(args.library)
+        for fusion in _fusion_list(args.fusion)
     ]
 
 
@@ -1640,7 +1700,8 @@ def configs_from_report(report: dict) -> list[Config]:
     """从基线报告还原配置：`--check` 用它，保证比对两边是同一组开关。"""
     return [
         Config(source_mode=row["source_mode"], hybrid=bool(row["hybrid"]),
-               parent=bool(row["parent"]), library=bool(row["library"]))
+               parent=bool(row["parent"]), library=bool(row["library"]),
+               fusion=row.get("fusion", ""))
         for row in report.get("configs", [])
     ]
 
@@ -1676,6 +1737,18 @@ def _parser() -> argparse.ArgumentParser:
                              "`--rerank` 相同，加上一条：图是**跨机器的外部状态**（Neo4j 在不在、"
                              "图里有什么），不钉住这一维，`--check` 会在配了图的机器上悄悄多一条"
                              "召回通道。Neo4j 不通时 --graph 1 与 --graph 0 逐位相同（降级契约）。")
+    parser.add_argument("--entity-mode", choices=("proper", "legacy"), default="proper",
+                        metavar="proper|legacy",
+                        help="query→实体 的匹配口径（`MINDMAP_GRAPH_ENTITY_MODE`，默认 proper）。"
+                             "proper=从 query 切短语、精确等于图里的实体名；legacy=旧行为（把图里"
+                             "前 500 个名字挨个判断是不是这句话的子序列）。**只在 --graph 1 时有"
+                             "意义**；两种口径并排跑是回答「零收益是嵌入没用还是前置没做对」的"
+                             "唯一办法，见 docs/GRAPH-ENTITY-MATCH.md。")
+    parser.add_argument("--fusion", default="", metavar="legacy|admission|both",
+                        help="融合口径（`MINDMAP_GRAPH_FUSION`）。不填=不设这一维（跑默认值 "
+                             "legacy，与旧基线逐字可比）；`admission`=图证据只在文本席位填不满的"
+                             "缺口上补或换（见 graph_search.fuse_hits 的 docstring）。"
+                             "**只在 --graph 1 时有意义**。")
     parser.add_argument("--top-k", default=",".join(str(k) for k in DEFAULT_TOP_K))
     parser.add_argument("--json", metavar="PATH", help="报告落盘（- 表示 stdout）")
     parser.add_argument("--markdown", nargs="?", const="-", metavar="PATH",
@@ -1690,6 +1763,10 @@ def _parser() -> argparse.ArgumentParser:
                              " both=title+manual 两套并列（默认）。--check 时默认只跑 title")
     parser.add_argument("--ladder", action="store_true",
                         help="跑 query 距离阶梯（量化「标题当 query」的偏差；只对 title 套）")
+    parser.add_argument("--strata", metavar="PATH", default=None,
+                        help="分桶键的来源报告（通常是 --graph 0 那份 JSON）：按它的 "
+                             "bridge@max(k)==0 / full_bridge@max(k)==0 各切一档，多组并排时"
+                             "各报一份。只对 crossdoc 套有效。")
     return parser
 
 
@@ -1704,6 +1781,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     # `--check` 会在"配了图"的机器上悄悄多一条召回通道，基线对比立刻漂 1–2pp 而看不出
     # 原因。要看图的收益就 `--graph 1` 跑一遍再与默认那遍比，与 `--rerank` 完全相同。
     os.environ["MINDMAP_GRAPH_SEARCH"] = args.graph
+    # query→实体的匹配口径。与上面两个开关同一个理由：它改变"图路能捞到什么"，而
+    # `--graph 1` 的读数完全取决于这一步（实测旧口径 71 条图命中里有 0 条落在标注
+    # 区间）。钉住它，`--graph 1` 才是一个可复现的配置而不是"取决于代码当期状态"。
+    os.environ["MINDMAP_GRAPH_ENTITY_MODE"] = args.entity_mode
     # 默认值分两种情形：平时两套都跑（要看见真实那套），--check 只跑 title（回归门槛）。
     suite = args.suite or ("title" if args.check else "both")
     if args.check and suite == "manual":
@@ -1768,6 +1849,8 @@ def main(argv: Sequence[str] | None = None) -> int:
               file=sys.stderr)
 
     bundle = run_suites(datasets, configs, top_k, ladder_suites)
+    # 分桶键来自另一份报告（通常是 `--graph 0` 那次）：四组必须按同一批 query 切。
+    strata = crossdoc_strata(Path(args.strata)) if args.strata else None
     for name in ALL_SUITE_NAMES:
         report = bundle["suites"].get(name)
         if report is None:
@@ -1778,6 +1861,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(render_table(report))
         if name == "crossdoc":
             _print_crossdoc(report)
+            if strata is not None:
+                depth = max(int(value) for value in top_k)
+                rows = _strata_rows(report, strata, depth)
+                report["strata"] = {"buckets": {key: len(value) for key, value in
+                                                strata.items()}, "rows": rows}
+                _print_strata(rows, strata, depth)
         elif "annotations" in report:
             _print_annotations(report["annotations"], top_k)
         if "ladder" in report:
@@ -1837,6 +1926,89 @@ def _describe(report: dict, dataset: Dataset) -> None:
     if not report["embedding_configured"]:
         print("注意：没有 embedding 凭证，hybrid=1 的行实际走纯 BM25，与 hybrid=0 相同"
               "——这是环境事实，不是指标相同。")
+
+
+def crossdoc_strata(path: Path) -> dict[str, set[str]]:
+    """从一份报告里取出两档分桶键，都来自**同一份运行**（通常是 `--graph 0`）。
+
+      - `文本一条没落区间`（`bridge@k == 0`）：这一档里图证据本该是唯一的救命来源，
+        也就是"文本完全做不到"的那个定义。**它可能是空集**——材料够好的时候纯文本路
+        每次都能落到某一段，这时如实报 0 条，不拿别的档冒充。
+      - `文本没拿全两份`（`full_bridge@k == 0`）：文本拿到了但只拿到一半。crossdoc 套
+        的每一问都跨两份材料，所以这一档才是"图还能加分"的那部分现实样本。
+
+    分桶键必须来自另一份运行：四组并排时它们要按同一批 query 切成同一半，否则两组的
+    平均值取的不是同一批样本。
+
+    这也是本轮该换的判据：`recall@k` 对图不敏感（二值量，图命中落区间 0 条时它不可能
+    动），而"文本做不到的地方图能不能救"才是图的价值所在。
+    """
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    suite = (payload.get("suites") or {}).get("crossdoc") or payload
+    for row in suite.get("configs", []):
+        rows = row.get("crossdoc", {}).get("per_query")
+        if rows:
+            return {
+                "文本一条没落区间": {item["query"] for item in rows
+                                     if item["bridge"] <= 0},
+                "文本没拿全两份": {item["query"] for item in rows
+                                   if item["full_bridge"] <= 0},
+            }
+    raise SystemExit(
+        f"{path} 里没有 crossdoc 的逐条明细：分桶要 --suite crossdoc 跑出来的报告"
+        "（title/manual 套没有 bridge 这个量）。")
+
+
+def _strata_rows(report: dict, strata: dict[str, set[str]], depth: int) -> list[dict]:
+    """每个配置 × 每一档的指标。`per_case` 是材料级、`per_query` 是 query 级，所以
+    recall/coverage 按 case 平均、bridge 按 query 平均。"""
+    rows: list[dict] = []
+    for row in report.get("configs", []):
+        per_case = row.get("per_case", [])
+        per_query = row.get("crossdoc", {}).get("per_query", [])
+        for name, wanted in strata.items():
+            cases = [item for item in per_case if item["query"] in wanted]
+            groups = [item for item in per_query if item["query"] in wanted]
+            if not cases:
+                continue
+            rows.append({
+                "label": row["label"],
+                "stratum": name,
+                "cases": len(cases),
+                "queries": len(groups),
+                f"recall@{depth}": round(
+                    sum(item[f"recall@{depth}"] for item in cases) / len(cases), 6),
+                f"coverage@{depth}": round(
+                    sum(item[f"coverage@{depth}"] for item in cases) / len(cases), 6),
+                "bridge": (round(sum(item["bridge"] for item in groups) / len(groups), 6)
+                           if groups else None),
+                "full_bridge": (round(sum(item["full_bridge"] for item in groups)
+                                      / len(groups), 6) if groups else None),
+            })
+    return rows
+
+
+def _print_strata(rows: Sequence[dict], strata: dict[str, set[str]], depth: int) -> None:
+    print()
+    for name, wanted in strata.items():
+        subset = [item for item in rows if item["stratum"] == name]
+        print(f"分层「{name}」（{len(wanted)} 条问法，按**纯文本路**的读数切的）：")
+        if not subset:
+            print("  （这一档在本次材料上是空的——如实报 0 条，不拿别的档冒充）")
+            print()
+            continue
+        table = [["配置", "case", f"R@{depth}", f"COV@{depth}", "bridge", "full_bridge"]]
+        for item in subset:
+            table.append([
+                item["label"], str(item["cases"]),
+                _pct(item[f"recall@{depth}"]), _pct(item[f"coverage@{depth}"]),
+                "—" if item["bridge"] is None else _pct(item["bridge"]),
+                "—" if item["full_bridge"] is None else _pct(item["full_bridge"]),
+            ])
+        widths = [max(len(line[index]) for line in table) for index in range(len(table[0]))]
+        for line in table:
+            print(_pad(line, widths))
+        print()
 
 
 def _print_crossdoc(report: dict) -> None:

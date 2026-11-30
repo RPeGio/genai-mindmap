@@ -173,7 +173,7 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -396,6 +396,17 @@ class Facts:
     backlog_probes: dict[str, str] = field(default_factory=dict)
     #: 台账每条 `blocker_probe` 的读数：**真 = 卡点还在**（与 `probe` 的极性相反）。
     backlog_blockers: dict[str, bool] = field(default_factory=dict)
+    #: ⑤（E 族）环境变量名 → **有非空值**的那几处 env 来源（相对路径）。空值占位不算：
+    #: `.env.example` 里 `MINDMAP_LLM_API_KEY=` 到处都是，把它算成"有"就等于这条闸永远绿。
+    env_values: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    #: E 族真的读到了的来源（相对路径）。CI 与本机不同，差在哪几处要能打印出来。
+    env_sources_read: tuple[str, ...] = ()
+    #: E 族**没读到**的来源：`(相对路径, 为什么)`。本机才有的文件在 CI 上必然在这里，
+    #: 打印而不静默（静默跳过 = 这条闸在 CI 上悄悄比本机弱，最难查的那种不一致）。
+    env_sources_skipped: tuple[tuple[str, str], ...] = ()
+    #: E 族扫到但**抽不出具名变量**的句子：`(路径, 行号, 句子, 缺词)`。不判（判不了），
+    #: 但必须打印——"缺 key"这四个字本身就是这次事故的原句，只是它没写变量名。
+    env_unnameable: tuple[tuple[str, int, str, str], ...] = ()
     #: 探针自身的问题（读不到、结构变了）。非空即红。
     problems: list[str] = field(default_factory=list)
 
@@ -799,6 +810,291 @@ def probe_directions(facts: Facts, tidy_path: Path | None = None) -> None:
         facts.problems.append(f"{_relative(path)} 里找不到 `export type Direction = ...`")
         return
     facts.directions = len(re.findall(r"'[a-z]+'", match.group(1)))
+
+
+# ------------------------------------------------- 缺 key 的断言（E 族）
+#
+# 2026-11-30 的真事故：多模态那一项**功能全做完了**（契约 / 媒体仓 / 生成侧 / 四导出 /
+# 对齐判据），而"模型会不会真配图"**零观测**——文档里写的原因是"本机没有可用 LLM key"。
+# 而 `MINDMAP_LLM_API_KEY` 就躺在 `run-backend.bat` 里，`deepseek-chat` 端点实测真能看图
+# （PNG 走 `image_url` 发过去，读出了截图里的整段中文）。所以"等有 key 再测"从来没有
+# 技术阻塞，那句话是错的。
+#
+# 自评里那句话值得抄在这里：**主因不是"功能好做"，是"确认前提"这一步没被算进任务**；
+# 次因是写"未测"本身让责任合法闭环，而 SCOPE 表允许写未测 → 它不拦人。
+#
+# 这一族判的是**第一件**，而且是三族里最便宜的一种：文档说缺 X，而环境里 X 就有值。
+#
+# 它读的不是 `app/**`，是 env 来源（模板 / 本机 bat / 本机 .env）。三处差别都是刻意的：
+#
+#   ① **空值不算有**。`.env.example` 把二十多个 key 名都写成 `=`，把"名字出现过"算成
+#      "有 key"，这条闸就永远绿——而它要挡的正是"名字在、值是空的、于是没人去查"。
+#   ② **本机来源在 CI 上不存在**（`run-backend.bat` / `backend/.env` 都被 gitignore）。
+#      缺了就 SKIP 并打印，不许静默：静默跳过会让这条闸在 CI 上悄悄比本机弱。
+#   ③ **值只打印长度**。这道闸跑在 CI 日志里，它不能自己变成泄露渠道
+#      （`check_no_secrets.py` 那条规矩同理）。
+#
+# 而它**挡不住**什么，写在这里免得读成万能的：环境里有 key ≠ 跑过。所以它只判
+# "文档与环境矛盾"这一种形态，第二件（"没跑过就当 0"）由 `measure_acceptance.py`
+# 的 `multimodal` 子命令 + 真跑台账判。
+
+#: env 来源：`(相对仓库根的路径, 类别)`。`tracked` 必须在（缺了是探针失效，红）；
+#: `local` 是本机才有的（CI 上必然缺，SKIP 并打印）。
+ENV_SOURCES: tuple[tuple[str, str], ...] = (
+    ("backend/.env.example", "tracked"),
+    ("docker/.env.example", "tracked"),
+    ("run-backend.bat", "local"),
+    ("backend/.env", "local"),
+    ("backend/scripts/start-dev.bat", "local"),
+)
+
+#: `.env` 行：`NAME=VALUE`（允许 `export` 前缀与引号）。
+_ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]{2,})\s*=\s*(.*)$")
+#: `.bat` 行：`set NAME=VALUE` / `set "NAME=VALUE"`。
+_BAT_LINE = re.compile(r"^\s*set\s+\"?([A-Z][A-Z0-9_]{2,})=(.*?)\"?\s*$")
+
+#: 一句里"说缺"的动词。**不含"空"**：`.env.example` 的 `MINDMAP_LLM_API_KEY=` 与
+#: `DEPLOY.md` 里"空（关）"都是在**描述默认值**，不是"我们这儿没有"。
+MISS_WORDS = (r"(?:缺|缺少|缺失|没有|无|未配置|未设置|没配置|没设|拿不到|未提供|"
+              r"不可用|失效)")
+
+#: "这一步没测/没验"的语境词。**只有同时出现它才判**：否则部署文档里那句"不填就
+#: 没有额度"会被判成错话——那是关于部署的当前描述，不是我们的验收归因。
+UNMEASURED_WORDS = re.compile(
+    r"未测|未验|未实测|没有实测|没测|测不了|没法测|未验证|未达标|阻塞|待测")
+
+#: 具名的环境变量名。全大写 + 数字/下划线，至少三段太严（`API_KEY` 只有两段），
+#: 所以按"全大写且长度 ≥3 且含下划线"收——`HF_ENDPOINT` / `DASHSCOPE_API_KEY` 都进来，
+#: 正文里的 `PNG` / `JSON` / `OCR` 不进来。
+_ENV_NAME = re.compile(r"(?<![A-Za-z0-9_])([A-Z][A-Z0-9_]{2,})(?![A-Za-z0-9_])")
+
+
+def _env_value(raw: str) -> str:
+    """一行的值：去引号、去行尾注释、去空白。空串 = 这是占位不是值。"""
+    text = raw.split(" #", 1)[0].strip().strip('"').strip("'")
+    return text.strip()
+
+
+def probe_env_values(facts: Facts, files: tuple[tuple[str, str], ...] | None = None) -> None:
+    """把"环境里哪些变量真的有值"读出来。**只读文本，不读进程环境。**
+
+    为什么不读 `os.environ`：那读的是**跑闸的那个进程**，而这道闸要在 CI 与本机给出一致
+    的结论，本机的 shell 环境还带着别人 `set` 的东西。仓库里能查到的三处（模板 / 本机
+    bat / 本机 .env）才是"这个仓库承诺了什么"的可判部分。真进程环境是另一件事，它属于
+    "跑了没跑"，不归这条闸。
+    """
+    values: dict[str, list[str]] = {}
+    read: list[str] = []
+    skipped: list[tuple[str, str]] = []
+    for relative, kind in (files or ENV_SOURCES):
+        path = REPO_DIR / relative
+        if not path.exists():
+            reason = ("本机才有（gitignore）" if kind == "local"
+                      else "进版本库的模板，缺了说明它被删了")
+            skipped.append((relative, reason))
+            continue
+        try:
+            text = _read(path)
+        except OSError as error:
+            skipped.append((relative, f"读不到：{error}"))
+            continue
+        read.append(relative)
+        pattern = _BAT_LINE if path.suffix.lower() == ".bat" else _ENV_LINE
+        for line in text.splitlines():
+            if line.lstrip().startswith(("#", "::", "REM ", "rem ")):
+                continue
+            match = pattern.match(line)
+            if not match:
+                continue
+            name, value = match.group(1), _env_value(match.group(2))
+            if not value:
+                continue                    # 空占位不算"有"
+            values.setdefault(name, []).append(relative)
+    facts.env_values = {name: tuple(dict.fromkeys(where))
+                        for name, where in values.items()}
+    facts.env_sources_read = tuple(read)
+    facts.env_sources_skipped = tuple(skipped)
+
+
+@dataclass(frozen=True)
+class EnvClaim:
+    """文档里一句"缺 X"（X 具名）或一句"缺 key"（抽不出名字）。"""
+
+    path: str
+    line: int
+    name: str
+    sentence: str
+    missing_word: str
+
+
+def _missing_patterns(name: str) -> tuple[str, str]:
+    """`(名字在后, 名字在前)` 两条近邻正则。**计数与判红共用这一处**。
+
+    近邻是这条判据的全部技术含量：宽了会把"缺省连本机 socket""没有动 `X`"这类**部署
+    描述**判成错话（第一版用 ±40 字，一篇文档报出十几处假红）；紧了会漏掉
+    "缺的是 `X`"这种中间夹了四个字的写法。逐类定的距离：
+
+        缺 / 无 / 未配置 / 未设置 …  中间 ≤10 字（`缺的是 ` = 3、`缺少环境变量 ` = 6）
+        `X` 没配 / 不可用 / 为空     名字后 ≤6 字（"`X`，本机没有" = 6）
+
+    两条都排掉句读 `。，,；;`：跨句的"缺…因此…X"不是一句话，不该连起来读。
+    """
+    escaped = re.escape(name)
+    #: 全字边界：`MINDMAP_PG_PASSWORD` 里含 `PG_PASSWORD`，不加边界会抽出那个更短的名
+    #: （它恰好也在 `start-dev.bat` 里有值，于是报出一处不存在的冲突）。
+    left, right = r"(?<![A-Za-z0-9_])", r"(?![A-Za-z0-9_])"
+    before = (MISS_TAIL + r"[^。，,；;\n]{0,10}?`?" + left + escaped + right)
+    after = (left + escaped + right + r"`?[^。\n]{0,6}?"
+             r"(?:没配|未配置|不可用|为空|缺失|没有)")
+    return before, after
+
+
+def env_claims(files: list[Path], names: Iterable[str] = ()) -> tuple[
+        list[EnvClaim], list[EnvClaim]]:
+    """扫文档，把"说缺某个具名变量"的句子与"说缺但抽不出名字"的句子分开。
+
+    判据三层，缺一不可（三层一起才把"我们没测因为缺"与"部署时你不填就没有"分开）：
+
+      ① 缺词与变量名**近邻**（见 `_missing_patterns` 的距离表）；
+      ② 同一行里还有 `UNMEASURED_WORDS`（未测 / 未验 / 未达标…）——**验收语境**。
+         没有它就是部署文档在描述默认值，那不是错话；
+      ③ 变量名必须是**环境里真有值**的那些（`names`）。文档里"缺 `IMAGE_ATTACHED`"
+         这种提法不是 env，不进来。
+
+    抽不出名字的（"缺 key""没有可用 LLM key"）**不判**——没有锚点就无法机械判定。它们
+    由 `describe_env_claims` 打印出来：这次事故的原句恰好就是这一种，静默丢掉它等于
+    闸门自己学不会那个教训。
+    """
+    named: list[EnvClaim] = []
+    unnamed: list[EnvClaim] = []
+    patterns = {name: re.compile("|".join(_missing_patterns(name))) for name in names}
+    for path in files:
+        relative = _relative(path)
+        try:
+            lines = _read(path).splitlines()
+        except OSError:
+            continue
+        for index, line in enumerate(lines):
+            if not UNMEASURED_WORDS.search(line):
+                continue
+            hit_some = False
+            for name, pattern in patterns.items():
+                match = pattern.search(line)
+                if not match:
+                    continue
+                hit_some = True
+                named.append(EnvClaim(relative, index + 1, name,
+                                      _sentence(line, match.start(), len(match.group(0))),
+                                      match.group(0)))
+            if hit_some:
+                continue
+            # 有"未测"语境、提到 key 一类词、且一个具名变量都抽不出来 → 记下来（不判）。
+            # 也用近邻：`缺凭证` / `没有 key` 才算；`凭证不可用：key 在…` 那种是**正确**
+            # 的说法（它在说"有凭证但失败"），不该混进这张待办清单里。
+            match = NAMELESS_CLAIM.search(line)
+            if match is not None:
+                unnamed.append(EnvClaim(relative, index + 1, "",
+                                        _sentence(line, match.start(), len(match.group(0))),
+                                        match.group(0)))
+    return named, unnamed
+
+
+#: 缺词（编译一次）。`缺(?!省)` 是关键：`缺省` 是 default，一篇文档里有几十个
+#: "缺省"，不排掉它这条闸第一周就会被人关掉。
+MISS_TAIL = (r"(?:缺(?!省)|缺少|缺失|没有|无|未配置|未设置|没配置|没设|拿不到|"
+             r"未提供|不可用)")
+MISS_TAIL_RE = re.compile(MISS_TAIL)
+
+#: **抽不出变量名**的那一类："缺 key""没有可用 LLM key"。近邻 ≤12 字，且缺词只用
+#: "没有/缺/未配置"这一档——`不可用` 不进来：`凭证不可用：key 在` 是在说"有凭证但失败"，
+#: 那是**正确**说法，混进待办清单只会让清单变噪音。
+NAMELESS_CLAIM = re.compile(
+    r"(?:缺(?!省)|缺少|缺失|没有|无|未配置|未设置|没配置|没设)"
+    r"[^。，,；;\n]{0,12}?(?:key|KEY|密钥|凭证|凭据|token)")
+
+#: 这些"名字"是正文里的普通缩写，不是环境变量。它们**不会**进 `_env_claim_rules`
+#: （那一族的名字全部来自 env 文件），这里只是把扫描时的自指撞车挡掉。
+UNMEASURED = frozenset({
+    "MISS_WORDS", "MISS_TAIL", "ENV_SOURCES", "ENV_NAME", "HTTP", "HTTPS", "JSON",
+    "PNG", "OCR", "API", "URL", "URI", "SQL", "DSN", "TTS", "ASR", "LLM", "PDF", "SSE",
+    "JPG", "ONNX", "INT8", "CSV", "HTML", "CSS", "DOM", "WAV", "MP4", "UUID", "SHA",
+    "AST", "P50", "P95", "TODO", "FIXME", "NLI", "BM25", "RAG", "BOM", "CORS", "WAF",
+    "CI", "E2E", "UI", "UX", "TS", "JS", "OK",
+})
+
+
+def _env_claim_rules(facts: Facts) -> list[Rule]:
+    """E 族：**只对"环境里真的有值"的变量生成规则**。
+
+    这一族与反句表有一个刻意的**不对称**：事实为假（环境里没有这个变量）时，它一条规则
+    也不生成——因为那时"缺 X"是**诚实的**，没有可判的冲突。反句表的双向是给"同一件事
+    的正反两种说法"准备的；这里的事实是**存在性**，"不存在"这一侧没有反句可禁。
+
+    禁句与 `env_claims` 用同一对正则（`_missing_patterns`），所以"读数说几处"与"闸红
+    几处"永远同一口径。
+    """
+    rules: list[Rule] = []
+    for name in sorted(facts.env_values):
+        if name in UNMEASURED:
+            continue
+        where = facts.env_values[name]
+        rules.append(Rule(
+            name=f"env_claim:{name}",
+            #: 事实由本文件的探针读，所以 evidence 指它自己：这份文件被删/改名，这条
+            #: 事实的证据也跟着没了（`check_evidence` 会红）。这不是自指漏洞，是
+            #: "探针与事实同源"的记账方式，`_drift_rules` 用的是同一种。
+            evidence="backend/scripts/check_doc_claims.py",
+            kind="observation",
+            holds=lambda facts_, n=name: n in facts_.env_values,
+            expect=lambda _facts, n=name, w=where:
+                f"`{n}` 在 {', '.join(w)} 里有值（值本身不打印：CI 日志不是泄露渠道）",
+            when_true=_missing_patterns(name),
+            #: 入场条件：这一行必须是**验收语境**（未测 / 未验 / 未达标…）。没有它就是
+            #: 部署文档在描述默认值，那不是错话，见 `Rule.line_requires`。
+            line_requires=UNMEASURED_WORDS,
+            #: 这一族最容易被误判成错的，恰恰是**纠正句**（"上一版写的是'本机没有可用
+            #: LLM key…'，那句是错的"）。它不是错话而是历史留档，所以按历史语境放行，
+            #: 并且要看上一行——那类句子的"上一版"常落在前一行。
+            history_excused=True,
+            history_context=True,
+        ))
+    return rules
+
+
+def describe_env_claims(facts: Facts, files: list[Path]) -> list[str]:
+    """E 族的读数：判了几处、抽不出名字几处、跳过几处来源。
+
+    **跳过的来源必须打印**（`run-backend.bat` 在 CI 上不存在）：这条闸在 CI 上比本机弱
+    一格，弱在哪要能看见，否则"CI 绿"会被读成"本机也绿"。
+    """
+    named, unnamed = env_claims(files, facts.env_values)
+    claims = {item.name for item in named}
+    checkable = [name for name in facts.env_values if name in claims]
+    print(f"\n缺 key 的断言（E 族）：读到 {len(facts.env_sources_read)} 处 env 来源"
+          f"（{'、'.join(facts.env_sources_read) or '无'}）")
+    for relative, reason in facts.env_sources_skipped:
+        print(f"    SKIP {relative} —— {reason}")
+    if facts.env_sources_skipped:
+        print(f"    跳过 {len(facts.env_sources_skipped)} 处（本机才有；CI 上这几处"
+              "永远 SKIP，所以 CI 只能判模板那两处——这一点必须可见）")
+    print(f"    文档里说缺的具名变量 {len(claims)} 个"
+          f"（{', '.join(sorted(claims)) or '无'}）；其中环境里**真的有值**的 "
+          f"{len(checkable)} 个 → 红")
+    if unnamed:
+        print(f"    抽不出变量名的句子 {len(unnamed)} 处（**不判**，但不静默——这次事故"
+              "的原句就是这一种）：")
+        for item in unnamed:
+            print(f"      · {item.path}:{item.line}「{item.sentence}」")
+    problems: list[str] = []
+    for relative, kind in ENV_SOURCES:
+        if kind == "tracked" and not (REPO_DIR / relative).exists():
+            problems.append(f"env 模板 {relative} 不见了：它是进版本库的那一份，"
+                            "E 族的事实少一半")
+    if not facts.env_sources_read:
+        problems.append("E 族一处 env 来源都没读到：这条闸此刻什么都没测（不是全绿）")
+    return problems
+
+
 
 
 @dataclass(frozen=True)
@@ -1397,8 +1693,7 @@ def _anchor_candidates(text: str) -> list[tuple[str, bool]]:
         test = _TEST_ANCHOR.match(token)
         if test:
             path = REPO_DIR / test.group(1)
-            exists = path.exists() and test.group(2) in set(
-                _TEST_DEF.findall(_read(path)))
+            exists = path.exists() and test.group(2) in test_names_in(path)
             out.append((token, exists))
             continue
         script = _SCRIPT_ANCHOR.search(token)
@@ -1556,6 +1851,7 @@ def collect() -> Facts:
     probe_gate(facts)
     probe_deploy(facts)
     probe_directions(facts)
+    probe_env_values(facts)
     probe_backlog(facts)
     return facts
 
@@ -1584,6 +1880,21 @@ class Rule:
     pattern: re.Pattern[str] | None = None
     #: `True` 表示这一族允许"历史语境"放行（只给开关默认值一族用）。
     history_excused: bool = False
+    #: `True` 表示"历史语境"要看**上一行**（E 族用）。起因是那种跨行的纠正句：
+    #:
+    #:     上一版写的是"本机没有可用 LLM key
+    #:     （`model_settings` 零行、环境变量无 `MINDMAP_LLM_API_KEY`）"。那把 key 一直…
+    #:
+    #: 缺词与变量名在第二行，而"上一版"在上一行——只看本行前 40 字会把**这句纠正**判成
+    #: 错话。而放宽所有族会让 D 族漏报，所以做成**显式开关**，只有需要的族打它。
+    history_context: bool = False
+    #: 非 `None`：这一行的**入场条件**。命中正则之外还要这一行本身满足它。
+    #:
+    #: E 族用它："缺 X"这句话有两种语义——验收归因（我们没测因为缺）与部署描述（你不填
+    #: 就没有）。两者逐字相同，只能看语境。入场条件是同一行里出现"未测/未验/未达标"，
+    #: 于是 `README` 那句"不设 `MINDMAP_NEO4J_PASSWORD` 就等于没配置"不会被判错——它是
+    #: 关于默认值的正确描述，不是"我们没验"。
+    line_requires: re.Pattern[str] | None = None
     #: 非空：这条规则只在**这一份文档**里判。台账一族用（见 `_backlog_rules`）。
     scope: str = ""
     #: 非空：只在**这几份文档**里判。D 族用（见 `_drift_rules`）——"会漂的数"只管
@@ -1976,6 +2287,11 @@ DRIFT_CANDIDATES: tuple[tuple[str, str, int, str, str], ...] = (
      "「本轮只对 top 慢用例所在的 12 个文件采了单跑读数」"),
     ("docs/W1_DAY1.md", "21 个文件", 1, "accepted", "引用块里的 2026-11-10 快照：352 个 vitest 用例（21 个文件）"),
     ("docs/WIRING-GAPS.md", "107 个文件", 1, "accepted", "那一轮的耗时读数：107 个文件 × 515 名字"),
+    # ---- 交接快照：整份文档的定位就是"写这份时的读数 + 自己现跑的命令"
+    ("docs/FRONTEND-REWRITE-HANDOFF.md", "93 个文件", 1, "accepted",
+     "交接快照：表头写着「本文件写下时的基线（会漂，现跑）」，同一张表的"
+     "「现跑」列给了 `(Get-ChildItem frontend/tests -Filter *.spec.ts).Count`。"
+     "重写开始后这个数必然变，变了也不该判这份文档错——它记录的是重写前的起点"),
     # ---- 真在漂的那两条已经从这张清单里毕业：
     # `docs/EXTERNAL-RELEVANCE.md`「29 条用例」与 `docs/SCRIPT-HYGIENE.md`「128 份」
     # 改成引用式后进了 `DRIFT_SCOPE`（8 → 10 份），从此由 D 族的红管，不再由这张理由表
@@ -2225,6 +2541,8 @@ def scan(facts: Facts, rules: list[Rule], files: list[Path]) -> list[Violation]:
                 forbidden = rule.when_true if holds else rule.when_false
                 if not forbidden:
                     continue
+                if rule.line_requires is not None and not rule.line_requires.search(line):
+                    continue
                 if rule.pattern is not None:
                     hit = _value_mismatch(rule, line, holds)
                     if hit is None:
@@ -2240,6 +2558,10 @@ def scan(facts: Facts, rules: list[Rule], files: list[Path]) -> list[Violation]:
                 elif rule.history_excused \
                         and HISTORY_WORDS.search(line[max(0, start - 40):start]):
                     excused, because = True, "历史语境"
+                elif rule.history_excused and rule.history_context \
+                        and HISTORY_WORDS.search(
+                            (lines[index - 1] if index else "") + line[:start]):
+                    excused, because = True, "历史语境（上一行）"
                 elif NEGATION_WORDS.search(line[max(0, start - 12):start]):
                     # 否定语境："不是开发骨架" 与 "是开发骨架" 逐字相同而意思相反。
                     excused, because = True, "否定语境"
@@ -2251,7 +2573,91 @@ def scan(facts: Facts, rules: list[Rule], files: list[Path]) -> list[Violation]:
 
 # ---------------------------------------------------------------- 证据
 
+#: 兜底判据：只在文件**解析不了**（`SyntaxError`）时用。
+#:
+#: 它原来就是主判据，而它代理的是"`def test_*` 这一种写法"：动态注册的用例
+#: （`globals()["test_x"] = handle`、`module.test_x = handle`、`setattr(module, "test_x", …)`）
+#: 一个都认不出 → "这条事实有运行时用例背书"被判缺失 → **假红**。
+#:
+#: 反方向它也错：`^\s*` + `MULTILINE` 会匹配到**类内/函数内**缩进的 `def test_*`，
+#: 而 pytest 不收集那些 → **假绿**（一个不存在的用例被当成背书）。
 _TEST_DEF = re.compile(r"^\s*(?:async )?def (test_[A-Za-z0-9_]+)\s*\(", re.MULTILINE)
+
+#: 动态注册用例的三种写法里，"名字出现的位置"分别长什么样。
+_SETATTR_NAMES = ("setattr", "globals")
+
+
+def _assigned_test_names(target: ast.expr) -> set[str]:
+    """赋值目标里那个"会变成用例名"的字符串。
+
+    三种写法：
+      - `test_x = handle`（`ast.Name`）
+      - `globals()["test_x"] = handle`（`ast.Subscript`，下标是常量字符串）
+      - `module.test_x = handle`（`ast.Attribute`）
+    下标是变量（`globals()[name] = …`）时判不了——那种情况下名字不在源码里，
+    静态判据本来就没有立足点，退回"看不见"是诚实的。
+    """
+    if isinstance(target, ast.Name):
+        return {target.id} if target.id.startswith("test") else set()
+    if isinstance(target, ast.Attribute):
+        return {target.attr} if target.attr.startswith("test") else set()
+    if isinstance(target, ast.Subscript):
+        index = target.slice
+        if isinstance(index, ast.Constant) and isinstance(index.value, str) \
+                and index.value.startswith("test"):
+            return {index.value}
+    return set()
+
+
+def _setattr_test_names(call: ast.Call) -> set[str]:
+    """`setattr(module, "test_x", handle)` 里的 `"test_x"`。"""
+    func = call.func
+    if not (isinstance(func, ast.Name) and func.id in _SETATTR_NAMES):
+        return set()
+    if func.id == "setattr":
+        candidates = call.args[1:2]
+    else:                       # `globals()["test_x"] = …` 走的是 `_assigned_test_names`
+        return set()
+    return {arg.value for arg in candidates
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+            and arg.value.startswith("test")}
+
+
+def test_names_in(path: Path) -> set[str]:
+    """一个测试文件里**真的会被 pytest 收集**的用例名集合。
+
+    两处差别，都是这条判据的换法（原来只用一条正则）：
+
+    1. **只认模块顶层的 `def`**。缩进在 `class` / 函数里的 `def test_*` 不被收集
+       （`unittest.TestCase` 的除外，但那类名字前面有类的限定，`file::name` 这种锚
+       本来就指不到它），旧正则把它们算成"存在"是假绿。
+    2. **认三种动态注册写法**。旧正则把它们算成"不存在"是假红。
+
+    为什么不换成跑 `pytest --collect-only`：那是另一套实现，能答"这个文件收集出什么"，
+    但要把整个 `app` import 一遍（conftest 会连库、装网络闸），成本几十秒 × 每条背书；
+    更要紧的是它把**收集器失败**与**用例不存在**挤进同一个格子——一个新的假红来源。
+    "两套实现互相对表"这件事本身有价值（D 档），但它的形状是**断言两者一致**，
+    不是拿贵的那一套替换便宜的那一套。所以这里用 AST，比的是"源码里写了什么"。
+    """
+    try:
+        tree = ast.parse(_read(path))
+    except SyntaxError:
+        return set(_TEST_DEF.findall(_read(path)))
+    names: set[str] = set()
+    for node in tree.body:                  # 顶层定义：这才是会被收集的那一层
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name.startswith("test"):
+                names.add(node.name)
+    for node in ast.walk(tree):             # 动态注册：常写在模块级 if / for 里
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                names |= _assigned_test_names(target)
+        elif isinstance(node, ast.AnnAssign):
+            names |= _assigned_test_names(node.target)
+        elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+            names |= _setattr_test_names(node.value)
+    return names
+
 
 
 def check_evidence(rules: list[Rule]) -> list[str]:
@@ -2273,7 +2679,7 @@ def check_evidence(rules: list[Rule]) -> list[str]:
         if rule.kind == "contract" and not test_name:
             problems.append(f"事实 `{rule.name}` 是 contract，但 evidence 没指明用例名")
             continue
-        if test_name and test_name not in set(_TEST_DEF.findall(_read(path))):
+        if test_name and test_name not in test_names_in(path):
             problems.append(f"事实 `{rule.name}` 的背书用例 `{test_name}` 在 {target} 里找不到")
     return problems
 
@@ -2363,13 +2769,16 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     facts = collect()
-    rules = RULES + _switch_rules(facts) + _backlog_rules(facts) + _drift_rules()
+    rules = (RULES + _switch_rules(facts) + _backlog_rules(facts) + _drift_rules()
+             + _env_claim_rules(facts))
     files, problems = doc_files()
     facts.problems.extend(problems)
     if args.facts:
         describe_facts(facts, rules)
         describe_backlog(facts)
         facts.problems.extend(describe_drift_candidates(files))
+        env_problems = describe_env_claims(facts, files)
+        facts.problems.extend(env_problems)
         return 0 if not facts.problems else 1
 
     violations = scan(facts, rules, files)
@@ -2378,6 +2787,7 @@ def main(argv: list[str]) -> int:
     evidence_problems = check_evidence(rules)
     backlog_problems = check_backlog(facts)
     drift_problems = describe_drift_candidates(files)
+    env_problems = describe_env_claims(facts, files)
 
 
     print(f"文档断言与代码一致：{len(rules)} 条事实 / {len(files)} 份文档")
@@ -2398,7 +2808,7 @@ def main(argv: list[str]) -> int:
         print()
 
     stopping = bool(hard or facts.problems or evidence_problems or backlog_problems
-                    or drift_problems)
+                    or drift_problems or env_problems)
     if not args.gate:
         for item in hard:
             print(f"{item.path}:{item.line}: {item.sentence} → 事实 {item.rule.name}：{item.expect}")
@@ -2410,6 +2820,8 @@ def main(argv: list[str]) -> int:
             print(f"台账问题：{problem}")
         for problem in drift_problems:
             print(f"漂移候选：{problem}")
+        for problem in env_problems:
+            print(f"env 来源问题：{problem}")
         if not stopping:
             print("没有命中。")
         return 0
@@ -2435,6 +2847,13 @@ def main(argv: list[str]) -> int:
         print(f"  · [台账] {problem}")
     for problem in drift_problems:
         print(f"  · [漂移候选] {problem}")
+    for problem in env_problems:
+        print(f"  · [env 来源] {problem}")
+    if hard or env_problems:
+        print("\nE 族（说缺某个变量而它其实有值）的处理只有两条路："
+              "① 去用那把 key 把它测掉——\"环境里有\"不等于\"验过\"；"
+              "② 它确实不可用，就把说法改成「环境里有 `X`，但实测不可用（现象/报错）」，"
+              "并写明是哪个进程没拿到它。**不许留着\"缺 X\"**：那句话会让责任合法闭环。")
     print("\n三种处理：改文档让说法与代码一致 / 改代码把事实改回来 / "
           "引用旧说法处加 `<!-- claims-ok: <事实名> 理由 -->`。")
     return 1

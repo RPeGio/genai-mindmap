@@ -40,6 +40,13 @@ MAX_NODE_CHILDREN = 50
 # 再多的画布也读不清——那时用户要的其实是子节点，不是连线。
 MAX_RELATIONS = 200
 
+# 来源摘要（`ContentBase.source_usage`）的条数上限。**给它一个名字是因为第 ③ 环的
+# 合并要读它**：合并对 `source_usage` 取并集而不是按字段覆盖（节点上的 `source_refs`
+# 必须能指回一份来源，否则整树校验会 422），而求并集时必须知道上界在哪——写死在
+# `Field(max_length=50)` 里的话，合并侧只能重复一个 50，两处迟早分叉。
+# 这与上面 `MAX_NODE_CHILDREN` 那条注释是同一条理由。
+MAX_SOURCE_USAGE = 50
+
 # 附加边（`MindMapContent.edges`）的条数上限。200 与 `MAX_RELATIONS` 同口径：
 # 一张 1000 节点的图里"跨父子节点的附加关系"超过 200 条时，画布已经读不清了——
 # 那时用户要的其实是节点，不是连线。
@@ -173,6 +180,36 @@ NODE_COLOR_CSS_PREFIX = "--mind-color-"
 # 节点的图标上限（码点）。emoji 常见 1–4 个码点（`🎯` 是 1，带肤色/ZWJ 的
 # `👨‍👩‍👧` 可以到 8），16 给组合 emoji 留够余量，同时挡住"把一句话塞进图标"。
 MAX_NODE_ICON_CHARS = 16
+
+# 节点配图的 `alt` 上限。**它是必填的**，理由见 `NodeImage`：一张没有 alt 的图，
+# 在导出里是 `![](url)`——读屏软件读到的是空，而"这张图说了什么"正是给节点配图的
+# 全部价值。200 与 `label` 的契约上限同口径：alt 是"一句话说清这张图"，
+# 不是一段描述（描述该写在 `detail` 里）。
+MAX_NODE_IMAGE_ALT_CHARS = 200
+
+# 图片引用串的上限。两种取值都装得下：材料图片的 `source_id`（契约上限 100）与
+# 外部 http(s) 地址（实测正常的图片地址在 100–300 字符）。500 是"带一长串签名参数
+# 的 CDN 地址"的量级，再长就不是一个能打开的地址了。
+MAX_NODE_IMAGE_REF_CHARS = 500
+
+# 外部图片地址的 scheme 白名单。**只有这两种**，与 `source.safe_http_url` 同一份
+# 判据：这个字符串会进 `<img src>` 与 markdown 的 `![](...)`，而 `javascript:` 与
+# `data:` 在这两处都是可执行的。
+IMAGE_REF_HTTP_PREFIXES = ("http://", "https://")
+
+
+def is_external_image_ref(ref: str) -> bool:
+    """这条图片引用是**外部地址**（http/https），而不是材料图片的 `source_id`。
+
+    两种引用共用一个字段（`NodeImage.ref`）而不是拆成两个字段，理由是它们**互斥且
+    完备**：一条引用要么指向本次输入里的一份图片材料，要么指向一个外部地址，没有
+    第三种。拆成两个可选字段会多出"两个都填"与"两个都不填"两种无意义状态，而契约
+    要把它们各判一次。
+
+    判据是 scheme 前缀，与 `safe_http_url` 同一套：这是**放行**用的（外部地址不参与
+    来源校验），所以它必须是白名单而不是黑名单。
+    """
+    return isinstance(ref, str) and ref.strip().lower().startswith(IMAGE_REF_HTTP_PREFIXES)
 
 NodeColor = Literal["blue", "green", "amber", "red", "purple", "teal", "pink", "gray"]
 
@@ -359,8 +396,24 @@ def _fold(text: str) -> str:
 
 
 class Position(BaseModel):
-    """节点坐标。只有 `layout == "manual"` 时有意义——自动布局的坐标是算出来的，
-    存进数据只会在下次换布局时被当成用户意图。"""
+    """节点坐标，**节点中心**（与前端 `LayoutResult.positions` 同一口径）。
+
+    它存在的意思是"**这一格是用户亲手摆的**"，不是"这是节点该在的地方"：
+
+      - **自动布局永远不写它**。算出来的坐标存进数据，下次换布局时会被当成用户意图，
+        画出来是一团乱麻——这条约束没有变，它只是被说得更准了（原文是"自动布局保存
+        时不得携带坐标"，读起来像"坐标永远不该落库"，而实际要禁的是"把算出来的坐标
+        落库"）。
+      - **用户拖动落地时才写它**，而且是逐个节点写。所以"这张图里哪些格子是人摆的"
+        这个问题在数据里有答案：带 `pos` 的那些。没带的仍然按布局算——"保存过一次"
+        不会把没拖过的节点固化在旧位置。
+      - 于是它天然是**共享状态**：A 摆过的格子随图保存，B 打开时算出来的就是同一格。
+        两个人看到同一张图的坐标，靠的就是这一个字段，不需要另一张表。
+
+    `layout == "manual"` 是它的**准入门**（`MindMapContent.validate_tree` 两条硬拒）：
+    非 manual 的图不许带 `pos`，manual 的图至少有一个。所以"这张图有没有人摆过的
+    格子"读 `layout` 就够，不用遍历树。
+    """
     model_config = ConfigDict(extra="forbid")
     x: float = Field(ge=-1e6, le=1e6)
     y: float = Field(ge=-1e6, le=1e6)
@@ -388,6 +441,67 @@ class NodeStyle(BaseModel):
     bold: bool = False
     italic: bool = False
     shape: Literal["rounded", "rect", "pill"] = "rounded"
+
+
+class NodeImage(BaseModel):
+    """节点上的一张图：**引用 + alt**（不是位图本身）。
+
+    ## 为什么是引用，不是"图节点"
+
+    "多模态混合生成"的现实形态是**模型判断某个节点该配材料里的哪张图**，而不是
+    模型画出一张图——这个仓库没有文生图，把它写进契约等于定一个没人能兑现的字段。
+    所以这里存的是一个**指得回来源的地址**，位图本身待在材料的媒体仓里
+    （`app/ingestion/media.py`），与"图片作为材料"共用同一份字节。
+
+    三条不能走的替代路：
+
+      - **不加 `NodeKind = "image"` 的节点类型**。那要改三处遍历（树/流程/鱼骨）、
+        两处渲染、四种导出，而换来的能力与"给节点挂一张图"完全一样——代价是
+        "每个消费者都要学会一个新形状"。而且它会**丢掉标题**：一个纯图节点在画布上
+        没有字，而文字是这张图唯一的可搜、可导出、可评的东西。
+      - **不塞 `style`**（那是导入侧的"用户画的那个颜色/形状"，逐像素还原用）。
+      - **不放 `metadata`**——`Node` 没有这个字段，而"图"是内容不是来源描述。
+
+    ## `ref` 的两种取值，与"图存哪"的答案
+
+      - **本次输入里某份图片材料的 `source_id`**（生成链路的唯一产物）。校验是
+        **结构判**：`_scan_tree` 要求它出现在 `source_usage` 里、且那份来源的
+        `kind == "image"`。于是"模型编一张不存在的图"与"张冠李戴到一份文本文档上"
+        在契约层就被按住，不需要任何语义比较。
+      - **`http(s)://` 绝对地址**（用户手改、或将来接外部图）。不参与来源校验：
+        它不依赖我们的坐标体系。`IMAGE_REF_HTTP_PREFIXES` 是白名单。
+
+    ## 为什么 `alt` 必填
+
+    它是**这张图说了什么**的文字化，而这张导图有三条路会丢掉图本身：导出成 markdown
+    给别人看（图是引用，对方未必能取到）、读屏软件、以及"图没存下来"的部署故障。
+    三条路上 `alt` 是唯一还在的东西。允许 `None` 等于允许一个 `![](...)`，那比没有
+    图更糟：它看起来配了图。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    ref: str = Field(min_length=1, max_length=MAX_NODE_IMAGE_REF_CHARS)
+    alt: str = Field(min_length=1, max_length=MAX_NODE_IMAGE_ALT_CHARS)
+
+    @field_validator("ref")
+    @classmethod
+    def strip_ref(cls, value: str) -> str:
+        """首尾空白折掉；折完全是空串就拒。`"  n_abc  "` 与 `"n_abc"` 是同一个来源，
+        留着空白会表现为"引用明明写了却校验不过"。"""
+        text = value.strip()
+        if not text:
+            raise ValueError("图片引用的地址不能为空白")
+        return text
+
+    @field_validator("alt")
+    @classmethod
+    def fold_alt(cls, value: str) -> str:
+        """折行 + 拒空。换行在导出的 `![](...)` 与 OPML 属性里都会破坏结构，折在
+        契约层比在四个导出函数里各折一次可靠（与 `_fold` 同一条理由）。"""
+        folded = _fold(value)
+        if not folded:
+            raise ValueError("配图的 alt 不能为空")
+        return folded
 
 
 class RelationType(str, Enum):
@@ -537,7 +651,7 @@ class LayoutKind(str, Enum):
     logic = "logic"        # 逻辑结构图（向右缩进的清单，与 vertical 不同）
     timeline = "timeline"
     fishbone = "fishbone"  # L3，不进 v1.0.0 的 UI
-    manual = "manual"      # 用户拖拽后进入，pos 生效
+    manual = "manual"      # 有节点带 pos（用户亲手摆过）；自动布局的图不许进这一档
 
 
 class Edge(BaseModel):
@@ -630,6 +744,15 @@ class Node(BaseModel):
     #
     # 它**不进 `UpdateOp`**：描述来源，不描述内容；能被 op 改就等于能被伪造溯源。
     origin: NodeOrigin = "unknown"
+    # 这一支**被用户收起**了吗。与"这一屏不画它"是两件事：预算铺满（`canvas/view-collapse.ts`
+    # 的 40 上限）与用户点收起看起来一样，但前者是**本机的视图态**——它写在 store 的
+    # `viewCollapsedNodes` 里，切图即清、不落库；后者才是用户意图。
+    #
+    # 于是它在合并里只有一个身份：**用户意图**（第 ③ 环，`mindmaps/merge.py` 把它当普通
+    # 字段做三态 LWW）。写入口目前只有两处——导入（FreeMind 的 `FOLDED`）与规则修复（置
+    # `false`）；前端对这个字段"只做透传保存"，一行都不写它。所以"因为超预算而折叠"被当成
+    # 用户意图广播出去这个故障在数据上不可能发生，而钉住"它确实参与合并"的是
+    # `tests/test_concurrent_edits.py` 的「标题 vs 收起」那一组。
     collapsed: bool = False
     # 视觉元素：语义色 + 图标。**两个都可选、缺省 None**，所以库里所有旧图
     # 不需要迁移脚本就能读进来（与 `note` / `detail` / `expandable` 同一条规矩：
@@ -684,6 +807,25 @@ class Node(BaseModel):
     # 实测代价见 `tools._FLOW_BODY` 的注释（写在 system 里时一个 decision 都没标）。
     role: Literal["step", "decision", "start", "end", "data", "database"] | None = None
     source_refs: list[SourceRef] = Field(default_factory=list, max_length=20)
+    # 这个节点配的一张图（引用 + alt）。**默认 `None`**，所以库里所有旧图不需要迁移
+    # 脚本就能读进来（与 `note` / `detail` / `color` / `role` 同一条规矩）。
+    #
+    # 为什么加在 `Node` 上就够：三种图型（树/流程/鱼骨）共用这一个类——鱼骨的一根骨
+    # 是 `Node`，流程的一个步骤也是 `Node`。所以改一个类，三种形状同时获得配图能力，
+    # 而它们的遍历与渲染一行都不用改（消费者只在"要画图"时才读这个字段）。
+    #
+    # 它**不进 `UpdateOp`**：与 `origin` 同一条理由的弱化版——一条 op 改不了它，是因为
+    # "配哪张图"目前只有生成侧在写；将来要做手动画布改图，该走的是与 `color` / `icon`
+    # 同一批的可编辑字段，那是另一次改动（要同时给前端一个选图手势）。
+    image: NodeImage | None = None
+    # 用户亲手摆过的这一格（契约 `Position`，节点中心）。**可选**，缺省表示"这一格
+    # 由自动布局算"，所以旧图零迁移，而且"保存过一次"不会把没拖过的节点固化。
+    #
+    # 它是**共享状态**而不是视图私有物：随图保存之后，任何客户端打开算出来的都是
+    # 同一格。写入口只有一条——前端 `stores/mindmap.ts::commitNodePosition`（自由
+    # 摆放模式下松手），生成 / 导入的坐标走的是另一条（`importing/normalize.py`
+    # 只在文件自称 manual 时保留）。自动布局**永不写它**，这是"算出来的"与"人摆的"
+    # 能被区分的全部实现。
     pos: Position | None = None
 
     @field_validator("label")
@@ -728,14 +870,32 @@ def _unique_source_ids(source_usage: Sequence[SourceUsage]) -> set[str]:
     return ids
 
 
+def _image_source_ids(source_usage: Sequence[SourceUsage]) -> set[str]:
+    """`source_usage` 里**图片材料**的 source_id 集合。
+
+    `Node.image.ref` 指向材料时，这个集合就是它唯一合法的取值域——"图必须出自本次
+    输入的一份图片材料"这条判据的全部实现。它是**机械可验**的（一次集合查表），
+    也是"跨模态对齐"里唯一不需要人评的那一半（见 `docs/MULTIMODAL-MIX.md`）。
+
+    为什么按 `kind` 而不是按"有没有 media_ref"：`kind` 是来源自称的模态，`media_ref`
+    是"字节存下来了没有"。后者会因落盘失败而为空，而"这份材料是一张图"在那种时候
+    依然成立。用 `media_ref` 当判据，会让磁盘写满的那个部署里所有配图引用一起失效
+    ——那是把存储故障升级成语义故障。
+    """
+    return {source.source_id for source in source_usage
+            if source.kind == "image"}
+
+
 def _scan_tree(
     root: Node, source_ids: set[str], seen: set[str] | None = None,
+    image_sources: set[str] | None = None,
 ) -> tuple[set[str], bool]:
     """遍历一棵子树，返回 `(节点 id 集合, 是否有节点带坐标)`。
 
-    四件事一次做完，因为它们必须在**同一次**遍历里、按同一个顺序判：id 唯一、
+    五件事一次做完，因为它们必须在**同一次**遍历里、按同一个顺序判：id 唯一、
     节点总数 ≤ `MAX_TREE_NODES`、深度 ≤ `MAX_TREE_DEPTH`、`source_refs` 都指回
-    `source_usage`。分成四趟会让错误顺序变，而错误顺序是用户看到的第一句话。
+    `source_usage`、`image.ref` 都指向本次输入里的图片材料。分成五趟会让错误顺序变，
+    而错误顺序是用户看到的第一句话。
 
     `seen` 传入时复用同一份 id 空间——鱼骨图有六根骨、流程图有若干阶段，它们是
     并列的子树而不是一棵树，但**节点 id 必须全局唯一**：前端按 id 建索引，两根骨
@@ -744,8 +904,14 @@ def _scan_tree(
 
     深度仍按**每棵子树**从 1 数：一根骨挂在主骨上，但画布上它是从自己的根展开的
     一列，层数限制针对的正是那个"列"。
+
+    `image_sources` 缺省为空集 = **不许出现材料图片引用**（外部 http(s) 地址仍然
+    放行）。这个缺省是刻意的：调用方忘了传时，表现是"配图引用被拒"而不是"任意
+    source_id 都被放行"。反过来（缺省全部放行）会让这条校验在某一天静默失效，而
+    失效的表现是一张画到别人材料上的图——没有任何地方会报错。
     """
     ids = seen if seen is not None else set()
+    allowed_images = image_sources or set()
     has_position = False
     stack: list[tuple[Node, int]] = [(root, 1)]
     while stack:
@@ -761,6 +927,14 @@ def _scan_tree(
         for ref in node.source_refs:
             if ref.source_id not in source_ids:
                 raise ValueError(f"节点 {node.id} 引用的来源 {ref.source_id} 不在 source_usage 中")
+        if node.image is not None and not is_external_image_ref(node.image.ref):
+            # 材料图片的引用走**同一套**来源校验：它必须指向 `source_usage` 里的
+            # 一份 `kind == "image"` 的来源。这条判据挡的是两件真会发生的事——
+            # 模型编一个不存在的 source_id（所有图都指到空气上），以及模型把
+            # 一份文本文档的 id 写成图（画布上那张图与这一支讲的事毫无关系）。
+            if node.image.ref not in allowed_images:
+                raise ValueError(
+                    f"节点 {node.id} 配的图 {node.image.ref} 不是本次输入里的图片材料")
         stack.extend((child, depth + 1) for child in node.children)
     return ids, has_position
 
@@ -843,7 +1017,7 @@ class ContentBase(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     theme: Theme = Field(default_factory=Theme)
     relations: list[Relation] = Field(default_factory=list, max_length=MAX_RELATIONS)
-    source_usage: list[SourceUsage] = Field(default_factory=list, max_length=50)
+    source_usage: list[SourceUsage] = Field(default_factory=list, max_length=MAX_SOURCE_USAGE)
 
     @field_validator("title")
     @classmethod
@@ -926,10 +1100,20 @@ class MindMapContent(ContentBase):
     def validate_tree(self) -> MindMapContent:
         # 第二层：保存、读取和所有接收导图的接口共用同一关联约束。
         source_ids = _unique_source_ids(self.source_usage)
-        node_ids, has_position = _scan_tree(self.root, source_ids)
+        node_ids, has_position = _scan_tree(
+            self.root, source_ids, image_sources=_image_source_ids(self.source_usage))
 
         # 坐标只在手动布局下有意义：自动布局的图带着历史坐标，换布局时会被
         # 当成"用户想把这个节点放这里"，画出来是一团乱麻。
+        #
+        # 这两条**不是**"坐标不该共享"，恰恰相反：它们是"算出来的坐标"与"人摆的
+        # 坐标"之间的那道墙。墙的一边是自动布局（一个坐标都不许落库），另一边是
+        # 用户亲手摆的格子（`pos` 存在即共享）。所以：
+        #
+        #   - `manual` 只需**至少一个**坐标，不要求每个节点都有——没拖过的节点没有
+        #     `pos`，打开时仍按布局算，"这张图保存过"不会把它们固化在旧位置；
+        #   - 非 `manual` 一个都不许有，所以"这张图有没有人摆过的格子"读 `layout`
+        #     就够，不用遍历树。
         if self.layout is LayoutKind.manual:
             if not has_position:
                 raise ValueError("手动布局至少需要一个节点带坐标")
@@ -1037,11 +1221,12 @@ class FishboneContent(ContentBase):
         # 一份 `seen` 穿到底，节点总数也按六棵子树合计算。
         node_ids: set[str] = set()
         categories: set[str] = set()
+        image_sources = _image_source_ids(self.source_usage)
         for bone in self.bones:
             if bone.category in categories:
                 raise ValueError(f"骨的类别不能重复：{bone.category}")
             categories.add(bone.category)
-            _scan_tree(bone.root, source_ids, node_ids)
+            _scan_tree(bone.root, source_ids, node_ids, image_sources=image_sources)
         _validate_relations(self.relations, node_ids)
         return self
 
@@ -1146,12 +1331,13 @@ class FlowContent(ContentBase):
         # 就是它这一次真正加的那些——比再遍历一遍子树便宜，也不会与那趟遍历
         # 用两套口径算"哪些节点属于这个阶段"。
         stage_edges: list[tuple[str, list[Edge], set[str]]] = []
+        image_sources = _image_source_ids(self.source_usage)
         for stage in self.stages:
             if stage.id in stage_ids:
                 raise ValueError(f"阶段 ID 必须唯一，重复的是 {stage.id}")
             stage_ids.add(stage.id)
             before = set(node_ids)
-            _scan_tree(stage.root, source_ids, node_ids)
+            _scan_tree(stage.root, source_ids, node_ids, image_sources=image_sources)
             stage_edges.append((stage.id, stage.edges, node_ids - before))
         # 边 id 在**两处数组之间**也必须唯一。`_validate_edges` 各自按自己的数组判
         # 唯一性，两批合起来重名它看不见；而前端与树那边一样按 id 建索引，重名的

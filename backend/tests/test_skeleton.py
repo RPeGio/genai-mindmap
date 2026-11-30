@@ -11,18 +11,15 @@ from unittest.mock import patch
 from app.main import app
 from app.ingestion.service import NotSupportedSource, parse_bytes
 from app.contracts.source import SourceKind
+from conftest import session_cookie_header
 
-#: 门禁要求"有身份"。本文件手写 ASGI scope、不经过 `TestClient` 的 cookie 罐，
-#: 所以自己签一个游客 cookie——游客 cookie 是 `<id>.<hmac>`，裸的 32 位十六进制
-#: 已经不算身份了（会被当成坏 cookie，等价于没 cookie）。写死 id 而不是 `uuid4()`：
-#: 出错时日志里那个 id 每次都一样，能一眼看出"是同一个人"还是"换了人"。
-GUEST_ID = "0123456789abcdef0123456789abcdef"
-
-
-def _guest_cookie() -> bytes:
-    """现签一次游客 cookie。签名密钥从连接串（`dsn()`）派生，必须在 DSN 定好之后调用。"""
-    from app.auth import store as auth_store
-    return f"mm_guest={auth_store.sign_guest(GUEST_ID)}".encode()
+#: 门禁要求"有身份"。本文件手写 ASGI scope、不经过 `TestClient` 的 cookie 罐，所以用
+#: `conftest.session_cookie_header()` 现开一条**会话**（它返回 `(b"cookie", ...)` 字节）。
+#:
+#: 2026-12 之前这里签的是游客 cookie。游客现在不能写 `mindmaps`
+#: （403 `guest_cannot_save`），而这个文件里有一张要落库的图，所以身份换成账号。
+#: **写死用户名而不是随机**这一条没变：出错时日志里那个人每次都一样，能一眼看出
+#: "是同一个人"还是"换了人"。
 
 MAP = {
     "title": "测试导图",
@@ -60,7 +57,7 @@ def request(method: str, path: str, body=None):
             # 门禁要求"有身份"。这里手写 scope、不经过 TestClient 的 cookie 罐，
             # 所以直接给一个合法游客 id（32 位小写十六进制）。
             "headers": [(b"content-type", b"application/json"),
-                        (b"cookie", _guest_cookie())],
+                        (b"cookie", session_cookie_header())],
             "client": ("127.0.0.1", 1234), "server": ("127.0.0.1", 8000),
         }
         await app(scope, receive, send)
@@ -117,10 +114,16 @@ class SkeletonTest(unittest.TestCase):
         # 用户上传的文本来源没有原文地址，所以它恒为 null——契约的可选字段在
         # 序列化时会带回默认值，这不算"没原样带回来"。去掉它再比，是为了让这条
         # 用例继续守"原样带回"这件事本身，而不是被一个新默认值绑住。
+        #
+        # `media_ref` 同理（材料图片的字节位置，只有 `kind == "image"` 的来源才有）：
+        # 文本来源恒为 null，同样不算"没原样带回来"。
         restored = json.loads(reloaded)["content"]["source_usage"]
-        self.assertEqual([{k: v for k, v in item.items() if k != "url"} for item in restored],
-                         [usage])
+        self.assertEqual(
+            [{k: v for k, v in item.items() if k not in ("url", "media_ref")}
+             for item in restored],
+            [usage])
         self.assertEqual([item.get("url") for item in restored], [None])
+        self.assertEqual([item.get("media_ref") for item in restored], [None])
 
     def test_optimization_detects_duplicate(self):
         status, raw = request("POST", "/api/optimization/check", {"content": MAP})

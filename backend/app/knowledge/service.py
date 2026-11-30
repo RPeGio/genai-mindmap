@@ -1261,10 +1261,14 @@ def _parent_retrieval_enabled() -> bool:
 # `MINDMAP_GRAPH_SEARCH` 控制"图游走并进检索"（`search_parent` 的两个出口）。
 #
 # **默认 0**：图值不值得进检索要由数字回答，不由设计回答。开关打开时一次检索会多
-# 一次 `entity_degrees` + 至多 `graph_search.MAX_ENTITIES` 条变长路径查询，而图里的
-# 实体精度（`graph_resolve` 的实测：合 7 / 漏 5 / 错 1）决定了这些多出来的证据里有
-# 多少是真关联。没量过之前默认关，与 `MINDMAP_RERANK` 当初"先接线、后翻默认值"的
-# 顺序一致。
+# 一次 `existing_names`（或 `entity_degrees`）+ 至多 `graph_search.MAX_ENTITIES` 条变长
+# 路径查询，而图里的实体精度（`graph_resolve` 的实测：合 7 / 漏 5 / 错 1）决定了这些
+# 多出来的证据里有多少是真关联。**三轮实测（`docs/GRAPH-ENTITY-MATCH.md`）之后默认值
+# 仍然是 0，而理由已经落到最后一条**：query→实体改专名匹配之后落区间 0–2 → 7 条；融合
+# 准入（`MINDMAP_GRAPH_FUSION=admission`）把"图名次从 1 起算"那个隐性插队消掉、把图席位
+# 从 22 降到 16——但三个主指标与 legacy 融合打平，都只值 14 条问法里的 1 条。
+# 原因不在融合也不在匹配，在**精度**：图命中 16 席里 1 条落标注区间（6.3%），文本是 22.1%。
+# 所以在那个比例变过来之前，翻默认值只是把一条已知没有兑换率的通道加进热路径。
 GRAPH_SEARCH_ENV = "MINDMAP_GRAPH_SEARCH"
 
 # 正列举真值，与 `_PARENT_RETRIEVAL_TRUTHY` 同一套写法：改默认值时判定逻辑不用动。
@@ -2653,6 +2657,10 @@ def _with_graph(
     `fuse_hits`：那个融合函数在父块坐标与块坐标上的去重判据不同，自己在里面
     再读一次环境变量就会让"同一批命中在开关翻转的瞬间换了判据"。
 
+    融合口径（`MINDMAP_GRAPH_FUSION`：`legacy` / `admission`）同理在这里读、往下传：
+    两种口径的席位规则完全不同（名次竞争 vs 缺口补位），一次检索里混用会让读数无法
+    归因。默认 `legacy`——准入口径先只用于并排量，量出正收益之前不改生产行为。
+
     `graph_store` 与 `graph_search` 都是**函数内延迟 import**：`service` 是这一层的
     入口，被 agent、脚本、几乎每个测试 import；为了一个默认关着的开关在 import 期
     把 `neo4j` 拖进依赖图，会让"没配图"的部署在 import 阶段就承担它不需要的成本。
@@ -2674,7 +2682,9 @@ def _with_graph(
             sources, question, graph_search.graph_pool(top_k), filters=filters)
         if not graph_hits:
             return text_hits
-        fused = graph_search.fuse_hits(text_hits, graph_hits, top_k, parent=parent)
+        fused = graph_search.fuse_hits(
+            text_hits, graph_hits, top_k, parent=parent,
+            admission=graph_search.fusion_admission())
         logger.debug("图检索：图证据 %d 条 → 融合后 %d 条", len(graph_hits), len(fused))
         return fused
     except (OSError, ValueError, DatabaseError) as exc:

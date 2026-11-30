@@ -101,6 +101,51 @@ jobs:
       - name: 探针脚本卫生
         run: python scripts/check_script_hygiene.py --gate
 
+      # 「这串字符本身是不是凭据」这一类。2026-11-28 的真实漏洞：五个脚本把真
+      # API key 写成了 `os.environ.get` 的默认值，从 11-23 起在公开历史里，其中
+      # 三处被 `docs/` 当复算入口引用。而当时仓库里已有十六道闸——一道都没抓到它，
+      # 发现它的人是用户。
+      #
+      # 原因是那十六道判的都是"代码与说法/接线/覆盖"对不对，没有一道判"这串字符
+      # 是不是凭据"。那是另一类命题，所以需要另一套判据：四档形状（sk-/AKIA/
+      # gh[pousr]_/xox/私钥头、变量名=真值、环境变量字面量默认值、连接串带口令），
+      # 机制与每一档的取舍写在 `scripts/check_no_secrets.py` 的 docstring 里。
+      #
+      # 它是**棘轮**不是绝对零：白名单 `scripts/no_secrets_baseline.json` 逐条写着
+      # "这处形状命中但它是安全的"，与 `acc3/find_unwired.py --gate` 同一套语义
+      # ——新增即红、基线失效也红、缺 reason 红、evidence 丢了红。
+      #
+      # **输出一律打码**（前5+星号+后4）。这不是洁癖：CI 日志会留档，一道为了
+      # 防泄漏而建的闸不能自己变成泄漏渠道。这条有单测钉着。
+      #
+      # 为什么它在这里不需要额外依赖：只 import 标准库（`re` / `json` /
+      # `hashlib` / `subprocess` / `pathlib` / `dataclasses`）。
+      #
+      # 为什么它在干净 checkout 上确定：判据是 `git ls-files` 的清单 + 文件字节，
+      # 不读运行时、不读数据库、不发请求。`ls-files` 天然带上 `.gitignore` 口径，
+      # 所以带真钥的 `run-backend.bat`（被忽略、本机文件）不在扫描范围内——它属于
+      # "别进仓库"，不是"改掉"。
+      - name: 密钥（当前文件）
+        run: python scripts/check_no_secrets.py --gate
+
+      # 上一步只看当前提交。**而今天那五处就是从历史里翻出来的**：它们在
+      # `a7f2dac` 已被改成延迟读，当前文件一处不剩——只扫当前文件的闸门会说"干净"，
+      # 而密钥在那之前已经在公开历史里待了五天，进了别人的 clone。
+      #
+      # 单列一步而不是并进上一步，因为**处置不同**：当前文件里的密钥能改掉，
+      # 历史里的只能 revoke + 换钥。并成一条会让一盏红灯同时说两件事。
+      #
+      # 形态也因此不同：不是"零泄漏"（历史上那几枚永远在，除非重写历史），而是
+      # 棘轮——基线冻结已知指纹，**再出现新的就红**。它抓的正是"密钥进来又删掉"
+      # 那种当前文件扫描永远看不见的形状。
+      #
+      # 全量历史实测 4.9 秒（918 提交 / 4053 文本 blob），前提是上面那个 checkout
+      # 已经是 `fetch-depth: 0`。基线里的 `pending-rotation` 条目不判红，但每次
+      # 运行都会把"这枚钥还没换"打印出来——把未处置判红会让人关掉这道闸，把未处置
+      # 写成 revoked 则是撒谎。
+      - name: 密钥（历史）
+        run: python scripts/check_no_secrets.py --history --gate
+
       # 「文档说的事与代码对不对」这一类，一天之内撞了五次（`mindmap_generate` 被写成
       # "已删除"、`knowledge/search` 被写成"仍是桩"、写成"没有登录/权限"、"开发骨架"、
       # "画布只有一套布局"）。它们不会让任何用例变红：用例钉的是**代码**，错的是
@@ -121,6 +166,25 @@ jobs:
       # pytest 的更有指向性（直接指出哪句话、与哪条事实冲突、凭什么）。
       - name: 文档断言与代码一致
         run: python scripts/check_doc_claims.py --gate
+
+      # 「核心断言有没有被观测过」这一类。上面那道闸判「文档与环境矛盾」（比如写着
+      # "缺某个 key"而那个 key 就在 env 来源里），它判不了更常见的另一种：**功能做完了，
+      # 而判据从没被真跑检验过**——报告里写"配图 0 条"，读者分不清那是读数还是空白。
+      #
+      # 判据是三档（`scripts/measure_acceptance.py` 的 `multimodal` 子命令）：
+      #   MISSING(2) 台账不存在 / 坏行 / 采样 < 3 —— 这不是 0 条配图，是没测过
+      #   ZERO(1)    台账在、采样够、合计 0 条配图 —— 这是读数，模型确实没配
+      #   OK(0)      有台账、采样够、配图 > 0
+      #
+      # **在这一步上 CI 会打印 SKIP 并以 0 退出**，因为台账落在 `backend/data/`
+      # （gitignore），干净 checkout 里没有它。这不是"CI 更宽松"，是"CI 上没有可测的
+      # 东西"：把它判红等于要求 CI 先真跑一次模型。但 SKIP 会**打印出来**——静默跳过
+      # 会让"CI 绿"被读成"本机也绿"，而那种误读正是这条判据要防的。
+      #
+      # 台账由 `scripts/measure_multimodal_mix.py --record` 写（谁真跑了生成，谁记账；
+      # 手工登记不做——手工登记靠记性，而这件事的整个教训就是"记性不算判据"）。
+      - name: 真跑台账（配图有没有被观测过）
+        run: python scripts/measure_acceptance.py multimodal --require-observed
 
       # 「哪份文档该看、哪份已经过期」这一类。上面那道闸判的是"文档说的与代码做的是不是
       # 同一件事"，它判不了"读者会不会先读到一份过期的文档"——而本轮撞的就是这个：
@@ -143,24 +207,126 @@ jobs:
 
       # 「这个诊断码有没有事后出口」这一类，机制与取舍在
       # `scripts/check_diagnostic_sides.py` 的 docstring 里。它把 `app/**/*.py` 里所有
-      # `Diagnostic(code=...)` 按文件分区，凡是**只在 `check()` 之外**产生的码（生成侧
+      # `Diagnostic(...)` / `_Verdict(...)` 构造中的码（AST；关键字与位置参数、三元、
+      # 函数内局部变量都认）按文件分区，凡是**只在 `check()` 之外**产生的码（生成侧
       # 写得出来、用户点「检查结构」时看不见），都必须在
       # `docs/DIAGNOSTIC-TWO-SIDES.md` 里有一份判定，否则红。
       #
       # 为什么这里**不需要额外依赖、也不 import `app`**：那一半是运行期的（把
-      # `backend/data/acc_trees*` 下 72 棵真树跑一遍 `check()`），而 `data/` 不进 git
+      # `backend/data/acc_trees*` 下真树跑一遍 `check()`），而 `data/` 不进 git
       # （`.gitignore` 里 `data/`），CI 的干净 checkout 上一个真树都没有。脚本因此
       # 先看有没有树、没有就**声明"运行期未测量"**而不是打印"产出 0 个码"，并且整段
-      # 不 import `app`——判据只剩 `app/**/*.py` 的字面量与 `docs/` 的文本，纯标准库。
+      # 不 import `app`——判据只剩 `app/**/*.py` 的语法树与 `docs/` 的文本，纯标准库。
       # 要跑运行期那一半在本机跑（有真树时它自己就会跑）。
       #
-      # 放在「文档断言」之后：两条都是静态文本/文档判据，也都是"关于代码的话"与代码
-      # 对不对得上；读数是本地与干净 checkout 逐行一致（72 条 other_only 两侧相同）。
+      # **读数不写在这条注释里**：几个码、几条 other_only 都是脚本现算的，本地与干净
+      # checkout 结论相同（它只读文本与 AST）。上一轮把"72"写在这里，而那一轮的判据
+      # 本身漏了 12 个码——手写数比没有数更容易骗人。
       - name: 诊断码两侧覆盖
         run: python scripts/check_diagnostic_sides.py --require-documented
 
-      # env 里的 DSN 必须显式给：conftest 的默认值指向开发机的
-      # postgresql://postgres@127.0.0.1:55433/mindmap_test（那是本机自定义端口，
+      # 「这道闸红过一次吗」这一类。上面每一条判据都有两种脆性：**形状型的**（"判定
+      # 必须写在 §二 那张表里"）能靠检查形状挡住；**语义型的**（"这一句文档和这份代码
+      # 说的是不是一件事""这个 locale 下 `is` 还成不成立""只查码名算不算查过"）没有
+      # 形状可查——它唯一能自证的方式是**反例**：把应当相反的输入喂进去，看它是不是
+      # 真的红。本仓已经有过三次"闸是绿的但它没在判"，三次都是人肉发现的；其中最贵的
+      # 一次是 `check_diagnostic_sides.py` 的 4 条用例全都断言"判据返回了问题列表"，
+      # 于是 12 个诊断码从名单里静默消失、闸一直绿。
+      #
+      # 判据三层都由 AST 现算，没有手写名单：谁是闸（`check_*` / `acc3/*` 里有非零
+      # 退出路径的，加上 `measure_*` 里带 `--gate` / `--require-*` 且 `store_true` 的）；
+      # 谁算了反例（`tests/` 里名字含 reject/red 且**断言入口非零退出**的用例）；
+      # 不接受什么（只断言内部函数返回问题列表的形态）。机制与取舍在
+      # `scripts/check_gate_rejects.py` 的 docstring 里，四档分类与自评在
+      # `docs/DIAGNOSTIC-TWO-SIDES.md` §七/§八。
+      #
+      # 为什么它自己在名单里：它也有 `--gate`，所以它也要有一条"断言它会红"的用例
+      # （`tests/test_rejects_gate_rejects.py`）——否则它在违自己的规矩。
+      #
+      # 为什么这里是确定性的：判据是 `scripts/` 与 `tests/` 的 AST，只 import 标准库
+      # （`ast` / `argparse` / `pathlib`），不读运行时、不读数据库、不发请求、不读 git
+      # 状态。所以干净 checkout 上与本地结论相同。
+      - name: 每条闸都有 rejects 用例
+        run: python scripts/check_gate_rejects.py --gate
+
+      # 「DDL 与补列表说的是不是同一件事」这一类。2026-11-28 合并 PG 那一版时，对方的
+      # `schema.py` 是从四天前的 base 抄的：没有本仓新增的 `edit_events.parent_id`，
+      # 于是 `edits.record()` 的 INSERT 抛 `no such column`、被它自己的 `except` 吞成
+      # 一条 warning——**编辑事件静默丢失**，现象只是"改动统计一直是 0"。当时只有
+      # "读代码 + 对照 `_ensure_columns`"找得到，没有闸。
+      #
+      # 判据四条，全静态、不连库（机制与取舍在 `scripts/check_schema_columns.py` 的
+      # docstring 里）：补列表的表名 ∈ DDL、补列表的列名 ∈ 该表、方向单向
+      # `INCREMENTAL ⊆ DDL`、以及 `ensure_columns(...)` 的每处字面量补列也在 DDL 里。
+      #
+      # 第五条判据是这一轮从全仓扫描里挑出来真做成闸的那条：**同一个表名在 ≥2 处
+      # `CREATE TABLE` 时列集合必须相同**。实测 16 张表各被建两遍（`schema.py` 一份、
+      # 各模块 `ensure_schema` 一份），而生产的表只由前者建——另一份从来不被执行，
+      # 改它不会让任何用例变红。`schema.py` 的注释写着"改列时两处一起改"，而那句
+      # 注释守了它很久，直到合并那天没人读到它。
+      #
+      # 为什么它是确定性的：判据是 `app/**/*.py` 的**语法树 + SQL 字符串文本**（f-string
+      # 里的表名由模块级常量解析），不 import `app`、不连库、不发请求、不读 git 状态；
+      # 路径一律以 `__file__` 为锚。所以干净 checkout 上与本地结论相同。
+      #
+      # 放在「每条闸都有 rejects 用例」之后：那一步保证这道新闸自带反例用例
+      # （`tests/test_rejects_schema_columns.py` 四条 reject + 两条正例）。
+      - name: DDL 与补列表一致
+        run: python scripts/check_schema_columns.py --gate
+
+      # 「注释里反引号写到的符号还在不在」这一类。本仓对 `import` 目标早有这道闸
+      # （上面「探针脚本卫生」的 `imports` 档：`from app.x import y` 里的 `y` 必须
+      # 还在）。对**注释里提到的符号**没有——于是 `schema.py` 那句"对照旧的那个补列
+      # 函数"在函数改名之后仍然读得通：语法没坏、逻辑没坏，只是路标指向上一版地图。
+      #
+      # 判据四步（机制与取舍在 `scripts/check_comment_symbols.py` 的 docstring 里）：
+      # 取注释与 docstring 里的反引号片段 → 分形状（符号/开关/路径/散文/提交号）→
+      # 按**载体**解析（AST 定义名 + 模块表 + 代码词汇 + 标准库名 + 邻树词汇）→
+      # 归档到四档进闸（cross 跨载体指错 / case 用例名不存在 / renamed 改名残留 /
+      # declared 声明句旁），其余归 unjudged **不判**。
+      #
+      # 「符号不存在」与「我这个扫描器认不出」是两件事，分开打印：unjudged 那一档
+      # 只出现在 `--report` 的读数里。判不了就说判不了，不许静默。
+      #
+      # 它是**棘轮**（与 `acc3/find_unwired.py --gate` 同一套语义）：基线
+      # （`scripts/comment_symbols_baseline.json`）逐条写着"这条为什么可以不存在"
+      # （散文词 / 历史遗留 / 别处定义但扫描器认不出），新增即红、基线失效也红、
+      # 缺 reason 红、evidence 丢了红。
+      #
+      # 为什么它在这里是确定性的：判据是 `app/**` `scripts/**` `tests/**` 的**注释、
+      # docstring 与语法树**，加上 `frontend/src`、`deploy`、`.env.example` 的文本
+      # token 与运行期取到的标准库名表；不 import `app`、不连库、不发请求、不读 git
+      # 状态，路径一律以 `__file__` 为锚。所以干净 checkout 上与本地读数一致。
+      #
+      # 放在「DDL 与补列表一致」之后：那一步保证这道新闸自带反例用例
+      # （`tests/test_rejects_comment_symbols.py` 四条 reject + 两条正例）。
+      - name: 注释里的符号
+        run: python scripts/check_comment_symbols.py --gate
+
+      # 「一个口径被写了两遍，靠一句'同源'记着」这一类里最硬的一种：**正文指纹**。
+      # 解析层（`app/ingestion/service.py` 的 `write_content_hash`）与检索层
+      # （`app/knowledge/library.py` 的 `content_hash`）各自写着同一行 sha256，
+      # 前者的 docstring 明说这是复制而不是复用（解析层不该反向依赖检索层）。
+      #
+      # 分叉是静默的：入库一律按正文重算，只记一条 warning——于是"每份材料都
+      # warning"与"真的有一份对不上"在日志里是同一个形状。而漂移方向现成：
+      # `vector_cache.text_hash` 就是同一个 sha256 取前 32 位（缓存键），
+      # "顺手统一"是一次改完所有用例仍绿的改动（现有用例断言的是 `== sha256(字面量)`，
+      # 两个实现同时漂时照样绿）。
+      #
+      # 判据三条（机制与三次变异验在 `scripts/check_source_hash_sync.py` 的 docstring
+      # 与 `docs/SCRIPT-HYGIENE.md`）：① 12 份正文喂两条实现、指纹逐字相等（空白那批
+      # 必须是 None）；② 两处判空都走 `strip()`；③ 写 `content_hash` 的位置只有一个。
+      #
+      # 为什么它是确定性的：判据是**两个纯函数**（不连库、不读 `data/`）加 `app/**`
+      # 的语法树；`MINDMAP_*` 环境变量不参与。所以干净 checkout 上与本地一致。
+      #
+      # 放在「注释里的符号」之后：那一步保证这道新闸自带反例用例
+      # （`tests/test_rejects_source_hash_sync.py` 五条 reject + 三条正例）。
+      - name: 正文指纹两份实现
+        run: python scripts/check_source_hash_sync.py --gate
+
+      # env 里的 DSN 必须显式给：conftest 的默认值指向开发机的      # postgresql://postgres@127.0.0.1:55433/mindmap_test（那是本机自定义端口，
       # 为了不跟系统装的 PG 抢 5432），CI 的 service 映射在标准 5432 上、且要求
       # 口令。漏了这一行不会被 skip，而是每条用例都在 fixture 里连接失败。
       - name: Test

@@ -1,11 +1,16 @@
-"""最小数据隔离：导图**读共享、写限主**，运行记录**只本人可见**。
+"""最小数据隔离：导图**列表按成员、单图读共享、写限主**，运行记录**只本人可见**。
 
 口径来自产品决定（不是实现顺手）：
-- 导图是团队产物，登录之后能看别人的图才谈得上协作；改别人的图则必须是创建者。
+- 导图是团队产物，**拿到 id 就能看**别人的图才谈得上协作（分享链接）；而"我的历史"是
+  一个**陈列**，里面出现别人的图是明文的数据问题——所以列表按成员判，单图读不判。
+  这条分叉（unlisted 而不是 private）写在 `router.get_map` 与 `router.list_maps` 上。
+- 改别人的图则必须是创建者，或者被授了 `write` 档。
 - `runs` 是过程记录（还没保存的树、模型的思考、失败原因），属于发起者本人。
   它的可见性口径与导图**刻意不同**，两处放在一起看才不会以为哪个写错了。
 
-这两条合起来的效果：`GET /api/mindmaps` 对所有人一样，`PUT` 只对创建者成功。
+这三条合起来的效果：`PUT` 只对创建者/`write` 成员成功、`GET /api/mindmaps` 只列自己的、
+`GET /api/mindmaps/{id}` 对任何有身份的人都是 200。**列表隔离的详细用例在
+`tests/test_map_isolation.py`**——这里只有"读共享"的那一半，因为它是本文件原有的口径。
 """
 from __future__ import annotations
 
@@ -61,11 +66,16 @@ def _create(client: TestClient, title: str = "共享的图") -> dict:
     return response.json()
 
 
-# ---------------------------------------------------------------- 读共享
+# ---------------------------------------------------------------- 单图读共享
 
 
-def test_anyone_with_an_identity_can_read_someone_elses_map():
-    """读共享：B 能打开 A 的图。团队协作的前提。"""
+def test_anyone_with_an_identity_can_read_someone_elses_map_by_id():
+    """单图读共享：B **拿着 id** 能打开 A 的图。团队协作/分享链接的前提。
+
+    它与"列表按成员过滤"不矛盾：列表是陈列，寻址是"我知道这个 id"。把这条也收紧，
+    "把链接发给同事看一眼"就不成立了——那是 unlisted 变成 private 的差别。
+    列表那一侧见 `tests/test_map_isolation.py`。
+    """
     alice, bob = _register("iso_alice"), _register("iso_bob")
     created = _create(alice)
     response = bob.get(f"/api/mindmaps/{created['id']}")
@@ -73,15 +83,18 @@ def test_anyone_with_an_identity_can_read_someone_elses_map():
     assert response.json()["content"]["title"] == "共享的图"
 
 
-def test_the_list_is_the_same_for_everyone():
-    """列表不做过滤：过滤了，"能看别人的图"就只对拿到链接的人成立。"""
+def test_the_list_shows_only_what_i_can_read():
+    """列表按成员判：A 与 B 各建一张，各自的「我的历史」里只有自己那张。
+
+    这条用例原来的断言方向是**反的**（"两个人拿到同一份 id 集合"），2026-11 的隔离把
+    它翻掉了：真库实测 29 张图 / 6 个 owner，一个游客打开抽屉能看到 24 张无主 + 5 张
+    别人的游客图。列表隔离的详细用例在 `tests/test_map_isolation.py`。
+    """
     alice, bob = _register("list_alice"), _register("list_bob")
-    _create(alice, "甲")
-    _create(bob, "乙")
-    ids_alice = {item["id"] for item in alice.get("/api/mindmaps").json()}
-    ids_bob = {item["id"] for item in bob.get("/api/mindmaps").json()}
-    assert ids_alice == ids_bob
-    assert len(ids_alice) == 2
+    mine_a = _create(alice, "甲")
+    mine_b = _create(bob, "乙")
+    assert {item["id"] for item in alice.get("/api/mindmaps").json()} == {mine_a["id"]}
+    assert {item["id"] for item in bob.get("/api/mindmaps").json()} == {mine_b["id"]}
 
 
 # ---------------------------------------------------------------- 写限主
@@ -118,14 +131,36 @@ def test_a_forbidden_update_does_not_leak_the_version():
     assert stale.status_code == 403
 
 
-def test_a_guest_can_create_and_owns_what_it_creates():
-    """游客能创建，归到他那台浏览器；换个游客就改不了。"""
+def test_a_guest_cannot_create():
+    """游客**不能**建图：三个写方法一律 403 `guest_cannot_save`。
+
+    这条用例的前身是 `test_a_guest_can_create_and_owns_what_it_creates`——那个断言
+    曾经是真的（游客能建、owner 以 `guest:` 开头、换个游客就改不了），**那一段历史
+    留在真库里**：29 张图里有 5 张 `guest:` 行。2026-12 把写入口关了，理由见
+    `mindmaps/router.py::_refuse_guest`：那些行没有任何读者。
+
+    断言保留"三个写方法"的形状而不是只测 POST，因为判据是**三处装饰器**而不是一个
+    中间件——只测一个的话，另外两处漏挂会一直绿。`PUT` 打一个**不存在**的 id 仍然
+    是 403（而不是 404）也很关键：它证明判据在写入口最前面，不是靠归属判据兜底。
+    """
     first, second = _guest(), _guest()
-    created = _create(first, "游客的图")
-    assert first.put(f"/api/mindmaps/{created['id']}",
-                     json={"version": 1, "content": _tree("改过")}).status_code == 200
-    assert second.put(f"/api/mindmaps/{created['id']}",
-                      json={"version": 1, "content": _tree("别人")}).status_code == 403
+    attempts = (
+        ("POST /api/mindmaps", first.post, "/api/mindmaps",
+         {"content": _tree("游客的图")}),
+        ("PUT /api/mindmaps/{id}", first.put, "/api/mindmaps/does-not-exist",
+         {"version": 1, "content": _tree("改过")}),
+        ("DELETE /api/mindmaps/{id}", first.delete, "/api/mindmaps/does-not-exist", None),
+    )
+    for label, call, path, payload in attempts:
+        response = call(path) if payload is None else call(path, json=payload)
+        assert response.status_code == 403, f"{label} 没有拒绝游客：{response.text}"
+        body = response.json()
+        assert body["code"] == "guest_cannot_save", f"{label} 的 code 不对：{body}"
+        # 文案只说一件事：下一步是登录（不是"找图主开权限"，也不是"刷新"）。
+        assert body["message"] == "登录后才能保存到账号。"
+    # 换个游客也一样（这条口径是身份的类别，不是某个 uuid 的例外）。
+    assert second.post("/api/mindmaps",
+                       json={"content": _tree("另一个游客")}).status_code == 403
 
 
 def test_an_unowned_legacy_row_is_writable_by_the_deployer_only():

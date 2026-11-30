@@ -35,7 +35,6 @@ sys.path.insert(0, BACKEND)
 # 与 run-backend.bat 同一套
 os.environ.setdefault("MINDMAP_LLM_MODE", "model")
 os.environ.setdefault("MINDMAP_LLM_BASE_URL", "https://api.deepseek.com")
-os.environ.setdefault("MINDMAP_LLM_API_KEY", "sk-7961cf33c9c94110b749e800adfb067d")
 os.environ.setdefault("MINDMAP_LLM_MODEL", "deepseek-chat")
 os.environ.setdefault("MINDMAP_LLM_MODEL_DEEP", "deepseek-reasoner")
 os.environ.setdefault("MINDMAP_RERANK", "0")
