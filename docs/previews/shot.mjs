@@ -53,7 +53,14 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
  * 分叉在结构上不可能发生。同时 `tokens.css` 里的 `url("/fonts/…")` 与
  * `styles.css` 里的写法**逐字相同**，拷过去不用改。
  */
-const MOUNTS = { '/fonts/': path.join(REPO, 'frontend', 'public', 'fonts') };
+const MOUNTS = {
+  '/fonts/': path.join(REPO, 'frontend', 'public', 'fonts'),
+  /**
+   * 品牌资源同样指向实现那一份。favicon 与顶栏字标必须与 `index.html` 引用的是
+   * **同一个文件**，否则"预览里好看、装到应用里变糊"这类问题要等到验收才发现。
+   */
+  '/brand/': path.join(REPO, 'frontend', 'public', 'brand'),
+};
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',

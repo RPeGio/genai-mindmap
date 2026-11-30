@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="思维导图">
+  <!--
+    16px 专用（ICO 里 16 那一档用它渲染）。
+
+    这一版是**四选一的实测结论**，不是拍脑袋（四版对照见 docs/previews/ 的 c16 实验，
+    已删）。四个候选：A 实心纸 + 两豆 / B 描边纸 + 两豆 / C 只有分支 / D 实心纸 + 三豆。
+    16px 下只有 B 还读得出"文档 + 节点"：纸的空腔给出了内轮廓，一颗白点交代了"这是
+    有内容的纸"，两颗绿豆给出分支。A 与 D 是实心块，缩完就是一块绿；C 太抽象。
+
+    与 logo-small.svg（32/48 那版）的差别：
+      · 豆从三颗减到两颗 —— 三颗在 16px 里各高 1.1 像素、间距 0.6，必然糊成一根柱；
+      · 纸上只留一条字，笔画 2.4（16px 下 1.2 像素），第二条会与第一条焊在一起；
+      · 纸框 2.6、豆高 8（16px 下 3 像素），都比 32 版粗一档，补偿缩放损失。
+  -->
+  <rect width="32" height="32" rx="6" fill="#0a1905"/>
+
+  <!-- 稿纸：空心，纸腔就是辨识点 -->
+  <rect x="3.4" y="6.6" width="11" height="18.8" rx="3" fill="none" stroke="#99db27" stroke-width="2.6"/>
+
+  <!-- 纸上一条字 -->
+  <path d="M7 12.6h5" stroke="#f4f4e9" stroke-width="2.4" stroke-linecap="round"/>
+
+  <!-- 连线 -->
+  <g stroke="#99db27" stroke-width="2.6" fill="none" stroke-linecap="round">
+    <path d="M14.6 10.6h4.4"/>
+    <path d="M14.6 21.4h4.4"/>
+  </g>
+
+  <!-- 两颗节点 -->
+  <g fill="#99db27">
+    <rect x="18.8" y="6.6" width="10.6" height="8" rx="4"/>
+    <rect x="18.8" y="17.4" width="10.6" height="8" rx="4"/>
+  </g>
+</svg>

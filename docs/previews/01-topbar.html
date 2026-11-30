@@ -16,7 +16,7 @@
   <div class="frame-head">
     <span class="ver">01 · TopBar</span>
     <span class="sep">工作页 / 欢迎页 / 登录页 共用一套</span>
-    <span class="ask">待定：图名中段用「输入框」还是「点击才编辑的文字」</span>
+    <span class="ask">已定：图名用无边框输入框 · 保存宽屏带字窄屏图标 · 左上角已换品牌 logo</span>
   </div>
 
   <!-- ================================================================
@@ -27,7 +27,7 @@
     <div class="screen">
       <header class="topbar">
         <a class="brand" href="#">
-          <span class="brand-dot"></span>
+          <img class="brand-mark" src="/brand/logo-small.svg" alt="">
           <span class="brand-name">思维导图</span>
         </a>
 
@@ -75,7 +75,7 @@
       <div class="rack-label">工作页 · 游客<br>图名空 · 无改动</div>
       <div class="rack-body">
         <header class="topbar" style="flex: 1;">
-          <a class="brand" href="#"><span class="brand-dot"></span><span class="brand-name">思维导图</span></a>
+          <a class="brand" href="#"><img class="brand-mark" src="/brand/logo-small.svg" alt=""><span class="brand-name">思维导图</span></a>
           <div class="title-field"><input class="title-input" type="text" placeholder="未命名导图" aria-label="图名"></div>
           <div class="actions">
             <button class="text-btn" type="button" title="没有改动" disabled>
@@ -103,7 +103,7 @@
       <div class="rack-label">工作页 · 游客<br>有改动 · 保存可用</div>
       <div class="rack-body">
         <header class="topbar" style="flex: 1;">
-          <a class="brand" href="#"><span class="brand-dot"></span><span class="brand-name">思维导图</span></a>
+          <a class="brand" href="#"><img class="brand-mark" src="/brand/logo-small.svg" alt=""><span class="brand-name">思维导图</span></a>
           <div class="title-field"><input class="title-input" type="text" value="RAG 是怎么工作的" aria-label="图名"></div>
           <div class="actions">
             <span class="unsaved">未保存</span>
@@ -132,7 +132,7 @@
       <div class="rack-label">工作页 · 账号<br>图名长 · 已保存</div>
       <div class="rack-body">
         <header class="topbar" style="flex: 1;">
-          <a class="brand" href="#"><span class="brand-dot"></span><span class="brand-name">思维导图</span></a>
+          <a class="brand" href="#"><img class="brand-mark" src="/brand/logo-small.svg" alt=""><span class="brand-name">思维导图</span></a>
           <div class="title-field"><input class="title-input" type="text" value="产品评审流程：从需求到上线的七个卡点与责任人" aria-label="图名"></div>
           <div class="actions">
             <button class="text-btn" type="button" title="已保存" disabled>
@@ -160,7 +160,7 @@
       <div class="rack-label">欢迎页 / 登录页<br>只有 设置 + 身份</div>
       <div class="rack-body">
         <header class="topbar" style="flex: 1;">
-          <a class="brand" href="#"><span class="brand-dot"></span><span class="brand-name">思维导图</span></a>
+          <a class="brand" href="#"><img class="brand-mark" src="/brand/logo-small.svg" alt=""><span class="brand-name">思维导图</span></a>
           <div class="title-field"></div>
           <div class="actions">
             <button class="icon-btn" type="button" aria-label="设置">
@@ -201,26 +201,28 @@
   </div>
 
   <div class="note">
-    <p><b>这一版要你拍板的四件事：</b></p>
+    <p><b>这一版的三件事：</b></p>
     <ul>
-      <li><b>图名中段</b>：现在是「无边框输入框，hover 出底色、focus 画环」。
-        另一种是「平时是文字、点一下才变输入框」。我不建议后者——它省下的只是"看起来干净"，
-        付出的是"想改名要先点"。但也可能你就是嫌它像个框。</li>
-      <li><b>「保存」要不要带字</b>：现在是图标 + 文字。可以只留图标（省 34px，1280 下中段更宽），
-        代价是纯图标在这个位置有歧义（保存？导出？）。</li>
-      <li><b>「未保存」小字放哪</b>：现在在「保存」左边、橙色 12px。也可以不放字，
-        改成保存按钮上的一个小圆点。</li>
-      <li><b>左上角</b>：8px 强调色方块 + 纯文字字标，不是图形 logo。有 logo 文件我换成图。</li>
+      <li><b>左上角已换成你给的 logo</b>。用的是 <code>/brand/logo-small.svg</code>（带深底的应用图标那一版）：
+        透明底那版里，纸上那块白在白色顶栏上会消失，只剩一圈绿线。尺寸 22px——
+        20px 读不出图形里的两个形状，24px 会跟「新对话」的圆角打架。</li>
+      <li><b>小尺寸另画了一版</b>。<code>logo.svg</code> 缩到 16px 时，纸、字、链条加起来只占 6×5 个
+        像素，糊成一块灰绿（做过四版对照实验）。所以 favicon 16px 用的是一版单独画的：
+        纸框保留空腔、节点从三颗减到两颗、纸上只留一条字。32/48 用另一版（三颗节点、
+        纸框描边、两条字）。三档各自按目标尺寸栅格化，没有一档是缩出来的。</li>
+      <li><b>其余按你的拍板保持不变</b>：图名仍是「无边框输入框」、保存宽屏带字窄屏图标、
+        「未保存」仍是橙色 12px 小字。</li>
     </ul>
-    <p><b>看不到但已经在 CSS 里的：</b>所有可点元素都有 <code>focus-visible</code> 环
+    <p><b>看不到但已经在 CSS / 产物里的：</b>所有可点元素都有 <code>focus-visible</code> 环
       （2px 蓝，偏移 1–2px）；hover 只改背景与描边、不做位移；disabled 是「不许点」而不是「变淡」，
-      明度差 3 档以上。</p>
+      明度差 3 档以上。<code>favicon.ico</code> 里是 16/32/48 三档 DIB，
+      <code>index.html</code> 已挂 favicon.ico / SVG / apple-touch-icon 三层。</p>
     <p><b>窄屏（≤720）的取舍：</b>「保存」与「新对话」只留图标（<code>title</code> 与
       <code>aria-label</code> 带字），身份收成纯图标按钮，「未保存」收成 6px 橙点；
-      字标保留文字——只留色块的话，左上是颗孤零零的绿点，既不像品牌也不像按钮。
+      字标保留文字——只留标记的话，左上是颗孤零零的小方块，既不像品牌也不像按钮。
       这是布局预览能展示的部分；真机上这两个动作是否该收进「更多」菜单，需要你定。</p>
-    <p><b>尺寸：</b>栏高 48、控件高 32、图标 18（纯图标）/ 16（带字按钮内）、圆角 6、
-      动作间距 2、左右内边距 16 / 12。</p>
+    <p><b>尺寸：</b>栏高 48、控件高 32、标记 22、图标 18（纯图标）/ 16（带字按钮内）、
+      圆角 6、动作间距 2、左右内边距 16 / 12。</p>
   </div>
 
 </div>

@@ -22,9 +22,15 @@
   z-index: 1;
 }
 
-/* —— 左：字标。纯文字，不是图片 ——
- * 用图片就要为 retina、暗色、加载失败各准备一份；纯文字的失效面是零。
- * letter-spacing 收紧 0.01em：Inter 的大写 D 与小写 ee 之间默认偏松。 */
+/* —— 左：标记 + 字标 ——
+ * 标记是品牌图形，字标是纯文字。
+ * 为什么字标不也做成图片：纯文字不用为 retina、暗色、加载失败各准备一份，
+ * 失效面是零；而图形本身只有矢量一份，也够。
+ * 为什么标记用 `logo-small.svg`（带深底的应用图标）而不是 `logo-mark.svg`（透明底图形）：
+ * 透明版里那张纸本身是白的，贴到白顶栏上会整个消失，只剩一圈绿线；而带深底的版本
+ * 在任何底色上都成立，也正是 favicon 的那一张——顶栏标记与标签页图标是同一个东西，
+ * 用户才会觉得"这是同一个应用"。
+ * letter-spacing 收紧 0.01em：Inter 的 D 与 ee 之间默认偏松。 */
 .brand {
   display: flex;
   align-items: center;
@@ -38,11 +44,13 @@
   text-decoration: none;
 }
 
-.brand-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-  background: var(--color-accent);
+/* 22px 而不是 20 或 24：顶栏 48、控件 32，标记要在两者之间自成一层；
+ * 20px 读不出图形里的两个形状，24px 会跟"新对话"按钮的圆角打架。 */
+.brand-mark {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  display: block;
 }
 
 /* —— 中：图名。只 /app 渲染 ——
@@ -55,6 +63,9 @@
   justify-content: center;
 }
 
+/* 输入框在 `title-field` 里永远是满宽的，居中与左靠由 text-align 切：
+ * 这样"框的宽度不随字变"——否则打字时框会跟着长，光标底下的位置在动。
+ * 空态左靠：占位符若居中，读起来像页面标题而不是"这里可以填"。 */
 .title-input {
   width: 100%;
   max-width: 420px;
@@ -68,6 +79,10 @@
   color: var(--color-ink);
   text-align: center;
   text-overflow: ellipsis;
+}
+
+.title-input:placeholder-shown {
+  text-align: left;
 }
 
 .title-input::placeholder {
@@ -324,18 +339,26 @@
  *   · 「保存」「新对话」只留图标（它们有 aria-label 与 title，悬停/读屏有字）；
  *   · 分隔线去掉（视觉噪声，省 9px）；
  *   · 身份收成纯图标按钮（用户名在窄屏上会把整组挤爆）。
- * 字标**保留文字**：只留一个 8px 色块的话，左上是颗孤零零的绿点，既不像
+ * 字标**保留文字**：只留一个标记的话，左上是颗孤零零的小方块，既不像
  * 品牌也不像按钮——省下的 44px 不值得丢掉"这是哪"。
  * 没做的：把动作收进"更多"菜单。那会引入一个 popover，是功能不是样式，
  * 这一版刻意不碰——留给你定。 */
 @media (max-width: 720px) {
   .topbar {
     padding: 0 8px 0 12px;
-    gap: 8px;
+    gap: 6px;
   }
 
   .brand {
     margin-right: 0;
+    gap: 6px;
+  }
+
+  /* 22 太小了在窄屏上不碍事，但字标与标记之间的 8px 加上动作间距会把
+   * 中段挤到 40px 以下；标记与字标各收一档。 */
+  .brand-mark {
+    width: 20px;
+    height: 20px;
   }
 
   .text-btn .lbl,
@@ -353,6 +376,13 @@
 
   .divider {
     display: none;
+  }
+
+  /* 「新对话」在窄屏上仍是主按钮，但它不该在 390 的宽度里还占 32px 的
+   * 实心黑块 + 8px 间距——那正是把图名挤到只剩 4 个字的原因。收成 28px 的
+   * 圆点不划算（图标会糊），所以只把它的左右外边距拿掉，靠 gap 拉开。 */
+  .primary-btn {
+    margin-left: 0;
   }
 
   .identity {
@@ -380,6 +410,18 @@
     margin-right: 2px;
     border-radius: 50%;
     background: var(--color-warn);
+  }
+}
+
+/* 更窄（≤480）：图名让位的顺序是——先收标记与字标的间距，再把字标藏掉只留标记。
+ * 390 上字标还在，因为"这是哪"比"图名多两个字"重要；到 360 以下就反过来。 */
+@media (max-width: 420px) {
+  .brand-name {
+    display: none;
+  }
+
+  .brand {
+    gap: 0;
   }
 }
 

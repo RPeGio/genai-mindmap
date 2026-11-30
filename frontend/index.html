@@ -4,6 +4,22 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>生成式 AI 思维导图</title>
+
+    <!--
+      图标。三层是有意为之，不是抄来的模板：
+        · favicon.ico  —— 经典路径，老浏览器和"另存为书签"取它；里面是 16/32/48 三档 DIB
+        · favicon.svg  —— 现代浏览器优先用它，任意 DPI 都清晰
+        · apple-touch-icon —— iOS 加主屏只会用 PNG，且**不接受**透明底与 SVG
+
+      尺寸按用途给：/brand/ 下每一档都是**按该尺寸单独栅格化**的，不是从一张大图
+      缩下去的（16px 那一版还是另画的光学版，见 brand/logo-tiny.svg）。
+    -->
+    <link rel="icon" href="/brand/favicon.ico" sizes="16x16 32x32 48x48" />
+    <link rel="icon" href="/brand/logo-small.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/brand/logo-180.png" />
+
+    <!-- 主题色让移动端地址栏跟上品牌底，不用纯白 -->
+    <meta name="theme-color" content="#0a1905" />
   </head>
   <body>
     <div id="app"></div>
