@@ -51,6 +51,50 @@ export function fileKind(file: File): SourceKind {
   return 'document';
 }
 
+/**
+ * 从 WAV 头读录音时长（秒）。读不出来返回 `undefined`。
+ *
+ * **只解析头，不读全文**：`File.slice(0, 64)` 就够 RIFF/WAVE 与 `fmt ` 块，
+ * 一秒内能出结果，对 20 MB 的录音也不产生一次完整读取。
+ *
+ * 为什么不靠 `file.size` 估：比特率由 `fmt ` 块里的字节率决定，20 MB 既可能是
+ * 16k/16bit 的 10 分钟，也可能是 44.1k 立体声的 2 分钟——差 5 倍，而超时要
+ * 按最长的那个给。
+ *
+ * 为什么不返回 0 而是 `undefined`：0 会让 `audioTimeoutMs` 退回上限（正确行为
+ * 只能靠调用方那一支兜），但语义上"读不出来"和"零秒"是两件事，混起来以后
+ * 没人分得清。
+ */
+export async function wavDurationSeconds(file: File): Promise<number | undefined> {
+  try {
+    const head = new Uint8Array(await file.slice(0, 64).arrayBuffer());
+    const view = new DataView(head.buffer);
+    const ascii = (start: number, length: number) =>
+      String.fromCharCode(...head.subarray(start, start + length));
+    if (ascii(0, 4) !== 'RIFF' || ascii(8, 4) !== 'WAVE') return undefined;
+    // 逐块走：`fmt ` 不一定在偏移 12 之后紧接着 data，夹一条 LIST/JUNK 很常见。
+    let offset = 12;
+    let byteRate = 0;
+    while (offset + 8 <= head.length) {
+      const id = ascii(offset, 4);
+      const size = view.getUint32(offset + 4, true);
+      if (id === 'fmt ') {
+        byteRate = view.getUint32(offset + 16, true);
+        if (!byteRate) return undefined;
+      } else if (id === 'data') {
+        if (!byteRate) return undefined;
+        // data 块的 size 字段是文件里的真实长度；头被截断时退回用文件大小估。
+        const bytes = size > 0 ? size : file.size - (offset + 8);
+        return bytes / byteRate;
+      }
+      offset += 8 + size + (size % 2);   // RIFF 块按偶数字节对齐
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Python len 按 Unicode 码点计数；包含来源之间的两个换行，不能只累加正文。 */
 export function mergedCharCount(sources: Source[]): number {
   return Array.from(sources.map(source => source.text?.trim() ?? '').join('\n\n')).length;

@@ -113,6 +113,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export interface Health {
   status: string;
   version: string;
+  /**
+   * 本地语音转写的状态。`off` = 开关关（走云端）；`ready` = 开关开且模型在；
+   * `missing_dependency` = 开关开着但依赖或模型缺了一半。
+   *
+   * 第三种是加这个字段的全部理由：`deploy/setup-python.sh` 换 Python 版本时会
+   * 重建 venv 只装 `requirements.txt`，sherpa-onnx 就静默没了。没有这个字段时
+   * 那件事只能翻日志。
+   */
+  asr_local: 'off' | 'ready' | 'missing_dependency';
 }
 
 export function getHealth(): Promise<Health> {
@@ -533,8 +542,45 @@ export async function repairOptimization(content: DiagramContent): Promise<Repai
  *
  * `.md` / `.adoc` 现在走文本直通（0.6 ms），不受这条线影响；它保护的是真会慢的
  * 那几档（docx/pdf/扫描件）。
+ *
+ * **音频不走这条线**，见 `audioTimeoutMs`：录音时长没有上限，固定的 180 秒会把
+ * 十分钟的会议录音截断在半路。
  */
 export const UPLOAD_TIMEOUT_MS = 180_000;
+
+/** 音频超时的固定部分：排队 + 冷加载 + 首段识别。 */
+export const AUDIO_TIMEOUT_BASE_MS = 60_000;
+
+/**
+ * 音频超时里按秒计的部分。**按本地 ASR 在最坏情况下的 RTF 取**。
+ *
+ * 2C2G 真机实测（`docs/ASR-2C2G-FEASIBILITY.md`）：空载 RTF 0.116，一个核被别的
+ * 进程占满时 0.308。取 0.5 留 1.6 倍余量——超时宁宽勿窄，因为窄了的表现是"转写
+ * 成功但用户看到失败"，那种失败还会让已经花掉的几分钟 CPU 白费。
+ *
+ * 双声道走重叠那条支时要跑两趟，等于时长翻倍；0.5 的系数正好覆盖它（2 × 0.308
+ * = 0.616 略超，但重叠 + 占核同时发生是极端情形，且这条支本来就是少数）。
+ */
+export const AUDIO_TIMEOUT_PER_SECOND_MS = 500;
+
+/**
+ * 录音时长未知时的兜底（毫秒）。10 分钟 = 前端 `HARD_LIMIT_SECONDS` 的上限。
+ * 拿不到 duration 时按上限算，宁可多等也不能截断。
+ */
+export const AUDIO_TIMEOUT_UNKNOWN_MS = AUDIO_TIMEOUT_BASE_MS + 600 * AUDIO_TIMEOUT_PER_SECOND_MS;
+
+/**
+ * 按录音时长算音频上传的超时。
+ *
+ * `durationSeconds` 为 `undefined` / 非法值时退回上限——**不要退回 180 秒**：
+ * 那个数对音频没有意义，它会让"录音越长越容易失败"，而失败长得像"解析出错"。
+ */
+export function audioTimeoutMs(durationSeconds?: number): number {
+  if (durationSeconds === undefined || !Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+    return AUDIO_TIMEOUT_UNKNOWN_MS;
+  }
+  return Math.ceil(AUDIO_TIMEOUT_BASE_MS + durationSeconds * AUDIO_TIMEOUT_PER_SECOND_MS);
+}
 
 /** 把两个信号合成一个：任一 abort 就 abort。`AbortSignal.any` 出了 ES2024，不指望。 */
 function anySignal(signals: Array<AbortSignal | undefined>): AbortSignal {

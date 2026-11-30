@@ -1,9 +1,9 @@
 import { defineStore } from 'pinia';
 import { computed, onScopeDispose, ref } from 'vue';
 
-import { ApiError, deleteLibrarySource, fetchUrlSource, uploadDocument } from '../api/client';
+import { ApiError, audioTimeoutMs, deleteLibrarySource, fetchUrlSource, uploadDocument } from '../api/client';
 import type { Source, SourceKind } from '../api/types';
-import { fileKind, MAX_AUDIO_BYTES, MAX_SOURCES, MAX_UPLOAD_BYTES, newSourceId, sourceInputError, textSource } from '../sources/input';
+import { fileKind, MAX_AUDIO_BYTES, MAX_SOURCES, MAX_UPLOAD_BYTES, newSourceId, sourceInputError, textSource, wavDurationSeconds } from '../sources/input';
 
 export interface SourceItem {
   /**
@@ -262,7 +262,14 @@ export const useSourcesStore = defineStore('sources', () => {
     const started = Date.now();
     const timer = setInterval(() => { item.seconds = Math.floor((Date.now() - started) / 1000); }, 1000);
     try {
-      const source = await uploadDocument(file, controller.signal);
+      const isAudio = fileKind(file) === 'audio';
+      const source = await uploadDocument(
+        file,
+        controller.signal,
+        // 音频按录音时长放宽。拿不到时长时 `audioTimeoutMs` 会退回上限——
+        // 固定的 180 秒会把十分钟的录音截断在半路，而那种失败长得像"解析出错"。
+        isAudio ? audioTimeoutMs(await wavDurationSeconds(file)) : undefined,
+      );
       // 取**当下这一行**再写（`rowOf` 的 docstring）：解析期间列表可能被整块替换
       // （撤销「清空」走 `restore`，它 `items.value = saved.items.map(...)` 造的是
       // 新对象），闭包里那个 `item` 已经不在列表里，写它等于什么都没发生。
