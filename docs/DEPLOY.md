@@ -409,6 +409,17 @@ sudo systemctl start genai-mindmap
 
 三点必须知道：**① 备份用 `-Fc` 不用 `-Fp`（纯 SQL）**，因为恢复时 `pg_restore --clean --if-exists` 能一条命令覆盖现有库；纯 SQL 得自己 `drop database` 再重建，多一步就多一个出错的地方。**② `--clean` 会删表**，所以恢复前先按上面那条 `pg_dump` 现备一份——恢复错了还有回退。**③ 服务必须先停**：不停的话连接池持有连接，`pg_restore` 要么报错、要么恢复出"一半新一半旧"的库。日常备份 cron 由 `install.sh` 安装（`deploy/backup.sh`，产物在 `/var/backups/genai-mindmap`，保留 14 天）。
 
+**上面那条 `sudo -u postgres pg_dump` 是"我在终端里试一下"，cron 走的是另一条路，两者不能互相验证。** 2026-11-30 查出来：PG 迁移之后 cron 那份**连续三天零备份**，而每次手动敲都成功——因为手动时 PATH 是全的、身份是 `postgres`，而 cron 的 PATH 只有 `/sbin:/bin:/usr/sbin:/usr/bin`、身份是 `root`（peer 认证下 root 没有对应 role）。`deploy/backup.sh` 现在按绝对路径解析 `pg_dump`（PGDG 装在 `/usr/pgsql-16/bin`，`/usr/bin` 下只有 `pg_dump` 有 alternatives 链接、`pg_isready` 没有），并且在 DSN 不带 user 时降权到 `genai` 再导。判断"备份到底有没有在跑"的唯一办法是看产物和日志，不是看命令能不能敲通：
+
+```bash
+sudo ls -lt /var/backups/genai-mindmap/*.dump | head    # 应该能看到最近几天的
+sudo tail -n 5 /var/log/genai-mindmap/backup.log        # 每天 03:20 一行"已备份 PostgreSQL -> ..."
+# 真的验一份能不能恢复（不连生产库，只看目录项，安全）：
+sudo pg_restore -l /var/backups/genai-mindmap/mindmaps-<时间>.dump | head
+```
+
+日志里出现"找不到 pg_dump"或"认证失败"就是这条路断了，别等要恢复时才发现。目录下那些 `mindmaps-*.db.gz` 是 SQLite 时代的旧备份，`pg_restore` 读不了它们，也不会被 14 天保留策略清掉。
+
 **账号在页面里注册，不用命令行。** 打开站点 → 抽屉里的「账号」区 → 注册。**第一个注册的账号就是部署方**（见第 3 节第 5 条），他能改全站共享的模型配置。nginx 那层 Basic Auth 已弃用，`/etc/nginx/.htpasswd-mindmap` 会被重跑的 `install.sh` 删掉——它现在是一份没人消费的口令，留着只会让人以为门外还有一道锁。
 
 **注册是开放的。** 门禁只挡匿名，游客身份谁都能领（每天 3 次免费生成），注册也不需要邀请码。**不想让陌生人进来就在外层限**：安全组只放行自己的 IP、宿主机再架一层 Basic Auth/SSO、或者干脆先不暴露公网。这是"门禁"与"谁能进来"两件事的分工——应用负责前者。
