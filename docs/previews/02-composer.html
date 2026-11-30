@@ -95,7 +95,7 @@
 
           <textarea class="composer-input" rows="2" placeholder="再补充一句，或者直接开始生成…" aria-label="主题">RAG 是怎么工作的</textarea>
 
-          <p class="composer-hint">3 份材料，其中 1 份还在解析——现在生成只会用到已就绪的两份。</p>
+          <p class="composer-hint">上传了 3 份材料，1 份正在解析…</p>
 
           <div data-test="intent-box" class="composer-actions">
             <button class="composer-submit" type="button" aria-label="生成导图"><i class="ico ico-submit" aria-hidden="true"></i></button>
@@ -188,15 +188,19 @@
             </span>
           </div>
 
-          <p class="composer-think" aria-hidden="true">
-            <i class="ico ico-reasoning"></i>
-            <span class="txt">正在核对第 2 支的三个来源，摘要与原文对不上，再读一遍…</span>
-            <span class="caret"></span>
-          </p>
+          <div class="composer-think is-open" aria-hidden="true">
+            <div class="inner">
+              <div class="panel">
+                <i class="ico ico-reasoning"></i>
+                <span class="txt">正在核对第 2 支的三个来源…</span>
+                <span class="caret"></span>
+              </div>
+            </div>
+          </div>
 
           <textarea class="composer-input" rows="2" readonly aria-label="主题">RAG 是怎么工作的</textarea>
 
-          <p class="composer-hint">正在生成骨架，已用 12 秒。生成期间可以选中这句改主意，改完要等这一轮结束。</p>
+          <p class="composer-hint">正在生成骨架，已用 12 秒</p>
 
           <div data-test="intent-box" class="composer-actions">
             <button class="composer-submit is-running" type="button" aria-label="停止生成" title="停止生成">
@@ -246,11 +250,54 @@
     </div>
 
     <div class="rack-row">
+      <div class="rack-label">抽屉的两种抽法<br>上沿 vs 下沿</div>
+      <div class="rack-body" style="flex-direction:column; align-items:stretch; gap:14px;">
+        <div class="composer" data-drawer-demo="above">
+          <div class="composer-think" aria-hidden="true">
+            <div class="inner">
+              <div class="panel">
+                <i class="ico ico-reasoning"></i>
+                <span class="txt">正在核对第 2 支的三个来源…</span>
+                <span class="caret"></span>
+              </div>
+            </div>
+          </div>
+          <textarea class="composer-input" rows="1" readonly aria-label="主题">从输入框上沿抽出 · 输入框被往下推</textarea>
+          <p class="composer-hint">上沿：卡片顶边长高，按钮不动</p>
+          <div data-test="intent-box" class="composer-actions">
+            <button class="composer-submit is-running" type="button" data-drawer-toggle aria-label="演示上沿抽屉">
+              <i class="ico ico-submit" aria-hidden="true"></i>
+            </button>
+          </div>
+        </div>
+
+        <div class="composer" data-drawer-demo="below">
+          <textarea class="composer-input" rows="1" readonly aria-label="主题">从输入框下沿抽出 · 按钮行被往下推</textarea>
+          <div class="composer-think is-below" aria-hidden="true">
+            <div class="inner">
+              <div class="panel">
+                <i class="ico ico-reasoning"></i>
+                <span class="txt">正在核对第 2 支的三个来源…</span>
+                <span class="caret"></span>
+              </div>
+            </div>
+          </div>
+          <p class="composer-hint">下沿：贴着那句话，但整行按钮跟着下沉</p>
+          <div data-test="intent-box" class="composer-actions">
+            <button class="composer-submit is-running" type="button" data-drawer-toggle aria-label="演示下沿抽屉">
+              <i class="ico ico-submit" aria-hidden="true"></i>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="rack-row">
       <div class="rack-label">失败<br>提示行转红</div>
       <div class="rack-body">
         <div class="composer" style="flex:1;">
           <textarea class="composer-input" rows="2" aria-label="主题">对比 BM25 与向量检索，各自适合什么场景</textarea>
-          <p class="composer-hint is-error">这次没生成出来：模型返回超时。直接再点一次，材料不用重传。</p>
+          <p class="composer-hint is-error">生成超时，重新生成一次吧</p>
           <div data-test="intent-box" class="composer-actions">
             <button class="composer-submit" type="button" aria-label="开始生成"><i class="ico ico-submit" aria-hidden="true"></i></button>
             <button class="composer-icon attach" type="button" aria-label="添加材料">
@@ -334,9 +381,18 @@
         转圈只说明"在忙"，而这一刻用户唯一想做的事是中止 agent 循环。</li>
       <li><b>顶沿一条 2px 的绿光，1.7 秒循环从左扫到右。</b>非确定进度——不知道走到哪，只知道在走；
         两端 `ease-in-out` 减速，看起来像呼吸而不是传送带，也就不会被误读成"还剩 38%"。</li>
-      <li><b>思考行紧贴输入框上沿。</b>它读的是"这句话正在被怎么读"，所以要挨着那句话，不飘到卡片顶上去。
-        单行截断、12px、mute 色、<code>aria-hidden</code>——它是"在动"的证据，不是要读的内容。</li>
+      <li><b>思考行是一个抽屉，不是常驻的一行。</b>平时收起（高度 0、不可见），点生成时从输入框附近抽出来，
+        这一轮结束再沿原路收回。不做常驻是因为它的字每几百毫秒换一句，常驻就意味着卡片高度整轮都在抖——
+        而"卡片底对齐、提交按钮不动"是这一版的硬约束。抽屉只在开始和结束各展开/收起一次，中间高度恒定。
+        方向有两种，见下面那排演示：<b>上沿</b>（往上长，输入框与按钮一起被推下去，卡片顶边长高）与
+        <b>下沿</b>（往下长，贴着那句话，但按钮行跟着下沉）。两种都实现了，等拍板。</li>
     </ul>
+    <p><b>文案只陈述事实，不解释机制。</b>这一轮的返工把三处"替用户着想"的句子删掉了：
+      「3 份材料，其中 1 份还在解析——现在生成只会用到已就绪的两份」→「上传了 3 份材料，1 份正在解析…」；
+      「正在生成骨架，已用 12 秒。生成期间可以选中这句改主意，改完要等这一轮结束」→「正在生成骨架，已用 12 秒」；
+      「这次没生成出来：模型返回超时。直接再点一次，材料不用重传」→「生成超时，重新生成一次吧」。
+      规律：破折号后面那半句、以及"你可以怎样"的引导，都是把界面当成说明书在写；
+      界面只需要回答"现在是什么"，下一步用户自己会。</p>
     <p><b>四个品牌图标全部走遮罩（<code>mask-image</code>），不内联、不 <code>&lt;img&gt;</code>：</b>
       <code>submit.svg</code> / <code>image.svg</code> / <code>mic.svg</code> / <code>reasoning.svg</code>
       由 <code>make-icons.mjs</code> 从 <code>frontend/public/brand/</code> 展开成 data URI 写进
@@ -349,12 +405,46 @@
     <p><b>尺寸：</b>卡片宽 760（窄屏 <code>视口-32</code>）、圆角 16、模糊 20px、内边距 8；输入框两行 52 起、
       字号 14、行高 1.6；提交 / 上传 / 语音 32 圆；胶囊高 26、字号 12、图标 13；材料芯片高 26、圆角 7、徽标 18。</p>
     <p><b>看不到但已经在 CSS 里的：</b>所有可点元素有 <code>focus-visible</code> 环；hover 只改底色与描边、不做位移；
-      材料芯片横向滚动不换行；运行条与思考行都是增量高度、排按钮行之上，所以出现消失都不改按钮位置；
-      <code>prefers-reduced-motion</code> 时扫光退化成一条静止的淡绿、光标停止闪烁；
+      材料芯片横向滚动不换行；运行条与提示行都是增量高度、排按钮行之上，所以出现消失都不改按钮位置；
+      思考抽屉用 <code>grid-template-rows: 0fr→1fr</code> 插值（不是 <code>max-height</code>——写死上限时短内容前 200ms 看不出在动，
+      给巨大值则收起时先空转），子层 <code>overflow:hidden</code> + <code>min-height:0</code> 才压得住内容；
+      <code>prefers-reduced-motion</code> 时扫光退化成一条静止的淡绿、光标停止闪烁、抽屉改为瞬间开合；
       不支持 <code>backdrop-filter</code> 的浏览器降级成 94% 白而不是放任糊。</p>
   </div>
 
 </div>
+
+<!-- 只有这一页带脚本：抽屉是"从无到有"的过渡，静态截图看不出它在动，
+     所以留一个可以点的演示。其余组件预览仍然是纯 HTML+CSS。 -->
+<script>
+  (function () {
+    var demos = [].slice.call(document.querySelectorAll('[data-drawer-demo]'));
+
+    // `#open`：两个抽屉直接展开。取景器要拍"展开态"时用得上——
+    // 否则截图里永远是收起状态，等于没拍到这个组件。
+    if (location.hash === '#open') {
+      demos.forEach(function (demo) {
+        demo.querySelector('.composer-think').classList.add('is-open');
+      });
+    }
+
+    demos.forEach(function (demo) {
+      var drawer = demo.querySelector('.composer-think');
+      var toggle = demo.querySelector('[data-drawer-toggle]');
+      var timer = 0;
+
+      toggle.addEventListener('click', function () {
+        clearTimeout(timer);
+        drawer.classList.add('is-open');
+        // 3 秒后自动收回——真实实现里这个时机是 SSE 的 done/error，
+        // 这里只是为了让人看得到两个方向。
+        timer = setTimeout(function () {
+          drawer.classList.remove('is-open');
+        }, 3000);
+      });
+    });
+  })();
+</script>
 
 </body>
 </html>

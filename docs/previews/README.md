@@ -97,6 +97,20 @@ node docs/previews/shot.mjs 01-topbar.html --serve
 `--serve` 会打印 `http://127.0.0.1:<port>/`，在浏览器里打开对应 html 即可。
 `--full` 截整页（默认只截视口高度）。
 
+**细节取景用 `--clip`**：整页图里一张 20px 的圆角按钮只有十几个像素，边缘和行高
+根本看不清。`--clip '<css 选择器>'` 只拍那个元素，配合 `--name` 固定输出名：
+
+```bash
+node docs/previews/shot.mjs 02-composer.html --w 1140 \
+  --clip '[data-drawer-demo="above"]' --name 02-drawer-above
+```
+
+`deviceScaleFactor` 是 2，所以裁出来的图是元素 CSS 尺寸的两倍像素。命中不到元素时
+以 2 退出、不拍空图——空图和"这个元素本来就这么大"分不开。
+
+**拍某个状态用 URL 片段**：`'02-composer.html#open'` 会把页面切到"抽屉已展开"。
+片段留在 URL 里但不进输出文件名。
+
 **不要用 `file://` 打开**：`tokens.css` 和 `topbar.css` 里仍然有直接 `url()` 引用的
 位图与字体；`file://` 下字体能读（同目录下游的 PNG 也行），但**外部 SVG 做遮罩会被
 拦**——那是 `brand-icons.css` 专门解决的那一类。用 `shot.mjs --serve` 最稳。

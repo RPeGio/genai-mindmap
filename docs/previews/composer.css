@@ -252,27 +252,94 @@
   color: #991b1b;
 }
 
-/* —— 思考行：紧贴输入框上沿 ——
- * 位置是刻意的：它读的是"这句输入正在被怎么读"，所以要贴着那句话，
- * 而不是飘到卡片顶上去。它属于增量高度，出现在按钮行之上，所以
- * 出现/消失只会把输入框往下压一点点，按钮不动。
+/* —— 思考抽屉：贴在输入框上沿，平时收起 ——
  *
- * 字号 12、颜色 mute、单行截断——它是"在动"的证据，不是要读的内容。
- * `aria-hidden`：每几百毫秒换半句话，读屏用户只会被反复打断；
- * 真正的状态由下面那行提示与运行条承担。 */
+ * 它不是一行常驻文字，而是一个**抽屉**：默认高度 0、不可见；用户点生成时从
+ * 输入框那里抽出来，生成结束再沿原路收回。
+ *
+ * 为什么是抽屉而不是常驻的一行：思考尾巴每几百毫秒换一句，常驻就意味着卡片
+ * 的高度在整轮生成里一直抖（有时有两行、有时一行、有时空），而卡片底对齐、
+ * 提交按钮不动是这一版的硬约束——**任何会让按钮位移的东西都不许常驻**。
+ * 抽屉的展开只发生一次（开始），收起也只发生一次（结束），中间的高度是恒定的。
+ *
+ * 动画用 `grid-template-rows: 0fr → 1fr`，不是 `max-height`：
+ * `max-height` 要么写死一个上限（内容短的时候动画前 200ms 看不出在动）、
+ * 要么给一个巨大值（收起时先空转半秒才真的开始缩）。`0fr/1fr` 直接按内容
+ * 高度插值，两头都准。子元素必须 `overflow:hidden` + `min-height:0`，
+ * 否则 0fr 压不住内容——这是这个写法唯一的坑。
+ *
+ * 方向：抽屉的底边钉在输入框上沿，所以它是**往上长**的；内容同时从下方
+ * 8px 处滑到位，看起来就是从输入框里被抽出来。 */
 .composer-think {
+  display: grid;
+  grid-template-rows: 0fr;
+  margin: 0 2px;
+  opacity: 0;
+  transition:
+    grid-template-rows 280ms cubic-bezier(0.22, 0.61, 0.36, 1),
+    opacity 160ms ease,
+    /* 过渡的是**整个 `margin`**，不是 `margin-bottom`：下面那个 `is-below`
+     * 变体把间距翻到了上边，只写 `margin-bottom` 会让它在展开的瞬间"跳"一下。 */
+    margin 280ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.composer-think > .inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.composer-think.is-open {
+  grid-template-rows: 1fr;
+  margin-bottom: 6px;
+  opacity: 1;
+}
+
+/* 抽屉本体：一层比卡片更亮的玻璃。它压在卡片上，两层模糊会把 12px 的字
+ * 边缘磨掉，所以这里用更实的白（0.72）而不是再透一层。 */
+.composer-think .panel {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 0;
-  padding: 4px 10px 0;
+  /* `fit-content` + `max-width:100%`：**不能让它撑满卡片**。
+   * 撑满 + 描边 + 白底 = 长得和第二行输入框一模一样，用户会以为这里能打字。
+   * 收成文字宽度之后它才读作"一条状态"，而不是一个控件。 */
+  width: fit-content;
+  max-width: 100%;
+  padding: 5px 9px;
+  border: 1px solid rgb(53 97 0 / 0.14);
+  border-radius: 9px;
+  background: rgb(255 255 255 / 0.72);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.9);
   font-size: var(--text-2xs);
   line-height: 1.5;
-  color: var(--color-ink-mute);
-  min-width: 0;
+  color: var(--color-ink-soft);
+  /* 收起时内容往下沉 8px，展开时归位——"从输入框里抽出来"的那半个动作。 */
+  transform: translateY(8px);
+  transition: transform 280ms cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 
-.composer-think .ico {
+.composer-think.is-open .panel {
+  transform: translateY(0);
+}
+
+/* 另一种抽法：抽屉挂在输入框**下沿**，往下长。
+ * 只有方向不同，其余（0fr/1fr、位移、玻璃）全部复用——所以它只是一个修饰类，
+ * 不是第二套实现。
+ *
+ * 间距只在**展开时**给：收起时若还留着 6px，卡片会莫名其妙多出一道空隙
+ * （抽屉看不见，可它占的位置在）。所以下面这条必须是 `is-below.is-open`，
+ * 不能是 `is-below`。 */
+.composer-think.is-below .panel {
+  transform: translateY(-8px);
+}
+.composer-think.is-below.is-open {
+  margin: 6px 2px 0;
+}
+.composer-think.is-below.is-open .panel {
+  transform: translateY(0);
+}
+
+.composer-think .panel .ico {
   color: var(--color-accent-deep);
 }
 
@@ -294,6 +361,11 @@
   height: 10px;
   background: var(--color-accent-deep);
   animation: composer-blink 1s steps(1) infinite;
+}
+
+/* 收起时停掉闪烁：不可见的东西不该继续跑动画，也省得读屏/录屏工具抓到它。 */
+.composer-think:not(.is-open) .caret {
+  animation: none;
 }
 
 @keyframes composer-blink {
@@ -658,6 +730,17 @@
 
   .composer-think .caret {
     animation: none;
+  }
+
+  /* 抽屉：瞬间开合。`grid-template-rows` 的插值在这里没有意义——减少动效的
+   * 用户要的是"出现"，不是"慢一点出现"。 */
+  .composer-think,
+  .composer-think .panel {
+    transition: none;
+  }
+
+  .composer-think .panel {
+    transform: none;
   }
 }
 
