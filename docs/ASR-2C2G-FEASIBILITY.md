@@ -33,7 +33,7 @@
 - **前端产出就是 16k 单声道 WAV**：`frontend/src/audio/recorder.ts` 用 ScriptProcessorNode，`TARGET_RATE = 16000`，`encodeWav` 写 `audio/wav`。本地模型要的采样率前端已经给了。
 - **成本不是问题**：docstring 记的实测是 60 秒 3.1 s、0.00091 元；按每天 1 小时算约 **1.6 元/月**。
 - **`backend/requirements.txt` 里没有 sherpa-onnx / soundfile**，`docs/OPTIONAL-DEPS.md:39-40` 已登记为可选依赖。
-- **`backend/tests/test_asr.py` 的 29 个用例全部针对云端路径**：WAV 头校验、切片、时间戳平移、双声道合并、错误转换。本地路径一行测试都没有。
+- **`backend/tests/test_asr.py` 里的用例全部针对云端路径**：WAV 头校验、切片、时间戳平移、双声道合并、错误转换。本地路径一行测试都没有。
 - `backend/scripts/asr_switch_check.py` 跑出来是三处落点全 OK、退出码 0 —— 它只证明"下手点还在"，不证明接线能跑。
 
 **为什么当初没上本地模型**：`docs/DEPLOY.md:140` 记的理由是 paraformer-zh-small 吃不下长输入（33.8 s 整段 CER 86.4%，60 s 返回空串并抛 onnxruntime Reshape）。**这条只对 Paraformer 成立**，`RESEARCH-ASR-LOCAL.md` §6 已复现，§4 换成了 SenseVoice + Silero VAD。所以"项目没本地 ASR"不等于"本地 ASR 不行"，是那一代模型不行。
@@ -292,7 +292,7 @@
 
 **换的正当理由仍然只有两个：录音不出机器、不受限流/欠费影响。** 省钱不是理由（1.6 元/月）。而代价比以前写的更实：不只是 390 MB 内存，是**转写期间这台 2 核机只剩半个核给后端**——一次 1 小时录音会让服务难受 7 分钟。
 
-**建议仍是"可切换的第二条路，先不换默认值"**：加 `MINDMAP_ASR_LOCAL` 开关（默认关）、接互斥锁、ASR 走常驻子进程、补本地路径的测试（现在 `test_asr.py` 的 29 个用例全是云端）、拿 3–5 段真实会议录音做 CER 与 A/B，再决定默认值。
+**建议仍是"可切换的第二条路，先不换默认值"**：加 `MINDMAP_ASR_LOCAL` 开关（默认关）、接互斥锁、ASR 走常驻子进程、补本地路径的测试（现在 `test_asr.py` 里的用例全是云端）、拿 3–5 段真实会议录音做 CER 与 A/B，再决定默认值。
 
 **如果将来要切默认，先考虑加内存而不是加核**：4C4G 上同样的问题会缓解（至少两个物理核？不一定，共享型可能仍是 2 核 4 线程），但真正该问的是实例规格族——**要避开共享型/e 系列，选计算型 c 系列并确认 vCPU 与物理核的映射**。
 
