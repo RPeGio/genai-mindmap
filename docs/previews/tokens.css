@@ -8,13 +8,16 @@
  *     再声明一遍。**改这里必须同步改 styles.css，反之亦然**，否则预览与实现
  *     会静默分叉，而分叉是这一轮最不该出现的事。
  *
- * 字体路径：`/fonts/inter-var-latin.woff2` 与实现里逐字相同——预览服的 `/fonts/`
- * 直接挂到 `frontend/public/fonts/`，所以两处不可能各拿一份分叉的字体文件。
+ * 字体路径：**相对**路径，指向实现里那份 `frontend/public/fonts/`。
+ * 早期版本写的是 `/fonts/…` 绝对路径，靠取景器的挂载表把它接到实现目录——结果是
+ * 预览只有在 `shot.mjs` 起的服务里才看得见字体，用 `file://` 打开（或者任何根目录
+ * 不是本仓库的静态服务）会 404、静默回落到系统字体，而这一轮的判据就是字宽。
+ * 改成相对路径之后，两处读的是同一个文件，且怎么打开都对。
  * ========================================================================= */
 
 @font-face {
   font-family: "Inter Variable";
-  src: url("/fonts/inter-var-latin.woff2") format("woff2");
+  src: url("../../frontend/public/fonts/inter-var-latin.woff2") format("woff2");
   font-weight: 100 900;
   font-style: normal;
   font-display: swap;

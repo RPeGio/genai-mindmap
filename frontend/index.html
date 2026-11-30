@@ -6,19 +6,27 @@
     <title>生成式 AI 思维导图</title>
 
     <!--
-      图标。三层是有意为之，不是抄来的模板：
-        · favicon.ico  —— 经典路径，老浏览器和"另存为书签"取它；里面是 16/32/48 三档 DIB
-        · favicon.svg  —— 现代浏览器优先用它，任意 DPI 都清晰
-        · apple-touch-icon —— iOS 加主屏只会用 PNG，且**不接受**透明底与 SVG
+      图标。三条声明，各有各的用途，不是抄来的模板：
 
-      尺寸按用途给：/brand/ 下每一档都是**按该尺寸单独栅格化**的，不是从一张大图
-      缩下去的（16px 那一版还是另画的光学版，见 brand/logo-tiny.svg）。
+        · favicon.ico  —— 经典路径。`sizes` 写着 64x64，是因为这份 ico 里就是
+          64×64 一档（设计师手动转的）；浏览器在 16/32 的标签页上自己缩。
+          不写 sizes 也行，写上是为了让"这份只有一个尺寸"变成可见的事实，
+          而不是靠下次谁去读二进制才发现。
+
+        · apple-touch-icon —— iOS 加主屏只认 PNG，不接受 SVG，且会自己加圆角。
+          180×180 是 iOS 的非 retina 上限（@3x 由系统自己处理）。
+
+        · logo-512.png 给顶栏标记用（CSS 缩到 22px）。它同时是 PWA 的高分辨率
+          图标来源——一份资产两个用途，不是因为懒，是因为两者本来就该是同一张图。
+
+      不再引用任何 SVG logo：上一版把源图矢量化过，圆角半径、胶囊松弛度、纸上
+      文字的位置都与源图有肉眼可见的差距。logo 是别人给的资产，我的职责是把它
+      放对位置，不是重新画一遍。
     -->
-    <link rel="icon" href="/brand/favicon.ico" sizes="16x16 32x32 48x48" />
-    <link rel="icon" href="/brand/logo-small.svg" type="image/svg+xml" />
+    <link rel="icon" href="/brand/favicon.ico" sizes="64x64" />
     <link rel="apple-touch-icon" href="/brand/logo-180.png" />
 
-    <!-- 主题色让移动端地址栏跟上品牌底，不用纯白 -->
+    <!-- 主题色跟品牌底一致，移动端地址栏不会是一道白边 -->
     <meta name="theme-color" content="#0a1905" />
   </head>
   <body>

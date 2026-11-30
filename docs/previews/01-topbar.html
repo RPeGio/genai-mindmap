@@ -27,7 +27,7 @@
     <div class="screen">
       <header class="topbar">
         <a class="brand" href="#">
-          <img class="brand-mark" src="/brand/logo-small.svg" alt="">
+          <img class="brand-mark" src="../../frontend/public/brand/logo-512.png" alt="">
           <span class="brand-name">思维导图</span>
         </a>
 
@@ -75,7 +75,7 @@
       <div class="rack-label">工作页 · 游客<br>图名空 · 无改动</div>
       <div class="rack-body">
         <header class="topbar" style="flex: 1;">
-          <a class="brand" href="#"><img class="brand-mark" src="/brand/logo-small.svg" alt=""><span class="brand-name">思维导图</span></a>
+          <a class="brand" href="#"><img class="brand-mark" src="../../frontend/public/brand/logo-512.png" alt=""><span class="brand-name">思维导图</span></a>
           <div class="title-field"><input class="title-input" type="text" placeholder="未命名导图" aria-label="图名"></div>
           <div class="actions">
             <button class="text-btn" type="button" title="没有改动" disabled>
@@ -103,7 +103,7 @@
       <div class="rack-label">工作页 · 游客<br>有改动 · 保存可用</div>
       <div class="rack-body">
         <header class="topbar" style="flex: 1;">
-          <a class="brand" href="#"><img class="brand-mark" src="/brand/logo-small.svg" alt=""><span class="brand-name">思维导图</span></a>
+          <a class="brand" href="#"><img class="brand-mark" src="../../frontend/public/brand/logo-512.png" alt=""><span class="brand-name">思维导图</span></a>
           <div class="title-field"><input class="title-input" type="text" value="RAG 是怎么工作的" aria-label="图名"></div>
           <div class="actions">
             <span class="unsaved">未保存</span>
@@ -132,7 +132,7 @@
       <div class="rack-label">工作页 · 账号<br>图名长 · 已保存</div>
       <div class="rack-body">
         <header class="topbar" style="flex: 1;">
-          <a class="brand" href="#"><img class="brand-mark" src="/brand/logo-small.svg" alt=""><span class="brand-name">思维导图</span></a>
+          <a class="brand" href="#"><img class="brand-mark" src="../../frontend/public/brand/logo-512.png" alt=""><span class="brand-name">思维导图</span></a>
           <div class="title-field"><input class="title-input" type="text" value="产品评审流程：从需求到上线的七个卡点与责任人" aria-label="图名"></div>
           <div class="actions">
             <button class="text-btn" type="button" title="已保存" disabled>
@@ -160,7 +160,7 @@
       <div class="rack-label">欢迎页 / 登录页<br>只有 设置 + 身份</div>
       <div class="rack-body">
         <header class="topbar" style="flex: 1;">
-          <a class="brand" href="#"><img class="brand-mark" src="/brand/logo-small.svg" alt=""><span class="brand-name">思维导图</span></a>
+          <a class="brand" href="#"><img class="brand-mark" src="../../frontend/public/brand/logo-512.png" alt=""><span class="brand-name">思维导图</span></a>
           <div class="title-field"></div>
           <div class="actions">
             <button class="icon-btn" type="button" aria-label="设置">
@@ -201,22 +201,25 @@
   </div>
 
   <div class="note">
-    <p><b>这一版的三件事：</b></p>
+    <p><b>这一版的两件事：</b></p>
     <ul>
-      <li><b>左上角已换成你给的 logo</b>。用的是 <code>/brand/logo-small.svg</code>（带深底的应用图标那一版）：
-        透明底那版里，纸上那块白在白色顶栏上会消失，只剩一圈绿线。尺寸 22px——
-        20px 读不出图形里的两个形状，24px 会跟「新对话」的圆角打架。</li>
-      <li><b>小尺寸另画了一版</b>。<code>logo.svg</code> 缩到 16px 时，纸、字、链条加起来只占 6×5 个
-        像素，糊成一块灰绿（做过四版对照实验）。所以 favicon 16px 用的是一版单独画的：
-        纸框保留空腔、节点从三颗减到两颗、纸上只留一条字。32/48 用另一版（三颗节点、
-        纸框描边、两条字）。三档各自按目标尺寸栅格化，没有一档是缩出来的。</li>
-      <li><b>其余按你的拍板保持不变</b>：图名仍是「无边框输入框」、保存宽屏带字窄屏图标、
-        「未保存」仍是橙色 12px 小字。</li>
+      <li><b>左上角用你的 <code>logo-512.png</code></b>，CSS 缩到 22px。带深底的整张应用图标，
+        不是抠出来的图形：源图里那张纸本身是白的，抠掉深底贴到白顶栏上会消失，只剩一圈绿线。
+        而且它正是 favicon 的那一张——顶栏标记与标签页图标是同一个东西。</li>
+      <li><b>我重绘的 SVG 全部删掉了</b>。你的判断是对的：矢量化在圆角半径、胶囊松弛度、
+        纸上文字位置上都跟源图有肉眼可见的差距。logo 是别人给的资产，职责是放对位置，
+        不是重新画一遍。现在 <code>frontend/public/brand/</code> 只有两张位图 + 你手转的
+        <code>favicon.ico</code>。</li>
     </ul>
-    <p><b>看不到但已经在 CSS / 产物里的：</b>所有可点元素都有 <code>focus-visible</code> 环
+    <p><b>preview 图片加载不出来的原因（已修）：</b>页面里写的是绝对路径
+      <code>/brand/…</code>，只有 <code>shot.mjs</code> 起的服务会把它挂到
+      <code>frontend/public/brand/</code>；用 <code>file://</code> 或任何别的静态服务打开，
+      绝对路径会落到站点根之外 404——图片是破图，字体则<b>静默</b>回落到系统字体。
+      现在改成相对路径 <code>../../frontend/public/…</code>，并把站点根提到仓库根，
+      两种打开方式解析出的绝对路径相同。</p>
+    <p><b>看不到但已经在 CSS 里的：</b>所有可点元素都有 <code>focus-visible</code> 环
       （2px 蓝，偏移 1–2px）；hover 只改背景与描边、不做位移；disabled 是「不许点」而不是「变淡」，
-      明度差 3 档以上。<code>favicon.ico</code> 里是 16/32/48 三档 DIB，
-      <code>index.html</code> 已挂 favicon.ico / SVG / apple-touch-icon 三层。</p>
+      明度差 3 档以上。</p>
     <p><b>窄屏（≤720）的取舍：</b>「保存」与「新对话」只留图标（<code>title</code> 与
       <code>aria-label</code> 带字），身份收成纯图标按钮，「未保存」收成 6px 橙点；
       字标保留文字——只留标记的话，左上是颗孤零零的小方块，既不像品牌也不像按钮。

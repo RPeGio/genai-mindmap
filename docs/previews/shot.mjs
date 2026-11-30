@@ -41,26 +41,26 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { EnvError, REPO, findChrome, loadPlaywright } from '../acceptance-scripts/journey-lib.mjs';
+import { EnvError, findChrome, loadPlaywright } from '../acceptance-scripts/journey-lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 /**
- * 预览站点根 = 本目录。**但 `/fonts/` 指向实现里那份**（`frontend/public/fonts/`）。
+ * 预览站点根 = **仓库根**，不是 `docs/previews/`。
  *
- * 为什么不让预览自己再放一份 woff2：两份字体文件会静默分叉，而这一轮的判据**就是字宽**——
- * 预览量出来 14px 的"保存"比实现宽 1px，整轮对齐工作就白做了。让预览直接读实现那一份，
- * 分叉在结构上不可能发生。同时 `tokens.css` 里的 `url("/fonts/…")` 与
- * `styles.css` 里的写法**逐字相同**，拷过去不用改。
+ * 早期版本把站点根设成这个目录、再靠 `MOUNTS` 把 `/fonts/` 与 `/brand/` 挂到
+ * `frontend/public/` 下，页面里写绝对路径。那套设计只在"由这个脚本起服务"时成立：
+ * 用 `file://` 打开、或者用任何别的静态服务打开，绝对路径都会落到站点根之外 404——
+ * 图片是一张破图，字体则**静默**回落到系统字体（用户看到的就是"preview 页内图片
+ * 加载不出来"）。
+ *
+ * 现在页面一律用相对路径 `../../frontend/public/…`。要让这种写法同时满足
+ * "`file://` 打开"与"静态服务打开"，站点根只能是仓库根：从 `docs/previews/` 往上
+ * 两级正好是仓库根，两种打开方式解析出的绝对路径因此完全相同。
+ *
+ * 代价是 URL 里多一层 `/docs/previews/`。这比"只能在某个脚本起的服务里看"划算。
  */
-const MOUNTS = {
-  '/fonts/': path.join(REPO, 'frontend', 'public', 'fonts'),
-  /**
-   * 品牌资源同样指向实现那一份。favicon 与顶栏字标必须与 `index.html` 引用的是
-   * **同一个文件**，否则"预览里好看、装到应用里变糊"这类问题要等到验收才发现。
-   */
-  '/brand/': path.join(REPO, 'frontend', 'public', 'brand'),
-};
+const REPO_ROOT = path.resolve(HERE, '..', '..');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -77,18 +77,14 @@ const MIME = {
 
 /** 起一个只读的静态服务。返回 `{ url, close }`。 */
 function serve(root) {
-  const inRoot = (base, target) => target === base || target.startsWith(base + path.sep);
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const rel = decodeURIComponent(url.pathname).replace(/^\/+/, '') || 'index.html';
-    const mounts = Object.entries(MOUNTS).find(([prefix]) => rel.startsWith(prefix.replace(/^\//, '')));
-    const file = mounts
-      ? path.resolve(mounts[1], rel.slice(mounts[0].replace(/^\//, '').length))
-      : path.resolve(root, rel);
-    // 目录穿越：请求必须落在挂载点之内。预览服只跑在本机回环上，但
-    // "只跑在本机"从来不是一条安全边界，判据要写在代码里。
-    const base = mounts ? mounts[1] : root;
-    if (!inRoot(base, file)) {
+    const file = path.resolve(root, rel);
+    // 边界：请求必须落在**仓库**内。页面用 `../../frontend/public/…` 读字体与品牌图，
+    // 所以判据不能是"站点根内"；但也不能漫出仓库——预览服只监听回环，可"只在本机"
+    // 不是安全边界，判据要写在代码里。
+    if (file !== REPO_ROOT && !file.startsWith(REPO_ROOT + path.sep)) {
       res.writeHead(403).end('forbidden');
       return;
     }
@@ -133,8 +129,8 @@ function parseArgs(argv) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const server = await serve(HERE);
-  process.stdout.write(`服务：${server.url}\n`);
+  const server = await serve(REPO_ROOT);
+  process.stdout.write(`服务：${server.url}docs/previews/\n`);
 
   if (args.serve) {
     process.stdout.write('按 Ctrl+C 结束。\n');
@@ -163,7 +159,7 @@ async function main() {
       });
       page.on('requestfailed', r => problems.push(`failed: ${r.url().slice(0, 200)}`));
 
-      await page.goto(`${server.url}${args.file}`, { waitUntil: 'load' });
+      await page.goto(`${server.url}docs/previews/${args.file}`, { waitUntil: 'load' });
       // 字体没加载完就截，量出来的是回落字体，字宽全错 —— 而这一轮的判据就是字宽。
       await page.evaluate(() => document.fonts.ready);
 

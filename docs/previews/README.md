@@ -21,36 +21,46 @@
 | `frame.css` | 预览画框：页头、状态陈列、标注。**只服务本目录** |
 | `topbar.css` | 01 顶栏的组件样式（每个组件一个 css） |
 | `01-topbar.html` | 01 顶栏样张 |
-| `logo-check.html` | 品牌资源对照（四份 SVG × 三档位图 × 白底/深底），不是组件样张 |
+| `logo-check.html` | 品牌资源对照（两张位图 + 手转 ico × 白底/深底），不是组件样张 |
 | `shot.mjs` | 取景器：起只读静态服务 + 无头 Chrome 截图 |
-| `trace_logo.py` | 把 `logo-source.png` 矢量化成 `logo.svg` / `logo-mark.svg`（重画 logo 只跑它） |
-| `make-brand.mjs` | 把两份小尺寸 SVG 在各档目标尺寸下栅格化成 PNG |
-| `pack_ico.py` | 把 16/32/48 三张 PNG 打包成 `favicon.ico` |
+| `make-favicon.py` | 备用 ico 生成器。**默认拒绝覆盖**已有的 `favicon.ico`（那份是手转的，更准） |
 | `shots/` | 截图产物，按 `<组件>-<宽度>.png` 命名 |
 | `assets/` | 下载好的 lucide 图标（当前样张是内联 SVG，这些留作后续组件用） |
 
-`frontend/public/fonts/inter-var-latin.woff2` 是唯一被预览站引用的实现侧资源：
-取景器把 `/fonts/` 挂到 `frontend/public/fonts/`，**预览与实现不可能各拿一份分叉的
-字体文件**——而这一轮的判据就是字宽。`/brand/` 同理挂到 `frontend/public/brand/`。
+## 资源引用：只用相对路径
+
+页面里引用实现侧资源，一律写相对路径 `../../frontend/public/…`：
+
+```html
+<img src="../../frontend/public/brand/logo-512.png">
+```
+
+**不要写 `/brand/…` 这样的绝对路径。** 绝对路径只有 `shot.mjs` 起的服务能解析
+（它把 `/brand/`、`/fonts/` 挂到 `frontend/public/` 下）；用 `file://` 打开、或用
+VS Code Live Server / `python -m http.server` 打开时，绝对路径会落到站点根之外 404——
+图片是一张破图，`@font-face` 则**静默**回落到系统字体，量出来的字宽全是错的，而且
+没有任何报错提示你。
+
+`shot.mjs` 的站点根因此是**仓库根**而非本目录：从 `docs/previews/` 往上两级正好是
+仓库根，于是 "`file://` 打开" 与 "静态服务打开" 解析出的绝对路径相同。
 
 ## 品牌资源
 
-`frontend/public/brand/` 下的文件不是手工摆的，三个脚本是唯一的产生路径：
+`frontend/public/brand/` 下面只有三样东西参与运行时：
 
-```bash
-# 1. 源图 → 矢量（改 logo 只改这一步的输入）
-python docs/previews/trace_logo.py     # → logo.svg / logo-mark.svg
+| 文件 | 用途 |
+| --- | --- |
+| `logo-512.png` | 顶栏标记（CSS 缩到 22px）、PWA 高分辨率图标 |
+| `logo-180.png` | apple-touch-icon（iOS 只认 PNG、会自己加圆角） |
+| `favicon.ico` | 标签页图标，**手转的，64×64 单档** |
 
-# 2. 三档 PNG（各自按目标尺寸栅格化，不是缩出来的）
-node docs/previews/make-brand.mjs      # 需先 npm i -D playwright-core 并装好 Chrome
+另有 `logo-source.png`（源图存档，应用不引用）。
 
-# 3. 三档 PNG → 多尺寸 ICO
-python docs/previews/pack_ico.py       # → favicon.ico（16/32/48 三档 DIB）
-```
+**不要再生成 SVG logo。** 曾经写过 `trace_logo.py` 把源图矢量化，产出在圆角半径、
+胶囊松弛度、纸上文字位置上都与源图有肉眼可见的差距，已删除。logo 是给定资产，
+职责是放对位置、按目标尺寸栅格化对，不是重新画一遍。
 
-`logo-small.svg`（32 网格）与 `logo-tiny.svg`（16 网格）是**手写的**，不经过
-`trace_logo.py`——把 1024 画布缩到 16 格时，纸、字、链条加起来只占 6×5 像素，
-无论怎么描都糊；这两个尺寸必须重画。选型过程见 `logo-check.html` 的说明。
+`make-favicon.py` 只在"还没有 ico"或"明确要重生"时用；它默认不覆盖已有文件。
 
 ## 怎么看
 
