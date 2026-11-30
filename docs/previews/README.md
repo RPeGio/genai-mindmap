@@ -25,6 +25,8 @@
 | `02-composer.html` | 02 组合器样张 |
 | `welcome.css` | 03 欢迎页的组件样式 |
 | `03-welcome.html` | 03 欢迎页样张（游客首屏 + 下沉到工作页的三帧） |
+| `auth.css` | 04 登录 / 注册页的组件样式 |
+| `04-auth.html` | 04 登录 / 注册样张（两态 + 五个状态陈列） |
 | `brand-icons.css` | **生成文件**：品牌图标展开成 data URI 的遮罩层，由 `make-icons.mjs` 生成 |
 | `make-icons.mjs` | 由 `frontend/public/brand/*.svg` 生成 `brand-icons.css`；`--check` 校验是否过期 |
 | `logo-check.html` | 品牌资源对照（两张位图 + 手转 ico × 白底/深底），不是组件样张 |

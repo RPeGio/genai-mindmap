@@ -1,0 +1,348 @@
+/* ============================================================================
+ * AuthView —— 登录 / 注册，一个页面两态。
+ *
+ * 这一屏只有五件东西：左上一条返回、一张 420px 卡片、卡片里的两段控件
+ * （分段选择 + 表单）、一条可能存在的辅助行、一条可能存在的错误行。
+ *
+ * **没有「为什么要注册」的段落。** 用户点开这一页是因为他已经决定了，
+ * 那时任何说服性文字都是在拖慢他；而没决定的人刚才在欢迎页，那里有一个
+ * 「免费体验」的状态条。
+ * ========================================================================= */
+
+/* —— 整屏 ——
+ * 顶栏以下的可用高度，卡片在其中垂直居中。
+ * 与欢迎页同一个写法（`calc(100svh - var(--topbar-h))`）：这个元素是顶栏的
+ * 兄弟，按整屏高算会把内容整体下移 24px。 */
+.auth-page {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: calc(100svh - var(--topbar-h));
+  padding: 24px;
+  /* 底与欢迎页不同：纯灰，没有色晕也没有网格。色晕是欢迎页的身份
+   * （"从这里开始"），登录页是一个**事务**——它只需要一张卡片浮在安静的
+   * 地上，不需要再给任何情绪。
+   *
+   * 灰取 `--color-hover`(#f1f5f9) 而**不是** `--color-canvas`(#f8fafc)：
+   * 卡片是纯白的，画布那个灰与白只差 3 个明度级，卡片会近乎消失，只剩一道
+   * 1px 描边在托着它。这一层差不是为了"好看"，是让"这是一张浮起来的卡片"
+   * 成立——卡片的边界必须由底色给出来，而不是靠阴影去画。 */
+  background: var(--color-hover);
+}
+
+/* —— 左上：唯一的解释性文字 ——
+ * 它「解释」了返回之后会怎样（以游客身份继续），但它同时是一个能点的动作。
+ * 方案 §4.3 把这条写成边界案例：允许它存在，是因为删掉之后用户会以为
+ * "返回 = 退出登录"或"返回 = 必须登录"。
+ *
+ * 绝对定位而不是放在流里：放在流里它会把卡片往下顶，而卡片必须在视口中央——
+ * 视觉重心比"一条链接的 40px"重要得多。 */
+.auth-back {
+  position: absolute;
+  left: 24px;
+  top: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px 0 4px;
+  border-radius: var(--radius-control);
+  font-size: var(--text-xs);
+  color: var(--color-ink-mute);
+  text-decoration: none;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.auth-back:hover {
+  background: var(--color-hover);
+  color: var(--color-ink);
+}
+
+.auth-back:focus-visible {
+  outline: 2px solid var(--color-accent-deep);
+  outline-offset: 1px;
+}
+
+.auth-back svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  stroke-width: 1.75;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* —— 卡片 ——
+ * 420px：两个字段 + 一颗主按钮在 360 上已经挤，480 以上就空。
+ * 圆角 14（`--radius-panel`）而不是卡片的 10：这一张是「面板」，它浮在
+ * 页面中央、四周留白很大，10 的圆角在大留白里显得钝。
+ *
+ * 阴影用 `--shadow-panel` 而不是 `--shadow-card`：后者只有 2px 的位移，
+ * 是给"贴着别的元素"的卡片用的；这一张四周全空，太浅的影子会让它看起来
+ * 像一块贴纸。 */
+.auth-card {
+  width: 100%;
+  max-width: 420px;
+  padding: 24px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-panel);
+  background: var(--color-white);
+  box-shadow: var(--shadow-panel);
+}
+
+/* —— 分段控件：登录 / 注册 ——
+ * 一个槽里两个等宽的块，选中那块是白底 + 细阴影。**不是 tab 下划线**：
+ * 下划线暗示"这两块是同一个东西的两页文档"，而登录与注册是两个动作，
+ * 它们之间是切换而不是翻页。
+ *
+ * 槽本身是灰的（`--color-canvas`），选中的块是白的——这样"选中"不需要
+ * 额外的描边或颜色，只靠明度差，看起来更安静。 */
+.auth-modes {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  margin-bottom: 20px;
+  border-radius: 9px;
+  background: var(--color-canvas);
+  border: 1px solid var(--color-line);
+}
+
+.auth-mode {
+  flex: 1;
+  height: 30px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--color-ink-mute);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+
+.auth-mode:hover {
+  color: var(--color-ink);
+}
+
+.auth-mode[aria-selected="true"] {
+  background: var(--color-white);
+  color: var(--color-ink);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.08);
+}
+
+.auth-mode:focus-visible {
+  outline: 2px solid var(--color-accent-deep);
+  outline-offset: 1px;
+}
+
+/* —— 字段 ——
+ * 标签在框上方，12px。不做浮动标签：那个模式在"已填/未填"之间有一堆
+ * 过渡状态，而这一页只有两个字段，没有值得省下的垂直空间。
+ *
+ * 高度 40 而不是顶栏控件的 32：这是一张表单的主交互，32 在 420px 的卡片里
+ * 显得像设置面板里的一行，而不是"现在请你输入"。 */
+.auth-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.auth-field + .auth-field {
+  margin-top: 14px;
+}
+
+.auth-label {
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  color: var(--color-ink-soft);
+}
+
+.auth-input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 8px;
+  background: var(--color-white);
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--color-ink);
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.auth-input::placeholder {
+  color: #94a3b8;
+}
+
+/* 焦点环：与组合器同一套（`accent-deep` 42% 描边 + 3px 12% 外环）。
+ * 3px 在这里可以，因为输入框是直角矩形、四周留白充足；组合器那边减到 2px
+ * 是因为卡片本身已经是圆角玻璃，再加一道厚环会压过卡片的形。 */
+.auth-input:focus {
+  outline: none;
+  border-color: rgb(53 97 0 / 0.42);
+  box-shadow: 0 0 0 3px rgb(53 97 0 / 0.12);
+}
+
+.auth-input:disabled {
+  background: var(--color-canvas);
+  color: var(--color-ink-mute);
+}
+
+/* 密码框的「显示」。放在框内右侧，用文字不用图标：
+ * 一只眼睛在 40px 的框里和浏览器的密码管理器图标（有的浏览器会自己加一只）
+ * 长得太像，两颗眼睛挨着会让人不知道该点哪个。 */
+.auth-pass-wrap {
+  position: relative;
+  display: block;
+}
+
+.auth-pass-wrap .auth-input {
+  padding-right: 56px;
+}
+
+/* 这一行是**能点**的东西，`--color-ink-soft` 而不是 `--color-ink-mute`：
+ * 同一行左边的 placeholder 就是 mute，两者一个色号，用户会以为「显示」
+ * 也是灰掉的提示文字。 */
+.auth-reveal {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-2xs);
+  color: var(--color-ink-soft);
+  cursor: pointer;
+}
+
+.auth-reveal:hover {
+  background: var(--color-hover);
+  color: var(--color-ink);
+}
+
+.auth-reveal:focus-visible {
+  outline: 2px solid var(--color-accent-deep);
+  outline-offset: 1px;
+}
+
+/* —— 提示槽：一条，不是两条 ——
+ * 里面要么是密码规则、要么是错误，**永远不会同时出现**（正在输密码时还没有
+ * 服务端错误）。分成两个各占 20px 的槽，中间就会横出一条 40px 的空白，
+ * 而空白放在两个输入框与按钮之间，看起来像表单断了一截。
+ *
+ * 20px 是写死的：这条字出现与消失时，下面那颗按钮**不许跳**。
+ * 20 = 6px 上间距 + 一行 12px/1.5 的字，刚好。
+ *
+ * 两种状态共用这一个槽，所以模板里写的是同一个元素加不同修饰类，
+ * 而不是 `v-if` 两个元素——后者会让"换状态"变成"换 DOM"，高度靠各自的
+ * 内容和内边距去凑，两边总有 1px 对不上。 */
+.auth-msg {
+  min-height: 20px;
+  padding-top: 6px;
+  font-size: var(--text-2xs);
+  line-height: 1.5;
+}
+
+/* 密码规则：**只在「注册态 + 已经输入 + 还不够长」时出现**。
+ * 一进页面就把规则铺开，是在用户还没开始之前先给一条失败条件。
+ * 用 `--color-warn` 而不是红：还没提交过，这不算错，只是一条"还不够"。 */
+.auth-msg.is-hint {
+  color: var(--color-warn);
+}
+
+/* 错误：直接放后端 `ApiError.message`，**不套「操作失败：」前缀**。
+ * 后端那几句（「这个账号名已经有人用了，换一个。」「失败次数太多了，请 42 秒后再试。」）
+ * 本身就是完整的人话，前面再加一层前缀只是把同一件事说两遍。
+ *
+ * `role="alert"` 挂在元素上：从"没有内容"变成"有内容"时读屏会念。
+ * 屏幕上它靠写死的最小高度不发生位移。
+ *
+ * 颜色用 `--color-danger`(#b91c1c) 而不是更亮的红：这一行离主按钮只有 14px，
+ * 更亮的红会把按钮的注意力抢走——而这时用户最该做的事是改字段、再点一次。 */
+.auth-msg.is-error {
+  color: var(--color-danger);
+}
+
+/* —— 主按钮 ——
+ * 近黑满宽 40。**不是**品牌绿：这一页只有一个动作，那个动作用全站最强的
+ * 对比度（近黑 vs 白）来标，而不是用"我们的品牌色"。品牌色在这一页已经
+ * 通过顶栏标记出现过一次，再用一次会变成两个并列的强调。
+ *
+ * 登录态与注册态同一颗按钮，只换字——两个动作在这一页的权重是一样的。 */
+/* 上间距 6 而不是 14：上面那条提示槽已经占着 20px 的固定高度，
+ * 它是空的但**位置是在的**。再叠一个 14 的间距，字段与按钮之间就横出
+ * 34px 的空白，卡片像断了一截。两者相加 26 才是这一处该有的呼吸量。 */
+.auth-submit {
+  width: 100%;
+  height: 40px;
+  margin-top: 6px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--color-ink);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--color-white);
+  cursor: pointer;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+
+.auth-submit:hover:not(:disabled) {
+  background: #1e293b;
+}
+
+.auth-submit:active:not(:disabled) {
+  background: #020617;
+}
+
+.auth-submit:focus-visible {
+  outline: 2px solid var(--color-accent-deep);
+  outline-offset: 2px;
+}
+
+/* 空字段时禁用。**不用** `opacity: .4` 那种"变幽灵"的做法，也**不用**
+ * 浅底 + 白字：白字压在 #cbd5e1 上只有 1.5:1，那已经不是"未启用"，
+ * 而是"字看不清"。灰底 + 深灰字（#64748b on #e2e8f0 ≈ 4.3:1）读起来是
+ * "还没轮到它"，同时仍然是完整可读的两个字。 */
+.auth-submit:disabled {
+  background: var(--color-line);
+  color: var(--color-ink-mute);
+  cursor: default;
+}
+
+/* 提交中：按钮文字换成「登录中…」，宽度不变（满宽），所以没有跳动。
+ * `cursor: progress` 是这一秒里唯一诚实的信号——这一页不做 spinner：
+ * 一次登录的往返通常在 300ms 内，转圈还没转起来就结束了。 */
+.auth-submit.is-busy {
+  cursor: progress;
+  background: #334155;
+}
+
+/* —— 窄屏 ——
+ * 卡片贴边（视口 - 32），返回那条挪到流里：在 390 上它若还绝对定位，
+ * 会和卡片右上角撞上（卡片的顶边跟着视口高度上移）。 */
+@media (max-width: 640px) {
+  .auth-page {
+    justify-content: flex-start;
+    padding: 8px 16px 24px;
+  }
+
+  .auth-back {
+    position: static;
+    align-self: flex-start;
+    margin-bottom: 8px;
+  }
+
+  .auth-card {
+    padding: 20px;
+  }
+}

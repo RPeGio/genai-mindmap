@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>预览 04 · 登录 / 注册 AuthView</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="frame.css">
+<link rel="stylesheet" href="brand-icons.css">
+<link rel="stylesheet" href="topbar.css">
+<link rel="stylesheet" href="auth.css">
+</head>
+<body>
+
+<div class="frame">
+
+  <div class="frame-head">
+    <span class="ver">04 · AuthView</span>
+    <span class="sep">一页两态 · 420 卡片 · 注册成功直接进 /app</span>
+    <span class="ask">已定：分段控件不是 tab · 错误行直出后端 message · 限速不倒计时 · 注册成功即登录</span>
+  </div>
+
+  <!-- ================================================================
+       主形态：1440 下的登录态。顶栏只有 设置 + 身份（没有图名、保存、新对话），
+       与欢迎页同一套。
+       ================================================================ -->
+  <div class="stage">
+    <div class="screen">
+      <header class="topbar">
+        <a class="brand" href="#">
+          <img class="brand-mark" src="../../frontend/public/brand/logo-512.png" alt="">
+          <span class="brand-name">思维导图</span>
+        </a>
+        <div class="title-field"></div>
+        <div class="actions">
+          <button class="icon-btn" type="button" aria-label="设置">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+          <button class="identity" type="button" data-kind="guest">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            <span class="name">登录</span>
+          </button>
+        </div>
+      </header>
+
+      <div class="auth-page">
+        <a class="auth-back" href="#welcome">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
+          <span>返回主页以游客身份使用</span>
+        </a>
+
+        <div class="auth-card">
+          <div class="auth-modes" role="tablist" aria-label="登录或注册">
+            <button class="auth-mode" type="button" role="tab" aria-selected="true" data-test="auth-mode-login">登录</button>
+            <button class="auth-mode" type="button" role="tab" aria-selected="false" data-test="auth-mode-register">注册</button>
+          </div>
+
+          <form>
+            <label class="auth-field">
+              <span class="auth-label">账号</span>
+              <input class="auth-input" type="text" autocomplete="username" placeholder="3 到 32 位字母、数字或下划线" data-test="auth-username">
+            </label>
+
+            <label class="auth-field">
+              <span class="auth-label">密码</span>
+              <span class="auth-pass-wrap">
+                <input class="auth-input" type="password" autocomplete="current-password" placeholder="输入密码" data-test="auth-password">
+                <button class="auth-reveal" type="button" tabindex="-1" aria-label="显示密码">显示</button>
+              </span>
+            </label>
+
+            <div class="auth-msg"></div>
+
+            <button class="auth-submit" type="submit" disabled data-test="auth-submit">登录</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================================
+       状态陈列
+       ================================================================ -->
+  <div class="rack">
+
+    <div class="rack-row">
+      <div class="rack-label">登录态 · 已填<br>按钮转实心</div>
+      <div class="rack-body">
+        <div class="auth-card" style="max-width:420px;">
+          <div class="auth-modes">
+            <button class="auth-mode" type="button" aria-selected="true">登录</button>
+            <button class="auth-mode" type="button" aria-selected="false">注册</button>
+          </div>
+          <form>
+            <label class="auth-field">
+              <span class="auth-label">账号</span>
+              <input class="auth-input" type="text" value="chen" autocomplete="username">
+            </label>
+            <label class="auth-field">
+              <span class="auth-label">密码</span>
+              <span class="auth-pass-wrap">
+                <input class="auth-input" type="password" value="correct horse">
+                <button class="auth-reveal" type="button" tabindex="-1">显示</button>
+              </span>
+            </label>
+            <div class="auth-msg"></div>
+            <button class="auth-submit" type="submit">登录</button>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <div class="rack-row">
+      <div class="rack-label">注册态 · 密码不够长<br>辅助行只在此时出现</div>
+      <div class="rack-body">
+        <div class="auth-card" style="max-width:420px;">
+          <div class="auth-modes">
+            <button class="auth-mode" type="button" aria-selected="false">登录</button>
+            <button class="auth-mode" type="button" aria-selected="true">注册</button>
+          </div>
+          <form>
+            <label class="auth-field">
+              <span class="auth-label">账号</span>
+              <input class="auth-input" type="text" value="chen">
+            </label>
+            <label class="auth-field">
+              <span class="auth-label">密码</span>
+              <span class="auth-pass-wrap">
+                <input class="auth-input" type="password" value="abc">
+                <button class="auth-reveal" type="button" tabindex="-1">显示</button>
+              </span>
+            </label>
+            <div class="auth-msg is-hint">密码至少 8 位</div>
+            <button class="auth-submit" type="submit">注册</button>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <div class="rack-row">
+      <div class="rack-label">注册态 · 账号名被占<br>错误行直出后端 message</div>
+      <div class="rack-body">
+        <div class="auth-card" style="max-width:420px;">
+          <div class="auth-modes">
+            <button class="auth-mode" type="button" aria-selected="false">登录</button>
+            <button class="auth-mode" type="button" aria-selected="true">注册</button>
+          </div>
+          <form>
+            <label class="auth-field">
+              <span class="auth-label">账号</span>
+              <input class="auth-input" type="text" value="chen">
+            </label>
+            <label class="auth-field">
+              <span class="auth-label">密码</span>
+              <span class="auth-pass-wrap">
+                <input class="auth-input" type="password" value="a-long-enough-one">
+                <button class="auth-reveal" type="button" tabindex="-1">显示</button>
+              </span>
+            </label>
+            <div class="auth-msg is-error" role="alert">这个账号名已经有人用了，换一个。</div>
+            <button class="auth-submit" type="submit">注册</button>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <div class="rack-row">
+      <div class="rack-label">登录态 · 限速<br>后端文案已含秒数</div>
+      <div class="rack-body">
+        <div class="auth-card" style="max-width:420px;">
+          <div class="auth-modes">
+            <button class="auth-mode" type="button" aria-selected="true">登录</button>
+            <button class="auth-mode" type="button" aria-selected="false">注册</button>
+          </div>
+          <form>
+            <label class="auth-field">
+              <span class="auth-label">账号</span>
+              <input class="auth-input" type="text" value="chen">
+            </label>
+            <label class="auth-field">
+              <span class="auth-label">密码</span>
+              <span class="auth-pass-wrap">
+                <input class="auth-input" type="password" value="wrong-one">
+                <button class="auth-reveal" type="button" tabindex="-1">显示</button>
+              </span>
+            </label>
+            <div class="auth-msg is-error" role="alert">失败次数太多了，请 42 秒后再试。</div>
+            <button class="auth-submit" type="submit">登录</button>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <div class="rack-row">
+      <div class="rack-label">提交中<br>满宽不变 · 只换字</div>
+      <div class="rack-body">
+        <div class="auth-card" style="max-width:420px;">
+          <div class="auth-modes">
+            <button class="auth-mode" type="button" aria-selected="true">登录</button>
+            <button class="auth-mode" type="button" aria-selected="false">注册</button>
+          </div>
+          <form>
+            <label class="auth-field">
+              <span class="auth-label">账号</span>
+              <input class="auth-input" type="text" value="chen" disabled>
+            </label>
+            <label class="auth-field">
+              <span class="auth-label">密码</span>
+              <span class="auth-pass-wrap">
+                <input class="auth-input" type="password" value="correct horse" disabled>
+                <button class="auth-reveal" type="button" tabindex="-1">显示</button>
+              </span>
+            </label>
+            <div class="auth-msg"></div>
+            <button class="auth-submit is-busy" type="submit">登录中…</button>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <div class="rack-row">
+      <div class="rack-label">字段级状态<br>悬停 / 聚焦 / 禁用</div>
+      <div class="rack-body" style="align-items:flex-start; gap:16px;">
+        <label class="auth-field" style="width:200px;">
+          <span class="auth-label">聚焦</span>
+          <input class="auth-input" type="text" value="chen" style="border-color:rgb(53 97 0 / 0.42); box-shadow:0 0 0 3px rgb(53 97 0 / 0.12);">
+        </label>
+        <label class="auth-field" style="width:200px;">
+          <span class="auth-label">禁用（提交中）</span>
+          <input class="auth-input" type="text" value="chen" disabled>
+        </label>
+        <label class="auth-field" style="width:200px;">
+          <span class="auth-label">空</span>
+          <input class="auth-input" type="text" placeholder="3 到 32 位字母、数字或下划线">
+        </label>
+      </div>
+    </div>
+
+  </div>
+
+  <div class="note">
+    <p><b>这一页的规格（方案 §4.3）与三处施工判断：</b></p>
+    <ul>
+      <li><b>「返回主页以游客身份使用」是唯一允许的解释性文字</b>，而且它是一个**能点的动作**，
+        不是说明。删掉它的后果是用户会以为"返回 = 退出登录"或"返回 = 必须先登录"。
+        绝对定位放在左上：放在流里会把卡片往下顶，而卡片必须在视口中央。</li>
+      <li><b>分段控件，不是 tab 下划线。</b>下划线暗示"同一个东西的两页文档"，而登录与注册是
+        两个动作，它们之间是切换不是翻页。槽是灰的、选中那块是白的——只靠明度差表示选中，
+        不需要额外描边。</li>
+      <li><b>主按钮近黑，不是品牌绿。</b>这一页只有一个动作，用全站最强对比度（近黑 vs 白）标它；
+        品牌绿已经通过顶栏标记出现过一次，再用一次就成了两个并列的强调。
+        **禁用态不用 <code>opacity: .4</code>**：一颗灰得看不清的按钮在说"这里坏了"，
+        换成 <code>line-strong</code> 底 + 白字，读起来是"还没轮到它"。</li>
+    </ul>
+
+    <p><b>提示槽只有一条，不是两条。</b>里面要么是密码规则、要么是错误，两者永远不会同时出现
+      （正在输密码时还没有服务端错误）。分成两个各占 20px 的槽，中间就会横出一条 40px 的空白，
+      放在两个输入框与按钮之间，看起来像表单断了一截。所以模板里是<b>同一个元素</b>换修饰类
+      （<code>.is-hint</code> / <code>.is-error</code>），而不是 <code>v-if</code> 两个元素——
+      后者会让"换状态"变成"换 DOM"，高度靠各自内边距去凑，两边总有 1px 对不上。</p>
+    <ul>
+      <li><b>密码规则</b>（<code>密码至少 8 位</code>）只在「注册态 + 已经输入 + 还不够长」时出现，
+        而且用 <code>--color-warn</code> 而不是红：还没提交过，这不算错，只是一条"还不够"。
+        一进页面就铺开规则，是在用户还没开始之前先给一条失败条件。文案与后端
+        <code>store.create_user</code> 里那句一致（<code>f"密码至少 {PASSWORD_MIN_CHARS} 位。"</code>），
+        但前端这一条不引用后端的常量——它是本地提示，两边口径要人对着看，别指望自动同步。</li>
+      <li><b>错误</b>直接放后端 <code>ApiError.message</code>，**不套「操作失败：」前缀**。
+        下面两个错误态用的就是后端那两句真话：<code>这个账号名已经有人用了，换一个。</code>、
+        <code>失败次数太多了，请 42 秒后再试。</code>（登录失败的 <code>账号或密码不对。</code>
+        在视觉上与前一种完全相同，没有再画一遍。）</li>
+    </ul>
+
+    <p><b>限速为什么不画倒计时：</b>前端读不到 <code>Retry-After</code> 响应头（<code>ApiError</code>
+      只带 <code>status</code> / <code>code</code> / <code>message</code> / <code>requestId</code>），
+      而后端 <code>router.login</code> 的文案里已经写了秒数。自己再算一个倒计时，两边的时间基准
+      会漂——用户看到"还有 3 秒"时其实已经可以再试，或者反过来。**显示后端那句话就够。**</p>
+
+    <p><b>注册成功直接进 <code>/app</code>，这是你刚定的。</b>它省掉了「注册好了，去登录」这一屏，
+      而这一屏本来是多余的：<code>router.register</code> 返回 201 时**已经种好了会话 cookie**
+      （<code>_set_session</code>），也就是说注册完那一刻用户已经是登录态。
+      再让他敲一遍刚敲过的密码，不是安全，只是难用。</p>
+
+    <p><b>为什么这一页没有色晕与网格：</b>欢迎页那套（两团色晕 + 32px 网格）是那一屏的身份——
+      "从这里开始"。登录页是一个**事务**，它只需要一张卡片浮在安静的地上。底色是
+      <code>--color-hover</code>(#f1f5f9) 而不是 <code>--color-canvas</code>(#f8fafc)：
+      后者与纯白只差 3 个明度级，卡片会近乎消失、只剩一道 1px 描边托着它——卡片的边界
+      必须由底色给出来，而不是靠阴影去画。卡片用 <code>--shadow-panel</code> 而不是
+      <code>--shadow-card</code>：后者只有 2px 位移，是给贴着别的元素的卡片用的。</p>
+
+    <p><b>看不到但已经在 CSS 里的：</b>所有可点元素都有 <code>focus-visible</code> 环；
+      密码框的「显示」是 <code>tabindex="-1"</code> 的——键盘用户用不到它，
+      而 Tab 顺序里多一颗没用的停靠点会让"账号 → 密码 → 登录"这条主路径多一步；
+      提示槽写死 20px 最小高度，它出现时下面那颗按钮**不许跳**；窄屏（≤640）返回那条
+      从绝对定位改回流里，否则会和卡片撞上。</p>
+
+    <p><b>尺寸：</b>卡片 420（窄屏 <code>视口-32</code>）/ 圆角 14 / 内边距 24（窄屏 20）/
+      分段控件高 30、槽内边距 3 / 字段高 40、间距 14 / 主按钮高 40、上间距 14 /
+      提示槽字号 12、最小高 20 / 返回那条高 28、字号 13。</p>
+  </div>
+
+</div>
+
+</body>
+</html>
