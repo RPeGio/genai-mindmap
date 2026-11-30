@@ -74,6 +74,14 @@
 两种量纲无法相加。**文本路前几名保底占半数席位**——与 `_merge_batches` / `search_multi`
 同一条理由：图证据不该把文本证据挤掉，文本路才是这次检索的主证据。
 
+但"保底半数 + 其余按名次竞争"有一个坐标错位：图路的名次是**图路内部**按跳数排出来的位次，
+文本路的名次是**两路竞争之后**的位置，把两个名次塞进同一个 `1/(60+名次)`，等于给图路第 1
+名发一张 `1/61`、给文本第 6 名发 `1/66`——图命中只要够 5 条就无条件占满剩余席位（实测
+proper 口径 79 条命中 / 14 条问法，几乎每条都塞满）。对称化名次之后又变成一条都进不了
+top-10。**所以"名次"不是这两条路该竞争的东西**：`admission=True` 那条口径换成按**缺口**
+竞争（见 `fuse_hits` / `_fuse_admission`），默认仍是 `legacy`。
+
+
 文本路内部去重按**坐标粒度**分流（`fuse_hits(..., parent=)`）：块坐标上用重叠率
 （同一份证据被切成两块时确实要去重），父块坐标上只用区间全等——父块之间的重叠
 来自切块器的句首吸附，按重叠率筛会把两个**不同**父块判成重复、静默少给一条。
@@ -131,9 +139,30 @@
     关闭图时逐位相同**——图证据一条都进不了 top-10。**二选一：要么插队，要么落榜。**
 
 所以默认值仍然是 **0**，但理由更新了：**不是"嵌入这条路没用"，是"图证据在 top-10 这个
-预算下没有兑换率"**。下一步要做的不是嵌入，是**融合准入**（图证据只补"文本 top-k 没有
-覆盖的那份材料/那一章" + 名次不插队 + 一个可解释的准入分）。那是一个独立设计，本轮没有
-做——在它做出正收益之前，`MINDMAP_GRAPH_SEARCH` 不该翻默认值。
+预算下没有兑换率"**。
+
+### 融合准入做完了（第三轮），判词是「机制对、兑换率不在」
+
+上一轮留下的那句"二选一：要么插队，要么落榜"，这一轮用**准入口径**（`MINDMAP_GRAPH_FUSION
+=admission`，见 `fuse_hits` 的 docstring 与 `_fuse_admission`）把它从"整批二选一"改成
+"逐材料二选一"：图证据不参与名次竞争，只在该材料于文本 top-k 里占 0–1 席时补位或换掉一条
+**重复席**。四组同刻并报（关闭 / legacy实体+legacy融合 / proper实体+legacy融合 /
+proper实体+准入融合）：
+
+| 组 | R@1/3/5 | R@10 | COV@10 | bridge | full_bridge | 图席位 / 其中落区间 |
+|---|---|---|---|---|---|---|
+| A 关闭 | 32.1 / 60.7 / 67.9 | 75.0 | 37.0 | 75.0 | 50.0 | 0 / 0 |
+| B legacy | 同上 | 78.6 | 38.9 | 78.6 | 57.1 | 22 / 2 |
+| C proper + legacy 融合 | 同上 | 71.4 | 37.5 | 71.4 | 42.9 | 32 / 3 |
+| D proper + 准入 | 同上 | 78.6 | 38.0 | 78.6 | 57.1 | 16 / 1 |
+
+`R@1/3/5` 四组逐位相同，是"保底段不动"那条结构保证的直接结果。准入把图席位从 22 降到 16、
+把 C 弄坏的"文本已做对那一半"按住，但**没有把零收益变成收益**：D 与 B 在三个主指标上打平，
+都只值 14 条问法里的 1 条。原因不在融合，在精度——**图命中 16 席里只有 1 条落标注区间
+（6.3%），文本是 22.1%**。所以这一项的判词是「不做（作为检索主通道），已实现、默认关、
+只作补充通道」，完整读数与结案判据见 `docs/GRAPH-ENTITY-MATCH.md` 第七节与
+`docs/GRAPH-ZERO-VERDICT.md` 第六节。
+
 
 复现（**三组必须在同一分钟、同一个库状态下跑完**：`--library 1` 的库批会读全库，
 库里多几份无关材料就能让绝对值漂 14pp——见 `docs/GRAPH-ENTITY-MATCH.md` 第三节）：
@@ -175,6 +204,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+from collections import Counter
 from typing import Literal
 
 from app.contracts.source import Source
@@ -279,6 +309,48 @@ ORIGIN_GRAPH: Literal["graph"] = "graph"
 def _rrf(rank: int) -> float:
     """名次 → RRF 分。常数取 `service.RRF_K`，与文本路那套逐字相同。"""
     return 1.0 / (RRF_K + max(int(rank), 1))
+
+
+#: 融合口径（`MINDMAP_GRAPH_FUSION`）。
+#:
+#:   - `legacy`：`fuse_hits` 原来的名次 RRF 竞争。图路名次从 1 起算、文本竞争者从
+#:     `reserve+1` 起算，于是图命中无条件压过文本第 6 名之后的全部对手。
+#:   - `admission`：图证据**不参与名次竞争**，只在"文本席位有空缺"的地方补或换。
+#:
+#: 默认 `legacy`：这一轮只做并排量，生产行为不变（与 `MINDMAP_GRAPH_SEARCH` 默认 0
+#: 同一条纪律——没有正收益就不该让热路径多一种分支）。
+FUSION_ENV = "MINDMAP_GRAPH_FUSION"
+FUSION_LEGACY = "legacy"
+FUSION_ADMISSION = "admission"
+FUSION_MODES = (FUSION_LEGACY, FUSION_ADMISSION)
+
+#: 准入分里"缺口"的权重。缺口按**该材料在文本 top-k 里已占几席**算：
+#:
+#:   - `0` 席 → `GAP_WEIGHT_FULL`：文本一条都没碰这份材料，图证据是唯一来源；
+#:   - `1` 席 → `GAP_WEIGHT_HALF`：碰到了但只有一份证据，多一条能加厚；
+#:   - `>= 2` 席 → `0`：这份材料已经被文本覆盖住，图证据**不准入**。
+#:
+#: 前两档是"缺口大小"的序（全缺比半缺更该补），第三档是准入闸门本身——它挡掉的正是
+#: 上一轮测出来的那种情形：图证据挤掉文本第 6–10 名，换进来的东西没有任何一份材料
+#: 是文本没覆盖的。这两个数是权重不是阈值：**够不够格由 `>= 2` 这个二值事实决定**，
+#: 权重只决定多条候选之间谁先补。
+GAP_WEIGHT_FULL = 1.0
+GAP_WEIGHT_HALF = 0.4
+
+
+def _fusion_mode() -> str:
+    """当前融合口径（`MINDMAP_GRAPH_FUSION`，不认的值退回 `legacy`）。"""
+    raw = (os.getenv(FUSION_ENV, "") or "").strip().lower()
+    return raw if raw in FUSION_MODES else FUSION_LEGACY
+
+
+def fusion_admission() -> bool:
+    """调用方读一次就往下传的口径（与 `parent` 同一手法，见 `service._with_graph`）。
+
+    在融合函数里自己再读一次环境变量，会让"同一次检索在开关翻转的瞬间换了判据"变成
+    可能：文本路用一套、图路用另一套，输出无法归因。
+    """
+    return _fusion_mode() == FUSION_ADMISSION
 
 
 def _entity_mode() -> str:
@@ -680,9 +752,11 @@ def _dedupe(hits: list[EvidenceHit]) -> list[EvidenceHit]:
 
 def fuse_hits(
     text_hits: list[EvidenceHit], graph_hits: list[EvidenceHit], top_k: int, *,
-    parent: bool = False,
+    parent: bool = False, admission: bool = False,
 ) -> list[EvidenceHit]:
-    """把文本路与图路的命中按**名次 RRF** 融合，文本路前几名**保底占半数席位**。
+    """把文本路与图路的命中融合。两套口径，由 `admission` 选（默认 `legacy`）。
+
+    ### `admission=False`：名次 RRF 竞争（原来的行为，逐字节不变）
 
     结构与 `service._merge_batches`（本次请求的那批 vs 库那批）逐条同构，理由也相同：
 
@@ -695,9 +769,31 @@ def fuse_hits(
         随本次切出的块集合变；图路根本没有分数）。`score_bm25` / `score_vector`
         保留各自原值，它们回答的是"这条在它自己那路里怎么被打出来的"。
 
-    `graph_hits` **为空时原样返回** `text_hits[:top_k]`：开关关着、图不可用、图里没
-    实体命中，三种情况在输出上必须与"没接图"逐字段相同——这是接线本身唯一的回归
-    契约，由 `tests/test_graph_search.py` 钉着。
+    ### `admission=True`：图证据只在缺口上补位（`MINDMAP_GRAPH_FUSION=admission`）
+
+    这条口径来自**名次不可比的实测**：图路的名次是"图路内部按跳数排出来的位次"，
+    文本路的名次是"两路竞争之后的位置"，把两个名次直接塞进同一个 `1/(60+名次)`
+    里，等于给图路的第 1 名发了一张 `1/61` 的票——它压过文本第 6 名（`1/66`），
+    于是图命中只要够 5 条就无条件占满剩余席位（见 `docs/GRAPH-ENTITY-MATCH.md`
+    第四节的 79/14 条）。对称化名次之后又变成一条都进不了 top-10。两条路都不对，
+    因为问题不在名次上，在**"图证据该竞争什么"**上。
+
+    准入口径把这件事换成一个结构问题：图证据要竞争的不是"第几名"，而是
+    **"文本 top-k 里还空着的缺口"**（`_admission_score` + `_gap_weight`）：
+
+      - 缺口 = 该条图命中所在材料在文本 top-k 里占了几席：`0` 全缺、`1` 半缺、
+        `>=2` 不算缺口（**不准入**）。
+      - 准入分 = `缺口的权重 × 1/(RRF_K + 图内名次)`。图内名次已经是"跳数优先"的
+        排序位（`_evidence_blocks` 干的），所以这一项就是"图路自己给的置信"。这个分
+        只**排序**，不设阈值——够不够格由缺口那一档的二值事实决定。
+      - 席位不够时换掉的是**重复席**（该材料还有第二席的末位），不是任意一条：
+        "以重复换空缺"。保底段（前 `ceil(top_k/2)` 名）永远不动，所以 `recall@1/3/5`
+        与纯文本路逐位相同——"没把前排弄坏"是可验证的，不是承诺。
+      - 文本路本身不足 `top_k` 条时直接补足（`admission` 口径下"图兜底"那一半）。
+
+    `graph_hits` **为空时两套口径都原样返回** `text_hits[:top_k]`：开关关着、图不可
+    用、图里没实体命中，三种情况在输出上必须与"没接图"逐字段相同——这是接线本身
+    唯一的回归契约，由 `tests/test_graph_search.py` 钉着。
 
     `parent` 决定**文本路内部的去重判据**，由调用方按
     `MINDMAP_PARENT_RETRIEVAL` 给出：
@@ -726,6 +822,8 @@ def fuse_hits(
             hit.model_copy(update={"score": round(_rrf(rank), 6)})
             for rank, hit in enumerate(graph[:top_k], 1)
         ]
+    if admission:
+        return _fuse_admission(text_hits, graph, top_k, parent=parent)
 
     reserve = min(max(1, (top_k + 1) // 2), len(text_hits))
     kept = list(text_hits[:reserve])
@@ -765,6 +863,110 @@ def fuse_hits(
         if len(picked) >= top_k:
             break
     return picked
+
+
+def _gap_weight(seats: int) -> float:
+    """该材料在文本 top-k 里已占几席 → 缺口权重（见 `GAP_WEIGHT_FULL`）。"""
+    if seats <= 0:
+        return GAP_WEIGHT_FULL
+    if seats == 1:
+        return GAP_WEIGHT_HALF
+    return 0.0
+
+
+def _admission_score(seats: int, graph_rank: int) -> float:
+    """准入分 = 缺口权重 × 图路置信（`1/(RRF_K + 图内名次)`）。
+
+    `graph_rank` 是图路自己的位次，而图路的位次是**跳数优先**排出来的
+    （`_evidence_blocks`：跳数少在前，同跳数按 `(source_id, start, end)`）——所以这一项
+    就是"这条证据离 query 里的实体有多近"的单调代理，不需要再另造一个距离。
+
+    返回 `0` 就是"不准入"（该材料已被文本占到 2 席以上）。**这个分只排序，不设阈值**：
+    够不够格由缺口那一档的二值事实决定，分数只在"多处缺口同时出现时先补哪一处"上有
+    意义——这正是"别为了指标好看调参"的那条纪律。
+    """
+    return _gap_weight(seats) * _rrf(graph_rank)
+
+
+def _seat_to_give_up(
+    selected: list[EvidenceHit], seats: Counter[str], floor: int,
+) -> int | None:
+    """找一条可以安全换掉的席位：所在材料还有第二席，且不在保底段。
+
+    从末尾往前找（末尾那席是本次检索里最弱的一条，换它的破坏面最小），并且要求该席
+    所在材料在已选集合里 **≥ 2 席**——换掉它不会让任何一份材料从"被文本覆盖"退回
+    "没被覆盖"。两条合起来就是"以重复换空缺"。
+
+    返回 `None` 表示没有这样的席位：此时**宁可让图证据落榜，也不挤掉唯一那一席**。
+    上一轮的负收益正是从这里来的——图证据换掉的往往是某份材料的唯一命中。
+    """
+    for index in range(len(selected) - 1, floor - 1, -1):
+        if seats.get(selected[index].source_id, 0) >= 2:
+            return index
+    return None
+
+
+def _fuse_admission(
+    text_hits: list[EvidenceHit], graph: list[EvidenceHit], top_k: int, *,
+    parent: bool = False,
+) -> list[EvidenceHit]:
+    """准入融合：文本 top-k 原样占位，图证据只在"缺口 + 重复席"上补或换。
+
+    每一步都按当前席位分布重算缺口分（同一份材料被补进一条之后，它的缺口就少一格，
+    第二条候选的分随之下降），所以不存在"一口气把某个缺口塞满"。
+
+    `parent` 只影响跨路去重之外的语义：这里不重排、不重筛文本命中（顺序即名次），
+    父块与块坐标的差别在文本路进融合之前就已经定了（见 `fuse_hits` 的 `parent`）。
+    `parent` 保留在签名里是为了与 `fuse_hits` 同一个调用形状，同时把"跨路重叠仍按
+    重叠率筛"这条判据写明：两条路对同一段原文各捞了一次，父块坐标上也还是重复。
+    """
+    floor = min(max(1, (top_k + 1) // 2), top_k)
+    selected = list(text_hits[:top_k])
+    seats: Counter[str] = Counter(hit.source_id for hit in selected)
+    covered = 0  # 准入动作的计数，收尾一条 debug 里报——它是"这次融合到底做了什么"的唯一读数
+    blocked: set[int] = set()  # 因"该材料已被文本占到 2 席以上"被拒的图候选
+
+    taken: set[int] = set()
+    while True:
+        best: tuple[tuple[float, int, str, int], int, EvidenceHit] | None = None
+        for index, hit in enumerate(graph):
+            if index in taken:
+                continue
+            score = _admission_score(seats.get(hit.source_id, 0), index + 1)
+            if score <= 0:
+                blocked.add(index)
+                continue
+            if any(_near_duplicate(hit, chosen) for chosen in selected):
+                # 两条路对同一段原文各捞了一次：不是新证据，占席位也没意义。
+                continue
+            key = (-score, hit.start, hit.source_id, hit.end)
+            if best is None or key < best[0]:
+                best = (key, index, hit)
+        if best is None:
+            break
+        _, index, hit = best
+        if len(selected) < top_k:
+            selected.append(hit)
+            seats[hit.source_id] += 1
+            taken.add(index)
+            covered += 1
+            continue
+        victim = _seat_to_give_up(selected, seats, floor)
+        if victim is None:
+            break
+        seats[selected[victim].source_id] -= 1
+        selected[victim] = hit
+        seats[hit.source_id] += 1
+        taken.add(index)
+        covered += 1
+
+    logger.debug("准入融合：图候选 %d 条 → 准入 %d 条（缺口不足被拒 %d 条），"
+                 "文本席 %d → 结果 %d", len(graph), covered, len(blocked - taken),
+                 len(text_hits[:top_k]), len(selected))
+    return [
+        hit.model_copy(update={"score": round(_rrf(rank), 6)})
+        for rank, hit in enumerate(selected, 1)
+    ]
 
 
 # 扩池倍数从 `service` 借常量：图路的候选池与文本路同一个放大规则，两处各写一份

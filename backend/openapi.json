@@ -167,6 +167,7 @@
           "导图管理"
         ],
         "summary": "List Maps",
+        "description": "**我的历史**：只列当前这个人**能读**的导图。\n\n\"能读\"的判据不在这里，在 `repository._access_verdict(need=\"read\")`：创建者、任意档\n的被授权者（`read` / `write` / `manage`）、以及无主历史行上的部署方。所以\"B 被加进\nA 的图之后，B 的列表里出现 A 那张\"是判据的必然结果，不是这个端点另写的规则。\n\n这一行在 2026-11 之前是 `repository.list_maps()`——**列全部**。单人部署下那无所谓，\n一旦有登录页，\"我的历史\"里出现别人的图就是明文的数据问题（真库实测：29 张图里有\n24 张无主 + 5 张别人的游客图，一个游客打开抽屉能看到全部）。\n\n单图读（`GET /mindmaps/{id}`）**没有跟着收紧**：列表是\"陈列\"，寻址是\"我知道这个\nid\"。疏开陈列不等于断开寻址——那是 unlisted 而不是 private，拿到链接的人照样看得见。",
         "operationId": "list_maps_api_mindmaps_get",
         "responses": {
           "200": {
@@ -190,6 +191,7 @@
           "导图管理"
         ],
         "summary": "Create Map",
+        "description": "新建一张图。**游客不许**（403 `guest_cannot_save`，判据见 `_refuse_guest`）。",
         "operationId": "create_map_api_mindmaps_post",
         "requestBody": {
           "content": {
@@ -293,6 +295,7 @@
           "导图管理"
         ],
         "summary": "Update Map",
+        "description": "保存。**三个人生还**：普通覆盖、自动合并、以及合并不了时的 409。\n\n这一行在第 ③ 环之前是\"版本不匹配就 409 让人三选\"——那是**人肉合并**：两个人各改\n一处，谁的第二下都会被顶回来，由用户自己判断\"哪一处该留\"。现在版本不匹配会走\n三方合并（`repository.update_map` 的注释写了三条出口），回执上的 `merge` 说明这次\n合了什么、丢了什么。\n\n**游客也进来不了**（403 `guest_cannot_save`）：他自己那张旧图的最后一份在浏览器里\n（前端 `saveLocal()`），服务端那份从这一版起只读不写——否则\"游客的图\"会同时存在\n两处，而其中一处永远没有人能再读到。",
         "operationId": "update_map_api_mindmaps__map_id__put",
         "parameters": [
           {
@@ -321,7 +324,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MapRecord"
+                  "$ref": "#/components/schemas/SaveReceipt"
                 }
               }
             }
@@ -343,7 +346,7 @@
           "导图管理"
         ],
         "summary": "Delete Map",
-        "description": "删掉一张导图。**不可恢复**，所以界面必须二次确认（`HistoryDrawer`）。\n\n为什么现在才有：写手册时实测 `DELETE /api/mindmaps/{id}` 返回 405，而库里有\n24 张图是\"试几个主题\"留下的。没有删除按钮的列表等于让用户攒垃圾数据，而他\n连自己攒了都不知道——列表里没有任何一处提示\"这些删得掉\"。\n\n账本（`edit_events`）跟着一起删，判据在 `repository.delete_map` 的注释里。",
+        "description": "删掉一张导图。**不可恢复**，所以界面必须二次确认（`HistoryDrawer`）。\n\n为什么现在才有：写手册时实测 `DELETE /api/mindmaps/{id}` 返回 405，而库里有\n24 张图是\"试几个主题\"留下的。没有删除按钮的列表等于让用户攒垃圾数据，而他\n连自己攒了都不知道——列表里没有任何一处提示\"这些删得掉\"。\n\n`write` 成员删不掉：删除要 `manage`。写内容与毁掉整张图是两档——第 ② 环加的是\n\"两个人能各改一次\"，不是\"其中一个人能把它删了\"。\n\n**游客也删不了**，理由与另外两个写方法同一句：他名下已经不会有服务端的图了\n（`POST` / `PUT` 都关了），这一条是同一口径在第三条写路径上的收口。",
         "operationId": "delete_map_api_mindmaps__map_id__delete",
         "parameters": [
           {
@@ -359,6 +362,194 @@
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mindmaps/{map_id}/events": {
+      "get": {
+        "tags": [
+          "导图管理"
+        ],
+        "summary": "Map Events",
+        "description": "订阅这张图的变更（SSE）。第一帧是 `hello`（带当前版本），之后 `saved` / `deleted`。\n\n## 为什么是 `async def`\n\n它要读一次库（`await asyncio.to_thread`）并返回一条长命响应。写成同步函数的话，\n读库会占着线程池，而这条端点会在每次打开图时被调用一次——那点占用本身不大，\n但把一个\"长期存在的连接\"的建立放在线程池里，等于让线程池的容量成为\"同时能开\n多少张图\"的上限，而那个上限与本项目别处（生成）共享。\n\n## 404 与 429 的分别\n\n图不存在 → 404（订阅一张不存在的图没有任何\"以后会变\"的可能）。订阅数超限 →\n429 + `live_too_many`：它是**可重试**的（另一个人关掉标签页就腾出位置），所以\n不能与 404 混成同一档。",
+        "operationId": "map_events_api_mindmaps__map_id__events_get",
+        "parameters": [
+          {
+            "name": "map_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Map Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              },
+              "text/event-stream": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mindmaps/{map_id}/members": {
+      "get": {
+        "tags": [
+          "导图管理"
+        ],
+        "summary": "List Members",
+        "description": "这张图上谁能读 / 写 / 管。创建者是 `is_owner=true` 那一项（隐式 `manage`）。",
+        "operationId": "list_members_api_mindmaps__map_id__members_get",
+        "parameters": [
+          {
+            "name": "map_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Map Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MapMembers"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "导图管理"
+        ],
+        "summary": "Grant Member",
+        "description": "加一个成员，或改他的角色（upsert）。只有创建者与「可管理」成员能调。",
+        "operationId": "grant_member_api_mindmaps__map_id__members_post",
+        "parameters": [
+          {
+            "name": "map_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Map Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemberGrant"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MapMembers"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mindmaps/{map_id}/members/{member_owner}": {
+      "delete": {
+        "tags": [
+          "导图管理"
+        ],
+        "summary": "Revoke Member",
+        "description": "收回一个人的授权，返回改完之后的成员表。创建者的授权收不掉（要换人请「转让」）。",
+        "operationId": "revoke_member_api_mindmaps__map_id__members__member_owner__delete",
+        "parameters": [
+          {
+            "name": "map_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Map Id"
+            }
+          },
+          {
+            "name": "member_owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Member Owner"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MapMembers"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -2124,6 +2315,279 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TestModelSettingsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mindmaps/{map_id}/languages": {
+      "get": {
+        "tags": [
+          "多语言翻译"
+        ],
+        "summary": "List Languages",
+        "description": "逐节点的语言检测。**这是\"翻译之前先看一眼\"的那条路**。\n\n它不花一分钱：纯码点统计，一千个节点是毫秒级。存在的理由是\"检测错了用户要能\n看见\"——纯汉字的短标题在中文与日文之间分不开（判据见 `translate/detect.py`），\n而用户点翻译之前，应当能先看到\"这条被当成了什么语言\"。",
+        "operationId": "list_languages_api_mindmaps__map_id__languages_get",
+        "parameters": [
+          {
+            "name": "map_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Map Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/LanguageGuess"
+                  },
+                  "title": "Response List Languages Api Mindmaps  Map Id  Languages Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mindmaps/{map_id}/translations": {
+      "get": {
+        "tags": [
+          "多语言翻译"
+        ],
+        "summary": "Get Translations",
+        "description": "这张图在某条语向下的译文全貌。`stale` 是**读时算的**，不落库。\n\n`missing` 一起给：界面要显示的是\"还有多少条是中文\"，而它自己数不出来——译文表\n里没有的那些节点，正是它手里没有的东西。",
+        "operationId": "get_translations_api_mindmaps__map_id__translations_get",
+        "parameters": [
+          {
+            "name": "map_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Map Id"
+            }
+          },
+          {
+            "name": "lang",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "enum": [
+                "zh",
+                "en",
+                "ja",
+                "ko",
+                "fr",
+                "de",
+                "es",
+                "ru"
+              ],
+              "type": "string",
+              "title": "Lang"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranslationView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "多语言翻译"
+        ],
+        "summary": "Translate Map",
+        "description": "译一次。**幂等**：没过期的译文不会被重译（`force=true` 才重来一遍）。\n\n## 为什么是 `async def`\n\n`service.translate_map` 里每一次模型调用都是 await 出去的，而读库那几步走\n`asyncio.to_thread`。写成同步函数的话，一次翻译会占住线程池几十秒——而线程池\n与生成本身共享，那会让\"同时有人翻译\"变成\"别人都生成不动\"。",
+        "operationId": "translate_map_api_mindmaps__map_id__translations_post",
+        "parameters": [
+          {
+            "name": "map_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Map Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TranslateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranslateReport"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mindmaps/{map_id}/glossary": {
+      "get": {
+        "tags": [
+          "多语言翻译"
+        ],
+        "summary": "Get Glossary",
+        "description": "这张图这条语向的术语表。空的 `terms` 是合法状态：这张图没有术语表。",
+        "operationId": "get_glossary_api_mindmaps__map_id__glossary_get",
+        "parameters": [
+          {
+            "name": "map_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Map Id"
+            }
+          },
+          {
+            "name": "lang",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "enum": [
+                "zh",
+                "en",
+                "ja",
+                "ko",
+                "fr",
+                "de",
+                "es",
+                "ru"
+              ],
+              "type": "string",
+              "title": "Lang"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GlossaryView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "多语言翻译"
+        ],
+        "summary": "Put Glossary",
+        "description": "整体替换一条语向的术语表。**空列表是合法请求**，等于清空。\n\n同步函数（不调模型、只写两张表的几行）：让它与 `get_glossary` 一样跑在线程池里，\n而不是占住事件循环——术语表可能有两百条，逐条 INSERT 是两百次往返。",
+        "operationId": "put_glossary_api_mindmaps__map_id__glossary_put",
+        "parameters": [
+          {
+            "name": "map_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Map Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GlossaryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GlossaryView"
                 }
               }
             }
@@ -3970,6 +4434,117 @@
         "title": "FlowStage",
         "description": "流程里的一个阶段：一个 id + 一棵步骤树 + **阶段内部**的附加边。\n\n`root: Node` 而不是 `steps: list[Node]`：与 `FishboneBone.root` 同一条理由——\n`Node` 带的东西（`detail` / `source_refs` / `expandable` / 颜色图标）一样都不少，\n而第一层\"步骤\"与第 N 层\"步骤\"在数据里本来就该是同一个东西。`steps` 就是\n`root.children`。\n\n## 两个数组、两个命名空间（这一节是这个结构最容易串的地方）\n\n模块里有**两处** `edges`，端点属于**两个互不相通的命名空间**：\n\n  - `FlowContent.edges` —— **阶段之间**的跳转（提交 → 审查、付款 → 提交驳回）。\n    端点必须是**阶段 id**（`stages[i].id`），拿一个真实存在的步骤 id 当端点会被\n    硬拒（`test_edge_endpoints_are_stages_not_nodes` 钉着）。它画出来是画布上的\n    那根**主轴**。\n  - `FlowStage.edges`（就是本字段）—— **这个阶段内部**的边：判定节点的「是 / 否」\n    两条出边、以及步骤之间的顺序跳转。端点必须是**该阶段自己的节点 id**，\n    拿另一个阶段的节点、或者拿阶段 id，都会被硬拒。它画出来是阶段内部的一条\n    **细线**。\n\n为什么必须分成两个数组（而不是给端点加 `stage:` / `node:` 前缀，把边都塞进\n`FlowContent.edges`）：命名空间靠**位置**隔离时，校验是\"每条边的两个端点都在\n这个集合里\"——一次集合查表，且它天然排除了\"阶段内的边连到另一个阶段\"这种错；\n前缀方案要把每个端点都解析一遍，还会给 id 引入一个转义问题（节点 id 允许任意\n字符，写 `node:x` 的节点 id 和\"前缀表示法\"就分不开了）。代价是消费者要遍历\n`stages[i].edges`——而它本来就要遍历 `stages[i].root`。\n\n为什么要有这个字段（阶段 1 契约的真实空洞）：`role=\"decision\"` 的节点在阶段\n**内部**，而原来的 `FlowContent.edges` 端点只有阶段 → 模型标出来的判定节点，\n它的两条「是 / 否」出边**无处可写**。实测一份流程图 5 个判定节点、`branch_edges`\n恒为 0：不是模型没标，是契约没有位置。\n\n`id` 与节点的 id 是**两个命名空间**：阶段 id 只被 `FlowContent.edges` 的端点\n引用（那是阶段之间的跳转），节点 id 只被 `relations` 与这两个阶段内数组引用。\n不合并是因为合并之后\"这条边连的是阶段还是步骤\"要靠形状猜，而两者在画布上画\n出来的东西完全不同（一条主轴 vs 一条细线）。"
       },
+      "GlossaryRequest": {
+        "properties": {
+          "lang": {
+            "type": "string",
+            "enum": [
+              "zh",
+              "en",
+              "ja",
+              "ko",
+              "fr",
+              "de",
+              "es",
+              "ru"
+            ],
+            "title": "Lang"
+          },
+          "terms": {
+            "items": {
+              "$ref": "#/components/schemas/GlossaryTerm"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Terms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "lang"
+        ],
+        "title": "GlossaryRequest",
+        "description": "`PUT /mindmaps/{id}/glossary` 的请求体：**整体替换**一种语向的术语表。\n\n整体替换而不是逐条增删，判据是\"术语表是一份声明\"：`mind map → 思维导图` 改成\n`mind map → 心智图` 时，用户改的是一件**决议**，不是一条记录。逐条 PUT 会让\n\"删掉一条\"与\"改成另一条\"变成两个动作，中间那一刻的术语表是不完整的，而翻译\n可能正好跑在那一刻。\n\n空的 `terms` 是合法请求，等于**清空**这张图这条语向的术语表（用户会说\"这张图\n不需要术语表\"）。"
+      },
+      "GlossaryTerm": {
+        "properties": {
+          "source_term": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Source Term"
+          },
+          "target_term": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Target Term"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_term",
+          "target_term"
+        ],
+        "title": "GlossaryTerm",
+        "description": "术语表的一条：源语言的词 → 目标语言里**必须**用的那个词。"
+      },
+      "GlossaryView": {
+        "properties": {
+          "map_id": {
+            "type": "string",
+            "title": "Map Id"
+          },
+          "lang": {
+            "type": "string",
+            "enum": [
+              "zh",
+              "en",
+              "ja",
+              "ko",
+              "fr",
+              "de",
+              "es",
+              "ru"
+            ],
+            "title": "Lang"
+          },
+          "lang_label": {
+            "type": "string",
+            "title": "Lang Label"
+          },
+          "terms": {
+            "items": {
+              "$ref": "#/components/schemas/GlossaryTerm"
+            },
+            "type": "array",
+            "title": "Terms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "map_id",
+          "lang",
+          "lang_label"
+        ],
+        "title": "GlossaryView",
+        "description": "`GET /mindmaps/{id}/glossary` 的响应。一条语向一份，`langs` 里没有的语向\n就是\"这张图那条语向没有术语表\"。"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -4223,6 +4798,43 @@
         "title": "LabelShrunk",
         "description": "标题被改短的统计，**只统计 `actor=\"user\"` 且 `kind != \"repair\"`**。\n\n过滤 actor 的理由：`agent` 的改动是\"模型自己又改了一遍\"（生成直接落画布时那批\n改动记在 `agent` 名下），它不反映用户的偏好。混进来时 `count` 会比用户的真实\n条数多（实测 B 图 3 条 user 的缩短被算成 4 条，多出来的那条是 agent 的 13→10\n字），而\"用户的缩短偏好\"正是这个数字要回答的东西。\n\n过滤 `kind` 的理由：一键修复的 `actor` 也是 `user`（扳机是用户按的），而\n`SINGLE_CHILD` 那条修法**是改文字**——\"外层 / 内层\"两层合成一个标题，必然比\n外层原来那个短。不过滤它，\"规则把两层标题拼成一个\"就会被读成\"用户嫌标题太长\"，\n而那条规则本身已经把标题改短过一次：拿它去论证\"生成侧该写短一点\"是循环论证。\n\n两条过滤各挡一样东西：`actor` 挡模型，`kind` 挡规则。\n\n`avg_before` / `avg_after` 是**字数**（码点），只有 `count` 为 0 时才是 `None`。\n两个平均值的差（18.3 → 9.1）就是\"缩短了多少\"，比只看 count 有信息量得多：\n从 18 缩到 9 是\"太长了\"，从 18 缩到 17 只是\"改了个字\"。"
       },
+      "LanguageGuess": {
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "title": "Node Id"
+          },
+          "lang": {
+            "type": "string",
+            "title": "Lang"
+          },
+          "script": {
+            "type": "string",
+            "title": "Script"
+          },
+          "confidence": {
+            "type": "number",
+            "title": "Confidence",
+            "default": 0.0
+          },
+          "alternatives": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Alternatives"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "node_id",
+          "lang",
+          "script"
+        ],
+        "title": "LanguageGuess",
+        "description": "语言检测的单条结果。**它是要显示给用户的**，这是契约的一部分。\n\n为什么必须能显示：短文本的语言检测本身不可靠（节点是短标题，生成侧的上限\n甚至是十几个字），而它错了的失效形态很具体——把中文当日文，翻出来的东西\n用户一眼看去是一片乱码，却没有任何地方能告诉他\"这一条被当成了日文\"。\n所以检测结果逐条回，且 `confidence` 低的时候候选里带着另一个可能性。"
+      },
       "LayoutKind": {
         "type": "string",
         "enum": [
@@ -4424,6 +5036,103 @@
         "title": "LinkStatus",
         "description": "`kind=\"link\"` 这一层**这一趟到底跑没跑、跑出了什么**。\n\n为什么它必须出现在响应里：link 是唯一\"有可能一条都不给\"的建议类型——不花钱\n的规则层几乎总有三五条，而 link 要先挑目标、再逐目标调一次模型，任何一环不\n成立结果都是空列表。空列表与\"这个功能没接上\"在界面上长得一模一样，所以把\n原因单独带出来：`status` 说清是哪一环停的，`targets` 说清问的是哪几个节点。\n\n值域（`no_targets` / `disabled` / `no_choices` / `model_failed` /\n`no_candidates` / `already_best` / `ok`）与 `service.suggest_link` 的判定一一\n对应，新增值时必须同时更新那句话，否则用户会看到\"原因：unknown\"。"
       },
+      "MapMember": {
+        "properties": {
+          "owner_id": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Owner Id"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "read",
+              "write",
+              "manage"
+            ],
+            "title": "Role"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "is_me": {
+            "type": "boolean",
+            "title": "Is Me",
+            "default": false
+          },
+          "is_owner": {
+            "type": "boolean",
+            "title": "Is Owner",
+            "default": false
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "owner_id",
+          "role"
+        ],
+        "title": "MapMember",
+        "description": "这张图上的一个授权项。`is_owner=true` 的那一项是创建者（隐式 `manage`）。"
+      },
+      "MapMembers": {
+        "properties": {
+          "map_id": {
+            "type": "string",
+            "title": "Map Id"
+          },
+          "owner": {
+            "type": "string",
+            "title": "Owner"
+          },
+          "owner_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Name"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/MapMember"
+            },
+            "type": "array",
+            "title": "Members"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "map_id",
+          "owner"
+        ],
+        "title": "MapMembers",
+        "description": "`GET /mindmaps/{id}/members` 的响应：创建者 + 显式授权，一次给全。\n\n两样东西放一个列表（而不是两个字段），因为界面要回答的只有一句\"**谁能读 / 写 / 管\n这张图**\"。拆开之后界面要自己合并，而\"创建者也是 manage\"这件事会在两处各写一遍。"
+      },
       "MapRecord": {
         "properties": {
           "id": {
@@ -4462,6 +5171,33 @@
         ],
         "title": "MapRecord",
         "description": "一条落库的导图。`content` 与 `SaveRequest.content` 是同一个联合类型——\n写进来的是什么形状，读出去就是什么形状（JSON 里 `diagram_type` 与形状都在）。"
+      },
+      "MemberGrant": {
+        "properties": {
+          "username": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Username"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "read",
+              "write",
+              "manage"
+            ],
+            "title": "Role"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "username",
+          "role"
+        ],
+        "title": "MemberGrant",
+        "description": "`POST /mindmaps/{id}/members` 的请求体：加一个人，或改他的角色（upsert）。\n\n一个端点兼两件事，因为它们是同一个动作的两半：界面上点的是\"把 B 设成可写\"，而\n\"B 之前有没有被授权过\"是实现细节。拆成 POST / PATCH，只会让调用方多一次\"先查再决定\n发哪个\"的往返，而那个往返本身能与别人的改动交错。\n\n**按 `username` 而不是 `owner_id` 授权**：`users.id` 不对外暴露（`/auth/me` 只回自己\n那一个），所以按 owner 串授权等于\"只有能连库的人才能用这个端点\"——那就是\"做了但用户\n看不到\"。用户名是用户互相知道的那个字符串，输入框里打得出来。"
       },
       "MemoryHit": {
         "properties": {
@@ -4608,6 +5344,140 @@
         ],
         "title": "MemoryItem",
         "description": "列表里的一条。**不带向量**：1024 个 float 对读者没有意义，它是机器用的。"
+      },
+      "MergeConflict": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "field",
+              "structure",
+              "order",
+              "move",
+              "removed",
+              "orphan",
+              "edge",
+              "relation",
+              "top"
+            ],
+            "title": "Kind"
+          },
+          "node_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Node Id"
+          },
+          "field": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field"
+          },
+          "kept": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kept"
+          },
+          "lost": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lost"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "detail"
+        ],
+        "title": "MergeConflict",
+        "description": "一处**没能两全**的改动。三样东西缺一不可：哪儿、活了谁的、没了谁的。"
+      },
+      "MergeReport": {
+        "properties": {
+          "base_version": {
+            "type": "integer",
+            "title": "Base Version"
+          },
+          "server_version": {
+            "type": "integer",
+            "title": "Server Version"
+          },
+          "result_version": {
+            "type": "integer",
+            "title": "Result Version"
+          },
+          "changed": {
+            "type": "integer",
+            "title": "Changed",
+            "default": 0
+          },
+          "applied": {
+            "type": "integer",
+            "title": "Applied",
+            "default": 0
+          },
+          "dropped": {
+            "type": "integer",
+            "title": "Dropped",
+            "default": 0
+          },
+          "conflicts": {
+            "items": {
+              "$ref": "#/components/schemas/MergeConflict"
+            },
+            "type": "array",
+            "title": "Conflicts"
+          },
+          "truncated": {
+            "type": "integer",
+            "title": "Truncated",
+            "default": 0
+          },
+          "note": {
+            "type": "string",
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "base_version",
+          "server_version",
+          "result_version",
+          "note"
+        ],
+        "title": "MergeReport",
+        "description": "一次自动合并的读数。挂在保存回执上（`SaveReceipt.merge`），只在**真的合并过**\n的那一次出现；版本没冲突的普通保存没有它。\n\n## 为什么要回给前端，而不是只写日志\n\n合并是**服务端的判断**，用户手上那份内容与合并结果可能不同（他改的是自己看到的\n旧树）。不回传的话，界面上就是\"保存成功了，但画布上的东西和服务端的不一样\"——\n而那正是这一环要消灭的那种\"两个人各改各的\"。"
       },
       "MindMapContent-Input": {
         "properties": {
@@ -5286,6 +6156,69 @@
         "title": "NodeStyle",
         "description": "节点样式（v2 预留字段，界面对它只做透传保存）。\n\n`style.color` 与 `Node.color` **不是同一个东西**，两者的关系必须写清楚，\n否则下一个人会以为它们是\"新旧两版\"而随手改坏一处：\n\n  - `NodeStyle.color` 是 `#RRGGBB`，来源是导入/将来的取色器，**界面不渲染**。\n    它是\"用户画的那个色\"，逐像素还原用。\n  - `Node.color` 是**调色板键**（`blue`/`green`/…），界面按它渲染，能跟着\n    主题（暗色/亮色）自动适配。\n\n两个字段同时存在时 **`Node.color` 优先**：语义色是渲染意图，hex 是历史值。\n`Node.color` 为 `None` 时才回落到…也不回落——`style.color` 仍然不渲染，\n它只是被保留下来，免得用户点一次保存就把导入的颜色丢掉。"
       },
+      "NodeTranslation": {
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Node Id"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 400,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "source_hash": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Source Hash"
+          },
+          "stale": {
+            "type": "boolean",
+            "title": "Stale",
+            "default": false
+          },
+          "source_lang": {
+            "type": "string",
+            "title": "Source Lang",
+            "default": ""
+          },
+          "confidence": {
+            "type": "number",
+            "title": "Confidence",
+            "default": 0.0
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "node_id",
+          "label",
+          "source_hash"
+        ],
+        "title": "NodeTranslation",
+        "description": "一个节点在一种目标语言下的译文，以及它绑定的那个源版本。"
+      },
       "Position": {
         "properties": {
           "x": {
@@ -5308,7 +6241,7 @@
           "y"
         ],
         "title": "Position",
-        "description": "节点坐标。只有 `layout == \"manual\"` 时有意义——自动布局的坐标是算出来的，\n存进数据只会在下次换布局时被当成用户意图。"
+        "description": "节点坐标，**节点中心**（与前端 `LayoutResult.positions` 同一口径）。\n\n它存在的意思是\"**这一格是用户亲手摆的**\"，不是\"这是节点该在的地方\"：\n\n  - **自动布局永远不写它**。算出来的坐标存进数据，下次换布局时会被当成用户意图，\n    画出来是一团乱麻——这条约束没有变，它只是被说得更准了（原文是\"自动布局保存\n    时不得携带坐标\"，读起来像\"坐标永远不该落库\"，而实际要禁的是\"把算出来的坐标\n    落库\"）。\n  - **用户拖动落地时才写它**，而且是逐个节点写。所以\"这张图里哪些格子是人摆的\"\n    这个问题在数据里有答案：带 `pos` 的那些。没带的仍然按布局算——\"保存过一次\"\n    不会把没拖过的节点固化在旧位置。\n  - 于是它天然是**共享状态**：A 摆过的格子随图保存，B 打开时算出来的就是同一格。\n    两个人看到同一张图的坐标，靠的就是这一个字段，不需要另一张表。\n\n`layout == \"manual\"` 是它的**准入门**（`MindMapContent.validate_tree` 两条硬拒）：\n非 manual 的图不许带 `pos`，manual 的图至少有一个。所以\"这张图有没有人摆过的\n格子\"读 `layout` 就够，不用遍历树。"
       },
       "Pref": {
         "properties": {
@@ -5972,6 +6905,55 @@
         ],
         "title": "SaveModelSettingsResponse",
         "description": "保存的结果：写入后的生效配置 + 这次有没有真的改变。\n\n`changed=False` 是\"这次提交没有改变任何东西\"（同值重复保存不刷 `updated_at`）。\n不返回这个布尔值，界面上就会出现\"我刚存过\"的假象。\n\n`notice` 是**改了地址之后要额外说的一句话**：地址一变，之前那次连接成功的结论\n就不再证明这个新地址通得过了。这里不强制先测通再落库（那会让\"我想先填好、等\n供应商开白名单\"这种正常操作变成不可能），但要让界面有机会提醒一句。"
+      },
+      "SaveReceipt": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "content": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MindMapContent-Output"
+              },
+              {
+                "$ref": "#/components/schemas/FishboneContent-Output"
+              },
+              {
+                "$ref": "#/components/schemas/FlowContent-Output"
+              }
+            ],
+            "title": "Content"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          },
+          "merge": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MergeReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "content",
+          "updated_at"
+        ],
+        "title": "SaveReceipt",
+        "description": "`PUT /mindmaps/{id}` 的响应：一条落库的导图 + **这一次是不是合并出来的**。\n\n`merge` 缺省 `None`，所以\"没有冲突的普通保存\"这条响应与加这一环之前**逐字段\n相同**（前端老版本读到 `merge: null` 不会误判成冲突）。而 `GET /mindmaps/{id}`\n仍然返回 `MapRecord`——读一次图不该带一份\"上次保存怎么合的\"。\n\n为什么不是\"新建一个 `POST /mindmaps/{id}/merge` 端点\"：客户端**不知道自己\n赶不赶得上**，它只有一个 `version` 与一棵树。判定在服务端，所以在原来的保存\n路径上分叉，而不是让前端先猜一次该调哪个端点——它猜错的形态是\"该合并的时候\n走了覆盖，把对方改动抹了\"。"
       },
       "SaveRequest": {
         "properties": {
@@ -6742,6 +7724,236 @@
         "additionalProperties": false,
         "type": "object",
         "title": "Theme"
+      },
+      "TranslateFailure": {
+        "properties": {
+          "node_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Node Ids"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "TranslateFailure",
+        "description": "一批没译成的原因。**逐批报，不逐条**：模型一次给的是一批，整批不合规时\n\"哪几条错了\"没有意义（错的是那一次输出，不是某一条源文案）。"
+      },
+      "TranslateReport": {
+        "properties": {
+          "map_id": {
+            "type": "string",
+            "title": "Map Id"
+          },
+          "lang": {
+            "type": "string",
+            "enum": [
+              "zh",
+              "en",
+              "ja",
+              "ko",
+              "fr",
+              "de",
+              "es",
+              "ru"
+            ],
+            "title": "Lang"
+          },
+          "lang_label": {
+            "type": "string",
+            "title": "Lang Label"
+          },
+          "translated": {
+            "type": "integer",
+            "title": "Translated",
+            "default": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "title": "Skipped",
+            "default": 0
+          },
+          "considered": {
+            "type": "integer",
+            "title": "Considered",
+            "default": 0
+          },
+          "glossary_used": {
+            "type": "integer",
+            "title": "Glossary Used",
+            "default": 0
+          },
+          "glossary_missed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Glossary Missed"
+          },
+          "rewritten_tokens": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Rewritten Tokens"
+          },
+          "detail_deferred": {
+            "type": "integer",
+            "title": "Detail Deferred",
+            "default": 0
+          },
+          "failures": {
+            "items": {
+              "$ref": "#/components/schemas/TranslateFailure"
+            },
+            "type": "array",
+            "title": "Failures"
+          },
+          "batches": {
+            "type": "integer",
+            "title": "Batches",
+            "default": 0
+          },
+          "calls": {
+            "type": "integer",
+            "title": "Calls",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "map_id",
+          "lang",
+          "lang_label"
+        ],
+        "title": "TranslateReport",
+        "description": "一次翻译的读数。它是**交付物的一半**：没有它，\"这次到底译了什么\"只能靠\n界面猜（而界面在下一轮才接）。\n\n`skipped` 与 `translated` 分开：跳过有两种（已经是目标语言 / 译文没过期），\n合起来报一个数会让\"为什么这次一条都没动\"读不出来。"
+      },
+      "TranslateRequest": {
+        "properties": {
+          "lang": {
+            "type": "string",
+            "enum": [
+              "zh",
+              "en",
+              "ja",
+              "ko",
+              "fr",
+              "de",
+              "es",
+              "ru"
+            ],
+            "title": "Lang"
+          },
+          "node_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Node Ids"
+          },
+          "force": {
+            "type": "boolean",
+            "title": "Force",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "lang"
+        ],
+        "title": "TranslateRequest",
+        "description": "`POST /mindmaps/{id}/translations` 的请求体。\n\n`node_ids` 是**可选子集**：一张图可能有一千个节点，而用户常常只改了一支。\n不给就是\"这张图的全部节点\"。\n\n`force` 的语义只有一条：**连没过期的也重译**。它不给 `stale` 开任何后门——\n过期译文本来就是\"默认要重译\"的那一批。"
+      },
+      "TranslationView": {
+        "properties": {
+          "map_id": {
+            "type": "string",
+            "title": "Map Id"
+          },
+          "map_version": {
+            "type": "integer",
+            "title": "Map Version"
+          },
+          "lang": {
+            "type": "string",
+            "enum": [
+              "zh",
+              "en",
+              "ja",
+              "ko",
+              "fr",
+              "de",
+              "es",
+              "ru"
+            ],
+            "title": "Lang"
+          },
+          "lang_label": {
+            "type": "string",
+            "title": "Lang Label"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/NodeTranslation"
+            },
+            "type": "array",
+            "title": "Nodes"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "default": 0
+          },
+          "translated": {
+            "type": "integer",
+            "title": "Translated",
+            "default": 0
+          },
+          "stale": {
+            "type": "integer",
+            "title": "Stale",
+            "default": 0
+          },
+          "missing": {
+            "type": "integer",
+            "title": "Missing",
+            "default": 0
+          },
+          "glossary_terms": {
+            "type": "integer",
+            "title": "Glossary Terms",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "map_id",
+          "map_version",
+          "lang",
+          "lang_label"
+        ],
+        "title": "TranslationView",
+        "description": "`GET /mindmaps/{id}/translations` 的响应：这张图在一种语言下的全貌。\n\n`total` / `stale` / `missing` 三个数在这里而不是让界面自己数：界面要显示的\n恰恰是\"还有几条没译、几条过期了\"，而它手里那份 `nodes` 可能是旧的（翻译是\n异步长任务，回执与视图之间隔着一次保存）。"
       },
       "UpdateRequest": {
         "properties": {

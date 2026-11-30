@@ -327,7 +327,7 @@ MOSS-Audio 官方 CER 数字很漂亮（AISHELL-1 test CER 1.82 / Overall 11.30�
 | **Linux / Alibaba Cloud Linux 3.2 上跑** | ❌ 未验证。全部实测在 **Windows** 上 | 2C2G ECS 上一台，`pip install sherpa-onnx` 后重跑 `asr_local_poc.py --audio` |
 | **2C2G 真实内存压力** | ❌ 未验证。433 MB 是在 **31.7 GB** 机器上量的。**onnxruntime 在小内存机上可能表现不同**（页回收、THP、cgroup 限制） | 同上，用 `systemd-run --scope -p MemoryMax=2G` 压测 |
 | **真实会议录音的 CER** | ❌ 未验证。只有 TTS 合成音频 | 3–5 段真实录音 + 人工校对文本 |
-| **与 `qwen-audio-3.1-asr-flash` 的 A/B** | ❌ 未验证。需要 `DASHSCOPE_API_KEY`，本机没有 | key + 同一批音频 |
+| **与 `qwen-audio-3.1-asr-flash` 的 A/B** | ❌ 未验证。`DASHSCOPE_API_KEY` **在环境里**（`run-backend.bat`），但 2026-11-30 复测请求回 `语音识别请求失败：ReadError` | 一把有效的 key + 出网 + 同一批音频 |
 | **FunASR GGUF 二进制** | ❌ 未实测。只确认了它存在、有 Vulkan 预编译包、官方给了 CER | 下载 `funasr-llamacpp-windows-x64-vulkan.zip` 跑一遍 |
 | **Fun-ASR-Nano / Qwen3-ASR 的 CPU 实测** | ❌ 未实测。Fun-ASR-Nano 只看了官方 CER，Qwen3-ASR 因"导出后无时间戳"直接淘汰未下载 | 各自权重 |
 | **8k 采样率**（`SUPPORTED_RATES` 里有 8000） | ❌ 未测。PoC 只支持 16k，非 16k 直接 400 | 重采样逻辑或 8k 测试音频 |

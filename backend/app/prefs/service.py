@@ -351,6 +351,82 @@ def _adopt_legacy() -> None:
         conn.execute("UPDATE user_prefs SET owner = ? WHERE owner = ''", (mine,))
 
 
+def migrate_guest_prefs(identity, user) -> int:
+    """游客注册成新账号时，把这个游客的偏好行**改写**到新账号名下。返回改写了几行。
+
+    口径来自用户，两句话：**注册**新账号时搬（"这台机器上的人变成了这个账号"，
+    他刚才调的东西理应还属于他）；**登录**已有账号时不搬（那个账号在别处已经有
+    偏好，搬过去就是把别人的设置覆盖掉）。所以这个函数只在
+    `POST /api/auth/register` 的成功路径上被调一次，`login` 一行都不碰。
+
+    ## 只迁 `user_prefs`
+
+    用户说的是"偏好"，不是"所有数据"。三样东西刻意不动：
+
+      - **密钥**（`model_settings` 的 `owner` 行，同一个 `owner_of()` 口径）：注册
+        不该顺手把口令/密钥那一行也换个主人。它属于"这台机器的配置"，不是"我的
+        偏好"，而且新账号在界面上会自己去问一次；
+      - **`runs`**：那是历史记录，属于那一次会话。迁过去等于替新账号伪造了一份
+        "他跑过"的台账，而台账的全部价值就是它记的是真的；
+      - **`style_profile`**（`prefs/style.py` 那 8 个参数的画像）：它是 `runs` 的
+        **派生统计**——`_observations(owner)` 从名下的 `runs.candidate` 数出来的。
+        `runs` 不迁，把结论迁过去就成了"证据在别处"的画像：`read()` 照样会把它
+        拼进提示词（它只读表），而 `provenance()` 会自报 `runs=0` 与 8 个参数并存，
+        任何一次 `refresh()` 又会在样本不足时把这批行删掉。那不叫继承，叫一段
+        随时会消失的硬约束。新账号要画像，就自己攒够 5 次运行——这是这一层本来
+        的设计（`style.MIN_SAMPLES`）。
+
+    所以"注册后偏好丢一半"这句话里的那一半，在这个函数里是**明确的**：面板上
+    用户能看见、能改的那一半（`user_prefs` 的 A/B/C 三类，含"我刚设的图型"
+    `diagram_type.default`）全部保留；进提示词的"过去的图形状"那一半不保留。
+
+    ## `UPDATE` 而不是 `COPY`
+
+    改写之后 `guest:<id>` 名下不再有这些行。这不是省事，是这条口径唯一自洽的做法：
+    同一个游客在同一台机器上只能有一个账号来接，留一份副本就多出一份谁也读不到
+    （`_owner()` 在注册后是 `user:`，而别的浏览器里的 `guest:` 是另一个 id）的
+    旧行；而"再注册一次"这种操作会因此把旧偏好搬进第二个账号，等于同一个人的
+    两份偏好各归一个账号。
+
+    ## 目标行必须为空（前提断言）
+
+    注册出来的账号一定是全新的（`store.create_user` 在重名时抛 409，不会返回一个
+    已有账号），所以这里是裸 `UPDATE`，不需要 `ON CONFLICT`。但那个前提一旦被打破
+    （将来做"账号合并"、或某个迁移脚本先写了 `user:` 行），裸 `UPDATE` 会撞
+    `(owner, pref_key)` 主键并整条失败——而迁移失败被上层吞成 warning，于是
+    **偏好静默消失**。所以先数一次目标行数：非空就不动，留一条 warning。
+    那是"不静默"的最小成本。
+
+    失败与异常由调用方负责（注册是入口，偏好是次要数据，见 `auth.router`
+    的 `_inherit_guest_prefs`）。
+    """
+    # 源必须**由 `guest_id` 现造一个纯游客身份**来算，不能读 `_owner()`：注册接口
+    # 不要求未登录，一个已经登录的人再注册第二个账号时 `_owner()` 是 `user:<旧 id>`，
+    # 那样算出来的"源"是别人的账号行，迁移就变成了"把 A 的偏好改写成 B 的"。
+    guest_id = getattr(identity, "guest_id", None)
+    if not guest_id:
+        return 0
+    from app.auth import store as auth_store
+    from app.settings import store as settings_store
+
+    source = settings_store.owner_of(auth_store.Identity(guest_id=guest_id))
+    target = settings_store.owner_of(auth_store.Identity(user=user))
+    with closing(_connect()) as conn, conn:
+        occupied = int(conn.execute(
+            "SELECT COUNT(*) AS total FROM user_prefs WHERE owner = ?",
+            (target,)).fetchone()["total"])
+        if occupied:
+            logger.warning(
+                "偏好过继跳过：目标账号名下已经有 %d 条偏好。这条路径假定"
+                "「注册出来的账号是空的」；前提被打破时不能覆盖，改为不动（"
+                "将来支持账号合并时在这里做显式合并）", occupied)
+            return 0
+        moved = conn.execute(
+            "UPDATE user_prefs SET owner = ? WHERE owner = ?",
+            (target, source)).rowcount
+    return int(moved or 0)
+
+
 def rows() -> list[Pref]:
     """当前这个人自己的偏好，**不带** `last_applied_at`。
 
@@ -658,6 +734,7 @@ __all__ = [
     "get",
     "icons_enabled",
     "list_all",
+    "migrate_guest_prefs",
     "prompt_notes",
     "rows",
     "set",

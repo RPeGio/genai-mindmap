@@ -509,6 +509,128 @@ def mode_latency(args) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- 真跑台账
+#
+# 这一节的存在理由是**一个已经发生过的错**：多模态那一项功能全做完了，而"模型会不会
+# 真配图"零观测，报告里写的是"配图 0 条"——**"0"和"没跑过"长得一模一样**。于是那一栏
+# 既是读数又是空白，读的人分不清，写的人也就不用负责。
+#
+# 判据因此是那句：**让"配图 0 条"在验收报告里是一个 MISSING，而不是 0。**
+# 写"未测"是诚实的终点，写"缺失"是不诚实的起点。
+#
+# 台账的形状（一行一次真跑，`jsonl`，`data/` 下不进 git）：
+#
+#     {"run_id": "…", "at": "2026-11-30T12:34:56", "intent": "create",
+#      "images": 19, "nodes": 42, "image_sources": 1,
+#      "materials": ["a.png"], "paths": ["…/content.json"]}
+#
+# **谁写**：`measure_multimodal_mix.py --record`。它是唯一算"配图条数"的地方，所以记账
+# 的人与读数的人必须是同一个——两处各算一遍，迟早会不一致。手工登记不做：手工登记就是
+# 靠记性，而这件事的整个教训就是"记性不算判据"。
+
+LEDGER = DATA / "acceptance" / "multimodal_runs.jsonl"
+#: 采样下限。"几次"是判据的一部分：1 次跑通不等于这条断言被观测过。
+MIN_RUNS = 3
+#: 台账的必填字段。写的人换了字段名，这里要**报缺失**而不是把 0 当作读数。
+LEDGER_FIELDS = ("run_id", "images")
+
+
+def read_ledger(path: Path | None = None) -> tuple[list[dict], list[str]]:
+    """读台账 → `(逐行记录, 坏行说明)`。文件不在 = 空列表（由调用方分档）。"""
+    target = path or LEDGER
+    if not target.exists():
+        return [], []
+    rows: list[dict] = []
+    problems: list[str] = []
+    #: `utf-8-sig`：台账是追加写的（我们的脚本写出来无 BOM），但 Windows 上的编辑器与
+    #: `Set-Content -Encoding utf8` 会加 BOM。BOM 是编码标记不是数据错——读不进来就等于
+    #: "有一批观测被一个不可见字符吞掉"，那是比 BOM 更难查的故障。
+    for index, line in enumerate(target.read_text(encoding="utf-8-sig").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError as error:
+            problems.append(f"第 {index} 行不是 JSON（{error}）")
+            continue
+        missing = [field for field in LEDGER_FIELDS if field not in row]
+        if missing:
+            problems.append(f"第 {index} 行缺字段 {'/'.join(missing)}")
+            continue
+        rows.append(row)
+    return rows, problems
+
+
+def _in_ci() -> bool:
+    """CI 上**没有台账**（它在 `backend/data/`，gitignore），所以那一侧只能 SKIP。
+
+    这不是"CI 更宽松"，是"CI 上没有可测的东西"：把它判红等于要求 CI 先真跑一次模型。
+    但 SKIP 必须打印——静默跳过会让"CI 绿"被读成"本机也绿"，而这正是要防的那种误读。
+    """
+    return bool(os.getenv("CI") or os.getenv("GITHUB_ACTIONS"))
+
+
+def mode_multimodal(args) -> int:
+    """把"配图多少条"从**读数**与**空白**里分开。三档，三个退出码。
+
+        MISSING（2）  台账不存在 / 坏行 / 采样 < 3 —— 这不是 0 条配图，是没测过
+        ZERO   （1）  台账在、采样够，而合计 0 条配图 —— 这是读数：模型确实没配
+        OK     （0）  台账在、采样够、配图 > 0
+
+    **ZERO 也非零**是刻意的：它防的是"0 条配图"被当成"通过"。而它与 MISSING 的区别
+    正是这一条闸要的东西——`run_id` 在，说明那一次真跑过，0 是它的读数；`run_id` 不在，
+    0 是没人看过的空白。
+
+    **没有温和模式。** `--require-observed` / `--gate` 不改变行为，只是 CI 的显式写法
+    （也是 `check_gate_rejects.py` 认"这道脚本是闸"的入场标记）。原因很直接：这道判据
+    要防的原形状就是"默认放过、要红得额外开一个开关"——那等于把"0 条配图也能绿"写成
+    默认值。
+    """
+    rows, problems = read_ledger(Path(args.ledger) if args.ledger else None)
+    target = Path(args.ledger) if args.ledger else LEDGER
+    if problems:
+        print(f"MISSING · 台账 {target} 有 {len(problems)} 处坏行：", file=sys.stderr)
+        for problem in problems:
+            print(f"  · {problem}", file=sys.stderr)
+        print("  坏行不会被当成 0 条——它们是被丢掉的观测。", file=sys.stderr)
+        return 2
+    if not rows:
+        if _in_ci():
+            print(f"SKIP · CI 上没有真跑台账（{target} 在 backend/data/，gitignore）")
+            print("  这一条在本机才有判据；CI 上它既不是通过也不是缺失，是不适用。")
+            return 0
+        print(f"MISSING · 没有真跑台账：{target} 不存在", file=sys.stderr)
+        print("  **这不是「配图 0 条」，是「没跑过」。**", file=sys.stderr)
+        print("  补一次真跑并登记：python scripts/measure_multimodal_mix.py --record "
+              "--run-id <id> <content.json>", file=sys.stderr)
+        return 2
+    total_images = sum(int(row.get("images") or 0) for row in rows)
+    materials = {name for row in rows for name in (row.get("materials") or [])}
+    runs = {str(row["run_id"]) for row in rows}
+    span = f"{min(row.get('at', '?') for row in rows)} → {max(row.get('at', '?') for row in rows)}"
+    print(f"真跑台账 {target}：{len(rows)} 条记录 / {len(runs)} 次运行 / {span}")
+    print(f"  配图合计 {total_images} 条；材料覆盖 {len(materials) or '未记'} 份"
+          f"（{'、'.join(sorted(materials)) if materials else '这一栏空着'}）")
+    if len(runs) < int(args.min_runs):
+        print(f"MISSING · 采样不足：只有 {len(runs)} 次运行，判据要求 ≥{args.min_runs}",
+              file=sys.stderr)
+        print("  **1 次跑通不等于观测过**：那可能是一次运气。这一档与「跑过但没配」"
+              "分开报，因为要补的东西不同（补采样 vs 改提示词）。", file=sys.stderr)
+        return 2
+    if total_images == 0:
+        print(f"ZERO · {len(runs)} 次运行合计 **0 条配图**（run_id 都在，所以这是读数）",
+              file=sys.stderr)
+        print("  这不是 MISSING：它确实跑过，只是模型一次都没配。要改的是生成侧，"
+              "不是补采样。", file=sys.stderr)
+        return 1
+    print(f"OK · {len(runs)} 次运行 / 配图 {total_images} 条")
+    if len(materials) <= 1:
+        print(f"  覆盖提示：{len(runs)} 次都只在 {len(materials)} 份材料上跑。"
+              "**这条不判红**——一份材料也能合法地反复跑；但它意味着结论只对这份材料"
+              "成立，别把「跑了 3 次」读成「见过 3 种材料」。")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="mode", required=True)
@@ -522,6 +644,13 @@ def main(argv: list[str]) -> int:
     p_media.add_argument("--redo", action="store_true")
     p_latency = sub.add_parser("latency")
     p_latency.add_argument("--topics", default="", help="用 | 分隔；缺省跑三个固定主题")
+    p_mix = sub.add_parser("multimodal", help="读真跑台账，判「配图多少条」有没有被观测过")
+    p_mix.add_argument("--ledger", default="", help="台账路径（缺省 backend/data/acceptance/multimodal_runs.jsonl）")
+    p_mix.add_argument("--min-runs", type=int, default=MIN_RUNS,
+                       help=f"采样下限（缺省 {MIN_RUNS}：1 次跑通不等于观测过）")
+    p_mix.add_argument("--require-observed", action="store_true",
+                       help="CI 用（与 `--gate` 同义）：台账缺失 / 采样不足 / 0 条配图 → 非零")
+    p_mix.add_argument("--gate", action="store_true", help="同上（CI 里的常用写法）")
     sub.add_parser("summary")
     args = parser.parse_args(argv)
     if args.mode == "structure":
@@ -530,6 +659,8 @@ def main(argv: list[str]) -> int:
         return mode_media(args)
     if args.mode == "latency":
         return mode_latency(args)
+    if args.mode == "multimodal":
+        return mode_multimodal(args)
     return mode_summary(args)
 
 

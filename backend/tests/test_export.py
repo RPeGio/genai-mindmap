@@ -662,5 +662,45 @@ class JsonExportTest(unittest.TestCase):
         self.assertEqual(payload["root"]["label"], "Map<K,V> *态")
 
 
+class StageHeadingSeparatorTest(unittest.TestCase):
+    """阶段标题里"名字 ｜ 正文"的分隔符：导出侧拼、导入侧拆，**必须是同一个字符**。
+
+    `app/importing/markdown.py` 那句注释——"阶段标题里"名字 ｜ 正文"的分隔符，与
+    `export.service._flow_stage_heading` 同源"——此前只是一句注释。而两处的实际形态
+    是：导入侧按常量 `_STAGE_BODY_SEP` 拆，导出侧在 f-string 里写字面量 `｜`。
+    两处唯一的联系就是那个字符，改错一处的症状**不是报错**：导入时阶段根的正文会
+    整段拼进 label（或者丢掉），图仍然打得开，只是内容错了。
+
+    判据取**往返**而不是"两个常量相等"：等号只能钉住"现在是同一个字符"，往返钉住
+    "导出拼出来的东西导入拆得回去"——后者才是这两处该保证的事。
+    """
+
+    def flow(self):
+        from app.contracts.mindmap import FlowContent
+        return FlowContent.model_validate({
+            "title": "报销", "diagram_type": "flowchart",
+            "stages": [{"id": "s_1", "root": {
+                "id": "n1", "label": "提交", "note": "把单据拍照上传",
+                "children": [{"id": "n11", "label": "填单"}]}}],
+        })
+
+    def test_the_exporter_uses_the_separator_the_importer_splits_on(self):
+        """导出侧拼进去的，必须正好是导入侧按它拆的那个字符。"""
+        from app.importing.markdown import _STAGE_BODY_SEP
+
+        self.assertIn(_STAGE_BODY_SEP, to_markdown(self.flow()))
+
+    def test_the_round_trip_keeps_the_stage_body(self):
+        """导出 → 导入 → 再导出：阶段根的正文回到 `note`，两次导出逐字相同。"""
+        from app.importing.service import parse_import
+
+        text = to_markdown(self.flow())
+        restored = parse_import("map.md", text.encode("utf-8")).content
+        root = restored.stages[0].root
+        self.assertEqual(root.label, "提交")
+        self.assertEqual(root.note, "把单据拍照上传")
+        self.assertEqual(to_markdown(restored), text)
+
+
 if __name__ == "__main__":
     unittest.main()

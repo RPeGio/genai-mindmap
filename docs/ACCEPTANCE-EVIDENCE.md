@@ -23,7 +23,7 @@
 
 | 项 | 原证据强度 | 本轮结果 | 现在该写什么 |
 |---|---|---|---|
-| P3 语音 | 代码 | **未验**（后端缺 `DASHSCOPE_API_KEY`，实测 422 且文案点名缺哪个变量） | 代码就绪、未验收 |
+| P3 语音 | 代码 | **实测失败**（`DASHSCOPE_API_KEY` 在环境里，请求已发出并回 `语音识别请求失败：ReadError`；见 §三） | 代码就绪、凭证不可用 |
 | P4 图像 | 代码 | **识别真跑通**（全新图 2.2 s → 150 字层级 Markdown，数字全对）；端到端生成被外部材料覆盖（B2） | 已验收（缺口：只出 Markdown + B2） |
 | P5 PPT | 代码 | **真跑通**（`.pptx` 与 `.ppt` 都出文本，`.pptx` → 37 节点 4 层） | 已验收（容器默认不装 LibreOffice） |
 | P6 布局/配色/偏好 | 实据+代码 | **真跑通**（三型图几何实测 + 偏好改图型生效；主题/字体/主色实测不渲染） | 已验收（缺口：主题不渲染） |
@@ -311,20 +311,42 @@ npm run build   → vue-tsc --noEmit 通过 + vite build：105 modules，2.89 s
 
 凭证核查不能靠本机环境变量（后端是另一个进程），所以全部改成"让后端用行为回答"。
 
-### P3 语音 —— 未验（缺 `DASHSCOPE_API_KEY`）
+### P3 语音 —— 实测失败：凭证在，请求回 `ReadError`
 
-两份真实 WAV（真人录音 139 KB、TTS 16k 单声道 922 KB）都得到：
+**这一条改过两次，两次的错法不同，都值得留着。**
+
+第一次（写这一节时）的读数是：两份真实 WAV（真人录音 139 KB、TTS 16k 单声道 922 KB）
+都得到：
 
 ```
 422 · 0.0 s · "语音转写未配置：缺少环境变量 DASHSCOPE_API_KEY；
        在阿里云百炼控制台创建后填入，详见 docs/DEPLOY.md 的「语音输入」"
 ```
 
-后端进程环境（`.visioncheck/env-dump.txt`，`run-backend.bat` 自己 dump 的）里没有这个变量，
-`MINDMAP_FREE_TIER_API_KEY` 也没有（所以游客配额确实没启用，本轮跑生成没有被计次）。
+当时据此写了"后端进程环境里没有这个变量，补它要 10 分钟"。**那半句被它自己引用的
+证据推翻了**：`run-backend.bat` 的 `env-dump.txt`（同一份文件，第 15 行左右）里就写着
+`DASHSCOPE_API_KEY=KVS5K0…`。所以这句错话的形态与 `MULTIMODAL-MIX.md` 那次**完全同源**
+——不是"没有 key"，是"没人去读一眼手上那份 dump"。现在这条由
+`scripts/check_doc_claims.py` 的 E 族判红（文档说缺某个变量而它在 env 来源里有值）。
 
-补它需要：一个阿里云百炼账号 → 开通 DashScope → 创建 API Key → 写进 `run-backend.bat` 的
-`set DASHSCOPE_API_KEY=...` → 重启后端。**约 10 分钟，含一次真实录音端到端。**
+同一份 dump 里 `MINDMAP_FREE_TIER_API_KEY` 确实为空——所以游客配额没启用，那一轮跑
+生成没有被计次。这一句当时是对的，留着。
+
+第二次是 2026-11-30 复测（`scripts/probe_asr_credential.py`，可直接复跑；两个样本：
+`a3_tts_16k_mono.wav` 922 KB、`a1_real_line00.wav` 139 KB，都走 `POST /api/ingestion/files`）：
+
+```
+422 · "语音识别请求失败：ReadError"     （两次，request_id ab1fcba3 / e91b8d55）
+```
+
+**归因变了，结论没变**：`key` 读到之后请求真的发出去了（未配置那条文案是另一支），失败
+发生在传输层（`app/ingestion/asr.py` 里 `type(exc).__name__` 就是 `ReadError`）。所以
+"语音支持率 0/5"这一栏今天的唯一正确写法是：**测了、失败、失败原因是凭证不可用/请求
+失败**——既不是"没有 key"，也不是"未测"。
+
+下一步（不是"补 key"，因为 key 已经在）：确认那把 key 在百炼控制台是否有效/有额度，
+以及这台机器到 `dashscope.aliyuncs.com` 的出口是否通。这两件都能在十分钟内判掉，但
+**判它们的人不能靠"补一个环境变量"这句自我安慰**——那句在第一次就已经是错的。
 
 ### P4 图像 —— 意外地真跑通了（原判"需视觉凭证，本机没有"不成立）
 

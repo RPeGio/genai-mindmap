@@ -40,6 +40,13 @@ MAX_NODE_CHILDREN = 50
 # 再多的画布也读不清——那时用户要的其实是子节点，不是连线。
 MAX_RELATIONS = 200
 
+# 来源摘要（`ContentBase.source_usage`）的条数上限。**给它一个名字是因为第 ③ 环的
+# 合并要读它**：合并对 `source_usage` 取并集而不是按字段覆盖（节点上的 `source_refs`
+# 必须能指回一份来源，否则整树校验会 422），而求并集时必须知道上界在哪——写死在
+# `Field(max_length=50)` 里的话，合并侧只能重复一个 50，两处迟早分叉。
+# 这与上面 `MAX_NODE_CHILDREN` 那条注释是同一条理由。
+MAX_SOURCE_USAGE = 50
+
 # 附加边（`MindMapContent.edges`）的条数上限。200 与 `MAX_RELATIONS` 同口径：
 # 一张 1000 节点的图里"跨父子节点的附加关系"超过 200 条时，画布已经读不清了——
 # 那时用户要的其实是节点，不是连线。
@@ -389,8 +396,24 @@ def _fold(text: str) -> str:
 
 
 class Position(BaseModel):
-    """节点坐标。只有 `layout == "manual"` 时有意义——自动布局的坐标是算出来的，
-    存进数据只会在下次换布局时被当成用户意图。"""
+    """节点坐标，**节点中心**（与前端 `LayoutResult.positions` 同一口径）。
+
+    它存在的意思是"**这一格是用户亲手摆的**"，不是"这是节点该在的地方"：
+
+      - **自动布局永远不写它**。算出来的坐标存进数据，下次换布局时会被当成用户意图，
+        画出来是一团乱麻——这条约束没有变，它只是被说得更准了（原文是"自动布局保存
+        时不得携带坐标"，读起来像"坐标永远不该落库"，而实际要禁的是"把算出来的坐标
+        落库"）。
+      - **用户拖动落地时才写它**，而且是逐个节点写。所以"这张图里哪些格子是人摆的"
+        这个问题在数据里有答案：带 `pos` 的那些。没带的仍然按布局算——"保存过一次"
+        不会把没拖过的节点固化在旧位置。
+      - 于是它天然是**共享状态**：A 摆过的格子随图保存，B 打开时算出来的就是同一格。
+        两个人看到同一张图的坐标，靠的就是这一个字段，不需要另一张表。
+
+    `layout == "manual"` 是它的**准入门**（`MindMapContent.validate_tree` 两条硬拒）：
+    非 manual 的图不许带 `pos`，manual 的图至少有一个。所以"这张图有没有人摆过的
+    格子"读 `layout` 就够，不用遍历树。
+    """
     model_config = ConfigDict(extra="forbid")
     x: float = Field(ge=-1e6, le=1e6)
     y: float = Field(ge=-1e6, le=1e6)
@@ -628,7 +651,7 @@ class LayoutKind(str, Enum):
     logic = "logic"        # 逻辑结构图（向右缩进的清单，与 vertical 不同）
     timeline = "timeline"
     fishbone = "fishbone"  # L3，不进 v1.0.0 的 UI
-    manual = "manual"      # 用户拖拽后进入，pos 生效
+    manual = "manual"      # 有节点带 pos（用户亲手摆过）；自动布局的图不许进这一档
 
 
 class Edge(BaseModel):
@@ -721,6 +744,15 @@ class Node(BaseModel):
     #
     # 它**不进 `UpdateOp`**：描述来源，不描述内容；能被 op 改就等于能被伪造溯源。
     origin: NodeOrigin = "unknown"
+    # 这一支**被用户收起**了吗。与"这一屏不画它"是两件事：预算铺满（`canvas/view-collapse.ts`
+    # 的 40 上限）与用户点收起看起来一样，但前者是**本机的视图态**——它写在 store 的
+    # `viewCollapsedNodes` 里，切图即清、不落库；后者才是用户意图。
+    #
+    # 于是它在合并里只有一个身份：**用户意图**（第 ③ 环，`mindmaps/merge.py` 把它当普通
+    # 字段做三态 LWW）。写入口目前只有两处——导入（FreeMind 的 `FOLDED`）与规则修复（置
+    # `false`）；前端对这个字段"只做透传保存"，一行都不写它。所以"因为超预算而折叠"被当成
+    # 用户意图广播出去这个故障在数据上不可能发生，而钉住"它确实参与合并"的是
+    # `tests/test_concurrent_edits.py` 的「标题 vs 收起」那一组。
     collapsed: bool = False
     # 视觉元素：语义色 + 图标。**两个都可选、缺省 None**，所以库里所有旧图
     # 不需要迁移脚本就能读进来（与 `note` / `detail` / `expandable` 同一条规矩：
@@ -786,6 +818,14 @@ class Node(BaseModel):
     # "配哪张图"目前只有生成侧在写；将来要做手动画布改图，该走的是与 `color` / `icon`
     # 同一批的可编辑字段，那是另一次改动（要同时给前端一个选图手势）。
     image: NodeImage | None = None
+    # 用户亲手摆过的这一格（契约 `Position`，节点中心）。**可选**，缺省表示"这一格
+    # 由自动布局算"，所以旧图零迁移，而且"保存过一次"不会把没拖过的节点固化。
+    #
+    # 它是**共享状态**而不是视图私有物：随图保存之后，任何客户端打开算出来的都是
+    # 同一格。写入口只有一条——前端 `stores/mindmap.ts::commitNodePosition`（自由
+    # 摆放模式下松手），生成 / 导入的坐标走的是另一条（`importing/normalize.py`
+    # 只在文件自称 manual 时保留）。自动布局**永不写它**，这是"算出来的"与"人摆的"
+    # 能被区分的全部实现。
     pos: Position | None = None
 
     @field_validator("label")
@@ -977,7 +1017,7 @@ class ContentBase(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     theme: Theme = Field(default_factory=Theme)
     relations: list[Relation] = Field(default_factory=list, max_length=MAX_RELATIONS)
-    source_usage: list[SourceUsage] = Field(default_factory=list, max_length=50)
+    source_usage: list[SourceUsage] = Field(default_factory=list, max_length=MAX_SOURCE_USAGE)
 
     @field_validator("title")
     @classmethod
@@ -1065,6 +1105,15 @@ class MindMapContent(ContentBase):
 
         # 坐标只在手动布局下有意义：自动布局的图带着历史坐标，换布局时会被
         # 当成"用户想把这个节点放这里"，画出来是一团乱麻。
+        #
+        # 这两条**不是**"坐标不该共享"，恰恰相反：它们是"算出来的坐标"与"人摆的
+        # 坐标"之间的那道墙。墙的一边是自动布局（一个坐标都不许落库），另一边是
+        # 用户亲手摆的格子（`pos` 存在即共享）。所以：
+        #
+        #   - `manual` 只需**至少一个**坐标，不要求每个节点都有——没拖过的节点没有
+        #     `pos`，打开时仍按布局算，"这张图保存过"不会把它们固化在旧位置；
+        #   - 非 `manual` 一个都不许有，所以"这张图有没有人摆过的格子"读 `layout`
+        #     就够，不用遍历树。
         if self.layout is LayoutKind.manual:
             if not has_position:
                 raise ValueError("手动布局至少需要一个节点带坐标")

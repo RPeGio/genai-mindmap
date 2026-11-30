@@ -5,7 +5,7 @@ import json
 from pydantic import ValidationError
 import pytest
 
-from conftest import guest_client
+from conftest import user_client
 
 from app.contracts.diagnostic import DiagnosticLevel
 from app.contracts.mindmap import MindMapContent, Node
@@ -77,7 +77,9 @@ def client(monkeypatch):
     # 库的隔离由 `conftest.fresh_db` 负责（每用例清表）：不再建临时库文件。
     # `MINDMAP_DB_PATH` 已废除，写它既不起作用、又会让人以为隔离还靠文件。
     monkeypatch.setenv("MINDMAP_LLM_MODE", "model")
-    with guest_client() as api:
+    # 身份是**账号**不是游客：这个文件里每条用例都要"存一张图"（`source_refs` 只能落在
+    # 保存过的图上），而游客从 2026-12 起不能写 `mindmaps`（403 `guest_cannot_save`）。
+    with user_client() as api:
         yield api
 
 
@@ -294,8 +296,14 @@ def test_reference_save_load_update_list_and_conflict(client, tree, sources):
     assert updated.status_code == 200
     assert updated.json()["version"] == 2
     assert updated.json()["content"] == content
-    assert client.put(path, json={"version": 1, "content": content}).status_code == 409
-    assert client.get(path).json() == updated.json()
+    # 第 ③ 环之后，旧 `version` 不再被直接拒：它走三方合并（两棵树同形 → 结果就是这一份）。
+    merged = client.put(path, json={"version": 1, "content": content})
+    assert merged.status_code == 200
+    assert merged.json()["version"] == 3
+    # 真正会被拒的只剩"找不到你基于的那一版"。用一个从未存在过的版本号造出同一个形状：
+    # 那不是"合并失败"，是"没有共同的祖先，所以不猜"。
+    assert client.put(path, json={"version": 9, "content": content}).status_code == 409
+    assert client.get(path).json()["content"] == merged.json()["content"]
 
 
 def test_bad_save_and_update_do_not_write_dangling_references(client, tree):
@@ -330,12 +338,10 @@ def test_existing_database_records_load_without_migration(client):
     content = response.json()["content"]
     assert content["root"]["source_refs"] == content["root"]["children"][0]["source_refs"] == []
     assert content["source_usage"] == []
-    # 这一行的 `owner` 是空串（它早于账号这件事），只有部署方能改。注册一个人让他成为
-    # 部署方（这台机器上第一个注册的账号），这条路径才走得通——用游客会得到 403，
-    # 那是**正确的**行为，不是缺陷（见 `repository.update_map` 的 `allow_unowned`）。
-    registered = client.post("/api/auth/register",
-                             json={"username": "legacy_keeper", "password": "password123"})
-    assert registered.status_code == 201
+    # 这一行的 `owner` 是空串（它早于账号这件事），只有部署方能改。`client` 那个账号
+    # 就是**这台机器上第一个注册的**（`conftest.user_client()` 在 `fresh_db` 清过的空表
+    # 上注册），所以这条路径走得通；换一个后注册的账号会得到 403，那是**正确的**行为，
+    # 不是缺陷（见 `repository.update_map` 的 `allow_unowned`）。
     assert client.put("/api/mindmaps/legacy",
                       json={"version": 1, "content": content}).status_code == 200
 

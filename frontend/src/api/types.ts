@@ -535,6 +535,101 @@ export interface MapRecord {
   updated_at: string;
 }
 
+/**
+ * 一处**没能两全**的改动（协作五环第 ③ 环，镜像后端 `contracts/merge.py`）。
+ *
+ * 三样东西缺一不可：哪儿、活了谁的（`kept`）、**没了谁的（`lost`）**。第三样是这一整个
+ * 契约的存在理由——没有它，一次自动合并与一次静默覆盖在用户眼里没有任何区别。
+ *
+ * 这两个类型（连同 `MergeReport`）**直接从生成结果取**，不在本文件手写第二份：
+ * 它们是合并回执的机械镜像，手写 50 行字段声明只会多一处能漂的地方，而
+ * `contract-check.ts` 那套"手写镜像 vs 生成类型"的断言本来就是为了防这件事——
+ * 直接引用生成类型等于天然一致。
+ */
+export type MergeConflict = components['schemas']['MergeConflict'];
+
+/** 一次自动合并的读数（镜像后端 `MergeReport`）。只在**真的合并过**的那一次保存上有。 */
+export type MergeReport = components['schemas']['MergeReport'];
+
+/**
+ * `PUT /mindmaps/{id}` 的响应：一条落库的导图 + 这一次是不是合并出来的。
+ *
+ * `merge` 缺省缺席，所以"没有冲突的普通保存"这条响应与加第 ③ 环之前**逐字段相同**
+ * ——读它的老代码（`markSaved` 只看 `id` / `version` / `updated_at`）一个字都不用改。
+ */
+export type SaveReceipt = MapRecord & { merge?: MergeReport | null };
+
+// ---- 常驻通道（`GET /api/mindmaps/{id}/events`，协作五环的第 ⑤ 环）----
+
+/**
+ * 一条推送（镜像后端 `contracts/live.py::MapChange`）。
+ *
+ * **它说的是"有事发生"，不是"发生了什么"**：帧里只有一个版本号，收到之后自己
+ * `GET` 一次最新内容。树不跟着帧走，是因为那会造出第二个内容通道，而两条通道的
+ * 等值性没有机制保证——迟早给出两份不同的树。
+ *
+ * `kind` 三档：
+ *  - `hello`：连接建立时服务端发的第一帧，带**当前**版本。它与本地版本一比就知道
+ *    断线期间落后了没有——**断线恢复就是这一帧**（不需要 `since` 参数）；
+ *  - `saved`：有人保存成功了（普通覆盖与自动合并都算），`version` 是新版本；
+ *  - `deleted`：这张图被删了，`version` 恒为 `0`（图不存在，没有版本可言）。
+ *
+ * 手写而不引用生成类型：这条端点的响应是 SSE，`openapi.json` 里只有一个空的
+ * `text/event-stream`，没有 schema 可引。
+ */
+export interface MapChange {
+  map_id: string;
+  version: number;
+  kind: 'hello' | 'saved' | 'deleted';
+}
+
+// ---- 成员（`/api/mindmaps/{id}/members`，协作五环的第 ② 环）----
+
+/**
+ * 三档角色，**顺序即档位高低**（与后端 `contracts/mindmaps.py::MEMBER_ROLES` 一致）。
+ *
+ * `read` 这一档当期**不产生行为差异**：本仓的读本来就是共享的（列表对任何有身份的人
+ * 返回全部图）。它记的是意图，行为差异要等协作的第 ③ 环之后才有。所以界面**不要**
+ * 拿"有没有 read 授权"去决定"能不能看见这张图"——那个判断会是错的。
+ */
+export type MemberRole = 'read' | 'write' | 'manage';
+
+/**
+ * 这张图上的一个授权项。与后端 `contracts/mindmaps.py::MapMember` 一致。
+ *
+ * `is_owner=true` 的那一项是**创建者**：他是隐式 `manage`，**不是成员表里的一行**
+ * （`created_at` 因此是 `null`，也收不回来）。界面据此把"收回"按钮判掉，而不是靠
+ * "列表第一条就是创建者"这种位置约定。
+ */
+export interface MapMember {
+  /** **owner 串**（`user:<uuid>`），不是 `users.id`。收回成员时原样回传。 */
+  owner_id: string;
+  role: MemberRole;
+  /** 显示名；取不到（账号被删）时是 `null`。 */
+  name?: string | null;
+  /** 这一项是不是当前读者自己。**服务端算**，别在前端自己比。 */
+  is_me?: boolean;
+  /** 这一项是创建者（隐式 `manage`，不入表）。 */
+  is_owner?: boolean;
+  created_at?: string | null;
+}
+
+/** `GET /api/mindmaps/{id}/members` 的响应：创建者 + 显式授权，一个列表给全。 */
+export interface MapMembers {
+  map_id: string;
+  /** 创建者的 owner 串；无主历史行是空串。 */
+  owner: string;
+  owner_name?: string | null;
+  members: MapMember[];
+}
+
+/** `POST /api/mindmaps/{id}/members` 的请求体（upsert：加人 / 改角色）。 */
+export interface MemberGrant {
+  /** 按**用户名**授权：`users.id` 不对外暴露，按 owner 串授权等于只有能连库的人能用。 */
+  username: string;
+  role: MemberRole;
+}
+
 // ---- 导入（`POST /api/mindmaps/import`）----
 
 /**
@@ -1593,3 +1688,59 @@ export interface EditHealth {
   /** 一句话结论，界面直接显示。 */
   detail: string;
 }
+
+// ---- 多语言翻译（`backend/app/contracts/translate.py`）----
+//
+// 这五个类型**全部直接取生成类型**，与上面 `MergeReport` 那一段同一条理由：它们是
+// 后端的机械镜像，手写一份字段声明只会多一处能漂的地方，而 `contract-check.ts` 那套
+// "手写镜像 vs 生成类型"的断言本来就是为了防这件事。
+//
+// 这一段里唯一需要判断的是 `TargetLang`：取 `TranslateRequest.lang` 的联合，于是
+// 后端往 `contracts/translate.py::TargetLang` 加一种语言时，`schema.d.ts` 的联合变宽
+// → 这里跟着变 → `components/MapTranslate.vue` 的 `Record<TargetLang, string>` 少一个键
+// → `npm run type-check` 直接红。链子与 `DiagramType`（本文件上面那条）完全相同。
+
+/**
+ * 目标语言白名单。**八档，顺序即界面上的顺序**（中文、英文在前：实测语料里只有这两向
+ * 有真实材料）。
+ *
+ * 为什么是白名单而不是自由字符串，后端那个模块的 docstring 写得最清楚：`zh-CN` /
+ * `zh_CN` / `zh` 会在库里分裂成三行互不相认的译文，而术语表按 `(map_id, lang, ...)`
+ * 建键——语言键一散，术语表跟着散。
+ */
+export type TargetLang = components['schemas']['TranslateRequest']['lang'];
+
+/**
+ * 逐节点的语言检测（`GET /mindmaps/{id}/languages`）。
+ *
+ * **它是要显示给用户的**（契约原话）：短标题的语言检测本身不可靠，而它错的方式很
+ * 具体——把中文当日文，翻出来一片乱码，界面上却没有一处能说"这一条被当成了日文"。
+ * 所以 `lang` / `script` / `confidence` / `alternatives` 四个字段都要能摆出来。
+ */
+export type LanguageGuess = components['schemas']['LanguageGuess'];
+
+/**
+ * 一个节点在一种目标语言下的译文。
+ *
+ * `stale` 是**读时算出来的**（后端拿 `source_hash` 与当前源文案比一次），落库的只有
+ * `source_hash`。所以这个字段的读者只有"显示"——界面不许拿它去推导任何别的东西，
+ * 也不许存起来下次用（见 `stores/mindmap.ts` 里那段"不缓存 stale"）。
+ */
+export type NodeTranslation = components['schemas']['NodeTranslation'];
+
+/**
+ * 这张图在一条语向下的译文全貌（`GET /mindmaps/{id}/translations`）。
+ *
+ * `total` / `translated` / `stale` / `missing` 四个数在这里而不是让界面自己数：界面要
+ * 显示的恰恰是"还有几条没译、几条过期了"，而它手里那份 `nodes` 可能已经是旧的
+ * （翻译是长任务，回执与视图之间隔着一次保存）。
+ */
+export type TranslationView = components['schemas']['TranslationView'];
+
+/**
+ * 一次翻译的读数（`POST /mindmaps/{id}/translations`）。
+ *
+ * `translated` 与 `skipped` 分开报，因为跳过有两种（已经是目标语言 / 译文没过期）；
+ * 合成一个数会让"为什么这次一条都没动"读不出来。
+ */
+export type TranslateReport = components['schemas']['TranslateReport'];

@@ -337,7 +337,7 @@ def test_updating_a_map_makes_the_count_visible_without_waiting(client):
             ],
         }
     )
-    assert repository.update_map(map_id, record.version, content) == "updated"
+    assert repository.update_map(map_id, record.version, content).verdict == "updated"
     _stamp_map_updated_at(map_id, "2030-01-01T00:00:00.000Z")
 
     item = client.get("/api/knowledge/library").json()["items"][0]
