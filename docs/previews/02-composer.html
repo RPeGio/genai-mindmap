@@ -16,12 +16,12 @@
   <div class="frame-head">
     <span class="ver">02 · ComposerBox</span>
     <span class="sep">欢迎页与工作页共用同一张卡片</span>
-    <span class="ask">要你定：提交按钮要不要一直实心、上传/语音要不要留、提示行放哪</span>
+    <span class="ask">已定：毛玻璃外壳 · 强调色提交 · 空态空槽 · 运行中变停止 · 顶沿循环扫光</span>
   </div>
 
   <!-- ================================================================
-       主形态 A：欢迎页。卡片浮在白底中央，上方是标题（本版只放占位线）。
-       卡片里只有三件：输入框、上传、提交。
+       主形态 A：欢迎页。卡片浮在极淡品牌色晕上（毛玻璃要有东西可透）。
+       卡片里四件：输入框、上传、语音、提交。
        ================================================================ -->
   <div class="stage">
     <div class="screen">
@@ -35,9 +35,12 @@
         <div class="composer" style="margin: 0 auto;">
           <textarea class="composer-input" rows="2" placeholder="把你想弄清楚的事写在这儿…" aria-label="主题"></textarea>
           <div data-test="intent-box" class="composer-actions">
-            <button class="composer-submit" type="button" aria-label="开始生成"><span class="sr-only">开始生成</span></button>
+            <button class="composer-submit" type="button" disabled aria-label="开始生成"><i class="ico ico-submit" aria-hidden="true"></i></button>
             <button class="composer-icon attach" type="button" aria-label="添加材料" title="添加材料（文档 / 图片 / 文本 / 录音）">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+            </button>
+            <button class="composer-icon voice" type="button" aria-label="语音输入" title="语音输入（按住说话）">
+              <i class="ico ico-mic" aria-hidden="true"></i>
             </button>
           </div>
         </div>
@@ -48,26 +51,41 @@
   <!-- ================================================================
        主形态 B：工作页的落点。卡片贴在画布底部 16px、水平居中。
        同一个宽度 min(760px, 视口-32px)——宽度一致是"无缝"的前提。
+       画布上画了几个假节点，只为让毛玻璃底下有东西可模糊。
        ================================================================ -->
   <div class="stage">
     <div class="mock-canvas">
       <span class="corner-note">画布（下沉动画的落点就是这张卡片的最终位置）</span>
+
+      <div class="node" style="left:11%; top:14%; width:172px; height:58px;">
+        <div class="n-bar"></div><div class="n-bar short"></div>
+      </div>
+      <div class="node is-accent" style="left:36%; top:9%; width:150px; height:52px;">
+        <div class="n-bar"></div><div class="n-bar short"></div>
+      </div>
+      <div class="node" style="left:63%; top:17%; width:196px; height:62px;">
+        <div class="n-bar"></div><div class="n-bar short"></div>
+      </div>
+      <div class="node" style="left:22%; top:46%; width:158px; height:54px;">
+        <div class="n-bar"></div><div class="n-bar short"></div>
+      </div>
+
       <div class="dock">
         <div data-test="chat-dock" class="composer">
           <div class="composer-materials">
             <span class="material-chip">
-              <span class="kind">PDF</span>
+              <span class="kind is-text">PDF</span>
               <span class="name">RAG 综述 2024.pdf</span>
               <span class="meta">18 页</span>
               <button class="x" type="button" aria-label="移除 RAG 综述 2024.pdf">✕</button>
             </span>
             <span class="material-chip" data-state="parsing">
-              <span class="kind">图</span>
+              <span class="kind"><i class="ico ico-image" aria-hidden="true"></i></span>
               <span class="name">架构草图.png</span>
               <span class="meta">解析中…</span>
             </span>
             <span class="material-chip">
-              <span class="kind">音</span>
+              <span class="kind"><i class="ico ico-mic" aria-hidden="true"></i></span>
               <span class="name">会议纪要.m4a</span>
               <span class="meta">04:12</span>
               <button class="x" type="button" aria-label="移除 会议纪要.m4a">✕</button>
@@ -79,11 +97,11 @@
           <p class="composer-hint">3 份材料，其中 1 份还在解析——现在生成只会用到已就绪的两份。</p>
 
           <div data-test="intent-box" class="composer-actions">
-            <button class="composer-submit" type="button" aria-label="生成导图"><span class="sr-only">生成导图</span></button>
+            <button class="composer-submit" type="button" aria-label="生成导图"><i class="ico ico-submit" aria-hidden="true"></i></button>
 
             <div class="composer-switches">
               <button class="composer-pill order-1" type="button" aria-pressed="false" aria-label="深度思考" title="这一次走推理模型：先想一遍再动手，慢一些，拆解更稳。">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0-6 6c0 2 1 3 1.5 4.5.4 1.2.5 2 .5 3.5h8c0-1.5.1-2.3.5-3.5C17 12 18 11 18 9a6 6 0 0 0-6-6z"/><path d="M9.5 20.5h5"/></svg>
+                <i class="ico ico-reasoning" aria-hidden="true"></i>
                 <span class="pill-lbl">深度思考</span>
               </button>
 
@@ -106,7 +124,7 @@
             </button>
 
             <button class="composer-icon voice" type="button" aria-label="语音输入" title="语音输入（按住说话）">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v4"/></svg>
+              <i class="ico ico-mic" aria-hidden="true"></i>
             </button>
           </div>
         </div>
@@ -125,9 +143,12 @@
         <div class="composer" style="flex:1;">
           <textarea class="composer-input" rows="2" placeholder="把你想弄清楚的事写在这儿…" aria-label="主题"></textarea>
           <div data-test="intent-box" class="composer-actions">
-            <button class="composer-submit" type="button" disabled aria-label="开始生成"><span class="sr-only">开始生成</span></button>
+            <button class="composer-submit" type="button" disabled aria-label="开始生成"><i class="ico ico-submit" aria-hidden="true"></i></button>
             <button class="composer-icon attach" type="button" aria-label="添加材料">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+            </button>
+            <button class="composer-icon voice" type="button" aria-label="语音输入">
+              <i class="ico ico-mic" aria-hidden="true"></i>
             </button>
           </div>
         </div>
@@ -135,14 +156,17 @@
     </div>
 
     <div class="rack-row">
-      <div class="rack-label">聚焦<br>焦点环画在卡片上</div>
+      <div class="rack-label">空态对比<br>有字的实心 / 无字的空槽</div>
       <div class="rack-body">
-        <div class="composer is-focus" style="flex:1; outline:0; box-shadow: var(--shadow-card), 0 0 0 3px rgb(53 97 0 / 0.14); border-color: var(--color-line-strong);">
+        <div class="composer" style="flex:1;">
           <textarea class="composer-input" rows="2" aria-label="主题">用 20 分钟讲清楚 RAG 是怎么工作的</textarea>
           <div data-test="intent-box" class="composer-actions">
-            <button class="composer-submit" type="button" aria-label="开始生成"><span class="sr-only">开始生成</span></button>
+            <button class="composer-submit" type="button" aria-label="开始生成"><i class="ico ico-submit" aria-hidden="true"></i></button>
             <button class="composer-icon attach" type="button" aria-label="添加材料">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+            </button>
+            <button class="composer-icon voice" type="button" aria-label="语音输入">
+              <i class="ico ico-mic" aria-hidden="true"></i>
             </button>
           </div>
         </div>
@@ -150,28 +174,72 @@
     </div>
 
     <div class="rack-row">
-      <div class="rack-label">运行中<br>卡片退成一条</div>
-      <div class="rack-body">
-        <div class="composer-strip" style="flex:1;">
-          <span class="dot" aria-hidden="true"></span>
-          <span class="what">正在拆解骨架…已用 12 秒</span>
-          <button class="stop" type="button">停止</button>
-        </div>
-      </div>
-    </div>
-
-    <div class="rack-row">
-      <div class="rack-label">运行中<br>保留输入区（另一条路）</div>
+      <div class="rack-label">运行中<br>保留输入区 + 顶沿扫光</div>
       <div class="rack-body">
         <div class="composer" style="flex:1;">
           <div class="composer-progress" aria-hidden="true"></div>
-          <textarea class="composer-input" rows="2" disabled aria-label="主题">RAG 是怎么工作的</textarea>
+
+          <div class="composer-materials">
+            <span class="material-chip">
+              <span class="kind is-text">PDF</span>
+              <span class="name">RAG 综述 2024.pdf</span>
+              <span class="meta">18 页</span>
+            </span>
+          </div>
+
+          <p class="composer-think" aria-hidden="true">
+            <i class="ico ico-reasoning"></i>
+            <span class="txt">正在核对第 2 支的三个来源，摘要与原文对不上，再读一遍…</span>
+            <span class="caret"></span>
+          </p>
+
+          <textarea class="composer-input" rows="2" readonly aria-label="主题">RAG 是怎么工作的</textarea>
+
+          <p class="composer-hint">正在生成骨架，已用 12 秒。生成期间可以选中这句改主意，改完要等这一轮结束。</p>
+
           <div data-test="intent-box" class="composer-actions">
-            <button class="composer-submit is-busy" type="button" disabled aria-label="正在生成"><span class="sr-only">正在生成</span></button>
+            <button class="composer-submit is-running" type="button" aria-label="停止生成" title="停止生成">
+              <i class="ico ico-submit" aria-hidden="true"></i>
+            </button>
+
+            <div class="composer-switches">
+              <button class="composer-pill order-1" type="button" aria-pressed="true" disabled aria-label="深度思考">
+                <i class="ico ico-reasoning" aria-hidden="true"></i>
+                <span class="pill-lbl">深度思考</span>
+              </button>
+              <label class="composer-pill order-2" aria-pressed="true" aria-label="智能搜索">
+                <input type="checkbox" class="sr-only" checked disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>
+                <span class="pill-lbl">智能搜索</span>
+              </label>
+              <button class="composer-pill order-3" type="button" disabled aria-label="检查与建议">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/></svg>
+                <span class="pill-lbl">检查与建议</span>
+              </button>
+            </div>
+
             <button class="composer-icon attach" type="button" disabled aria-label="添加材料">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
             </button>
+            <button class="composer-icon voice" type="button" disabled aria-label="语音输入">
+              <i class="ico ico-mic" aria-hidden="true"></i>
+            </button>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="rack-row">
+      <div class="rack-label">停止的落点<br>同一个位置换成方块</div>
+      <div class="rack-body" style="align-items:center; gap:24px;">
+        <div style="display:flex; align-items:center; gap:12px;">
+          <button class="composer-submit" type="button" aria-label="开始生成"><i class="ico ico-submit" aria-hidden="true"></i></button>
+          <span style="font-size:var(--text-2xs); color:var(--color-ink-mute);">箭头 · 可生成</span>
+        </div>
+        <span style="color:var(--color-line-strong);">→</span>
+        <div style="display:flex; align-items:center; gap:12px;">
+          <button class="composer-submit is-running" type="button" aria-label="停止生成"><i class="ico ico-submit" aria-hidden="true"></i></button>
+          <span style="font-size:var(--text-2xs); color:var(--color-ink-mute);">方块 · 正在跑，点它中止</span>
         </div>
       </div>
     </div>
@@ -183,9 +251,12 @@
           <textarea class="composer-input" rows="2" aria-label="主题">对比 BM25 与向量检索，各自适合什么场景</textarea>
           <p class="composer-hint is-error">这次没生成出来：模型返回超时。直接再点一次，材料不用重传。</p>
           <div data-test="intent-box" class="composer-actions">
-            <button class="composer-submit" type="button" aria-label="开始生成"><span class="sr-only">开始生成</span></button>
+            <button class="composer-submit" type="button" aria-label="开始生成"><i class="ico ico-submit" aria-hidden="true"></i></button>
             <button class="composer-icon attach" type="button" aria-label="添加材料">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+            </button>
+            <button class="composer-icon voice" type="button" aria-label="语音输入">
+              <i class="ico ico-mic" aria-hidden="true"></i>
             </button>
           </div>
         </div>
@@ -201,7 +272,7 @@
             <span class="tabular" style="font-size: var(--text-2xs);">00:00</span>
           </div>
           <div data-test="intent-box" class="composer-actions">
-            <button class="composer-submit" type="button" aria-label="开始生成"><span class="sr-only">开始生成</span></button>
+            <button class="composer-submit" type="button" aria-label="开始生成"><i class="ico ico-submit" aria-hidden="true"></i></button>
             <button class="composer-icon attach" type="button" aria-label="添加材料">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
             </button>
@@ -213,35 +284,70 @@
       </div>
     </div>
 
+    <div class="rack-row">
+      <div class="rack-label">玻璃的三种底<br>纯白 / 画布 / 深浅交界</div>
+      <div class="rack-body" style="align-items:start;">
+        <div class="swatches">
+        <div style="padding:14px; border-radius:12px; background:#fff;">
+          <div class="composer" style="max-width:none;">
+            <textarea class="composer-input" rows="1" aria-label="主题">纯白底上</textarea>
+            <div data-test="intent-box" class="composer-actions">
+              <button class="composer-submit" type="button" aria-label="开始生成"><i class="ico ico-submit" aria-hidden="true"></i></button>
+            </div>
+          </div>
+        </div>
+        <div style="padding:14px; border-radius:12px; background:var(--color-canvas); background-image:linear-gradient(to right, rgb(15 23 42 / 0.045) 1px, transparent 1px), linear-gradient(to bottom, rgb(15 23 42 / 0.045) 1px, transparent 1px); background-size:20px 20px;">
+          <div class="composer" style="max-width:none;">
+            <textarea class="composer-input" rows="1" aria-label="主题">画布网格上</textarea>
+            <div data-test="intent-box" class="composer-actions">
+              <button class="composer-submit" type="button" aria-label="开始生成"><i class="ico ico-submit" aria-hidden="true"></i></button>
+            </div>
+          </div>
+        </div>
+        <div style="padding:0; border-radius:12px; overflow:hidden; background:linear-gradient(160deg, #7dcf19 0%, #4c8a0d 48%, #0f172a 100%);">
+          <div style="padding:14px;">
+            <div class="composer" style="max-width:none;">
+              <textarea class="composer-input" rows="1" aria-label="主题">压在高饱和渐变上</textarea>
+              <div data-test="intent-box" class="composer-actions">
+                <button class="composer-submit" type="button" aria-label="开始生成"><i class="ico ico-submit" aria-hidden="true"></i></button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
   </div>
 
   <div class="note">
-    <p><b>这一版的三件事：</b></p>
+    <p><b>这一版的六件事：</b></p>
     <ul>
-      <li><b>提交按钮是卡片里最后一个盒子，永远不动。</b>卡片底对齐，材料行与提示行都排在它<b>之上</b>，
-        所以多出两行时只会把输入框往上顶。这是"下沉动画无缝"的前提，不是排版偏好
-        （PLAN §5.2 第二条）。</li>
-      <li><b>提交按钮 <code>order:10</code>，但 DOM 里排第一。</b>既有用例靠
-        <code>[data-test="intent-box"] button</code> 取文档顺序第一个拿提交按钮，这条契约原样保留。</li>
-      <li><b>焦点环画在卡片上，不画在 textarea 上。</b>输入框自己无边框无外轮廓，Tab 进来若只有光标闪，
-        看不出焦点域有多大。</li>
+      <li><b>材质是毛玻璃。</b>半透明白 62% + 20px 背景模糊 + 内侧白微光 + 外侧淡墨线，四件一起才是"玻璃片"；
+        只加模糊不描边，卡片边会溶进背景、看着像没加载完。透明度压在 62% 而不是更薄：卡片底下是画布网格，
+        再透一格网格线就会穿过文字基线。</li>
+      <li><b>玻璃要有东西可透。</b>所以欢迎页的底从纯白换成了两团极淡的品牌色晕——纯白底上玻璃只是一块更白的白。
+        这是材质的前置条件，不是装饰；实现时应放在 WelcomeView 的背景层。</li>
+      <li><b>提交按钮始终是强调色实心，空态才变空槽。</b>黄绿底配墨色箭头（9.3:1），不是白箭头（1.94:1）。
+        空态换成浅灰空槽而不是"30% 淡化"：淡化的黄绿在浅底上是一块脏色，读不出"还没到时候"。</li>
+      <li><b>运行中，提交按钮原地变成停止。</b>同一个位置、同一个黄绿，只把箭头换成 10px 方块。
+        转圈只说明"在忙"，而这一刻用户唯一想做的事是中止 agent 循环。</li>
+      <li><b>顶沿一条 2px 的绿光，1.7 秒循环从左扫到右。</b>非确定进度——不知道走到哪，只知道在走；
+        两端 `ease-in-out` 减速，看起来像呼吸而不是传送带，也就不会被误读成"还剩 38%"。</li>
+      <li><b>思考行紧贴输入框上沿。</b>它读的是"这句话正在被怎么读"，所以要挨着那句话，不飘到卡片顶上去。
+        单行截断、12px、mute 色、<code>aria-hidden</code>——它是"在动"的证据，不是要读的内容。</li>
     </ul>
-    <p><b>要你拍板的四处：</b></p>
-    <ul>
-      <li><b>空态时提交按钮用「实心黑 + 30% 淡化」还是「空槽」？</b>我选了空槽（浅底 + 弱箭头）。
-        淡化的箭头在白底上几乎消失，看起来像出 bug 了；空槽明确说"先写点东西"。</li>
-      <li><b>欢迎页要不要留语音？</b>现在只有上传 + 提交。留语音会变成三颗，而第一屏的重点是"写"。</li>
-      <li><b>运行中，卡片退成一条（状态条）还是保留输入区？</b>两条都做了。我倾向退成一条——
-        跑图时画布才是主角，但"看着自己那句话"对等待感有帮助，所以没替你定。</li>
-      <li><b>提示行的位置。</b>现在夹在输入框与按钮行之间。放到按钮行之下会更好读，但那样工作页的按钮
-        会比欢迎页低一行，"无缝"就破了。</li>
-    </ul>
-    <p><b>尺寸：</b>卡片宽 760（窄屏 <code>视口-32</code>）、圆角 16、描边 1、
-      内边距 8；输入框两行 52 起、字号 14、行高 1.6；提交与上传 32 圆；胶囊高 26、
-      字号 12；材料芯片高 26、圆角 7。</p>
-    <p><b>看不到但已经在 CSS 里的：</b>所有可点元素有 <code>focus-visible</code> 环；
-      hover 只改底色与描边、不做位移；材料芯片横向滚动不换行（换行会把卡片顶高）；
-      运行进度是 <code>absolute</code> 的 2px 条，出现消失都不改卡片高度。</p>
+    <p><b>四个品牌图标全部走遮罩（<code>mask-image</code>），不内联、不 <code>&lt;img&gt;</code>：</b>
+      <code>submit.svg</code> / <code>image.svg</code> / <code>mic.svg</code> / <code>reasoning.svg</code>
+      直接指向 <code>frontend/public/brand/</code> 的原文件，颜色由 <code>currentColor</code> 给，尺寸由盒子定，
+      <code>mask-size: contain</code> + <code>place-items: center</code> 保证任何 viewBox 都居中。
+      <code>&lt;img&gt;</code> 不行：那三个 SVG 写的是 <code>stroke="currentColor"</code>，作为独立文档加载时会解析成黑色；
+      <code>reasoning.svg</code> 是 Lottie 导出的，颜色写死成 <code>rgb(15,17,20)</code>，属性都改不动。遮罩只看 alpha，把两类问题一起绕开。</p>
+    <p><b>尺寸：</b>卡片宽 760（窄屏 <code>视口-32</code>）、圆角 16、模糊 20px、内边距 8；输入框两行 52 起、
+      字号 14、行高 1.6；提交 / 上传 / 语音 32 圆；胶囊高 26、字号 12、图标 13；材料芯片高 26、圆角 7、徽标 18。</p>
+    <p><b>看不到但已经在 CSS 里的：</b>所有可点元素有 <code>focus-visible</code> 环；hover 只改底色与描边、不做位移；
+      材料芯片横向滚动不换行；运行条与思考行都是增量高度、排按钮行之上，所以出现消失都不改按钮位置；
+      <code>prefers-reduced-motion</code> 时扫光退化成一条静止的淡绿、光标停止闪烁；
+      不支持 <code>backdrop-filter</code> 的浏览器降级成 94% 白而不是放任糊。</p>
   </div>
 
 </div>
