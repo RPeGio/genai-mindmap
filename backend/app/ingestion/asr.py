@@ -58,11 +58,28 @@ MODEL = "qwen-audio-3.1-asr-flash"
 REQUEST_TIMEOUT = 300.0
 
 # 双声道两路并发。API 侧按 RPM 600 限流，两路远够。
+# **本地路径不得复用这个并发度**：2C2G 上两个 363MB 的识别器抢同一颗物理核，
+# 内存与 CPU 双输，见 docs/ASR-2C2G-FEASIBILITY.md 第 6 节。
 MAX_WORKERS = 2
+
+#: 本地推理开关。默认**关**：线上 venv 里没有 sherpa-onnx，默认开会在导入期就炸。
+#: 与 `MINDMAP_PARENT_RETRIEVAL` 等现有开关同一套 truthy 语义。
+LOCAL_ENV = "MINDMAP_ASR_LOCAL"
+_TRUTHY = {"1", "true", "yes", "on", "y", "t"}
 
 
 class AsrError(Exception):
     """语音转写失败。由路由层转成 422，不返回空 Source。"""
+
+
+def local_enabled() -> bool:
+    """本地推理是否启用。默认关。
+
+    **只读环境变量，不探测依赖**：这个函数会被 `/api/health` 与本模块两条路调用，
+    在它里面 import sherpa-onnx 等于把"探一下开关"变成"加载一个 363MB 的引擎"。
+    依赖装没装由 `asr_local.probe()` 单独回答（用文件存在性 + 可导入性，不建引擎）。
+    """
+    return os.getenv(LOCAL_ENV, "0").strip().lower() in _TRUTHY
 
 
 def _api_key() -> str:
@@ -294,7 +311,16 @@ def transcribe_audio(filename: str | None, raw: bytes) -> Source:
     """把音频转成 Source。失败抛 AsrError，不返回空正文。
 
     同步接口，与 parse_bytes 其余分支一致——路由层已经把它甩进线程池。
+
+    两条路：`MINDMAP_ASR_LOCAL` 关（默认）走云端，开着走 `asr_local.transcribe`。
+    **开关关闭时本函数逐字节不变**——这是判据，不是口号：打开/关闭的差异只允许
+    出现在这一处 if 上。
     """
+    from app.ingestion import asr_local
+
+    if local_enabled():
+        return asr_local.transcribe(filename, raw)
+
     pcm, rate, duration, channels = _decode_wav(raw)
     _api_key()   # 配置预检放在最前，缺凭证要立刻暴露
 
