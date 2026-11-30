@@ -47,12 +47,15 @@ def main() -> int:
         search = row.get("search") or {}
         codes = [code for code in row.get("diagnostic_codes") or []
                  if code not in ("SELF_CHECK_ISSUES",)]
+        # 拼成变量而不是嵌在 f-string 里：嵌套引号在 3.11 上是语法错误
+        # （PEP 701 允许同引号复用到 3.12，而生产 venv 是 3.11）。
+        hits = f"{search.get('hit', 0)}/{search.get('miss', 0)}"
         print(f"{row['group']:<3}{row['arm']:<3}{row['run']:<3}{row['node_count']:>5}"
               f"{row['branches']:>5}{row['max_depth']:>4}"
               f"{'-' if repair_steps is None else repair_steps:>6}"
               f"{len(issues) if row.get('self_check') else '-':>6}"
               f"{str(row.get('partial'))[:5]:>5}"
-              f"{f'{search.get('hit', 0)}/{search.get('miss', 0)}':>11}"
+              f"{hits:>11}"
               f" {','.join(codes)[:70]}")
 
     print()

@@ -815,6 +815,31 @@ def test_delete_alias_is_a_no_op_for_an_unknown_name(monkeypatch):
     assert store.aliases == {("甲", "乙")}
 
 
+# -------------------------------------------- 3c. 点积在 3.11 上也必须可用
+#
+# v0.9.0 那次事故的守卫。`math.sumprod` 是 3.12 新增，而 CI 曾钉 3.12、本机
+# 3.13、ECS 的 venv 是 3.11——三个版本里只有最低那档没有它，于是 CI 一路绿、
+# 发版后线上整个服务起不来。下面两条把"它可用"与"它与定义等价"变成用例：
+# 在 3.12+ 上走 C 层实现，在 3.11 上走 `graph_resolve` 自己的回退，两者都得绿。
+# CI 的 `python-version` 已被钉成 3.11（`.github/workflows/ci.yml`）。
+
+
+def test_dot_is_available_on_this_interpreter():
+    """回退必须真的装上了：`_dot` 在 3.11 上也要能算。"""
+    assert graph_resolve._dot([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]) == 32.0
+    assert graph_resolve._dot([], []) == 0
+
+
+def test_dot_agrees_with_the_definition_it_replaces():
+    """与 `math.sumprod` 的定义同值（不依赖那个函数在不在）。"""
+    pairs = [([0.1, -2.5, 3.0], [4.0, 0.0, -1.5]),
+             ([1e-8, 1.0], [1.0, 1e8]),
+             ([0.0], [0.0])]
+    for left, right in pairs:
+        assert graph_resolve._dot(left, right) == sum(
+            x * y for x, y in zip(left, right))
+
+
 # ------------------------------------------------------------ 4. resolve 与防环
 
 
