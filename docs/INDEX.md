@@ -183,6 +183,7 @@
 | archive | `docs/W1_DAY1.md` | W1 开工清单（11/3 – 11/8） | [PLAN.md](PLAN.md) |
 | reference | `docs/WIRING-GAPS.md` | 三处"代码在、用例绿、产品里没接上"——根因、修法与实跑读数 | — |
 | archive | `docs/archive/NEXT-PLAN.md` | 下一步计划书 | [PROJECT-STATUS.md](PROJECT-STATUS.md) |
+| reference | `docs/previews/README.md` | 前端重写 · 样式预览站 | — |
 | reference | `docs/research/AGENT_MINDMAP_RESEARCH.md` | Agent 做思维导图：外部调研汇总 | — |
 | archive | `docs/research/readmes/Fu-Jie__openwebui-extensions.md` | OpenWebUI Extensions | — |
 | archive | `docs/research/readmes/NJUxlj__Travel-Agent-based-on-Qwen2-RLHF.md` | 基于Qwen2.5+LoRA微调+RLHF+RAG的旅游路径规划智能体 | — |

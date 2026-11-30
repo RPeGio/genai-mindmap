@@ -87,6 +87,12 @@ Tailwind v4 是 CSS-first，**没有配置文件**。令牌写进 `frontend/src/
   --color-line:          #e2e8f0;   /* 1px 分隔线 */
   --color-canvas:        #f8fafc;   /* 画布底 / 页底 */
 
+  /* 中性补充（2026-11-30 预览第一版时发现缺的，见下） */
+  --color-line-strong:   #cbd5e1;   /* 可交互控件的描边 */
+  --color-hover:         #f1f5f9;   /* hover 底 */
+  --color-press:         #e2e8f0;   /* 按下底 */
+  --color-white:         #ffffff;   /* 面板底、按钮底 */
+
   /* 状态（与节点语义色无关，别混用） */
   --color-danger:        #b91c1c;
   --color-warn:          #b45309;
@@ -122,6 +128,13 @@ Tailwind v4 是 CSS-first，**没有配置文件**。令牌写进 `frontend/src/
 > 全仓更多。一次性替换的 diff 没人能 review，而**review 不了的重写等于没写**。
 > 令牌是新增的一层，迁移按文件推进（见第 8 节的阶段表），进度用
 > `Select-String -Path frontend/src/**/*.vue -Pattern '(?:slate|rose|amber|emerald)-\d+'` 现取。
+
+> **2026-11-30 补的四个令牌（`line-strong` / `hover` / `press` / `white`）**：
+> 出第一版顶栏样张时量出来的。`--color-line`(#e2e8f0) 对白底只有 **1.19:1**，
+> 当分隔线够用，但当**可交互控件的描边**就看不见了——鼠标停在按钮上时判断不出
+> "这里可以点"。所以描边单独拆一档。另两个是 hover / press 底，缺了就要在组件里
+> 写 `#f1f5f9` 字面量，与"组件只引用 `var(--…)`"直接冲突。`--color-white` 同理：
+> 面板底与页面底是两个颜色（`#ffffff` vs `#f8fafc`），少了它就是一个字面量。
 
 ### 2.2 强调色的对比度实测（这是 D3/D4 的依据）
 
@@ -642,10 +655,45 @@ cd ..\backend; .\.venv\Scripts\python.exe -m pytest -o addopts="" -q
 ```
 
 判据：全绿，`npm test` 的数字记在一个临时文件里（**不写进文档**，会漂）。
-同时修好截图工具：`frontend/node_modules/playwright-core` 现在没装，
-而 `docs/acceptance-scripts/lib.mjs` 里硬编码了别人的机器路径。
-本机有 `C:\Program Files\Google\Chrome\Application\chrome.exe`，所以只用
-`playwright-core` + `channel: 'chrome'`，**不需要** `npx playwright install`。
+
+**2026-11-30 实测结果**（前端）：`type-check` 绿；`npm test` **93 文件 / 1487 passed
+| 2 skipped**；`test:cost:gate` 199 条全在安全带内；`find_unwired` / `check_route_coverage`
+/ `check_reachability` 三道闸全绿。**后端未跑**：本机没有 PostgreSQL（`pg_ctl` /
+`postgres` / `psql` 都不在 PATH，55433 与 5432 均无监听，无 docker），`psycopg.connect`
+报 `ConnectionTimeout`。按 `AGENTS.md` 的口径这是**环境不满足，不是红**——补 PG 之前
+后端的判据一律记为"未取"。
+
+截图工具：**不改 `docs/acceptance-scripts/lib.mjs`**（它硬编码了别人的机器路径，修它
+是另一件事），改为在预览站里新建 `docs/previews/shot.mjs`，复用
+`journey-lib.mjs` 已导出的 `EnvError` / `REPO` / `findChrome()` / `loadPlaywright()`——
+那份实现已经做到"路径以 `import.meta.url` 为锚、依赖从 `frontend/package.json` 解析、
+浏览器单独探测"。本机有 `C:\Program Files\Google\Chrome\Application\chrome.exe`，
+所以只用 `playwright-core` 的 `channel: 'chrome'`，**不需要** `npx playwright install`。
+（`playwright-core@1.65.1` 已装；注意 `npm install` 会顺手把 lock 里某些 `resolved`
+从镜像地址改写回 registry，装完要 `git diff` 一下 lock。）
+
+### 阶段 0.5 逐组件样式样张（新增，2026-11-30）
+
+**这一阶段是插入的，不是原计划的。** 原因：方案只写到"48px 顶栏 / 32px 控件"这个粒度，
+再往下（图名中段是输入框还是可点文字、禁用态该多淡、窄屏丢哪个字）写在文档里没法判断。
+所以改为**先出纯 HTML + CSS 样张，一轮一个组件，用户逐轮拍板，之后才动 Vue**。
+
+站点在 `docs/previews/`（见其 `README.md`）：`tokens.css` 与 2.1 的 `@theme` 一一对应，
+`frame.css` 只画框，`<组件>.css` 只写组件，`<编号>-<组件>.html` 是对应样张。
+`shot.mjs` 出图，命名 `shots/<组件>-<宽度>.png`。
+
+**这一阶段同时是拆分约束的落点**：一个 `<组件>.css` 对应将来一个 `.vue`，样张里出现
+超过一个组件的样式就是拆错了。
+
+顺序（每个组件一轮）：
+1. 顶栏 `TopBar`（已完成第一版：`01-topbar.html`）
+2. 组合器 `ComposerBox` —— 欢迎页与工作页共用，是"下沉"动画的主体
+3. 欢迎页 `WelcomeView`
+4. 登录 / 注册页 `AuthView`
+5. 工作页骨架 `AppView`（画布 + 坞 + 两级抽屉的外壳）
+6. 左抽屉（历史两段）/ 右抽屉（来源、诊断）
+7. 画布工具条与节点内联编辑
+
 
 ### 阶段 1 令牌层 + 字体 + 图标 + 路由骨架
 
