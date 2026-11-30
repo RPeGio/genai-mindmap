@@ -111,6 +111,13 @@ if [[ "$REPO_DIR" != "$OPT_DIR" ]]; then
       --exclude='./backend/data' --exclude='*/backend/data' \
       --exclude='__pycache__' --exclude='*/__pycache__' \
       -czf "$SNAP" .
+    # 本脚本由 cd-apply.sh 以 root 调起，tar 出来的快照属主因此是 root:root。
+    # 上面那条 chown -R 在任何快照创建**之前**跑，所以它管不到这一份——那要等到
+    # **下一次**部署才被顺手改成 $APP_USER。于是最新一份快照总有一段时间是 root
+    # 拥有（2026-11-30 实测：5 份里 4 份 genai:genai、最新那份 root:root，
+    # ctime 全等于上一轮部署的 chown 时刻）。功能上无害（genai 仍然读得到），
+    # 但"最新那份属主不一样"会让回滚的人以为快照出了问题，所以当场就对齐。
+    chown "$APP_USER:$APP_USER" "$SNAP"
     ls -1t "$RELEASE_DIR"/*.tar.gz 2>/dev/null | tail -n +6 | xargs -r rm -f
     echo "已备份当前部署：$SNAP（保留最近 5 份）"
   fi
