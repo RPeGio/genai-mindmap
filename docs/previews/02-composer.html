@@ -283,7 +283,7 @@
         </div>
 
         <div style="flex:1;">
-          <div class="composer">
+          <div class="composer is-focus">
             <div class="composer-think is-open" data-kind="tool" aria-hidden="true">
               <div class="panel">
                 <i class="ico ico-reasoning" aria-hidden="true"></i>
@@ -299,7 +299,7 @@
               </button>
             </div>
           </div>
-          <p class="composer-cap">底边用 clip-path 剪在卡片边框上：不进卡片，也不留缝。</p>
+          <p class="composer-cap">底边压在卡片上沿、不重叠：描边与焦点环因此不会被盖住。</p>
         </div>
       </div>
     </div>
@@ -424,6 +424,9 @@
       材料芯片横向滚动不换行；运行条与提示行都是增量高度、排按钮行之上，所以出现消失都不改按钮位置；
       思考标签是绝对定位的，**不占这一行的布局高度**——所以带标签的行要自己让位（<code>.rack-row.has-tab</code>
       加 padding-top，真实页面里由卡片所在的容器负责），否则它会越过本行的分隔线压进上一行；
+      标签底边用 <code>bottom: 100%</code> 压在卡片 padding box 的上沿，<code>clip-path: inset(0)</code> 只当收起时的
+      遮罩——**它不与卡片重叠**，所以不会再压掉卡片的描边与焦点环。想让它多抽出一点就加它自己的 padding，别去动咬合量；
+      卡片的描边与焦点环画在 <code>::after</code>（<code>z-index: 2</code>）上而不画在卡片本体，这样任何贴边的子元素都盖不住它；
       标签收起时 <code>pointer-events:none</code>，藏在卡片后面也不会挡住卡片上的点击；
       <code>prefers-reduced-motion</code> 时扫光退化成一条静止的淡绿、光标停止闪烁、标签改为瞬间开合；
       不支持 <code>backdrop-filter</code> 的浏览器降级成 94% 白而不是放任糊。</p>

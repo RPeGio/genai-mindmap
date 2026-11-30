@@ -60,7 +60,13 @@
 
 /* —— 卡片外壳（毛玻璃） ——
  * 圆角 16、1px 淡墨描边、内侧一圈白色微光。
- * **不要**大阴影：边界靠线与微光定，不靠影子。 */
+ * **不要**大阴影：边界靠线与微光定，不靠影子。
+ *
+ * 描边与焦点环画在 `::after` 上，不画在卡片本体上——原因是思考标签。
+ * 标签从卡片上沿顶出来，它的底边与卡片的上边框在同一条线上；如果描边画在
+ * 卡片本体上，标签的白底会把那一小段描边和整圈焦点环盖掉（看起来像"卡片
+ * 没框"或"焦点丢了"）。`::after` 的 `z-index` 压过标签，边就永远在最上面。
+ * 卡片本体仍留着 1px 透明边框占位，尺寸与之前逐像素一致。 */
 .composer {
   width: 100%;
   max-width: 760px;
@@ -68,19 +74,36 @@
   flex-direction: column;
   align-items: stretch;
   padding: 8px;
-  border: 1px solid var(--glass-rim);
+  border: 1px solid transparent;
   border-radius: 16px;
   background: var(--glass-bg);
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  position: relative;
+  /* 自成层叠上下文：标签在里面按 z-index 排，不会掉到页面背景后面去。 */
+  isolation: isolate;
+}
+
+/* 边框 + 内侧白光 + 外投影，三件都在这一层。
+ * `inset: -1px` 不是随手写的：绝对定位子元素的 `inset: 0` 对齐的是**父级
+ * padding box**，而卡片留了 1px 透明边框，所以 `inset: 0` 会让这条线整个缩进
+ * 1px，卡片外圈多出一圈透明的空档。往外让 1px 才回到原来的位置，圆角也要跟着
+ * 大 1px（16 → 17），否则外弧会跟卡片的外弧差一线。 */
+.composer::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  z-index: 2;
+  border: 1px solid var(--glass-rim);
+  border-radius: 17px;
   /* 内侧那圈白：模拟光在玻璃边缘的折射。它和外圈的淡墨描边是一对——
    * 只有白环，卡片边界在浅底上消失；只有墨线，就不是玻璃而是纸片。 */
   box-shadow: inset 0 0 0 1px var(--glass-edge), var(--glass-shadow);
-  position: relative;
+  pointer-events: none;
   transition: box-shadow 140ms ease, border-color 140ms ease;
 }
 
-/* 不支持 `backdrop-filter` 时（老 Safari、部分 Linux 发行版的 WebView），
+/* 不支持 `backdrop-filter` 时（老 Safari、部分 Linux 发品版的 WebView），
  * 0.62 的白在画布网格上不足以托住 14px 的字。降级成实心白而不是"看起来糊"。 */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .composer {
@@ -91,14 +114,16 @@
 /* 焦点画在卡片上，不画在 textarea 上：输入框本身没有边框，用户 Tab 进来
  * 若只看到光标、看不到"整块活了"，就不知道焦点域有多大。
  * 环用 accent-deep（#356100，6.3:1）而不是 accent（#7dcf19，1.8:1）——
- * 后者当环在浅底上根本看不见。 */
-.composer:focus-within,
-.composer.is-focus {
+ * 后者当环在浅底上根本看不见。
+ * 厚度 2px（原来是 3）：3px 时环在浅底上像一道发光边框，压过了卡片本身的
+ * 形；2px 仍然在 1.4m 外看得见，但读起来是"描边变亮"而不是"多了个环"。 */
+.composer:focus-within::after,
+.composer.is-focus::after {
   border-color: rgb(53 97 0 / 0.42);
   box-shadow:
     inset 0 0 0 1px var(--glass-edge),
     var(--glass-shadow),
-    0 0 0 3px rgb(53 97 0 / 0.15);
+    0 0 0 2px rgb(53 97 0 / 0.14);
 }
 
 /* —— 输入区 ——
@@ -273,8 +298,21 @@
   position: absolute;
   left: 20px;
   right: 20px;
-  bottom: calc(100% - 8px);
-  clip-path: inset(0 0 8px 0);
+  /* 底边压在卡片**内边缘**上：`bottom: 100%` 是相对卡片 padding box 算的，
+   * 所以它落在那 1px 描边的内侧，描边完整留在标签上方——这是"咬合"的正解，
+   * 不是让标签压进卡片再剪掉一截。以前写 `calc(100% - 8px)` + 剪 8px 是想用
+   * 剪裁代替对齐，结果剪到了标签自己：文字下缘被削掉一条。
+   * 标签露出来的高度 = 它自己的高度，想让它再多抽出来一点，就加 padding，
+   * 不要动这里的咬合量与剪裁量。 */
+  bottom: 100%;
+  /* 剪裁窗口 = 容器自己的盒子：收起时 panel 靠 `translateY(100%)` 沉到盒子
+   * 下方，正好被这条边界剪没。这里不需要留任何内缩，一留就会剪到标签。 */
+  clip-path: inset(0);
+  /* z-index 0 = 卡片背景之上、描边层（`::after`，z-index 2）之下。
+   * 这层是保险：标签现在**完全不与卡片重叠**（底边正好落在 padding box 上沿），
+   * 所以谁上谁下其实看不出来。但万一将来把咬合量调回负值，先被盖住的应该是
+   * 标签，而不是卡片的边框和焦点环——那两样被压掉正是这一轮要修的事。 */
+  z-index: 0;
   /* 它是一块**状态**，不是控件：不接受点击，也不进 Tab 序（`aria-hidden`）。
    * 收起时它本来就藏在卡片后面；展开时也让它透传点击——它盖住的那 26px 是
    * 卡片上方的留白，没有可点的东西，但"透传"比"算准了再放行"更难写错。 */
@@ -290,7 +328,7 @@
   /* 通栏，不是一个小胶囊：它和卡片同宽（左右各让 20px），读起来像"从输入框
    * 上沿长出来的一条边"，而不是飘在上面的一枚徽标。窄到 fit-content 时它更像
    * 一个可点的控件，反而会让人去点它。 */
-  padding: 5px 11px 6px;
+  padding: 7px 12px 8px;
   /* 上圆下平：底边要和卡片的上边框齐平咬合，圆了就会露出缝。 */
   border: 1px solid rgb(53 97 0 / 0.16);
   border-bottom: 0;
