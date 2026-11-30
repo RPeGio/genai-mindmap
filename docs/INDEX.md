@@ -43,6 +43,7 @@
 
 | 你要查的是 | 看哪份 | 一句话 |
 |---|---|---|
+| **我要写申报书**：协作 / 翻译 / 微调 / 图谱 / 多模态这五项各能写什么、不能写什么 | [DELIVERY-STATUS.md](DELIVERY-STATUS.md) | 一张五行总表 + 每行一条能当场跑出数字的命令；「不能写什么」写得比「能写什么」更细，因为那一侧只有我们知道 |
 | 记忆是给谁的、怎么实现、该不该做 | [RESEARCH-AGENT-MEMORY.md](RESEARCH-AGENT-MEMORY.md) → [MEMORY-PROPOSITION.md](MEMORY-PROPOSITION.md) → [EDIT-NO-RETRIEVAL.md](EDIT-NO-RETRIEVAL.md) | 先是 LightMem 调研的取舍，再是"观察→命题"的两级压缩，最后是"改图时该查不该查"的实测 |
 | 鱼骨图为什么不该进结构体检 | [DIAGNOSTIC-TWO-SIDES.md](DIAGNOSTIC-TWO-SIDES.md) → [FISHBONE-CATEGORIES.md](FISHBONE-CATEGORIES.md) → [CHECK-INTERFACE-GAP.md](CHECK-INTERFACE-GAP.md) | 判据分两侧（生成时能发现 / 事后检查看得见），鱼骨类别可定而不可退化的理由，以及那 12 条缺口卡在哪一层 |
 | "代码在、用例绿、产品里没接上"这一类的全部形状 | [WIRING-GAPS.md](WIRING-GAPS.md) → [CHECK-INTERFACE-GAP.md](CHECK-INTERFACE-GAP.md) → [REACHABILITY.md](REACHABILITY.md) | 三处真缺口 → 12 条接口缺口 → 组件从入口到不了的那一档 |
@@ -88,6 +89,7 @@
 | reference | `docs/CONTRACT_V2.md` | MindMapContent v2 契约 | — |
 | reference | `docs/CROSS-BRANCH-DUPLICATES.md` | 跨支重复 17 处：逐条分类、D 判据的意图、该改哪一头 | — |
 | reference | `docs/DEEPSEEK-TOOL-APIS.md` | DeepSeek 工具 API 五件套：是什么，以及我们哪些已经有了 | — |
+| reference | `docs/DELIVERY-STATUS.md` | 五项交付状态：一页看清哪句能写、哪句不能写 | — |
 | entry | `docs/DEPLOY.md` | 部署与依赖 | — |
 | reference | `docs/DETAIL-RETRIEVAL.md` | 第三段（写说明）的证据：每个节点在自己那一章内检索 | — |
 | reference | `docs/DETAIL-SCALE.md` | 每段说明写多长：字数要不要随材料量伸缩 | — |
