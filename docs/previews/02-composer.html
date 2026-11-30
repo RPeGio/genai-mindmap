@@ -7,6 +7,7 @@
 <title>预览 02 · 组合器 ComposerBox</title>
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="frame.css">
+<link rel="stylesheet" href="brand-icons.css">
 <link rel="stylesheet" href="composer.css">
 </head>
 <body>
@@ -338,10 +339,13 @@
     </ul>
     <p><b>四个品牌图标全部走遮罩（<code>mask-image</code>），不内联、不 <code>&lt;img&gt;</code>：</b>
       <code>submit.svg</code> / <code>image.svg</code> / <code>mic.svg</code> / <code>reasoning.svg</code>
-      直接指向 <code>frontend/public/brand/</code> 的原文件，颜色由 <code>currentColor</code> 给，尺寸由盒子定，
-      <code>mask-size: contain</code> + <code>place-items: center</code> 保证任何 viewBox 都居中。
-      <code>&lt;img&gt;</code> 不行：那三个 SVG 写的是 <code>stroke="currentColor"</code>，作为独立文档加载时会解析成黑色；
-      <code>reasoning.svg</code> 是 Lottie 导出的，颜色写死成 <code>rgb(15,17,20)</code>，属性都改不动。遮罩只看 alpha，把两类问题一起绕开。</p>
+      由 <code>make-icons.mjs</code> 从 <code>frontend/public/brand/</code> 展开成 data URI 写进
+      <code>brand-icons.css</code>（生成文件，<code>--check</code> 防过期），颜色由 <code>currentColor</code> 给，
+      尺寸由盒子定，<code>mask-size: contain</code> + <code>place-items: center</code> 保证任何 viewBox 都居中。
+      两个不能用的做法都试过了：<code>&lt;img&gt;</code>（<code>stroke="currentColor"</code> 作为独立文档加载会解析成黑色，
+      <code>reasoning.svg</code> 更是 Lottie 导出、颜色写死成 <code>rgb(15,17,20)</code>），
+      以及直接 <code>url("../../frontend/public/brand/x.svg")</code>（<code>file://</code> 下被 Chrome 当跨源拦掉，
+      图标整块消失——语音按钮成了看不见的可点区域）。遮罩 + data URI 把两类问题一起绕开：只看 alpha、没有跨源。</p>
     <p><b>尺寸：</b>卡片宽 760（窄屏 <code>视口-32</code>）、圆角 16、模糊 20px、内边距 8；输入框两行 52 起、
       字号 14、行高 1.6；提交 / 上传 / 语音 32 圆；胶囊高 26、字号 12、图标 13；材料芯片高 26、圆角 7、徽标 18。</p>
     <p><b>看不到但已经在 CSS 里的：</b>所有可点元素有 <code>focus-visible</code> 环；hover 只改底色与描边、不做位移；

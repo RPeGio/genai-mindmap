@@ -18,22 +18,13 @@
 
 /* —— 图标：一律用"遮罩"而不是内联 SVG ——
  *
- * 四个品牌图标（submit / image / mic / reasoning）都来自
- * `frontend/public/brand/`。用 `mask-image` 指向那些**原文件**，颜色由
- * `background-color: currentColor` 给，于是：
- *   - 只有一份资产，预览与实现不会静默分叉；
- *   - 图标跟着 `color` 走，开启态变深绿、禁用态变灰都自动成立；
- *   - 尺寸由盒子定，`contain` 保证任何 viewBox 都水平垂直居中，不会"偏"。
+ * 四个品牌图标（submit / image / mic / reasoning）的 `--ico-src` 在
+ * `brand-icons.css` 里，由 `make-icons.mjs` 从 `frontend/public/brand/*.svg`
+ * 展开成 data URI 生成。**这里只写尺寸，不写 `url()`**：直接引用外部 svg 在
+ * `file://` 下会被 Chrome 当跨源拦掉，图标整块消失（详见那个文件的头注释）。
  *
- * 为什么不用 `<img>`：那三个 SVG 里写的是 `stroke="currentColor"`，作为独立
- * 文档加载时 `currentColor` 解析成黑色，永远不跟着按钮的 `color` 走；而
- * `reasoning.svg` 是 Lottie 导出的，颜色被写死成 `rgb(15,17,20)`，连
- * `fill`/`stroke` 属性都改不动。遮罩把这两类问题一起绕开——遮罩只看 alpha，
- * 不看颜色。
- *
- * 为什么不用内联 `<svg>`：reasoning.svg 自带 `style="width:100%;height:100%"`
- * 与一层 `translate3d`，内联进 13px 的胶囊里会顶出父盒、看起来偏低。遮罩没有
- * 这个问题：画的是"盒子里的 alpha"，盒子多大就多大。
+ * 尺寸单独留在这一层，是因为"多大"是排版决定、"长什么样"是资产：
+ * 前者跟着胶囊/按钮走，后者只该有一个来源。
  * ========================================================================= */
 .ico {
   display: block;
@@ -53,22 +44,18 @@
 
 .ico-submit {
   --ico: 17px;
-  --ico-src: url("../../frontend/public/brand/submit.svg");
 }
 
 .ico-image {
   --ico: 11px;
-  --ico-src: url("../../frontend/public/brand/image.svg");
 }
 
 .ico-mic {
   --ico: 18px;
-  --ico-src: url("../../frontend/public/brand/mic.svg");
 }
 
 .ico-reasoning {
   --ico: 13px;
-  --ico-src: url("../../frontend/public/brand/reasoning.svg");
 }
 
 /* —— 卡片外壳（毛玻璃） ——
