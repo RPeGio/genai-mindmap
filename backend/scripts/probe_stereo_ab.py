@@ -1,3 +1,4 @@
+# requires-optional: soundfile, numpy
 """立体声 A/B：双车道顺序跑 vs 降混单声道。
 
 造两种样本，都来自 `long_8lines.wav` 的 8 句真语音（有真值）：
@@ -12,7 +13,6 @@ from __future__ import annotations
 
 import array
 import json
-import math
 import sys
 import time
 from pathlib import Path
@@ -21,10 +21,24 @@ HERE = Path(__file__).resolve().parent
 SAMPLE_DIR = HERE / "asr_poc_sample"
 RATE = 16000
 
+# 可选依赖只在 `try` 里 import：加载得动不等于跑得动，缺什么由 `main()` 说清。
+try:
+    import numpy as np
+    import soundfile as sf
+except ImportError:          # pragma: no cover - 只在不装依赖时走到
+    np = None
+    sf = None
+
+
+def _require_optional_deps() -> None:
+    missing = [name for name, module in (("numpy", np), ("soundfile", sf)) if module is None]
+    if missing:
+        names = "、".join(missing)
+        print(f"缺依赖：{names}；装它：pip install {' '.join(missing)}", file=sys.stderr)
+        raise SystemExit(2)
+
 
 def load_wav(path: Path) -> array.array:
-    import soundfile as sf
-
     data, rate = sf.read(str(path), dtype="int16")
     if rate != RATE:
         raise SystemExit(f"{path.name} 是 {rate} Hz，要 {RATE}")
@@ -32,17 +46,11 @@ def load_wav(path: Path) -> array.array:
 
 
 def write_stereo(path: Path, left: list[int], right: list[int]) -> None:
-    import soundfile as sf
-    import numpy as np
-
     frames = np.stack([np.array(left, dtype=np.int16), np.array(right, dtype=np.int16)], axis=1)
     sf.write(str(path), frames, RATE, subtype="PCM_16")
 
 
 def write_mono(path: Path, pcm: list[int]) -> None:
-    import soundfile as sf
-    import numpy as np
-
     sf.write(str(path), np.array(pcm, dtype=np.int16), RATE, subtype="PCM_16")
 
 
@@ -152,6 +160,7 @@ def transcribe(path: Path) -> tuple[dict, float]:
 
 
 def main() -> int:
+    _require_optional_deps()
     sys.path.insert(0, str(HERE.parent))
     truth = json.loads((SAMPLE_DIR / "long_8lines_truth.json").read_text(encoding="utf-8"))
     pcm = load_wav(SAMPLE_DIR / "long_8lines.wav")
