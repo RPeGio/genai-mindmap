@@ -24,10 +24,7 @@ import sys
 from contextlib import closing
 from pathlib import Path
 
-from fastapi.testclient import TestClient
-
 from app.contracts.edits import EditEventIn
-from app.main import app
 from app.mindmaps import edits, repository
 from conftest import guest_client
 

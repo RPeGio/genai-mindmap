@@ -148,7 +148,10 @@ export interface paths {
          */
         get: operations["list_maps_api_mindmaps_get"];
         put?: never;
-        /** Create Map */
+        /**
+         * Create Map
+         * @description 新建一张图。**游客不许**（403 `guest_cannot_save`，判据见 `_refuse_guest`）。
+         */
         post: operations["create_map_api_mindmaps_post"];
         delete?: never;
         options?: never;
@@ -199,6 +202,10 @@ export interface paths {
          *     一处，谁的第二下都会被顶回来，由用户自己判断"哪一处该留"。现在版本不匹配会走
          *     三方合并（`repository.update_map` 的注释写了三条出口），回执上的 `merge` 说明这次
          *     合了什么、丢了什么。
+         *
+         *     **游客也进来不了**（403 `guest_cannot_save`）：他自己那张旧图的最后一份在浏览器里
+         *     （前端 `saveLocal()`），服务端那份从这一版起只读不写——否则"游客的图"会同时存在
+         *     两处，而其中一处永远没有人能再读到。
          */
         put: operations["update_map_api_mindmaps__map_id__put"];
         post?: never;
@@ -212,6 +219,9 @@ export interface paths {
          *
          *     `write` 成员删不掉：删除要 `manage`。写内容与毁掉整张图是两档——第 ② 环加的是
          *     "两个人能各改一次"，不是"其中一个人能把它删了"。
+         *
+         *     **游客也删不了**，理由与另外两个写方法同一句：他名下已经不会有服务端的图了
+         *     （`POST` / `PUT` 都关了），这一条是同一口径在第三条写路径上的收口。
          */
         delete: operations["delete_map_api_mindmaps__map_id__delete"];
         options?: never;
