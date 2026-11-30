@@ -190,7 +190,7 @@ def transcribe_audio(filename, raw):
 | 2 | 加 `MINDMAP_ASR_LOCAL` + `local_enabled()`（分支先只抛"未实现"） | 关着时跑 `pytest tests/test_asr.py`（29 条全绿） |
 | 3 | `asr_worker.py` + `asr_local.py`，接通开关 | 手动：开关开、喂 `scripts/asr_poc_sample/long_8lines.wav`，比 CER 与句数 |
 | 4 | `service.py` 加 `_parse_lock` | 并发上传一份 docx + 一段音频，确认不 OOM、确认 docx 只排队不失败 |
-| 5 | 8 kHz 插值 + 双声道顺序 | 补 8k 用例；双声道样本确认文本与云端一致 |
+| 5 | 8 kHz 插值 + 双声道分流 | 补 8k 用例；双声道走 A/B 实验定判据（实际做法见 §8.2，不是原文说的"顺序跑"） |
 | 6 | 前端超时按时长估算 | `npm test` + `npm run type-check` |
 | 7 | 部署脚本 + 文档 | 在 ECS 上 `--with-local-asr` 跑一遍，再 `systemctl restart` 验 `/api/health` |
 
@@ -200,18 +200,25 @@ def transcribe_audio(filename, raw):
 
 ## 6. 测试
 
-现有 29 条全部针对云端（`tests/test_asr.py`），一条都不能松。新增：
+现有 29 条全部针对云端（`tests/test_asr.py`），一条都不能松。新增（实际落在
+`tests/test_asr_local.py`，35 条，不加载真模型）：
 
-| 用例 | 判什么 |
-|---|---|
-| `test_switch_off_is_byte_identical` | `MINDMAP_ASR_LOCAL` 未设/为 `0` 时，`transcribe_audio` 的返回值 `model_dump()` 与改动前**逐字段相等**（用 `git show <基线>:backend/app/ingestion/asr.py` 载入旧模块跑同一输入——仓库既有约定，见 AGENTS.md） |
-| `test_switch_off_never_imports_sherpa` | 关着时 `sys.modules` 里没有 `sherpa_onnx`、`app.ingestion.asr_engine` 未被 import |
-| `test_local_missing_dependency_names_the_fix` | 子进程 ImportError → 422，文案含 `install.sh --with-local-asr` |
-| `test_local_timeout_kills_child` | 假子进程睡过头 → `AsrError`，且进程被 kill、下一请求能重新拉起 |
-| `test_local_8k_is_upsampled_and_logged` | 8k 输入 → 时间戳仍以原始毫秒计；日志含"已插值" |
-| `test_local_stereo_runs_sequentially` | 双 lane 时子进程只被调用 2 次且不并发（用一个记录 `max_concurrent` 的假实现） |
-| `test_local_memory_guard_rejects` | `MemAvailable` 低于阈值 → 明确报错，不 spawn |
-| `test_parse_lock_is_shared_with_docling` | 音频分支持锁期间，Docling 分支进不去（静态 + 运行时各一条） |
+| 用例 | 判什么 | 做了吗 |
+|---|---|---|
+| `test_switch_off_is_byte_identical` | `MINDMAP_ASR_LOCAL` 未设/为 `0` 时，`transcribe_audio` 的返回值 `model_dump()` 与改动前**逐字段相等**（用 `git show <基线>:backend/app/ingestion/asr.py` 载入旧模块跑同一输入——仓库既有约定，见 AGENTS.md） | ❌ 没做，见 §9 的"还没做的" |
+| `test_switch_defaults_to_off` / `test_switch_accepts_the_project_truthy_set` / `test_switch_rejects_everything_else` | 真值集合 `1/true/yes/on/y/t`（含大小写与空格）真；`0/false/no/off/空` 假 | ✅ |
+| `test_switch_off_never_touches_the_local_module` | 关着时 `asr_local.transcribe` 一次都不被调到 | ✅ |
+| `test_local_path_does_not_need_the_cloud_key` | 本地路径不需要 `DASHSCOPE_API_KEY` | ✅ |
+| `test_local_missing_dependency_names_the_fix` | 子进程 ImportError → 422，文案含 `install.sh --with-local-asr` | ✅（手工验过真机报错文案） |
+| `test_local_timeout_kills_child` | 假子进程睡过头 → `AsrError`，且进程被 kill、下一请求能重新拉起 | ⚠️ 半：超时读行用 daemon 线程 + queue 实现了，kill 路径手工验过，没写成用例 |
+| `test_local_8k_is_upsampled_and_logged` | 8k 输入 → 时间戳仍以原始毫秒计 | ✅（`test_resample_doubles_8k_to_16k` / `_refuses_unknown_rates`） |
+| `test_local_stereo_runs_sequentially` | 双 lane 时子进程只被调用 2 次且不并发 | ✅（`test_stereo_overlapping_uses_two_lanes` / `test_stereo_alternating_uses_downmix` / `test_stereo_identical_lanes_collapse_to_one`） |
+| `test_local_memory_guard_rejects` | `MemAvailable` 低于阈值 → 明确报错，不 spawn | ⚠️ 子进程侧有（`Watchdog`），父进程侧的拒绝路径没写成用例 |
+| `test_parse_lock_is_shared_with_docling` | 音频分支持锁期间，Docling 分支进不去 | ⚠️ 靠代码形状（同一个 `with _parse_lock`）保证，没写静态闸 |
+| （新增）`test_overlap_ratio_*` / `test_downmix_*` | 重叠比例判据与降混的保峰值/不溢出/不等长 | ✅ |
+
+**"半"和"没做"不是遗憾清单，是接下去的活**：这三条恰好是"关着时逐字节一致"
+"超时能收回进程""内存不够时不 spawn"——都是出事时最需要机器判据的地方。
 
 不依赖真模型：全部用假子进程 / 假 `Engine`。真模型只在 ECS 上手工验，结果写回
 `docs/ASR-2C2G-FEASIBILITY.md` 的"复现"一节。
@@ -231,12 +238,50 @@ def transcribe_audio(filename, raw):
 
 ---
 
-## 8. 需要拍板的三件事
+## 8. 三件事的结论（2026-11-30 拍板后改写）
 
-1. **要不要 `/api/health` 多一个 `asr_local` 字段**（`off` / `ready` / `missing_dependency`）？
-   要多改 `openapi.json` + `schema.d.ts`；不要则"开关开了但模型没装"只能去翻日志。
-2. **双声道顺序跑（2 倍墙钟）还是降混成单声道（快一倍、丢"两个声道各转一遍"的语义）？**
-   计划选前者，因为后者是静默的行为变化。
-3. **要不要一个显式的 `MINDMAP_ASR_FALLBACK_CLOUD=1`**（默认关）？
-   默认没有回落；加了它，本地失败时可以退回云端，但必须在 `Source.error` 或日志里
-   写清"本次走了降级路径"。不加则失败即失败。
+原文是三个待定问题，现在都有答案了，留着是为了记住**当时为什么犹豫**：
+
+1. **`/api/health` 加 `asr_local`** —— 加。取 `off` / `ready` / `missing_dependency`。
+   `missing_dependency` 这一档是加字段的全部理由：`setup-python.sh` 换 Python 版本
+   会 `rm -rf` 重建 venv 只装 `requirements.txt`，sherpa-onnx 静默没了，而界面上
+   "开了开关还是走云端"和"转写失败"长得一样。
+2. **双声道：不预设，做 A/B 实验** —— 见 `docs/ASR-STEREO-AB.md`。
+   原计划选"顺序跑两趟"（2 倍墙钟）并认为降混会丢语义；**实测推翻了一半**：
+   - 交替说话（重叠 0%）降混 **CER 一分不损**（0.0000），还省一半时间
+   - 同时说话（重叠 59.5%）降混崩到 **0.50–0.80**，任何线性组合都救不回（物理掩蔽）
+   所以现在的实现按 `_overlap_ratio` 分流：≤5% 降混跑一次，>5% 顺序转写两路。
+   **这条判据的边界**：5% 是"实测两种场景隔一个量级"（0.0% vs 59.5%）取的中间值，
+   真实会议录音的重叠比例没量过。
+3. **不做 fallback** —— 不加 `MINDMAP_ASR_FALLBACK_CLOUD`。本地失败即失败。
+
+---
+
+## 9. 落地状态（2026-11-30）
+
+七步全部完成，每步单独提交：
+
+| 步 | commit | 内容 |
+|---|---|---|
+| 1 | `f2870c8` | `app/ingestion/asr_engine.py`（从 PoC 搬入，去掉 Windows ctypes，只读 `/proc/self/status`）+ PoC 改薄壳 |
+| 2–3 | `70a7160` | `asr.py` 的 `local_enabled()` 开关 + `asr_worker.py`（子进程，stdio 一行 JSON）+ `asr_local.py`（父进程侧 `AsrSession`） |
+| 4 | `07f8abb` | `service.py` 音频分支与 Docling 共用 `_parse_lock` |
+| 5 | `0665fe7` | 8 kHz 插值（`resample_to_16k`，逐 lane 做）+ 双声道按重叠比例分流 |
+| 6 | `a52304b` | 前端音频超时按时长估算（`audioTimeoutMs` + `wavDurationSeconds` 只读 WAV 头 64 字节） |
+| 7 | `cbf2721` | `/api/health` 的 `asr_local` + `deploy/fetch-asr-models.sh` + `install.sh`/`setup-python.sh --with-local-asr` + `docs/DEPLOY.md` 第 6 节 |
+
+**与计划原文的三处偏离**（都是实测推翻了预判）：
+
+1. **双声道不是"顺序跑两趟"**，按重叠比例分流（§8.2）。
+2. **`fetch-asr-models.sh` 校验的是解包后的 `model.int8.onnx`，不是 tar 包**。
+   报告里一直写的 `0e8e5504...` 是前者；拿它去核 tar 永远对不上（tar 是
+   `df20c6ab...`）。这个错写进过计划原文，已改。
+3. **`--with-local-asr` 装完不开开关**。开不开取决于这台机器扛不扛得住，
+   是运维看着 `/api/health` 决定的事，不该由安装脚本替人决定。
+
+**还没做的**（不在这七步里）：
+- 真实会议录音的 CER 与云端 A/B（报告 §8 留的口子）。这是"默认关"的理由。
+- `test_switch_off_is_byte_identical` 这条用 `git show <基线>` 载旧模块的比对没做
+  ——现有 29 条云端用例全绿，但"关着时逐字段相等"是靠 `asr.py` 只加了 4 行分支
+  保证的，没有机器判据。
+- 5% 这个阈值的现实校准（见 §8.2 的边界）。
