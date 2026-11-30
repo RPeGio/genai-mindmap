@@ -23,6 +23,8 @@
 | `01-topbar.html` | 01 顶栏样张 |
 | `composer.css` | 02 组合器的组件样式 |
 | `02-composer.html` | 02 组合器样张 |
+| `welcome.css` | 03 欢迎页的组件样式 |
+| `03-welcome.html` | 03 欢迎页样张（游客首屏 + 下沉到工作页的三帧） |
 | `brand-icons.css` | **生成文件**：品牌图标展开成 data URI 的遮罩层，由 `make-icons.mjs` 生成 |
 | `make-icons.mjs` | 由 `frontend/public/brand/*.svg` 生成 `brand-icons.css`；`--check` 校验是否过期 |
 | `logo-check.html` | 品牌资源对照（两张位图 + 手转 ico × 白底/深底），不是组件样张 |
@@ -124,6 +126,14 @@ node docs/previews/shot.mjs 02-composer.html --w 1140 \
    `.rack`（状态陈列：hover / focus / disabled / 三档宽度 / 数据边界）、`.note`（要用户
    拍板的事，以及"看不到但在 CSS 里的"）
 4. `node docs/previews/shot.mjs <文件> --w 1440 --w 390`，**自己先看截图**再给人看
+
+## 已知的取景坑
+
+**`--name` 会取代宽度后缀。** 不给 `--name` 时输出 `<文件名>-<宽度>.png`；
+给了 `--name foo` 就输出 `foo.png`，**宽度不再进文件名**。所以
+`--w 390 --name 03-welcome-390` 得到的是 `03-welcome-390-390.png`——名字里那个
+390 是我自己手写的，再加上后缀就重了。要么 `--w 390 --w 1440` 一次拍完不写
+`--name`，要么 `--name` 只用在 `--clip` 的单张细节图上。
 
 ## 这一轮的硬约束
 

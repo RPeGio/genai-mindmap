@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>预览 03 · 欢迎页 WelcomeView</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="frame.css">
+<link rel="stylesheet" href="brand-icons.css">
+<link rel="stylesheet" href="topbar.css">
+<link rel="stylesheet" href="composer.css">
+<link rel="stylesheet" href="welcome.css">
+</head>
+<body>
+
+<div class="frame">
+
+  <div class="frame-head">
+    <span class="ver">03 · WelcomeView</span>
+    <span class="sep">仅游客可见 · 一屏 · 组合器在视口中央</span>
+    <span class="ask">待定：标题文案是否用「把一个问题，长成一张图」· 三个示例主题是否保留 · 状态条位置</span>
+  </div>
+
+  <!-- ================================================================
+       主形态：1440 下的真实一屏。顶栏按工作页那套，但只留 设置 + 身份；
+       没有图名输入框——这一屏还没有图，空输入框是在问一个答不上的问题。
+       ================================================================ -->
+  <div class="stage">
+    <div class="screen">
+      <header class="topbar">
+        <a class="brand" href="#">
+          <img class="brand-mark" src="../../frontend/public/brand/logo-512.png" alt="">
+          <span class="brand-name">思维导图</span>
+        </a>
+        <div class="title-field"></div>
+        <div class="actions">
+          <button class="icon-btn" type="button" aria-label="设置">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+          <button class="identity" type="button" data-kind="guest">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            <span class="name">登录</span>
+          </button>
+        </div>
+      </header>
+
+      <div class="welcome">
+        <main class="welcome-main">
+
+          <div class="welcome-head">
+            <a class="welcome-status" href="#auth">
+              <span>免费体验</span>
+              <span class="sep" aria-hidden="true"></span>
+              <span class="go">登录后可用自己的模型</span>
+            </a>
+
+            <h1 class="welcome-title">把一个问题，长成一张图</h1>
+            <p class="welcome-sub">上传材料，或者直接写一句。</p>
+          </div>
+
+          <div class="welcome-dock">
+            <div class="composer">
+              <textarea class="composer-input" rows="2" placeholder="把你想弄清楚的事写在这儿…" aria-label="主题"></textarea>
+              <div data-test="intent-box" class="composer-actions">
+                <button class="composer-submit" type="button" disabled aria-label="开始生成"><i class="ico ico-submit" aria-hidden="true"></i></button>
+                <button class="composer-icon attach" type="button" aria-label="添加材料">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                </button>
+                <button class="composer-icon voice" type="button" aria-label="语音输入">
+                  <i class="ico ico-mic" aria-hidden="true"></i>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="welcome-topics">
+            <button class="topic is-lead" type="button">讲清楚 RAG 是怎么工作的</button>
+            <button class="topic" type="button">拆解一次产品评审的流程</button>
+            <button class="topic" type="button">对比 BM25 与向量检索</button>
+          </div>
+
+        </main>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================================
+       状态陈列
+       ================================================================ -->
+  <div class="rack">
+
+    <div class="rack-row">
+      <div class="rack-label">空 · 不可提交<br>刚进站的第一眼</div>
+      <div class="rack-body">
+        <div style="flex:1; display:flex; flex-direction:column; align-items:center; padding:8px 0;">
+          <div class="welcome-head" style="text-align:center;">
+            <h1 class="welcome-title" style="font-size:26px;">把一个问题，长成一张图</h1>
+            <p class="welcome-sub">上传材料，或者直接写一句。</p>
+          </div>
+          <div class="welcome-dock" style="margin-top:20px;">
+            <div class="composer">
+              <textarea class="composer-input" rows="2" aria-label="主题占位" placeholder="把你想弄清楚的事写在这儿…"></textarea>
+              <div data-test="intent-box" class="composer-actions">
+                <button class="composer-submit" type="button" disabled aria-label="开始生成"><i class="ico ico-submit" aria-hidden="true"></i></button>
+                <button class="composer-icon attach" type="button" aria-label="添加材料">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                </button>
+                <button class="composer-icon voice" type="button" aria-label="语音输入">
+                  <i class="ico ico-mic" aria-hidden="true"></i>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="rack-row">
+      <div class="rack-label">写完一句<br>按钮变实心可点</div>
+      <div class="rack-body">
+        <div class="composer" style="flex:1;">
+          <textarea class="composer-input" rows="2" aria-label="主题">RAG 是怎么工作的</textarea>
+          <div data-test="intent-box" class="composer-actions">
+            <button class="composer-submit" type="button" aria-label="开始生成"><i class="ico ico-submit" aria-hidden="true"></i></button>
+            <button class="composer-icon attach" type="button" aria-label="添加材料">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+            </button>
+            <button class="composer-icon voice" type="button" aria-label="语音输入">
+              <i class="ico ico-mic" aria-hidden="true"></i>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="rack-row">
+      <div class="rack-label">账号态<br>状态条换成名字</div>
+      <div class="rack-body">
+        <div class="welcome-head" style="text-align:center; flex:1;">
+          <a class="welcome-status" href="#app">
+            <span>已登录</span>
+            <span class="sep" aria-hidden="true"></span>
+            <span class="go">chen</span>
+          </a>
+          <h1 class="welcome-title" style="font-size:26px;">把一个问题，长成一张图</h1>
+          <p class="welcome-sub">上传材料，或者直接写一句。</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="rack-row" style="align-items:start;">
+      <div class="rack-label">下沉<br>只移动 y · 不换行不折叠</div>
+      <div class="rack-body" style="display:block;">
+        <div class="sink-rail">
+          <div class="sink-frame" data-t="0">
+            <span class="tick">0 ms · 出发</span>
+            <div class="sink-card"></div>
+          </div>
+          <div class="sink-frame" data-t="300">
+            <span class="tick">300 ms · 中段</span>
+            <div class="sink-card"></div>
+          </div>
+          <div class="sink-frame" data-t="600">
+            <span class="tick">600 ms · 落点</span>
+            <div class="sink-card"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <div class="note">
+    <p><b>这一版要你拍板的三件事：</b></p>
+    <ul>
+      <li><b>标题。</b><code>把一个问题，长成一张图</code> 是方案里已有的那句。它的好处是"问题 → 图"
+        这条因果一眼就懂；风险是它有点像宣传语。备选：<code>把一件事想清楚</code>（更朴素，但没说出"图"）、
+        <code>先写一个问题</code>（更轻，但第一屏没交代产出是什么）。</li>
+      <li><b>三个示例主题。</b>它们是这一屏的出口——想不出写什么的人点一个就能看到成品。
+        代价是它们在视觉上很像"tab"，容易被当成"选一个模式"。留不留、留几个，你定。
+        已按你上一轮的文案口径压缩过一遍：原来三条分别是 18 / 22 / 20 个字，现在是 15 / 11 / 11，
+        只说"要什么"，不带「如何」「各自适合什么场景」那类引导。</li>
+      <li><b>状态条的形态与位置。</b>现在是标题上方一枚胶囊，左状态右动作。另一种是把它压到页面最底部
+        当一行细字（更安静，但会掉出首屏的注意力范围）。</li>
+    </ul>
+
+    <p><b>下沉演示怎么读：</b>三个画框是同一个卡片在 0 / 300 / 600ms 的 y。要点只有一条——
+      <b>它的横向位置与宽度一次都没变</b>，变的只有 y。600ms 那一格里那条虚线就是落点
+      （<code>视口底部 16px</code>），卡片底边压在上面。真实实现里落点由
+      <code>ChatDock</code> 的容器位置决定，欢迎页这一侧只是把卡片平移过去。</p>
+
+    <p><b>为什么卡片宽度是 <code>min(760px, 100% - 32px)</code>：</b>与工作页的坞逐字相同。
+      宽度一致是"无缝"的前提：动画结束时卡片换了个父容器，但宽度与水平位置一次都没变，
+      观众看到的是"同一件东西往下走"，而不是"一页换成了另一页"。</p>
+
+    <p><b>为什么底上有色晕 + 一层网格：</b>毛玻璃的前提是底下有东西可透。纯白底上
+      <code>backdrop-filter</code> 等于没做——卡片只是一块更白的白。两团色晕负责"颜色"
+      （左上偏黄绿的品牌主色、右下深绿给底部一道层次），网格负责"结构"：被 20px 模糊
+      吃掉的那半格网格，正是玻璃看起来像玻璃、而不是像一块白塑料的原因。网格用径向遮罩
+      从中心往外淡出——四边一整片方格会像"表格背景"，淡出的那一圈才像"画布伸进页面"。
+      两者都在页面背景层，不是卡片自己的装饰；将来实现时它们属于 <code>WelcomeView</code>
+      的根，不属于 <code>ComposerBox</code>。</p>
+
+    <p><b>欢迎页的组合器只有三件东西：</b>输入框、<code>+</code> 上传、<code>↑</code> 提交（外加语音）。
+      深度思考 / 智能搜索 / 检查与建议这三颗胶囊<b>不在这一屏出现</b>——它们是工作页的能力，
+      第一屏上出现只会让人先犹豫"我该开哪个"。这一屏只回答"从哪儿开始"。</p>
+
+    <p><b>看不到但已经在 CSS 里的：</b>状态条与示例主题都有 <code>focus-visible</code> 环；
+      窄屏（≤640）标题降到 26px、三颗主题改成<b>每颗独占一行</b>（换行会变成 1+2，
+      第一颗看起来比另外两颗重要，而它们是同级入口）；高度用
+      <code>calc(100svh - var(--topbar-h))</code> 而不是 <code>100vh</code>——
+      一是这个容器是顶栏的兄弟，按整屏高算会让内容整体下移 24px；二是移动端地址栏收起时
+      <code>100vh</code> 不跟着变，底边会被切掉一截。</p>
+
+    <p><b>尺寸：</b>标题 40（窄屏 26）/ 副标题 14 / 卡片宽 760（窄屏 <code>视口-32</code>）/
+      卡片与标题间距 30、与主题间距 16 / 状态条高 26 / 主题高 30（窄屏 40）/
+      圆角 999（胶囊）/ 背景网格 32px。</p>
+  </div>
+
+</div>
+
+</body>
+</html>
