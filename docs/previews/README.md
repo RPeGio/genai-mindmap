@@ -21,6 +21,10 @@
 | `frame.css` | 预览画框：页头、状态陈列、标注。**只服务本目录** |
 | `topbar.css` | 01 顶栏的组件样式（每个组件一个 css） |
 | `01-topbar.html` | 01 顶栏样张 |
+| `composer.css` | 02 组合器的组件样式 |
+| `02-composer.html` | 02 组合器样张 |
+| `brand-icons.css` | **生成文件**：品牌图标展开成 data URI 的遮罩层，由 `make-icons.mjs` 生成 |
+| `make-icons.mjs` | 由 `frontend/public/brand/*.svg` 生成 `brand-icons.css`；`--check` 校验是否过期 |
 | `logo-check.html` | 品牌资源对照（两张位图 + 手转 ico × 白底/深底），不是组件样张 |
 | `shot.mjs` | 取景器：起只读静态服务 + 无头 Chrome 截图 |
 | `make-favicon.py` | 备用 ico 生成器。**默认拒绝覆盖**已有的 `favicon.ico`（那份是手转的，更准） |
@@ -44,15 +48,33 @@ VS Code Live Server / `python -m http.server` 打开时，绝对路径会落到�
 `shot.mjs` 的站点根因此是**仓库根**而非本目录：从 `docs/previews/` 往上两级正好是
 仓库根，于是 "`file://` 打开" 与 "静态服务打开" 解析出的绝对路径相同。
 
+### 例外：CSS `mask-image` 不能用相对路径
+
+`mask-image: url("../../frontend/public/brand/x.svg")` 在 http 下正常，但 `file://`
+下 Chrome 把外部 SVG 当**跨源资源**拦掉，遮罩取不到图——图标不是"没颜色"，
+是整块消失（语音按钮成了看不见的可点区域）。上一轮"预览里图片加载不出来"
+是同一个机制，只是那次出在 `<img>` 的绝对路径上。
+
+所以 ICON 一律走 `brand-icons.css`：`make-icons.mjs` 把 svg 内容展开成 data URI，
+内置文本没有跨源问题。改了 `frontend/public/brand/` 里的 svg 要重新生成：
+
+```bash
+node docs/previews/make-icons.mjs          # 重新生成
+node docs/previews/make-icons.mjs --check  # 只校验，过期退出 1
+```
+
 ## 品牌资源
 
-`frontend/public/brand/` 下面只有三样东西参与运行时：
+`frontend/public/brand/` 下面参与运行时的东西：
 
 | 文件 | 用途 |
 | --- | --- |
 | `logo-512.png` | 顶栏标记（CSS 缩到 22px）、PWA 高分辨率图标 |
 | `logo-180.png` | apple-touch-icon（iOS 只认 PNG、会自己加圆角） |
-| `favicon.ico` | 标签页图标，**手转的，64×64 单档** |
+| `favicon.ico` | 标签页图标，16/32/48 三档 |
+| `submit.svg` | 提交按钮的箭头（遮罩，见上） |
+| `image.svg` / `mic.svg` | 图片类材料徽标 / 语音与录音（遮罩） |
+| `reasoning.svg` | 深度思考（Lottie 导出，颜色写死，只能当遮罩用） |
 
 另有 `logo-source.png`（源图存档，应用不引用）。
 
@@ -75,13 +97,15 @@ node docs/previews/shot.mjs 01-topbar.html --serve
 `--serve` 会打印 `http://127.0.0.1:<port>/`，在浏览器里打开对应 html 即可。
 `--full` 截整页（默认只截视口高度）。
 
-**不要用 `file://` 打开**：`tokens.css` 里的字体是绝对路径 `/fonts/…`，走
-`file://` 会 404 并静默回落到系统字体，量出来的字宽全是错的。
+**不要用 `file://` 打开**：`tokens.css` 和 `topbar.css` 里仍然有直接 `url()` 引用的
+位图与字体；`file://` 下字体能读（同目录下游的 PNG 也行），但**外部 SVG 做遮罩会被
+拦**——那是 `brand-icons.css` 专门解决的那一类。用 `shot.mjs --serve` 最稳。
 
 ## 加一个组件
 
 1. 写 `<组件>.css`（只写这个组件，不含画框）
-2. 写 `<编号>-<组件>.html`，`<head>` 里按 `tokens.css → frame.css → <组件>.css` 顺序引
+2. 写 `<编号>-<组件>.html`，`<head>` 里按 `tokens.css → frame.css → brand-icons.css →
+   <组件>.css` 顺序引（没用到图标就不引 `brand-icons.css`）
 3. 页面结构固定三段：`.frame-head`（版号 + 这一版待定项）、`.stage`（原尺寸主形态）、
    `.rack`（状态陈列：hover / focus / disabled / 三档宽度 / 数据边界）、`.note`（要用户
    拍板的事，以及"看不到但在 CSS 里的"）
