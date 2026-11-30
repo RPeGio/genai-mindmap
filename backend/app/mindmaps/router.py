@@ -8,11 +8,22 @@
 读有两条：`summary` 是这一版的交付物（分布），`edits` 是明细（那 42 条具体是什么）。
 没有明细，一个反常的平均值只能连数据库才查得下去。
 
-## 这里的 403 只有一种来源
+## 这里的 403 有两种来源，都各收在一处
 
-`repository` 的判据返回 `"missing"` / `"forbidden"`，路由层**只负责翻译**，不判。
-翻译也收在一个函数里（`_deny`）：五条路径各写一遍 `if ... 403` 的话，某天改一次文案
+第一种是**归属**：`repository` 的判据返回 `"missing"` / `"forbidden"`，路由层只负责
+翻译，不判。翻译收在 `_deny` 里：五条路径各写一遍 `if ... 403` 的话，某天改一次文案
 就会漏掉一条，而漏掉的那条会变成 500 或者 200。
+
+第二种是**身份**（2026-12 加）：游客是合法身份（读得到东西），但不该往服务端落图。
+它收在 `_refuse_guest` 里，只挂在**三个写方法**上（`POST` / `PUT` / `DELETE`），
+读路径与成员 / 通道端点一概不挂。两种 403 的判据来源不同——一种问"这张图归不归你"，
+一种问"你这个身份能不能写"——所以它们是两个函数而不是一个：合起来写会让"403 到底
+在拒绝什么"重新变成需要读代码才能回答的问题。
+
+**为什么判据在路由层、不在 `auth/gate.py`**：门禁回答的是"**没有身份的人**能不能进"，
+它挡的是 `anonymous`；游客有身份，门禁那一层放行是对的。把它改成"游客也不许进"会
+让"门禁挡谁"从一句话变成需要分辨 `kind` 的推理，而这个文件里的三个写入口是**唯一**
+需要"游客不能写"这条口径的地方。一处收口在这里，代价是三行装饰器参数。
 
 ## 这个文件还挂着一条常驻通道
 
@@ -25,7 +36,7 @@ import asyncio
 import logging
 from typing import NoReturn
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 
 from app.auth import identity as identity_module
@@ -80,6 +91,50 @@ def _deny(verdict: str, *, message: str) -> NoReturn:
     raise AppError(code="map_forbidden", message=message, status=403)
 
 
+def _refuse_guest() -> None:
+    """写入口的**身份**判据：游客可以看图，但**不能把图存到服务端**。
+
+    ## 为什么要有这一条
+
+    游客的图从这一版起只存在他自己的浏览器里（前端 `save()` 直接走 `saveLocal()`）。
+    允许他往服务端写，产出的是**一张没人能读到的图**：列表按成员过滤，游客的列表是
+    空的；账号用户看不到别人的图；游客本人换了浏览器（cookie 没了）也再看不见它。
+    那不是"数据藏在某处等着被用"，那是每写一次就多一行永久垃圾。
+
+    ## 为什么在路由层而不是门禁
+
+    `auth/gate.py` 挡的是 `anonymous`（"没有身份的人"），判据是"有身份就放行"。
+    游客**有**身份，门禁放他是对的；一旦让门禁去分辨 `guest`，那句话就变成"有身份
+    但不是这种身份"，而"门禁到底挡谁"从此要读实现才能回答。这条口径只对 mindmaps
+    的三个写方法成立（`runs` / `memory` / `prefs` 的游客写入都是合法的：那些是本机
+    过程记录与设置，不是"团队产物"），所以它属于这一个 router。
+
+    ## 为什么只有三个写方法带它
+
+    `GET`（列表、单图、`edits`、`members`）不带：游客打开一张老书签必须还能看，
+    否则他手里有一个打不开的 id，而界面上没有一句能解释为什么。
+    成员表的两个写方法（`POST` / `DELETE /{id}/members`）也不带：游客本来就不是任何
+    一张图的 `manage`，它们会走到 `_deny` 拿 `map_forbidden`——那条文案说的是"你不
+    是管理员"，这才是那些端点的真话；把它们也算成 `guest_cannot_save` 会让"到底该
+    去注册，还是找图主开权限"变得不可分辨。SSE 通道（`GET /{id}/events`）同理不挂：
+    通道推出去的信息严格少于一次 `GET`，而读得到的人必须订得到。
+
+    ## 为什么用 `dependencies=` 而不是在函数体第一行调
+
+    函数体里调就给了"新加一个写入口忘了调"一个位置，而那一处漏掉的表现是**静默地
+    继续写**——一份没有人能读到的数据。写在装饰器上，它与"这是一个写入口"在同一行，
+    加端点时不可能看不见。
+
+    抛 `AppError` 而不是 `HTTPException`：前端 `toApiError` 靠 `code` 决定显示哪句话，
+    而 `HTTPException` 的 `detail` 只是一句字符串。这个 `code` 的下一步是唯一的——
+    "去注册"，所以文案只说这一件事，不列三种可能。
+    """
+    if identity_module.current_identity().kind == "guest":
+        raise AppError(code="guest_cannot_save",
+                       message="登录后才能保存到账号。",
+                       status=403)
+
+
 def _record_edits(body: SaveRequest, map_id: str) -> None:
     """内容已经落库之后再写事件。
 
@@ -120,8 +175,10 @@ def list_maps():
     return repository.list_visible_maps(allow_unowned=_deployer())
 
 
-@router.post("", response_model=MapRecord, status_code=status.HTTP_201_CREATED)
+@router.post("", response_model=MapRecord, status_code=status.HTTP_201_CREATED,
+             dependencies=[Depends(_refuse_guest)])
 def create_map(body: SaveRequest):
+    """新建一张图。**游客不许**（403 `guest_cannot_save`，判据见 `_refuse_guest`）。"""
     record = repository.create_map(body.content)
     _record_edits(body, record.id)
     return record
@@ -212,7 +269,8 @@ async def map_events(map_id: str):
     )
 
 
-@router.put("/{map_id}", response_model=SaveReceipt)
+@router.put("/{map_id}", response_model=SaveReceipt,
+            dependencies=[Depends(_refuse_guest)])
 def update_map(map_id: str, body: UpdateRequest):
     """保存。**三个人生还**：普通覆盖、自动合并、以及合并不了时的 409。
 
@@ -220,6 +278,10 @@ def update_map(map_id: str, body: UpdateRequest):
     一处，谁的第二下都会被顶回来，由用户自己判断"哪一处该留"。现在版本不匹配会走
     三方合并（`repository.update_map` 的注释写了三条出口），回执上的 `merge` 说明这次
     合了什么、丢了什么。
+
+    **游客也进来不了**（403 `guest_cannot_save`）：他自己那张旧图的最后一份在浏览器里
+    （前端 `saveLocal()`），服务端那份从这一版起只读不写——否则"游客的图"会同时存在
+    两处，而其中一处永远没有人能再读到。
     """
     outcome = repository.update_map(map_id, body.version, body.content,
                                     allow_unowned=_deployer())
@@ -250,7 +312,8 @@ def update_map(map_id: str, body: UpdateRequest):
     return SaveReceipt(**record.model_dump(), merge=outcome.report)
 
 
-@router.delete("/{map_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{map_id}", status_code=status.HTTP_204_NO_CONTENT,
+               dependencies=[Depends(_refuse_guest)])
 def delete_map(map_id: str):
     """删掉一张导图。**不可恢复**，所以界面必须二次确认（`HistoryDrawer`）。
 
@@ -260,6 +323,9 @@ def delete_map(map_id: str):
 
     `write` 成员删不掉：删除要 `manage`。写内容与毁掉整张图是两档——第 ② 环加的是
     "两个人能各改一次"，不是"其中一个人能把它删了"。
+
+    **游客也删不了**，理由与另外两个写方法同一句：他名下已经不会有服务端的图了
+    （`POST` / `PUT` 都关了），这一条是同一口径在第三条写路径上的收口。
     """
     result = repository.delete_map(map_id, allow_unowned=_deployer())
     if result in ("missing", "forbidden"):
