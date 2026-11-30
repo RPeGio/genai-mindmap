@@ -252,95 +252,86 @@
   color: #991b1b;
 }
 
-/* —— 思考抽屉：贴在输入框上沿，平时收起 ——
+/* —— 思考抽屉：从卡片上沿顶出来的一块标签 ——
  *
- * 它不是一行常驻文字，而是一个**抽屉**：默认高度 0、不可见；用户点生成时从
- * 输入框那里抽出来，生成结束再沿原路收回。
+ * 它不是卡片里的一行，也不占卡片的高度。它在卡片**外面**：生成开始时从卡片
+ * 上沿往上滑出来，结束时滑回去——看起来就是从输入框背后被抽出来的。
  *
- * 为什么是抽屉而不是常驻的一行：思考尾巴每几百毫秒换一句，常驻就意味着卡片
- * 的高度在整轮生成里一直抖（有时有两行、有时一行、有时空），而卡片底对齐、
- * 提交按钮不动是这一版的硬约束——**任何会让按钮位移的东西都不许常驻**。
- * 抽屉的展开只发生一次（开始），收起也只发生一次（结束），中间的高度是恒定的。
+ * 三条几何关系，缺一条就不是这个效果：
+ * 1. `position:absolute; bottom:calc(100% - 8px)`——底边扎进卡片 8px，
+ *    这样它和卡片是**咬合**的，不是飘在上面的。绝对定位也是必须的：抽屉一旦
+ *    参与布局，卡片就会被撑高，而"卡片不长高、按钮不动"是这一版的硬约束。
+ * 2. `clip-path: inset(0 0 8px 0)`——把扎进卡片的那 8px 剪掉。于是底边永远
+ *    严丝合缝落在卡片的上边框：不进卡片、也不留缝。
+ * 3. 开合只动 panel 的 `translateY`，**不动容器**。容器是被剪裁的那个盒子，
+ *    它自己一移动，剪裁窗口就跟着走了，等于没剪。收起时 panel 落到
+ *    `translateY(100%)`，整块沉进被剪掉的区域——这才是"藏在输入框后面"。
  *
- * 动画用 `grid-template-rows: 0fr → 1fr`，不是 `max-height`：
- * `max-height` 要么写死一个上限（内容短的时候动画前 200ms 看不出在动）、
- * 要么给一个巨大值（收起时先空转半秒才真的开始缩）。`0fr/1fr` 直接按内容
- * 高度插值，两头都准。子元素必须 `overflow:hidden` + `min-height:0`，
- * 否则 0fr 压不住内容——这是这个写法唯一的坑。
- *
- * 方向：抽屉的底边钉在输入框上沿，所以它是**往上长**的；内容同时从下方
- * 8px 处滑到位，看起来就是从输入框里被抽出来。 */
+ * 用不动画布局高度：`grid-template-rows: 0fr→1fr` 那套会把卡片撑高，
+ * 正是这里要避免的。这里连高度都不参与布局。 */
 .composer-think {
-  display: grid;
-  grid-template-rows: 0fr;
-  margin: 0 2px;
-  opacity: 0;
-  transition:
-    grid-template-rows 280ms cubic-bezier(0.22, 0.61, 0.36, 1),
-    opacity 160ms ease,
-    /* 过渡的是**整个 `margin`**，不是 `margin-bottom`：下面那个 `is-below`
-     * 变体把间距翻到了上边，只写 `margin-bottom` 会让它在展开的瞬间"跳"一下。 */
-    margin 280ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  bottom: calc(100% - 8px);
+  clip-path: inset(0 0 8px 0);
+  /* 它是一块**状态**，不是控件：不接受点击，也不进 Tab 序（`aria-hidden`）。
+   * 收起时它本来就藏在卡片后面；展开时也让它透传点击——它盖住的那 26px 是
+   * 卡片上方的留白，没有可点的东西，但"透传"比"算准了再放行"更难写错。 */
+  pointer-events: none;
 }
 
-.composer-think > .inner {
-  overflow: hidden;
-  min-height: 0;
-}
-
-.composer-think.is-open {
-  grid-template-rows: 1fr;
-  margin-bottom: 6px;
-  opacity: 1;
-}
-
-/* 抽屉本体：一层比卡片更亮的玻璃。它压在卡片上，两层模糊会把 12px 的字
- * 边缘磨掉，所以这里用更实的白（0.72）而不是再透一层。 */
+/* 抽屉本体：一块近乎实心的白标签。它已经不在卡片上了，所以不需要再做毛玻璃——
+ * 在卡片外面再叠一层半透明，透出来的是画布，会显得脏。 */
 .composer-think .panel {
   display: flex;
   align-items: center;
   gap: 6px;
-  /* `fit-content` + `max-width:100%`：**不能让它撑满卡片**。
-   * 撑满 + 描边 + 白底 = 长得和第二行输入框一模一样，用户会以为这里能打字。
-   * 收成文字宽度之后它才读作"一条状态"，而不是一个控件。 */
-  width: fit-content;
-  max-width: 100%;
-  padding: 5px 9px;
-  border: 1px solid rgb(53 97 0 / 0.14);
-  border-radius: 9px;
-  background: rgb(255 255 255 / 0.72);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.9);
+  /* 通栏，不是一个小胶囊：它和卡片同宽（左右各让 20px），读起来像"从输入框
+   * 上沿长出来的一条边"，而不是飘在上面的一枚徽标。窄到 fit-content 时它更像
+   * 一个可点的控件，反而会让人去点它。 */
+  padding: 5px 11px 6px;
+  /* 上圆下平：底边要和卡片的上边框齐平咬合，圆了就会露出缝。 */
+  border: 1px solid rgb(53 97 0 / 0.16);
+  border-bottom: 0;
+  border-radius: 10px 10px 0 0;
+  background: rgb(255 255 255 / 0.94);
+  box-shadow: 0 -2px 8px -4px rgb(15 23 42 / 0.10);
   font-size: var(--text-2xs);
   line-height: 1.5;
   color: var(--color-ink-soft);
-  /* 收起时内容往下沉 8px，展开时归位——"从输入框里抽出来"的那半个动作。 */
-  transform: translateY(8px);
+  /* 收起态：整块落到剪裁区里。多走 2px 是为了让边缘彻底离开，不留一条细线。 */
+  transform: translateY(calc(100% + 2px));
   transition: transform 280ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  will-change: transform;
 }
 
 .composer-think.is-open .panel {
   transform: translateY(0);
 }
 
-/* 另一种抽法：抽屉挂在输入框**下沿**，往下长。
- * 只有方向不同，其余（0fr/1fr、位移、玻璃）全部复用——所以它只是一个修饰类，
- * 不是第二套实现。
- *
- * 间距只在**展开时**给：收起时若还留着 6px，卡片会莫名其妙多出一道空隙
- * （抽屉看不见，可它占的位置在）。所以下面这条必须是 `is-below.is-open`，
- * 不能是 `is-below`。 */
-.composer-think.is-below .panel {
-  transform: translateY(-8px);
-}
-.composer-think.is-below.is-open {
-  margin: 6px 2px 0;
-}
-.composer-think.is-below.is-open .panel {
-  transform: translateY(0);
-}
-
 .composer-think .panel .ico {
   color: var(--color-accent-deep);
+}
+
+/* 两种内容：`data-kind="tool"` 时是"调用工具"，默认是"思考中"。
+ * 只差一个词与它的颜色——形状、位置、动画都一样，所以不是两套组件。
+ * 工具调用用 accent-deep 的实心小字，思考用 mute 色：一个是"正在做事"，
+ * 一个是"正在想"，前者更该被看见。 */
+.composer-think .panel .kind {
+  flex: none;
+  color: var(--color-ink-mute);
+  font-weight: 600;
+}
+
+.composer-think[data-kind="tool"] .panel .kind {
+  color: var(--color-accent-deep);
+}
+
+.composer-think .panel .kind::after {
+  content: "：";
+  font-weight: 400;
+  opacity: 0.6;
 }
 
 .composer-think .txt {
@@ -366,6 +357,14 @@
 /* 收起时停掉闪烁：不可见的东西不该继续跑动画，也省得读屏/录屏工具抓到它。 */
 .composer-think:not(.is-open) .caret {
   animation: none;
+}
+
+/* 预览专用的图注（只在这一页出现，不进组件）。 */
+.composer-cap {
+  margin: 8px 2px 0;
+  font-size: var(--text-2xs);
+  line-height: 1.6;
+  color: var(--color-ink-mute);
 }
 
 @keyframes composer-blink {
@@ -732,15 +731,13 @@
     animation: none;
   }
 
-  /* 抽屉：瞬间开合。`grid-template-rows` 的插值在这里没有意义——减少动效的
-   * 用户要的是"出现"，不是"慢一点出现"。 */
+  /* 标签：瞬间开合。这里**只**关掉过渡，不能顺手写 `transform: none`——
+   * 收起态靠的就是那 100% 的位移把它藏进剪裁区，复位等于让它一直露在外面。
+   * （换成 clip-path 之前这里写的是 `transform:none`，那时塌的是高度，无害；
+   * 现在位移本身就是"藏起来"这个动作，所以只有 transition 可以动。） */
   .composer-think,
   .composer-think .panel {
     transition: none;
-  }
-
-  .composer-think .panel {
-    transform: none;
   }
 }
 

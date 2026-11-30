@@ -91,6 +91,13 @@
   border-bottom: 1px solid var(--color-line);
 }
 
+/* 卡片带"顶出来的标签"时（思考抽屉）要给它让位。
+ * 不让位的后果很具体：标签会越过本行的上分隔线，压进上一行里——
+ * 因为它是绝对定位的，不参与这一行的布局高度，行高不会自己变大。 */
+.rack-row.has-tab {
+  padding-top: 52px;
+}
+
 .rack-row:last-child {
   border-bottom: 0;
 }

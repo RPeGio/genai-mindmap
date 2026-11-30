@@ -73,6 +73,17 @@
 
       <div class="dock">
         <div data-test="chat-dock" class="composer">
+          <div class="composer-progress" aria-hidden="true"></div>
+
+          <div class="composer-think is-open" aria-hidden="true">
+            <div class="panel">
+              <i class="ico ico-reasoning" aria-hidden="true"></i>
+              <span class="kind">思考中</span>
+              <span class="txt">正在核对第 2 支的三个来源…</span>
+              <span class="caret"></span>
+            </div>
+          </div>
+
           <div class="composer-materials">
             <span class="material-chip">
               <span class="kind is-text">PDF</span>
@@ -174,8 +185,8 @@
       </div>
     </div>
 
-    <div class="rack-row">
-      <div class="rack-label">运行中<br>保留输入区 + 顶沿扫光</div>
+    <div class="rack-row has-tab">
+      <div class="rack-label">运行中<br>保留输入区 + 顶沿扫光 + 抽出标签</div>
       <div class="rack-body">
         <div class="composer" style="flex:1;">
           <div class="composer-progress" aria-hidden="true"></div>
@@ -189,12 +200,11 @@
           </div>
 
           <div class="composer-think is-open" aria-hidden="true">
-            <div class="inner">
-              <div class="panel">
-                <i class="ico ico-reasoning"></i>
-                <span class="txt">正在核对第 2 支的三个来源…</span>
-                <span class="caret"></span>
-              </div>
+            <div class="panel">
+              <i class="ico ico-reasoning" aria-hidden="true"></i>
+              <span class="kind">思考中</span>
+              <span class="txt">正在核对第 2 支的三个来源…</span>
+              <span class="caret"></span>
             </div>
           </div>
 
@@ -249,45 +259,47 @@
       </div>
     </div>
 
-    <div class="rack-row">
-      <div class="rack-label">抽屉的两种抽法<br>上沿 vs 下沿</div>
-      <div class="rack-body" style="flex-direction:column; align-items:stretch; gap:14px;">
-        <div class="composer" data-drawer-demo="above">
-          <div class="composer-think" aria-hidden="true">
-            <div class="inner">
+    <div class="rack-row has-tab">
+      <div class="rack-label">抽屉的行程<br>收起 / 抽出</div>
+      <div class="rack-body" style="gap:18px; align-items:flex-start;">
+        <div style="flex:1;">
+          <div class="composer" data-drawer-demo>
+            <div class="composer-think" aria-hidden="true">
               <div class="panel">
-                <i class="ico ico-reasoning"></i>
+                <i class="ico ico-reasoning" aria-hidden="true"></i>
+                <span class="kind">思考中</span>
                 <span class="txt">正在核对第 2 支的三个来源…</span>
                 <span class="caret"></span>
               </div>
             </div>
+            <textarea class="composer-input" rows="1" readonly aria-label="主题">收起：标签整个藏在卡片后面</textarea>
+            <div data-test="intent-box" class="composer-actions">
+              <button class="composer-submit is-running" type="button" data-drawer-toggle aria-label="演示抽屉开合">
+                <i class="ico ico-submit" aria-hidden="true"></i>
+              </button>
+            </div>
           </div>
-          <textarea class="composer-input" rows="1" readonly aria-label="主题">从输入框上沿抽出 · 输入框被往下推</textarea>
-          <p class="composer-hint">上沿：卡片顶边长高，按钮不动</p>
-          <div data-test="intent-box" class="composer-actions">
-            <button class="composer-submit is-running" type="button" data-drawer-toggle aria-label="演示上沿抽屉">
-              <i class="ico ico-submit" aria-hidden="true"></i>
-            </button>
-          </div>
+          <p class="composer-cap">点上面的方块：抽出三秒再收回。卡片高度全程不变。</p>
         </div>
 
-        <div class="composer" data-drawer-demo="below">
-          <textarea class="composer-input" rows="1" readonly aria-label="主题">从输入框下沿抽出 · 按钮行被往下推</textarea>
-          <div class="composer-think is-below" aria-hidden="true">
-            <div class="inner">
+        <div style="flex:1;">
+          <div class="composer">
+            <div class="composer-think is-open" data-kind="tool" aria-hidden="true">
               <div class="panel">
-                <i class="ico ico-reasoning"></i>
-                <span class="txt">正在核对第 2 支的三个来源…</span>
+                <i class="ico ico-reasoning" aria-hidden="true"></i>
+                <span class="kind">调用工具</span>
+                <span class="txt">knowledge_search · RAG 检索增强生成</span>
                 <span class="caret"></span>
               </div>
             </div>
+            <textarea class="composer-input" rows="1" readonly aria-label="主题">抽出：底边落在卡片上边框上</textarea>
+            <div data-test="intent-box" class="composer-actions">
+              <button class="composer-submit is-running" type="button" aria-disabled="true" aria-label="停止生成">
+                <i class="ico ico-submit" aria-hidden="true"></i>
+              </button>
+            </div>
           </div>
-          <p class="composer-hint">下沿：贴着那句话，但整行按钮跟着下沉</p>
-          <div data-test="intent-box" class="composer-actions">
-            <button class="composer-submit is-running" type="button" data-drawer-toggle aria-label="演示下沿抽屉">
-              <i class="ico ico-submit" aria-hidden="true"></i>
-            </button>
-          </div>
+          <p class="composer-cap">底边用 clip-path 剪在卡片边框上：不进卡片，也不留缝。</p>
         </div>
       </div>
     </div>
@@ -381,11 +393,15 @@
         转圈只说明"在忙"，而这一刻用户唯一想做的事是中止 agent 循环。</li>
       <li><b>顶沿一条 2px 的绿光，1.7 秒循环从左扫到右。</b>非确定进度——不知道走到哪，只知道在走；
         两端 `ease-in-out` 减速，看起来像呼吸而不是传送带，也就不会被误读成"还剩 38%"。</li>
-      <li><b>思考行是一个抽屉，不是常驻的一行。</b>平时收起（高度 0、不可见），点生成时从输入框附近抽出来，
-        这一轮结束再沿原路收回。不做常驻是因为它的字每几百毫秒换一句，常驻就意味着卡片高度整轮都在抖——
-        而"卡片底对齐、提交按钮不动"是这一版的硬约束。抽屉只在开始和结束各展开/收起一次，中间高度恒定。
-        方向有两种，见下面那排演示：<b>上沿</b>（往上长，输入框与按钮一起被推下去，卡片顶边长高）与
-        <b>下沿</b>（往下长，贴着那句话，但按钮行跟着下沉）。两种都实现了，等拍板。</li>
+      <li><b>思考行是从卡片上沿顶出来的一块标签，不是卡片里的一行。</b>平时收在卡片背后（被
+        <code>clip-path</code> 剪掉，看不见也点不到），生成开始时往上滑出来，结束时滑回去。
+        通栏而不是小胶囊：它和卡片同宽，读作"从输入框上沿长出来的一条边"；收成小胶囊时更像
+        一枚可点的控件。标签里两段内容——<code>思考中：</code> / <code>调用工具：</code>——
+        共用同一个形状，只换一个词与它的颜色。
+        它是绝对定位的：一旦参与布局，卡片就会被撑高，而"卡片不长高、按钮不动"是这一版的硬约束。
+        底边扎进卡片 8px 再用 <code>clip-path: inset(0 0 8px 0)</code> 剪掉——于是底边永远严丝合缝
+        落在卡片上边框上：不进卡片，也不留缝。开合只动标签自己的 <code>translateY</code>，不动容器：
+        容器就是剪裁窗口，它一移动窗口就跟着走了，等于没剪。</li>
     </ul>
     <p><b>文案只陈述事实，不解释机制。</b>这一轮的返工把三处"替用户着想"的句子删掉了：
       「3 份材料，其中 1 份还在解析——现在生成只会用到已就绪的两份」→「上传了 3 份材料，1 份正在解析…」；
@@ -406,9 +422,10 @@
       字号 14、行高 1.6；提交 / 上传 / 语音 32 圆；胶囊高 26、字号 12、图标 13；材料芯片高 26、圆角 7、徽标 18。</p>
     <p><b>看不到但已经在 CSS 里的：</b>所有可点元素有 <code>focus-visible</code> 环；hover 只改底色与描边、不做位移；
       材料芯片横向滚动不换行；运行条与提示行都是增量高度、排按钮行之上，所以出现消失都不改按钮位置；
-      思考抽屉用 <code>grid-template-rows: 0fr→1fr</code> 插值（不是 <code>max-height</code>——写死上限时短内容前 200ms 看不出在动，
-      给巨大值则收起时先空转），子层 <code>overflow:hidden</code> + <code>min-height:0</code> 才压得住内容；
-      <code>prefers-reduced-motion</code> 时扫光退化成一条静止的淡绿、光标停止闪烁、抽屉改为瞬间开合；
+      思考标签是绝对定位的，**不占这一行的布局高度**——所以带标签的行要自己让位（<code>.rack-row.has-tab</code>
+      加 padding-top，真实页面里由卡片所在的容器负责），否则它会越过本行的分隔线压进上一行；
+      标签收起时 <code>pointer-events:none</code>，藏在卡片后面也不会挡住卡片上的点击；
+      <code>prefers-reduced-motion</code> 时扫光退化成一条静止的淡绿、光标停止闪烁、标签改为瞬间开合；
       不支持 <code>backdrop-filter</code> 的浏览器降级成 94% 白而不是放任糊。</p>
   </div>
 
@@ -424,13 +441,15 @@
     // 否则截图里永远是收起状态，等于没拍到这个组件。
     if (location.hash === '#open') {
       demos.forEach(function (demo) {
-        demo.querySelector('.composer-think').classList.add('is-open');
+        var d = demo.querySelector('.composer-think');
+        if (d) d.classList.add('is-open');
       });
     }
 
     demos.forEach(function (demo) {
       var drawer = demo.querySelector('.composer-think');
       var toggle = demo.querySelector('[data-drawer-toggle]');
+      if (!drawer || !toggle) return;
       var timer = 0;
 
       toggle.addEventListener('click', function () {
