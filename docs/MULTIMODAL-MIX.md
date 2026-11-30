@@ -45,6 +45,12 @@
 于是新建的只有一个小模块（`app/ingestion/media.py`），而不是一个新体系：
 
 - **位置**：`MINDMAP_MEDIA_DIR`，本机默认 `backend/data/media`（`.gitignore` 里）。
+  **线上必须在 `deploy` 的 env 里显式写成 `/var/lib/genai-mindmap/media`**：单元带
+  `ProtectSystem=strict` + `ReadWritePaths=/var/lib/genai-mindmap`，rootfs 其余部分
+  只读，缺省目录的 `mkdir` 会抛 EROFS。`deploy/install.sh` 的首装模板与升级路径
+  都补了这一行（v0.9.0 上线前在 ECS 上实测过：不补则图片上传整条请求失败）。
+  代码侧同时兜住这件事——`save_image` / `read_image` 的 `path_of()` 都在 `try` 内，
+  建不出目录就退化成"这张图没有副本"（`media_ref=None` / 读侧 404），不是 500。
 - **命名**：`sha256(字节) + 扩展名`。内容寻址 = 幂等：同一张图传两次只有一个文件。
 - **落盘点**：`_parse_unstamped` 的 image 分支，**排在 OCR 成功之后**——识别失败的图
   不该在仓里留一份永远没人引用的字节。这是"图片材料"这条路的唯一出口，与
