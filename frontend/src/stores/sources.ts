@@ -243,6 +243,49 @@ export const useSourcesStore = defineStore('sources', () => {
     return key;
   }
 
+  /**
+   * 一份文档里解析出来的**嵌图**，各自占一行材料。
+   *
+   * 一份带图 PDF 在后端是"一份文档 + N 张图片材料"（`backend/app/ingestion/pdf_images.py`）：
+   * 文档本身是 `kind=document`，而配图链只认 `kind=image` 的来源。所以这几张图必须
+   * 作为**独立材料**进列表、进而进生成请求的 `sources`——少放一张，模型给某个节点
+   * 配了它，契约就会把整棵树判成"引用不在本次输入里"。
+   *
+   * `label` 直接用后端给的 `filename`（形如 `报销流程说明·第1页图1`）：它前半截是
+   * 它出自哪份文档、后半截是第几页第几张，用户在列表里一眼能认出"这是我刚传的那份
+   * PDF 里的图"，不必回头去猜。
+   *
+   * **超出上限的那些不再加进来**（`MAX_SOURCES` 是后端 `MAX_SOURCE_USAGE` 的同一条线）：
+   * 加了会让 `sourceInputError` 判成"来源过多"把生成按钮锁死，而用户手里的材料
+   * 其实一份都没错。丢了几张要明说，不能静默——静默丢图的表现是"配图少了"，
+   * 用户只会去怪模型。
+   */
+  function adoptAttachments(attachments: Source[] | undefined): void {
+    if (!attachments?.length) return;
+    let dropped = 0;
+    for (const attachment of attachments) {
+      if (!attachment.id || items.value.length >= MAX_SOURCES) {
+        dropped += 1;
+        continue;
+      }
+      if (items.value.some(item => item.id === attachment.id)) continue;
+      items.value.push({
+        key: attachment.id,
+        id: attachment.id,
+        label: attachment.filename ?? '文档插图',
+        kind: attachment.kind,
+        state: 'ready',
+        source: attachment,
+        error: '',
+        seconds: 0,
+      });
+    }
+    if (dropped) {
+      error.value = `这份文档里还有 ${dropped} 张图没加进来源（材料已达 ${MAX_SOURCES} 份上限），`
+        + '删掉几份不用的材料后重新上传即可。';
+    }
+  }
+
   async function parseItem(item: SourceItem): Promise<void> {    const file = files.get(item.key);
     if (!file) return;
     item.error = '';
@@ -262,7 +305,8 @@ export const useSourcesStore = defineStore('sources', () => {
     const started = Date.now();
     const timer = setInterval(() => { item.seconds = Math.floor((Date.now() - started) / 1000); }, 1000);
     try {
-      const source = await uploadDocument(file, controller.signal);
+      const parsed = await uploadDocument(file, controller.signal);
+      const source = parsed.source;
       // 取**当下这一行**再写（`rowOf` 的 docstring）：解析期间列表可能被整块替换
       // （撤销「清空」走 `restore`，它 `items.value = saved.items.map(...)` 造的是
       // 新对象），闭包里那个 `item` 已经不在列表里，写它等于什么都没发生。
@@ -283,6 +327,9 @@ export const useSourcesStore = defineStore('sources', () => {
       row.source = source;
       row.kind = source.kind;
       row.state = 'ready';
+      // 放在 state 之后：这一步会往同一个数组里 push 新行，先让主材料落到 ready，
+      // 中间任何一步抛都不会留下一份"解析中"的主材料。
+      adoptAttachments(parsed.attachments);
     } catch (cause) {
       const row = rowOf(item.key);
       if (!row) return;

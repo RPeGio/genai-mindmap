@@ -535,7 +535,10 @@ export interface paths {
          * @description 上传文档或音频，解析成文本来源。
          *
          *     返回的 `source` 可直接作为 agent 运行请求里的 `sources`
-         *     （`POST /api/agent/runs/stream`）生成导图。
+         *     （`POST /api/agent/runs/stream`）生成导图；`attachments` 是随它一起解析出来的
+         *     附带材料（带图 PDF 里的嵌图，见 `ingestion/pdf_images.py`），**也要一起放进
+         *     `sources`**——它们是各自独立的图片材料，不放进去，节点上的配图引用就会指向
+         *     本次输入之外的东西。
          *     解析失败（含扫描件无文本层、音频无人声）返回 422 并说明原因，
          *     不返回空内容。
          */
@@ -1570,9 +1573,30 @@ export interface components {
              */
             kind: "text" | "markdown";
         };
-        /** CreateTextSourceResponse */
+        /**
+         * CreateTextSourceResponse
+         * @description 上传一份文件的结果：主材料 + 随它一起解析出来的**附带材料**。
+         *
+         *     `attachments` 目前只有一个来源：带图 PDF 里那些嵌图（`ingestion/pdf_images.py`）。
+         *     它们各自是一份完整的 `Source`（有自己的 id、正文描述、`media_ref`），按页序
+         *     排列，语义是"这份文档里还有这些东西，请把它们也当成材料送去生成"。
+         *
+         *     **为什么是并列的 `Source`，而不是文档 Source 上的一个字段。** 配图链只认
+         *     `kind == "image"` 的**来源**（`agent.tools._image_materials` 与
+         *     `contracts.mindmap._image_source_ids` 用的是同一个判据，后者是机械可验的那一半）。
+         *     把图挂成文档 Source 的子字段，就得同时改这两处判据、以及 `NodeImage.ref` 的寻址
+         *     模型（它现在与 `source_refs` 一样，只是一个 `source_id`）。让每张图成为独立来源，
+         *     则生成侧一行都不用改——这是"图片材料"那条路能被直接复用过来的全部原因。
+         *
+         *     客户端**必须把它们一起放进生成请求的 `sources`**：不放的话，某个 `image.ref`
+         *     就指向了本次输入之外的东西，契约会把整棵树判成 `invalid_tree`。
+         *
+         *     缺省空列表：纯文字 PDF、扫描件、以及除文档之外的所有上传都返回 `[]`。
+         */
         CreateTextSourceResponse: {
             source: components["schemas"]["Source"];
+            /** Attachments */
+            attachments?: components["schemas"]["Source"][];
         };
         /**
          * Credentials

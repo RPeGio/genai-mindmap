@@ -664,7 +664,7 @@ export async function uploadDocument(
   file: File,
   signal?: AbortSignal,
   timeoutMs: number = UPLOAD_TIMEOUT_MS,
-): Promise<Source> {
+): Promise<CreateTextSourceResponse> {
   const form = new FormData();
   form.append('file', file);
 
@@ -699,7 +699,10 @@ export async function uploadDocument(
     // 契约里解析失败一定走 422；拿到空壳说明后端出了问题，别把 undefined 传给下一步。
     throw new ApiError(response.status, 'empty_source', '后端没有返回解析结果，请重试。');
   }
-  return body.source;
+  // **整个应答而不是只 `source`**：带图 PDF 会多出 `attachments`（它内嵌的那些图，
+  // 各自是一份独立的图片材料）。只把 `source` 传出去，那几张图就永远进不了生成请求
+  // 的 `sources`——后端会认为节点上的配图引用指向本次输入之外的东西。
+  return body;
 }
 
 /**

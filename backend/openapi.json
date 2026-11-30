@@ -979,7 +979,7 @@
           "多模态输入"
         ],
         "summary": "Create File Source",
-        "description": "上传文档或音频，解析成文本来源。\n\n返回的 `source` 可直接作为 agent 运行请求里的 `sources`\n（`POST /api/agent/runs/stream`）生成导图。\n解析失败（含扫描件无文本层、音频无人声）返回 422 并说明原因，\n不返回空内容。",
+        "description": "上传文档或音频，解析成文本来源。\n\n返回的 `source` 可直接作为 agent 运行请求里的 `sources`\n（`POST /api/agent/runs/stream`）生成导图；`attachments` 是随它一起解析出来的\n附带材料（带图 PDF 里的嵌图，见 `ingestion/pdf_images.py`），**也要一起放进\n`sources`**——它们是各自独立的图片材料，不放进去，节点上的配图引用就会指向\n本次输入之外的东西。\n解析失败（含扫描件无文本层、音频无人声）返回 422 并说明原因，\n不返回空内容。",
         "operationId": "create_file_source_api_ingestion_files_post",
         "requestBody": {
           "content": {
@@ -3362,13 +3362,21 @@
         "properties": {
           "source": {
             "$ref": "#/components/schemas/Source"
+          },
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/Source"
+            },
+            "type": "array",
+            "title": "Attachments"
           }
         },
         "type": "object",
         "required": [
           "source"
         ],
-        "title": "CreateTextSourceResponse"
+        "title": "CreateTextSourceResponse",
+        "description": "上传一份文件的结果：主材料 + 随它一起解析出来的**附带材料**。\n\n`attachments` 目前只有一个来源：带图 PDF 里那些嵌图（`ingestion/pdf_images.py`）。\n它们各自是一份完整的 `Source`（有自己的 id、正文描述、`media_ref`），按页序\n排列，语义是\"这份文档里还有这些东西，请把它们也当成材料送去生成\"。\n\n**为什么是并列的 `Source`，而不是文档 Source 上的一个字段。** 配图链只认\n`kind == \"image\"` 的**来源**（`agent.tools._image_materials` 与\n`contracts.mindmap._image_source_ids` 用的是同一个判据，后者是机械可验的那一半）。\n把图挂成文档 Source 的子字段，就得同时改这两处判据、以及 `NodeImage.ref` 的寻址\n模型（它现在与 `source_refs` 一样，只是一个 `source_id`）。让每张图成为独立来源，\n则生成侧一行都不用改——这是\"图片材料\"那条路能被直接复用过来的全部原因。\n\n客户端**必须把它们一起放进生成请求的 `sources`**：不放的话，某个 `image.ref`\n就指向了本次输入之外的东西，契约会把整棵树判成 `invalid_tree`。\n\n缺省空列表：纯文字 PDF、扫描件、以及除文档之外的所有上传都返回 `[]`。"
       },
       "Credentials": {
         "properties": {

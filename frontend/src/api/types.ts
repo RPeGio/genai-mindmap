@@ -791,6 +791,17 @@ export interface AudioSentence {
 
 export interface CreateTextSourceResponse {
   source: Source;
+  /**
+   * 随主材料一起解析出来的**附带材料**：带图 PDF 里内嵌的那些图。
+   *
+   * 每一份都是完整的 `Source`（`kind: "image"`、有自己的 id、`text` 是视觉模型
+   * 写的那段描述、`media_ref` 指向媒体仓里的字节），按页序排列。它们**必须**
+   * 一起进生成请求的 `sources`：节点上的 `image.ref` 指向的就是这些 id，
+   * 不放进去，契约会把它判成"不是本次输入里的图片材料"。
+   *
+   * 缺省空数组：纯文字 PDF、扫描件、以及文档之外的所有上传都不会有它。
+   */
+  attachments?: Source[];
 }
 
 // ---- 知识库 ----
