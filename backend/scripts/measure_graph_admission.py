@@ -32,6 +32,20 @@ top-k 填不满的缺口上补或换，见 `graph_search._fuse_admission`），�
 `MINDMAP_EVAL_DB_PATH` 必须指**建图那一刻**用的那个库：图上的边存的是入库那一刻的
 `source_id`，换一个库就一条证据都解析不出来（丢证据是 `logger.debug`，从读数上看是
 "图什么都没给"）。四组必须同一次运行里跑完：图与库都是外部状态。
+
+## 为什么必须钉住 `MINDMAP_RERANK`
+
+本脚本原来没钉这一维，于是它读到的图席位数**依赖进程环境**：线上默认 `1`，而
+`--rerank 1` 会把候选池从 `top_k` 扩到 `rerank.pool_size(top_k)`（40 条），
+`graph_search.fuse_hits` 在**扩大的池**里融合，而"文本路前几名保底占半数席位"这条
+规则按池子等比放大——于是前 10 席全被文本占满，**图证据一条都进不了 top-10**。
+实测（2026-11-30，50 条跨文档问法）：`--rerank 0` 时图席位 15 席、`--rerank 1`
+时 0 席，同一张图、同一个库。所以：
+
+- 与历史四组读数比（那些都是 `--rerank 0` 采的）→ 传 `--rerank 0`；
+- 要答"线上（重排开着）图还能不能进 top-10" → 传 `--rerank 1`。
+
+两个数都要报，不然会把"评测口径里的图收益"当成"线上的图收益"。
 """
 from __future__ import annotations
 
@@ -162,7 +176,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="融合准入的机制读数（四组口径，逐 query）")
     parser.add_argument("--json", metavar="PATH", help="读数落盘")
     parser.add_argument("--quiet", action="store_true", help="只打汇总表")
+    parser.add_argument("--rerank", choices=("0", "1"), default="0", metavar="0,1",
+                        help="重排开关（默认 0，与 `evaluate_retrieval` 的默认同一理由）。"
+                             "这一维改的是**候选池大小**，于是它直接决定图证据还剩几席："
+                             "重排开时候选池扩到 40，保底席位等比放大，图证据进不了 top-10。"
+                             "与历史读数比用 0；问「线上（重排默认开）还剩什么」用 1。")
     args = parser.parse_args(argv)
+
+    # 钉住重排：不钉的话同一张图会读出两套图席位数（见模块 docstring）。
+    os.environ["MINDMAP_RERANK"] = args.rerank
 
     logging.basicConfig(level=logging.DEBUG if not args.quiet else logging.WARNING,
                         format="%(levelname)s %(message)s")
@@ -249,6 +271,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         payload = {
             "depth": DEPTH,
+            "rerank": args.rerank,
             "elapsed_seconds": round(elapsed, 2),
             "material_count": len(materials),
             "query_count": len(groups),

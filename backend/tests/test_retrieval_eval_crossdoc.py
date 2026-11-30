@@ -58,9 +58,12 @@ def dataset(module, materials):
 
 
 def test_case_count_is_in_the_declared_band(crossdoc):
-    """10–15 条：少了解释不了任何差异，多了每条的单次检索成本会把实验拖成噪声。"""
-    assert 10 <= len(crossdoc.CASES) <= 15
-    assert len(crossdoc.CASES) == 14
+    """40–60 条。规模不是越大越好，是**分辨率**：一条问法在 14 条上值 7.1pp、
+    在 50 条上值 2.0pp。7.1pp 那个量级会把"半条问法的抖动"读成"打平"或"有收益"
+    （2026-11-29 的 `B = D` 与 `+7.1pp` 都停在一两条问法上），2.0pp 才谈得上分辨率。
+    上限挡住"再多加就没人工复核"的那一头——每条 `why` 都要人读两份材料写。"""
+    assert 40 <= len(crossdoc.CASES) <= 60
+    assert len(crossdoc.CASES) == 50
 
 
 def test_every_case_crosses_at_least_two_materials(crossdoc, dataset):
@@ -223,7 +226,11 @@ def test_suite_crossdoc_runs_alone(module, tmp_path, capsys):
     assert set(bundle["suites"]) == {"crossdoc"}
     report = bundle["suites"]["crossdoc"]
     assert report["suite"] == "crossdoc"
-    assert report["case_count"] == 28
+    # `case_count` 是**摊平后**的数（一条 case × 每个 target 一条 EvalCase），
+    # 与 `DATASET.cases` 同一个口径；按 CASES 实时算，加 case 时不用改这里。
+    assert report["case_count"] == sum(
+        len(case.targets) for case in _load(
+            "eval_cases_crossdoc_counts", SCRIPTS / "eval_cases_crossdoc.py").CASES)
     assert "crossdoc" in report["configs"][0]
     assert set(report["configs"][0]["crossdoc"]["3"]) == {"doc_cover", "bridge", "full_bridge"}
     assert "跨文档标注" in out

@@ -78,7 +78,7 @@ query 的每个 bigram 都在目标区间里，于是 `R@3/5/10` 全饱和、三
 真实提问，按近/中/远三档与章/段/跨章三种粒度标注）。它量的是"真实提问下检索还剩
 多少"，数字比 `title` 套低 20pp 上下——那是难度差，不是检索退步。
 
-`crossdoc` 套是 `scripts/eval_cases_crossdoc.py` 里 14 条**必须两份以上材料才能答完**
+`crossdoc` 套是 `scripts/eval_cases_crossdoc.py` 里 50 条**必须两份以上材料才能答完**
 的问法，专为量图检索（`MINDMAP_GRAPH_SEARCH`）而建：manual 那套 28 条里 26 条只指向
 一份材料，那个形状测不出桥接价值。它只在 `--suite crossdoc` 时跑——读数取决于图里
 有什么（那是跨机器的外部状态），并进默认回归会让 `--check` 依赖一台跑着的 Neo4j。
@@ -718,7 +718,7 @@ def _crossdoc_spans(target, material: Material, entries) -> list[tuple[int, int]
 
 
 def build_crossdoc_dataset(materials: Sequence[Material]) -> Dataset:
-    """装载 `eval_cases_crossdoc.py` 那 14 条跨文档 case。
+    """装载 `eval_cases_crossdoc.py` 那 50 条跨文档 case。
 
     三道校验与 manual 套共用同一批指纹与同一套报错口径：材料不在集里报错、正文变了
     报错（不跳过）、前缀/锚点对不上报错。
@@ -1514,7 +1514,7 @@ def render_markdown(report: dict) -> str:
 SUITE_TITLES = {
     "title": "title 套（query = 章节标题原文，自动构造）",
     "manual": "manual 套（28 条手写真实问法）",
-    "crossdoc": "crossdoc 套（14 条跨文档问法，量图检索用）",
+    "crossdoc": "crossdoc 套（50 条跨文档问法，量图检索用）",
 }
 
 
@@ -1759,7 +1759,7 @@ def _parser() -> argparse.ArgumentParser:
                         help="基线文件（缺省 docs/RETRIEVAL-EVAL.md）")
     parser.add_argument("--suite", choices=(*ALL_SUITE_NAMES, "both"), default=None,
                         help="测试集：title=章节标题自动构造 / manual=28 条手写真实问法 /"
-                             " crossdoc=14 条跨文档问法（要 Neo4j 里真有图才有意义）/"
+                             " crossdoc=50 条跨文档问法（要 Neo4j 里真有图才有意义）/"
                              " both=title+manual 两套并列（默认）。--check 时默认只跑 title")
     parser.add_argument("--ladder", action="store_true",
                         help="跑 query 距离阶梯（量化「标题当 query」的偏差；只对 title 套）")
