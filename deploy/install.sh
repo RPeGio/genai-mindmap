@@ -160,6 +160,11 @@ MINDMAP_NLI_ENABLED=0
 # 注意：**不要**在这里写 HTTP_PROXY / HTTPS_PROXY —— 那两只会被其余九处 httpx
 # 客户端读走，把模型调用、ASR、PDF 视觉、embedding、rerank 一起塞进代理。
 MINDMAP_EXTERNAL_PROXY=none
+# 材料图片的字节仓（节点配图引用的是这里的文件）。**不要留在代码缺省值**：
+# 缺省是 `$OPT_DIR/backend/data/media`，而单元里有 ProtectSystem=strict +
+# ReadWritePaths=/var/lib/genai-mindmap，rootfs 其余部分只读——图片上传落盘会
+# 抛 EROFS（v0.9.0 上线前实测过）。写在 $DATA_DIR 下面才可写，备份脚本也覆盖它。
+MINDMAP_MEDIA_DIR=/var/lib/genai-mindmap/media
 # docling 首次解析会去 HuggingFace 取版面模型；国内直连常超时，用镜像更快。
 # 不需要就删掉这行。
 HF_ENDPOINT=https://hf-mirror.com
@@ -179,6 +184,13 @@ else
     printf '%s\n' \
       '# 由 install.sh 在升级时补上：原有 env 里没有这一行。本机 unix socket 上的 mindmaps 库。' \
       'MINDMAP_PG_DSN=postgresql:///mindmaps?host=/var/run/postgresql' >> "$ENV_DIR/env"
+  fi
+  # 同上：多模态那一批新增的键，老机器的 env 里没有。缺省值指向 $OPT_DIR 下，
+  # 在 ProtectSystem=strict 的单元里只读——不补这一行，图片上传会落盘失败。
+  if ! grep -q '^MINDMAP_MEDIA_DIR=' "$ENV_DIR/env"; then
+    printf '%s\n' \
+      '# 由 install.sh 在升级时补上：材料图片的字节仓，必须在可写目录下（见 docs/DEPLOY.md）。' \
+      'MINDMAP_MEDIA_DIR=/var/lib/genai-mindmap/media' >> "$ENV_DIR/env"
   fi
 fi
 chown root:"$APP_USER" "$ENV_DIR/env"

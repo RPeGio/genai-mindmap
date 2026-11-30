@@ -328,6 +328,19 @@ sudo journalctl -u genai-mindmap -n 30 --no-pager
 
 `MINDMAP_LLM_MODE` 默认写的是 `model`；只想给人看界面、不烧额度时可以改 `demo`（PDF 视觉提取会退化成文本层）。
 
+**`MINDMAP_MEDIA_DIR` 别留在代码缺省值。** 它决定"节点配图引用的那份字节存在哪"，代码缺省是
+`$OPT_DIR/backend/data/media`，而单元里有 `ProtectSystem=strict` +
+`ReadWritePaths=/var/lib/genai-mindmap`——rootfs 其余部分只读，那里 `mkdir` 会抛 EROFS。
+`deploy/install.sh` 的首装模板与升级路径都会补上 `MINDMAP_MEDIA_DIR=/var/lib/genai-mindmap/media`，
+手工装的老机器自己确认一眼：
+
+```bash
+grep '^MINDMAP_MEDIA_DIR=' /etc/genai-mindmap/env   # 没有就补一行，然后 restart
+```
+
+不补不会让服务起不来，只会让**图片上传落盘失败**（代码侧会退化成"这张图没有可引用的副本"，
+`media_ref` 为空、上传本身仍成功，所以它坏得很安静——先在 env 里补上再排查别的）。
+
 ### 9.4 发布前端
 
 2C2G 上装 node 再打包要拉几百 MB 依赖，不如本机构建：

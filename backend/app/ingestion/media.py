@@ -121,12 +121,17 @@ def save_image(raw: bytes, suffix: str) -> str | None:
     digest = digest_of(raw, suffix)
     if digest is None:
         return None
-    target = path_of(digest)
-    if target is None:
-        return None
-    if target.exists():
-        return digest
     try:
+        # `path_of` 必须在 `try` 里：它要 `media_dir()`，而那里会 `mkdir`。
+        # 线上服务是 `ProtectSystem=strict` + `ReadWritePaths=/var/lib/genai-mindmap`，
+        # rootfs 其余部分只读——缺省目录（`backend/data/media`）的 `mkdir` 抛 EROFS。
+        # 那一步抛在 `try` 外面时，图片上传整条请求 500，而本模块 docstring 承诺的
+        # 是"落盘失败不阻断上传"（v0.9.0 上线前在 ECS 上用同样的沙箱实测过）。
+        target = path_of(digest)
+        if target is None:
+            return None
+        if target.exists():
+            return digest
         handle, temp_path = tempfile.mkstemp(dir=target.parent, prefix=".tmp-")
         with os.fdopen(handle, "wb") as stream:
             stream.write(raw)
@@ -156,10 +161,13 @@ def read_image(digest: str | None) -> tuple[bytes, str] | None:
     部署换了机器、或者 `MINDMAP_MEDIA_DIR` 指到了别处。两种情况都该让调用方自己
     决定怎么办（路由给 404，导出给一个不带图的地址），而不是在这里编一个空字节。
     """
-    target = path_of(digest)
-    if target is None or not target.is_file():
-        return None
     try:
+        # 同 `save_image`：`path_of` 会 `mkdir`，只读卷上抛 EROFS。读侧抛出去
+        # 的表现是 `GET /api/ingestion/media/<digest>` 500，而语义上"没有这份字节"
+        # 就是 404（路由已按 `None` 处理）。
+        target = path_of(digest)
+        if target is None or not target.is_file():
+            return None
         return target.read_bytes(), MEDIA_TYPES[target.suffix]
     except OSError as exc:
         logger.warning("图片读取失败（%s）：%s", digest, exc)
