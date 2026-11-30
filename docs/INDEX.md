@@ -150,6 +150,7 @@
 | reference | `docs/PLAN-REWORDING.md` | 计划书纠错：可直接贴进申报书的替换句 | — |
 | reference | `docs/PLAN-VS-IMPLEMENTATION.md` | 计划书与实现的逐项核对 | — |
 | reference | `docs/PLAN.md` | 项目执行计划 v1.4 | — |
+| reference | `docs/PREFS-HANDOVER.md` | 游客注册时继承偏好，登录时不继承 | — |
 | reference | `docs/PROFILE-ISOLATION.md` | 画像方向按导图隔离 | — |
 | entry | `docs/PROJECT-STATUS.md` | 项目现状总览 | — |
 | ai-only | `docs/PROMPT-IMPERATIVES.md` | 提示词里那些祈使句：三问核查、10 条判定、以及一条落地的判据 | — |
