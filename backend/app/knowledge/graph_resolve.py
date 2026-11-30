@@ -134,10 +134,25 @@ from __future__ import annotations
 import logging
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
-from math import sumprod as _dot
+
+try:  # Python 3.12+
+    from math import sumprod as _dot
+except ImportError:  # 3.11 及更早：线上 ECS 跑的就是 3.11
+    # `math.sumprod` 是 3.12 才加的。写成硬导入的话，3.11 上**连模块都导不进来**
+    # ——线上表现是整个服务起不来（`ImportError: cannot import name 'sumprod'
+    # from 'math'`，v0.9.0 发布时踩过：本机 3.13、CI 3.12，只有 3.11 的
+    # ECS 复现）。
+    #
+    # 回退比 `math.sumprod` 慢（测过：1024 维 12.5 万对，C 层 1.42 秒，
+    # `sum(map(mul, ...))` 同量级、纯生成器 10.38 秒），但这是"能跑"与
+    # "跑不起来"的差别；3.12+ 上仍走 C 层那条。
+    from operator import mul as _mul
+
+    def _dot(left: Sequence[float], right: Sequence[float]) -> float:
+        return sum(map(_mul, left, right))
 
 from app.db.errors import DatabaseError
 from app.knowledge import graph_store, vector_cache
