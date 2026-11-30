@@ -49,6 +49,18 @@ READY_TIMEOUT = 60.0
 BASE_TIMEOUT = 60.0
 PER_AUDIO_SECOND = 0.5
 
+#: 判"两路在同时说话"的门限。以 10 ms 为一帧，两路**都**超过 `_SPEECH_ABS` 的帧
+#: 占"至少一路有声"的帧的比例超过它，就判重叠。
+#:
+#: 这两个数是 `scripts/probe_stereo_ab.py` 量出来的：交替样本 0.0%、重叠样本 59.5%，
+#: 中间隔着一整个量级，所以门限放哪儿都不敏感。取 5% 是偏保守——真实会议室里
+#: 偶尔的咳嗽、翻页会让两路同时有能量，那种零星重叠降混照样吃得下。
+OVERLAP_RATIO = 0.05
+#: 帧能量的绝对门限（16 位满幅 32768）。低于它当静音，不参与比例计算。
+_SPEECH_ABS = 50.0
+#: 一帧多少样本。10 ms @ 16 kHz。
+_FRAME_SAMPLES = 160
+
 
 def model_dir() -> str:
     return (os.getenv(MODEL_DIR_ENV, "").strip() or DEFAULT_MODEL_DIR)
@@ -382,15 +394,74 @@ def _resample_lane(pcm: bytes, rate: int, *, quiet: bool = False) -> tuple[bytes
     return (np.clip(audio, -1.0, 1.0) * 32767.0).astype("<i2").tobytes(), 16000
 
 
+def _overlap_ratio(left: bytes, right: bytes) -> float:
+    """两路"同时在说话"的帧占比。
+
+    只读 PCM，不建模型，成本是一遍线性扫描——比多跑一趟 ASR 便宜两个数量级，
+    所以值得在每次双声道转写前先问一句。
+
+    为什么需要这个判据：A/B 实测（`scripts/probe_stereo_ab.py`，样本在
+    `scripts/_stereo_ab/`）显示两条路各有各的适用面——
+
+        交替（两路不同时说话）  双车道 CER 0.0000 / 降混 CER 0.0000
+        重叠（两人同时说话）    双车道 CER 0.0116 / 降混 CER 0.5000–0.8000
+
+    降混在重叠场景崩掉不是实现问题，是物理问题：两路信号在时域上叠加后互相掩蔽，
+    任何线性组合都无法把混在一起的两句话分开。反过来，交替场景降混**一分不损且
+    省一半时间**，那就没有理由走双车道。
+
+    `(a+b)/2` 在单路有声时会把音量减半、骗过 VAD 的幅度门限——这是纯降混真的会
+    丢内容的情形，所以降混那一支要配 `_peak_normalize`。
+    """
+    import numpy as np
+
+    lanes = [np.frombuffer(chunk, dtype="<i2").astype(np.float32) for chunk in (left, right)]
+    count = min(len(lanes[0]), len(lanes[1]))
+    if count < _FRAME_SAMPLES:
+        return 0.0
+    frame_count = count // _FRAME_SAMPLES
+    trimmed = [lane[:frame_count * _FRAME_SAMPLES].reshape(frame_count, _FRAME_SAMPLES)
+               for lane in lanes]
+    energy = [np.sqrt(np.mean(frames ** 2, axis=1)) for frames in trimmed]
+    loud_left = energy[0] > _SPEECH_ABS
+    loud_right = energy[1] > _SPEECH_ABS
+    either = int(np.count_nonzero(loud_left | loud_right))
+    if either == 0:
+        return 0.0
+    return int(np.count_nonzero(loud_left & loud_right)) / either
+
+
+def _downmix(left: bytes, right: bytes) -> bytes:
+    """降混单声道，并峰值归一化。
+
+    归一化不是锦上添花：`(a+b)/2` 在一路静音时把语音压到一半幅度，实测会让 VAD
+    整段漏掉（`scripts/_stereo_ab/alternate_average.wav` 只识别出 2 句 / 应 9 句）。
+    直接相加（`sum_clipped`）幅度对了，但两路同时满幅时会削顶。先平均再拉回峰值
+    是唯一两个毛病都不带的组合。
+    """
+    import numpy as np
+
+    count = min(len(left), len(right)) // 2
+    a = np.frombuffer(left[:count * 2], dtype="<i2").astype(np.int32)
+    b = np.frombuffer(right[:count * 2], dtype="<i2").astype(np.int32)
+    mixed = (a + b) // 2
+    peak = int(np.abs(mixed).max()) if mixed.size else 0
+    if peak > 0:
+        mixed = mixed * 30000 // peak
+    return np.clip(mixed, -32768, 32767).astype("<i2").tobytes()
+
+
 def transcribe(filename: str | None, raw: bytes) -> Source:
     """本地路径的 `transcribe_audio`。
 
     与云端那条路的输出契约完全一致（`Source(kind=audio, sentences=...)`），
-    差别只有三处，且**每处都要在日志里留名**：
+    差别只有四处，且**每处都要在日志里留名**：
 
-      1. 双声道顺序跑，不并发（`MAX_WORKERS=2` 是云端的并发参数）。
-      2. 8 kHz 先插值到 16 kHz（k2-fsa 的 silero_vad 只吃 16k）。
-      3. 不需要 `DASHSCOPE_API_KEY`。
+      1. 双声道先判两路是否同时在说话（`_overlap_ratio`）。交替 → 降混跑一次
+         （省一半时间，A/B 实测 CER 不变）；重叠 → 顺序转写两路（降混会崩）。
+      2. 顺序跑，不并发（`MAX_WORKERS=2` 是云端的并发参数）。
+      3. 8 kHz 先插值到 16 kHz（k2-fsa 的 silero_vad 只吃 16k）。
+      4. 不需要 `DASHSCOPE_API_KEY`。
     """
     pcm, rate, duration, channels = asr._decode_wav(raw)   # noqa: SLF001 - 同一份校验
 
@@ -398,6 +469,7 @@ def transcribe(filename: str | None, raw: bytes) -> Source:
         pcm, rate = _resample_lane(pcm, rate)
         lanes = [pcm]
         lane_count = 1
+        mode = "单声道"
     else:
         # 先拆再插值：交错 PCM 上做插值是错的（见 `_resample_lane` 的说明）。
         left, right = asr._split_stereo(pcm)              # noqa: SLF001
@@ -407,10 +479,21 @@ def transcribe(filename: str | None, raw: bytes) -> Source:
             logger.info("双声道内容相同，按单声道处理")
             lanes = [left]
             lane_count = 1
+            mode = "单声道"
         else:
-            lanes = [left, right]
-            lane_count = 2
-            logger.info("双声道内容不同：顺序转写两路（本地模式不并发）")
+            ratio = _overlap_ratio(left, right)
+            if ratio <= OVERLAP_RATIO:
+                logger.info("双声道交替说话（重叠 %.1f%% ≤ %.0f%%）：降混跑一次",
+                            ratio * 100, OVERLAP_RATIO * 100)
+                lanes = [_downmix(left, right)]
+                lane_count = 1
+                mode = "降混"
+            else:
+                logger.info("双声道同时说话（重叠 %.1f%% > %.0f%%）：顺序转写两路",
+                            ratio * 100, OVERLAP_RATIO * 100)
+                lanes = [left, right]
+                lane_count = 2
+                mode = "双车道"
 
     started = time.perf_counter()
     results = [session().transcribe(lane, rate, duration) for lane in lanes]
@@ -422,8 +505,8 @@ def transcribe(filename: str | None, raw: bytes) -> Source:
         raise AsrError("没有从音频里识别出语音内容")
 
     segments = sum(int(r.get("timings", {}).get("n_vad_segments") or 0) for r in results)
-    logger.info("本地语音转写完成：%.1f 秒 / %d 声道 / %d 段 → %d 字，耗时 %.2fs",
-                duration, lane_count, segments, len(text), elapsed)
+    logger.info("本地语音转写完成：%.1f 秒 / %s → %d 字，耗时 %.2fs",
+                duration, mode, len(text), elapsed)
 
     sentences = [
         AudioSentence(text=item["text"], begin_ms=item["begin_ms"], end_ms=item["end_ms"])
