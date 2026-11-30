@@ -1,6 +1,6 @@
 import type { Edge as FlowEdge, Node as FlowNode } from '@vue-flow/core';
 import { defineStore } from 'pinia';
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 
 import { ApiError, createMindMap, deleteMindMap, getMapLanguages, getMapTranslations, getMindMap, getRun, listMindMaps, listRuns, markRunSaved, runAgentStream, streamMindMapChanges, translateMap, updateMindMap } from '../api/client';
 import type { AgentEvent, AgentRunRequest, DiagramContent, DiagramTypeChoice, EdgeKind, LanguageGuess, MapChange, MapRecord, MergeReport, MindEdge, MindMapContent, MindNode, MindRelation, NodeColor, NodeTranslation, OpBatch, RunSummary, SaveReceipt, Source, SourceRef, TargetLang, TranslateReport, TranslationView } from '../api/types';
@@ -1188,6 +1188,19 @@ export const useMindMapStore = defineStore('mindmap', () => {
   const version = ref(0);
   const savedAt = ref<string | null>(null);
   const dirty = ref(false);
+
+  /**
+   * "有人保存过，但这一刻不能同步"的那一版。
+   *
+   * 存在的理由只有一个：**推迟不等于取消**。`onLiveChange` 在本地有未提交的输入时
+   * 不能换画布（换了就把用户正在打的字连根拔掉），但那一帧说的是"服务端现在是第 N
+   * 版"——如果只是丢弃它，用户按完回车之后画布会一直停在旧版本，直到下一次别人保存
+   * 或自己刷新。那比"打了一半被同步掉"好，但仍然是坏了。
+   *
+   * 所以记下这一版，由安全时刻（`watch` 那一段）补拉。记**最新**那一版而不是第一版：
+   * 帧里是绝对版本号，跳过中间几帧不会漏内容（`syncFromChannel` 拉的是整棵树）。
+   */
+  const pendingLiveVersion = ref(0);
 
   // ---- 多语言翻译（一条**旁路**：译文不进 content）----
   //
@@ -4396,6 +4409,39 @@ export const useMindMapStore = defineStore('mindmap', () => {
   }
 
   /**
+   * 本地还压着**没提交到树上**的输入：三处输入框任一是开的。
+   *
+   * 为什么它与 `dirty` 必须分开：`dirty` 说的是"树与树不同"，而这三处改的是**草稿**
+   * ——用户打了字但没按回车，`content` 一个字节都没变，`dirty` 永远是 false。用
+   * `dirty` 判"能不能换画布"，就会在"他正在打字"这个最不该走神的时候把画布换掉：
+   * `loadMap()` 会把 `editingId` 置 null，输入框被 `v-if` 卸掉，而 `MindNode` 的
+   * `draft` 只在回车 / Esc / Tab / blur 里提交——`v-if` 卸载不会派发 blur，那十个字
+   * 既没进 `content`、也没进撤销栈，一声不响地没了。
+   *
+   * 三处都要算：改节点标题（`editingId`）、说意图（`intentTargetId`）、改图标题
+   * （`titleDraft`）。漏掉任何一处，那一路的输入就有自己的一条丢失路径。
+   */
+  function typingNow(): boolean {
+    return editingId.value !== null || intentTargetId.value !== null
+      || titleDraft.value !== null;
+  }
+
+  /** 这一刻能不能把画布换成服务端那一份。 */
+  function liveBlocked(): boolean {
+    return dirty.value || saving.value || busy.value || agentRunning.value || typingNow();
+  }
+
+  /** 正在输入的那一处叫什么。提示里必须指名，否则用户不知道该先关哪个框。 */
+  function typingLabel(): string | null {
+    const id = editingId.value ?? intentTargetId.value;
+    if (id) {
+      const node = content.value ? findIn(content.value, id) : null;
+      return node?.label ?? id;
+    }
+    return titleDraft.value !== null ? '图的标题' : null;
+  }
+
+  /**
    * 收到一帧。`hello` 也走这里——它带的是**当前**版本，所以断线期间错过的改动在
    * 重连的第一帧就被补上（不需要 `?since=`，也不需要 `Last-Event-ID`）。
    */
@@ -4418,15 +4464,32 @@ export const useMindMapStore = defineStore('mindmap', () => {
       liveSeen.value = version.value;
       return;
     }
-    if (dirty.value || saving.value || busy.value || agentRunning.value) {
-      // 不换画布，但**必须说出来**：不说的话，用户在他下一次保存报出合并回执之前
-      // 完全不知道对方动过——而那条回执里可能出现他没想到的冲突。
-      status.value = `另一个人刚保存了这张图（版本 ${change.version}）。你手上有未保存的`
-        + '改动，保存时会自动合并。';
+    if (liveBlocked()) {
+      // 不换画布，但**必须说出来**，且这一版不能丢（安全时刻由 `watch` 补拉）。
+      pendingLiveVersion.value = Math.max(pendingLiveVersion.value, change.version);
+      const editing = typingNow() ? typingLabel() : null;
+      status.value = editing
+        ? `另一个人刚保存了这张图（版本 ${change.version}）。你正在编辑「${editing}」，`
+          + '画布没有换——先按回车或 Esc 收掉这个框，之后会自动同步到最新版本。'
+        : `另一个人刚保存了这张图（版本 ${change.version}）。你手上有未保存的改动，`
+          + '保存时会自动合并。';
       return;
     }
     await syncFromChannel();
   }
+
+  /**
+   * 安全时刻到了就把推迟的那一次同步补上。
+   *
+   * 监听的是"挡住同步的那几个状态"本身，而不是在回车 / Esc / 失焦 / 换图 / 换节点
+   * 那五条路径里各调一次：漏掉一条的表现是"画布再也不更新了"，而那种 bug 不会有人
+   * 报，因为界面看起来完全正常（对象是另一个标签页）。
+   */
+  watch([dirty, saving, busy, agentRunning, editingId, intentTargetId, titleDraft], () => {
+    if (pendingLiveVersion.value <= version.value) return;
+    if (liveBlocked()) return;
+    void syncFromChannel();
+  });
 
   /**
    * 通道说"这张图变了"，于是拉一次最新内容换到画布上。
@@ -4447,6 +4510,9 @@ export const useMindMapStore = defineStore('mindmap', () => {
       if (session !== mapSession || mapId.value !== id) return;
       loadMap(record.content, record);
       liveSeen.value = record.version;
+      // 这一版已经落到画布上了，推迟的那一次不必再补。算术上它本来就 <= record.version，
+      // 归零是为了让 `pendingLiveVersion` 在界面上读作"没有待同步"。
+      pendingLiveVersion.value = 0;
       // `loadMap` 会把 status 改成"已打开导图"——覆盖它，否则那次同步在界面上看不出来。
       status.value = `已同步到最新版本 ${record.version}（另一个人在这之前保存过）。`;
     } catch (error) {
@@ -5966,6 +6032,9 @@ export const useMindMapStore = defineStore('mindmap', () => {
     // 常驻通道（第 ⑤ 环）：`App.vue` 按当前打开的那张图开关它
     liveState,
     liveSeen,
+    // "有人保存过但这一刻不能同步"的那一版（见 `pendingLiveVersion`）：界面上
+    // 读它来判"同步被推迟了没有"，用例读它来钉"推迟的那一次不会丢"。
+    pendingLiveVersion,
     startLive,
     stopLive,
     /** 退避公式（纯函数，确定可测；`startLive` 的实际时序由界面决定）。 */
