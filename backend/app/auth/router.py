@@ -147,9 +147,6 @@ def register(body: Credentials, request: Request, response: Response) -> UserVie
     注册完不自动登录的话，用户要在同一个页面上把刚敲的密码再敲一遍——那不是安全，
     那只是让第一次使用的体验变差。注册成功意味着这条口令刚刚被验证过（是我们
     亲手 hash 的），没有额外的信任问题。
-
-    **注册顺带继承游客偏好**（`_inherit_guest_prefs`），登录不继承。区分理由见
-    那个函数的 docstring。
     """
     user = store.create_user(body.username, body.password)
     _inherit_guest_prefs(user)

@@ -33,7 +33,7 @@
           "账号"
         ],
         "summary": "Register",
-        "description": "注册并**直接登录**（返回 201 + 会话 cookie）。\n\n注册完不自动登录的话，用户要在同一个页面上把刚敲的密码再敲一遍——那不是安全，\n那只是让第一次使用的体验变差。注册成功意味着这条口令刚刚被验证过（是我们\n亲手 hash 的），没有额外的信任问题。\n\n**注册顺带继承游客偏好**（`_inherit_guest_prefs`），登录不继承。区分理由见\n那个函数的 docstring。",
+        "description": "注册并**直接登录**（返回 201 + 会话 cookie）。\n\n注册完不自动登录的话，用户要在同一个页面上把刚敲的密码再敲一遍——那不是安全，\n那只是让第一次使用的体验变差。注册成功意味着这条口令刚刚被验证过（是我们\n亲手 hash 的），没有额外的信任问题。",
         "operationId": "register_api_auth_register_post",
         "requestBody": {
           "content": {
