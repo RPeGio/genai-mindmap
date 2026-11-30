@@ -107,6 +107,7 @@
 | reference | `docs/EXTERNAL-SELECTION.md` | 外部检索的取数策略：从"每源保底"改成"按相关度排 + 去重" | — |
 | entry | `docs/FEATURES_AND_OWNERS.md` | 项目书功能追踪与 RPeGio / 陈嘉涛分工 | — |
 | entry | `docs/FILE-OWNERSHIP.md` | 文件占用约定（谁在动哪些文件） | — |
+| reference | `docs/FINETUNE-VERDICT.md` | 微调：真训一版之后，判词要怎么改 | — |
 | reference | `docs/FISHBONE-CATEGORIES.md` | 鱼骨图的类别：为什么可以按主题定，以及凭什么不退化 | — |
 | entry | `docs/FLOW.md` | 端到端流程 | — |
 | archive | `docs/FOLD-RETIRED.md` | 折叠退休：为什么"折而不裁"最后还是把内容拿走了 | [VIEW-COLLAPSE.md](VIEW-COLLAPSE.md) |
