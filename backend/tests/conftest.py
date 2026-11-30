@@ -190,6 +190,47 @@ TEST_DSN_ENV = "MINDMAP_TEST_DSN"
 TEST_DSN = "postgresql://postgres@127.0.0.1:55433/mindmap_test"
 
 
+def _database_name(dsn: str) -> str:
+    """从 DSN 里取库名（不带查询串）。取不出来返回空串，由调用方判红。"""
+    from urllib.parse import urlsplit
+
+    try:
+        path = urlsplit(dsn).path
+    except ValueError:
+        return ""
+    return path.lstrip("/").split("?")[0]
+
+
+def _refuse_non_test_database(dsn: str) -> None:
+    """`fresh_db` 每个用例都 `DELETE FROM` 全部表，所以库名必须以 `_test` 结尾。
+
+    ★ 这条判据 2026-11-30 之前【只是一句注释】（就写在这个 fixture 的 docstring 下方：
+      "库名带 `_test`：这个 fixture 每个用例都 `DELETE FROM` 全部表，指到开发库上就是
+      数据丢失"）—— 而注释不拦人。当天实际发生：`mindmaps` 库的 574 条 `edit_events`
+      与 29 张图被清空（`pg_stat_user_tables` 里 `n_tup_ins == n_tup_del`、`n_live_tup=0`）。
+
+    ★ 它还解释了另一种"玄学"：多个会话共用同一个 `mindmap_test` 库并行跑时，
+      彼此的 `DELETE FROM` 会互相清表，症状是"PUT 返回 200 而库里没有那一行"、
+      "同一个文件单独跑绿、混着跑红"。那条不是这条判据能治的（同一台机器共用
+      测试库本身就要约定），但至少"指到非 `_test` 库"这一档从此会【当场停】。
+    """
+    name = _database_name(dsn)
+    if not name:
+        pytest.exit(
+            f"读不出库名，拒绝运行：DSN={dsn!r}。\n"
+            f"  `fresh_db` 每个用例都 DELETE FROM 全部表，库名必须以 `_test` 结尾。",
+            returncode=2,
+        )
+    if not name.endswith("_test"):
+        pytest.exit(
+            f"拒绝在 {name!r} 上跑测试：库名必须以 `_test` 结尾。\n"
+            f"  `fresh_db` 每个用例都 DELETE FROM 全部表 —— 指到开发库上就是数据丢失。\n"
+            f"  2026-11-30 已经发生过一次：mindmaps 的 574 条 edit_events 与 29 张图被清空。\n"
+            f"  改 MINDMAP_TEST_DSN 或 MINDMAP_PG_DSN 指到 `*_test` 库再跑。",
+            returncode=2,
+        )
+
+
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch, tmp_path):
     """每个测试的起点：没凭证、开关全关、连测试库、图存储未配置。"""
@@ -221,6 +262,7 @@ def _test_schema():
 
     dsn = (os.getenv(TEST_DSN_ENV, "").strip() or os.getenv(pool_module.DSN_ENV, "").strip()
            or TEST_DSN)
+    _refuse_non_test_database(dsn)
     os.environ[pool_module.DSN_ENV] = dsn
     pool_module.close_pool()
     init_schema()
@@ -315,6 +357,56 @@ def reset_graph_driver():
 #: 几千条断言里没有一条覆盖到"门禁真的在拦人"，而这条口径出错的后果是整站 401 或者
 #: 整站敞着，两种都只有在线上才看得见。
 def guest_client():
+    """起一个**带游客身份**的 `TestClient`：先 `GET /api/auth/me` 拿 cookie。
+
+    绝大多数既有 HTTP 用例都该用它。它们的断言关心的从来不是"没有身份能不能访问"
+    （那是 `tests/test_gate.py` 的事），而是"有身份时这个接口对不对"——所以这里
+    自动补上身份，而不是给它们逐个加断言。
+
+    用法与 `TestClient(app)` 相同：`with guest_client() as api:` 或 `client = guest_client()`。
+    需要"匿名"的用例直接 `TestClient(app)`（见 `tests/test_gate.py`）。
+
+    ★ **要建图 / 改图 / 删图的用例改用它旁边的 `user_client()`。** 游客从 2026-12 起
+    不能往 `mindmaps` 写（403 `guest_cannot_save`，判据在
+    `app/mindmaps/router.py::_refuse_guest`）：那批用例关心的不是"游客能不能建"，
+    而是"建完之后删除 / SSE / 翻译对不对"，所以它需要的只是一个**能写**的身份。
+    游客身份的用途现在只剩两个——真正的读路径（列表、单图、`edits`、`members`、
+    SSE 订阅），以及 `tests/test_gate.py` 那类"有身份就放行"的门禁断言。
+    """
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    client = TestClient(app)
+    # `/api/auth/me` 是全站唯一发游客 cookie 的地方（见 `app/auth/router.py`）。
+    # 断言它 200 是必要的：如果它哪天变成了需要身份，这一层会静默地什么 cookie
+    # 都拿不到，然后所有用例都以"401"的形式失败，而真正的原因在另一个文件里。
+    response = client.get("/api/auth/me")
+    assert response.status_code == 200, f"游客身份拿不到：{response.status_code} {response.text}"
+    assert client.cookies.get("mm_guest"), "`/api/auth/me` 没发游客 cookie，门禁会挡住后面每一条请求"
+    return client
+
+
+def session_cookie_header(username: str = "handwritten_scope") -> bytes:
+    """给**手写 ASGI scope** 的用例（`test_api` / `test_errors` / `test_skeleton`）用。
+
+    它们不经过 `TestClient` 的 cookie 罐，要的是能直接塞进 `headers` 的一对字节
+    （`(b"cookie", ...)`），所以这里返回 bytes 而不是客户端。
+
+    为什么不再是游客 cookie：游客从 2026-12 起不能写 `mindmaps`（403
+    `guest_cannot_save`），而那几个文件里要做的事全是"存一张图、再看它/再改它"。
+    同一个 `username` 换来同一个账号，所以"上一段存下的图"仍然属于下一段——那条前提
+    （"整个文件共用一个身份"）没变，只是身份从游客换成了账号。
+    """
+    from app.auth import store as auth_store
+
+    user = auth_store.find_user(username)
+    if user is None:
+        user = auth_store.create_user(username, "password123")
+    return f"mm_session={auth_store.open_session(user.id)}".encode()
+
+
+
     """起一个**带游客身份**的 `TestClient`：先 `GET /api/auth/me` 拿 cookie。
 
     绝大多数既有 HTTP 用例都该用它。它们的断言关心的从来不是"没有身份能不能访问"
