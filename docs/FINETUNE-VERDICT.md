@@ -35,7 +35,7 @@
 | 可训参数 | **2,179,072 / 1,545,893,376 = 0.141%**（112 层） | 这个比例说明 LoRA 在这件事上是"改一点点"，不是"重训" |
 | 任务 | `(图标题, 父节点, 同级) + 原标题 → 改写后的短标题` | 偏好样本本身就是节点级三元组（`docs/TRAINING-SAMPLES.md` §2），任务必须与被测形态一致 |
 | 格式 | SFT on `chosen`；`rejected` 留在提示里当反例 | 4 条样本做 DPO 时对比信号会被长度差主导（短文本 logprob 天然更高） |
-| 数据 | `clean` = 3 条（只留 `run_candidate`）；`all` = 4 条（多一条 `event_before`） | 分界是**来源能不能验证**，不是"我觉得哪条好" |
+| 数据 | `clean` = 3 条（只留 `run_candidate`，`event_id` **1 / 2 / 3**）；`all` = 4 条（多一条 `event_before`，`event_id` **1128**） | 分界是**来源能不能验证**，不是"我觉得哪条好"。★ `event_id` 写在这里是因为**导出的 JSONL 会随真库漂**：这轮训完之后库里又多了 2 条 `event_before`，现在 `--dry-run` 报 6 条。训练用的是**当时那 4 条的快照**，`data/finetune/runs/*/train_log.json` 的 `sample_event_ids` 记着同一个列表 |
 
 ### 2.2 loss 读数（这是"loss 降了说明什么"的答案）
 

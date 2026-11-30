@@ -586,16 +586,6 @@ def _build(conn: Connection, *, bulk_batch_min: int, target: int, stable: int,
         if SUMMARY_SHAPED.match(before) or SUMMARY_SHAPED.match(after):
             funnel.dropped_summary += 1
             continue
-        # 噪声判据（占位符形 / 标记形）在最后一道内容判据之前拦：它判的不是
-        # "这句改得好不好"，而是"这次改动是不是一次编辑"。一条同时命中两档时
-        # 两档各计一次，`dropped_noise` 记去重后的条数——见 `report()` 的写法。
-        noise_placeholder = bool(PLACEHOLDER_LABEL.match(before))
-        noise_marker = bool(MARKER_SHAPED.search(after))
-        if noise_placeholder or noise_marker:
-            funnel.dropped_placeholder += int(noise_placeholder)
-            funnel.dropped_marker += int(noise_marker)
-            funnel.dropped_noise += 1
-            continue
         if not before.strip() or not after.strip():
             funnel.dropped_nochange += 1
             continue
@@ -638,6 +628,17 @@ def _build(conn: Connection, *, bulk_batch_min: int, target: int, stable: int,
         else:
             rejected = before
             source = "event_before"
+        # 噪声判据（占位符形 / 标记形）在 `rejected` 定下来**之后**拦：它判的不是
+        # "这句改得好不好"，而是"这次改动是不是一次编辑"。放在候选回溯之前的话，
+        # 判的是事件自己的 `before`，而样本里那一端可能是 `runs.candidate`——两处
+        # 会对同一条给出不同答案，而 `scripts/train_preference_lora.py` 用的是
+        # `is_noise_change(record["rejected"], record["chosen"])`，必须与这里同源。
+        # 一条同时命中两档时两档各计一次，`dropped_noise` 记去重后的条数。
+        if is_noise_change(rejected, after):
+            funnel.dropped_placeholder += int(bool(PLACEHOLDER_LABEL.match(rejected)))
+            funnel.dropped_marker += int(bool(MARKER_SHAPED.search(after)))
+            funnel.dropped_noise += 1
+            continue
         if rejected.strip() == after.strip():
             funnel.dropped_reverted += 1
             continue
