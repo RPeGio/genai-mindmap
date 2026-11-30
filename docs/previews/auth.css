@@ -9,36 +9,135 @@
  * 「免费体验」的状态条。
  * ========================================================================= */
 
-/* —— 整屏 ——
+/* —— 整屏：宽屏一分为二，窄屏只剩右半边 ——
+ *
  * 顶栏以下的可用高度，卡片在其中垂直居中。
  * 与欢迎页同一个写法（`calc(100svh - var(--topbar-h))`）：这个元素是顶栏的
- * 兄弟，按整屏高算会把内容整体下移 24px。 */
+ * 兄弟，按整屏高算会把内容整体下移 24px。
+ *
+ * 分栏在 900 处发生（方案 §3.3 的 regular 档），与工作页"平板以上才分栏"
+ * 是同一条线。900 以下左半屏整个不渲染——不是挤成一条边，是**根本不在**：
+ * 图案是给"屏幕宽到能容纳两块内容"时的陪衬，在 400px 宽的手机上它会把
+ * 表单挤到看不见，那时它连陪衬都不是。
+ *
+ * 两列都是 `minmax(0, 1fr)`：`1fr` 的默认最小宽度是 auto，卡片撑到 420 时
+ * 会把右列顶宽、左列被压扁，两半看起来就不对称了。 */
 .auth-page {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  min-height: calc(100svh - var(--topbar-h));
+  background: var(--color-hover);
+}
+
+/* —— 左：整片贴边的图案 ——
+ *
+ * 三件东西叠在一起，缺一件就塌：
+ *   1. 底色：三个 radial/linear 渐变，决定这块是"深绿"而不是"平涂深绿"。
+ *   2. 点阵（`::before`）：22px 网格的 1px 亮点，给它"材质"。
+ *   3. 图案（内联 SVG）：同心环 + 一条从中心长出去的枝条，给它"主题"。
+ *
+ * 颜色只用品牌那两只（`#7dcf19` 浅绿 / `#356100` 深绿）加一处近黑。
+ * 不掺第三个色相：这一屏的用户还没见过产品，第一次看见的"产品色"
+ * 必须就是之后按钮、高亮、节点用的那只绿。
+ *
+ * `overflow: hidden` 是必须的：SVG 用 `slice` 铺满，超出视口的部分要裁掉，
+ * 不裁就会把右半边的表单压出滚动条。 */
+.auth-aside {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  background:
+    radial-gradient(120% 90% at 10% 6%, #3d7201 0%, transparent 56%),
+    radial-gradient(95% 85% at 92% 98%, #4f8b06 0%, transparent 60%),
+    linear-gradient(158deg, #1d3208 0%, #2a4a05 48%, #16260a 100%);
+}
+
+/* 点阵。透明度 0.16 是量出来的：再高一点，22px 的格子会在深底上浮成
+ * 一张"表格"，和下面的枝条抢注意力；再低一点，一眼看过去就是纯色块。 */
+.auth-aside::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(circle at 1px 1px, rgb(125 207 25 / 0.16) 1px, transparent 1.7px);
+  background-size: 22px 22px;
+}
+
+/* 左上角的一束光。没有它，三个渐变的交界会显出一条斜带；
+ * 有了它，深底才像"被一盏侧光照着"，而不是一张打印出来的色卡。 */
+.auth-aside::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(60% 46% at 18% 10%, rgb(125 207 25 / 0.22), transparent 70%),
+    linear-gradient(115deg, transparent 40%, rgb(255 255 255 / 0.045) 47%, transparent 56%);
+  pointer-events: none;
+}
+
+/* 图案层。`slice` 而不是 `meet`：这块区域的长宽比随窗口变，
+ * 用 meet 会在两侧留出空边——而空边出现在"应该是图案"的地方，
+ * 看起来就像图片没加载完。slice 允许裁掉边缘，图案永远铺满。 */
+.auth-aside svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* —— 右：表单列 ——
+ * 卡片在列内水平居中、垂直居中；返回那条绝对定位在本列左上角，
+ * 而不是整页左上角——整页左上角在宽屏上落在深色图案里，
+ * 那一行灰字会直接消失。 */
+.auth-main {
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  min-height: calc(100svh - var(--topbar-h));
+  min-width: 0;
   padding: 24px;
-  /* 底与欢迎页不同：纯灰，没有色晕也没有网格。色晕是欢迎页的身份
-   * （"从这里开始"），登录页是一个**事务**——它只需要一张卡片浮在安静的
-   * 地上，不需要再给任何情绪。
-   *
-   * 灰取 `--color-hover`(#f1f5f9) 而**不是** `--color-canvas`(#f8fafc)：
-   * 卡片是纯白的，画布那个灰与白只差 3 个明度级，卡片会近乎消失，只剩一道
-   * 1px 描边在托着它。这一层差不是为了"好看"，是让"这是一张浮起来的卡片"
-   * 成立——卡片的边界必须由底色给出来，而不是靠阴影去画。 */
-  background: var(--color-hover);
 }
+
+/* —— 标题：两列表单之上的一句话 ——
+ *
+ * 它是这一页唯一的"热情"：欢迎使用，然后是产品名。两态共用，不随
+ * 登录 / 注册变——换了模式就换一句欢迎语，等于在两态之间暗示
+ * "你是第一次来"与"你是老用户"，而这一页自己并不知道这件事。
+ *
+ * 28px 而不是欢迎页的 40px（`--text-display`）：`--text-display` 全仓
+ * 只有一处，是欢迎页的大标题；这里再用一次，两屏就都不"大"了。 */
+.auth-title {
+  margin: 0 0 22px;
+  font-size: var(--text-xl);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: var(--color-ink);
+  text-align: center;
+}
+
+/* 卡片与标题同一个宽度上限：两者左边缘对齐，读起来是一个整体；
+ * 卡片 420 而标题短于它时，标题居中——居中的短标题下面接一张卡片
+ * 是常见的一组，而左对齐的短标题配一张宽的卡片会像两个不相干的块。 */
+.auth-panel {
+  width: 100%;
+  max-width: 420px;
+}
+
 
 /* —— 左上：唯一的解释性文字 ——
  * 它「解释」了返回之后会怎样（以游客身份继续），但它同时是一个能点的动作。
  * 方案 §4.3 把这条写成边界案例：允许它存在，是因为删掉之后用户会以为
  * "返回 = 退出登录"或"返回 = 必须登录"。
  *
- * 绝对定位而不是放在流里：放在流里它会把卡片往下顶，而卡片必须在视口中央——
- * 视觉重心比"一条链接的 40px"重要得多。 */
+ * 绝对定位在**右列**（`.auth-main`）的左上角，不是整页左上角——宽屏上
+ * 整页左上角在深绿图案里，这一行灰字会直接消失。放在流里则会把它下面的
+ * 标题与卡片整体往下顶，而它们必须在列中央。
+ *
+ * 从 640 到 900 这一段它压不到任何东西（那一档列宽 320–640，卡片最宽 420
+ * 且左右各有 24 的内边距），所以这一档不需要单独改写。 */
 .auth-back {
   position: absolute;
   left: 24px;
@@ -327,22 +426,50 @@
   background: #334155;
 }
 
-/* —— 窄屏 ——
- * 卡片贴边（视口 - 32），返回那条挪到流里：在 390 上它若还绝对定位，
- * 会和卡片右上角撞上（卡片的顶边跟着视口高度上移）。 */
-@media (max-width: 640px) {
+/* —— 900 以下：没有左半屏 ——
+ * 一块图案在 700px 宽的手机横屏上会占掉一半，表单只剩 350——那不是
+ * "宽屏有陪衬、窄屏更专注"，那是把表单挤成配角。所以这一档整块不渲染。
+ *
+ * 用 `display: none` 而不是 `visibility: hidden`：这块里有 SVG 渐变，
+ * 留在布局里仍然会参与绘制与合成；而它没有任何内容需要被读屏念出来。 */
+@media (max-width: 899px) {
   .auth-page {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .auth-aside {
+    display: none;
+  }
+}
+
+/* —— 640 以下：手机 ——
+ * 卡片贴边（视口 - 32），返回那条挪回**流里**：宽屏上它绝对定位在列角，
+ * 那是因为列高足够；手机上列高刚好等于内容高度，它压下去就会盖住标题。
+ *
+ * 内容改为从顶部开始排，而不是垂直居中：居中的卡片在 390×844 上会留下
+ * 上下两块各 200px 的空白，看起来像没加载完。 */
+@media (max-width: 640px) {
+  .auth-main {
     justify-content: flex-start;
     padding: 8px 16px 24px;
   }
 
+  /* 返回那条进了流之后，它与标题之间就只剩各自的边距。8px 在 390 上
+   * 读起来是"两行字挨在一起"，而它们不是一组（一条是退路，一条是标题）。
+   * 16 才把两者分开，同时又没有多到让人以为中间还有别的东西。 */
   .auth-back {
     position: static;
     align-self: flex-start;
-    margin-bottom: 8px;
+    margin-bottom: 16px;
+  }
+
+  .auth-title {
+    margin-bottom: 18px;
+    font-size: var(--text-lg);
   }
 
   .auth-card {
     padding: 20px;
   }
 }
+
