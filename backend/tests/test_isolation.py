@@ -131,14 +131,36 @@ def test_a_forbidden_update_does_not_leak_the_version():
     assert stale.status_code == 403
 
 
-def test_a_guest_can_create_and_owns_what_it_creates():
-    """游客能创建，归到他那台浏览器；换个游客就改不了。"""
+def test_a_guest_cannot_create():
+    """游客**不能**建图：三个写方法一律 403 `guest_cannot_save`。
+
+    这条用例的前身是 `test_a_guest_can_create_and_owns_what_it_creates`——那个断言
+    曾经是真的（游客能建、owner 以 `guest:` 开头、换个游客就改不了），**那一段历史
+    留在真库里**：29 张图里有 5 张 `guest:` 行。2026-12 把写入口关了，理由见
+    `mindmaps/router.py::_refuse_guest`：那些行没有任何读者。
+
+    断言保留"三个写方法"的形状而不是只测 POST，因为判据是**三处装饰器**而不是一个
+    中间件——只测一个的话，另外两处漏挂会一直绿。`PUT` 打一个**不存在**的 id 仍然
+    是 403（而不是 404）也很关键：它证明判据在写入口最前面，不是靠归属判据兜底。
+    """
     first, second = _guest(), _guest()
-    created = _create(first, "游客的图")
-    assert first.put(f"/api/mindmaps/{created['id']}",
-                     json={"version": 1, "content": _tree("改过")}).status_code == 200
-    assert second.put(f"/api/mindmaps/{created['id']}",
-                      json={"version": 1, "content": _tree("别人")}).status_code == 403
+    attempts = (
+        ("POST /api/mindmaps", first.post, "/api/mindmaps",
+         {"content": _tree("游客的图")}),
+        ("PUT /api/mindmaps/{id}", first.put, "/api/mindmaps/does-not-exist",
+         {"version": 1, "content": _tree("改过")}),
+        ("DELETE /api/mindmaps/{id}", first.delete, "/api/mindmaps/does-not-exist", None),
+    )
+    for label, call, path, payload in attempts:
+        response = call(path) if payload is None else call(path, json=payload)
+        assert response.status_code == 403, f"{label} 没有拒绝游客：{response.text}"
+        body = response.json()
+        assert body["code"] == "guest_cannot_save", f"{label} 的 code 不对：{body}"
+        # 文案只说一件事：下一步是登录（不是"找图主开权限"，也不是"刷新"）。
+        assert body["message"] == "登录后才能保存到账号。"
+    # 换个游客也一样（这条口径是身份的类别，不是某个 uuid 的例外）。
+    assert second.post("/api/mindmaps",
+                       json={"content": _tree("另一个游客")}).status_code == 403
 
 
 def test_an_unowned_legacy_row_is_writable_by_the_deployer_only():

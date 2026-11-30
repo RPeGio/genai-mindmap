@@ -323,6 +323,13 @@ def guest_client():
 
     用法与 `TestClient(app)` 相同：`with guest_client() as api:` 或 `client = guest_client()`。
     需要"匿名"的用例直接 `TestClient(app)`（见 `tests/test_gate.py`）。
+
+    ★ **要建图 / 改图 / 删图的用例改用它旁边的 `user_client()`。** 游客从 2026-12 起
+    不能往 `mindmaps` 写（403 `guest_cannot_save`，判据在
+    `app/mindmaps/router.py::_refuse_guest`）：那批用例关心的不是"游客能不能建"，
+    而是"建完之后删除 / SSE / 翻译对不对"，所以它需要的只是一个**能写**的身份。
+    游客身份的用途现在只剩两个——真正的读路径（列表、单图、`edits`、`members`、
+    SSE 订阅），以及 `tests/test_gate.py` 那类"有身份就放行"的门禁断言。
     """
     from fastapi.testclient import TestClient
 
@@ -335,6 +342,37 @@ def guest_client():
     response = client.get("/api/auth/me")
     assert response.status_code == 200, f"游客身份拿不到：{response.status_code} {response.text}"
     assert client.cookies.get("mm_guest"), "`/api/auth/me` 没发游客 cookie，门禁会挡住后面每一条请求"
+    return client
+
+
+def user_client(username: str = ""):
+    """起一个**已注册**的 `TestClient`：注册一个账号，带着会话 cookie 返回。
+
+    与 `guest_client()` 的分工见上：能写 `mindmaps` 的身份是账号，不是游客。95% 的
+    既有 HTTP 用例其实要的是"一个有身份、能落库的人"，游客只是当年唯一拿得到的
+    身份（门禁上线时还没有注册入口）。
+
+    两条必须知道的副作用：
+
+    - **它在空表上注册，所以它是部署方**（`auth.store.first_user()`，见
+      `mindmaps/router.py::_deployer`）。于是它会看到无主的历史行、`can_edit_instance`
+      为真。需要"不是部署方"的用例自己再注册一个——`fresh_db` 每个用例清表，所以
+      "谁是第一个"在每个用例里都是可重现的（`tests/test_isolation.py` 就是这么做的）。
+    - **用户名默认是随机串**：`create_user` 对重名给 409，而同一个用例里常常要起两个
+      以上客户端（A 建图、B 订阅）。要固定名字的用例自己传（例如断言 `actor_name`）。
+    """
+    from uuid import uuid4
+
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    client = TestClient(app)
+    name = username or f"u{uuid4().hex[:12]}"
+    response = client.post("/api/auth/register",
+                           json={"username": name, "password": "password123"})
+    assert response.status_code == 201, f"注册失败：{response.status_code} {response.text}"
+    assert client.cookies.get("mm_session"), "注册之后没拿到会话 cookie"
     return client
 
 

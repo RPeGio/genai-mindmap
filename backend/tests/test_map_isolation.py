@@ -95,21 +95,45 @@ def _seed_unowned(map_id: str) -> None:
             (map_id, '{"title":"旧","root":{"id":"r","label":"旧","children":[]}}'))
 
 
+def _seed_guest_row(map_id: str, owner: str) -> None:
+    """直接写一行游客图。
+
+    接口层已经造不出这种行（游客写 `mindmaps` 是 403），所以它只能直插——而这正是
+    真库现在的样子：2026-12 之前游客能建图，于是库里留着 `owner = 'guest:<uuid>'`
+    的行。`scripts/clean_guest_maps.py` 处理的就是这批存量。
+    """
+    with closing(repository.connect()) as conn, conn:
+        conn.execute(
+            "INSERT INTO mindmaps (id, version, content, updated_at, owner) "
+            "VALUES (?, 1, ?, '2026-01-01T00:00:00Z', ?)",
+            (map_id, '{"title":"旧","root":{"id":"r","label":"旧","children":[]}}', owner))
+
+
 # ---------------------------------------------------------------- 游客之间
 
 
-def test_two_guests_do_not_see_each_other():
-    """真库现状的缩影：29 张图里有 5 张是别人的游客图，一个游客能看见全部。
+def test_a_guest_row_is_invisible_to_every_guest():
+    """**库里已经有的游客图，谁都读不到**——包括造出它的那台浏览器。
 
-    游客身份是 cookie 里的 uuid，`owner` 是 `guest:<uuid>`——它照样是一次等值比较，
-    所以这一条与登录用户那条是同一个判据，不是"游客特殊处理"。
+    这条用例的前身是 `test_two_guests_do_not_see_each_other`（两个游客各建一张、
+    互不可见）。2026-12 起游客不能建图了（403 `guest_cannot_save`），所以它要记的
+    事实变了、而且更硬：真库现状（29 张图、5 张 `guest:` 行）里那 5 张**没有任何
+    读者**。判据是等值比较——游客的 owner 是 `guest:<自己那个 uuid>`，cookie 换一次
+    就换一个 uuid——所以列表对每个游客都是空的。
+
+    这就是"游客能写"为什么会**持续产生坏数据**：写进去的东西从诞生那一刻起就没有
+    读者，而服务端还在替它占一行。清理脚本处理的是存量；这条用例钉的是"没有读者"
+    这件事本身，不是"暂时看不到"。
     """
+    _seed_guest_row("guest-legacy", "guest:" + "a" * 32)
     first, second = guest_client(), guest_client()
-    mine = _create(first, "我的")
-    theirs = _create(second, "别人的")
 
-    assert _listed(first) == {mine["id"]}
-    assert _listed(second) == {theirs["id"]}
+    assert _listed(first) == set()
+    assert _listed(second) == set()
+    # 单图读仍然共享（拿到 id 就看得见，unlisted 而不是 private）：所以上面那两条
+    # 空列表**不是**"这张图不存在"。这条断言是这个用例的边界，删了它上面那两条会
+    # 被读成"游客什么也看不到"，而那是另一件事。
+    assert first.get("/api/mindmaps/guest-legacy").status_code == 200
 
 
 # ---------------------------------------------------------------- 登录用户之间

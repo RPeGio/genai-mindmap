@@ -16,7 +16,7 @@ import json
 
 from app.main import app
 from app.translate import service
-from conftest import guest_client
+from conftest import guest_client, user_client
 
 
 def _tree(*labels: str) -> dict:
@@ -51,7 +51,7 @@ def _fake_chat(monkeypatch) -> _FakeChat:
 
 def test_languages_endpoint_lists_every_node():
     """检测是**看得见**的：翻译之前先看一眼"这条被当成了什么语言"。"""
-    with guest_client() as client:
+    with user_client() as client:
         map_id = _create(client, "服务器扩容", "Node.js")
         response = client.get(f"/api/mindmaps/{map_id}/languages")
     assert response.status_code == 200, response.text
@@ -63,7 +63,7 @@ def test_languages_endpoint_lists_every_node():
 
 
 def test_unknown_map_is_404_on_every_path():
-    with guest_client() as client:
+    with user_client() as client:
         assert client.get("/api/mindmaps/nope/languages").status_code == 404
         assert client.get("/api/mindmaps/nope/translations?lang=en").status_code == 404
         assert client.post("/api/mindmaps/nope/translations",
@@ -76,7 +76,7 @@ def test_unknown_map_is_404_on_every_path():
 def test_reading_shared_write_needs_write(monkeypatch):
     """别人的图：能读（与单图读同口径），改不动（403 而不是 404）。"""
     _fake_chat(monkeypatch)
-    with guest_client() as owner:
+    with user_client() as owner:
         map_id = _create(owner, "甲")
     with guest_client() as stranger:
         assert stranger.get(f"/api/mindmaps/{map_id}/languages").status_code == 200
@@ -92,7 +92,7 @@ def test_reading_shared_write_needs_write(monkeypatch):
 
 def test_translate_then_read(monkeypatch):
     _fake_chat(monkeypatch)
-    with guest_client() as client:
+    with user_client() as client:
         map_id = _create(client, "缓存命中率")
         report = client.post(f"/api/mindmaps/{map_id}/translations", json={"lang": "en"})
         assert report.status_code == 200, report.text
@@ -111,7 +111,7 @@ def test_translate_then_read(monkeypatch):
 def test_translate_rejects_unknown_language():
     """目标语言是白名单。自由字符串会让 `zh-CN` / `zh_CN` / `zh` 在库里分裂成三行
     互不相认的译文，而术语表按语言建键——语言键一散，术语表跟着散。"""
-    with guest_client() as client:
+    with user_client() as client:
         map_id = _create(client, "甲")
         response = client.post(f"/api/mindmaps/{map_id}/translations",
                                json={"lang": "zh-CN"})
@@ -119,7 +119,7 @@ def test_translate_rejects_unknown_language():
 
 
 def test_glossary_round_trip():
-    with guest_client() as client:
+    with user_client() as client:
         map_id = _create(client, "甲")
         put = client.put(f"/api/mindmaps/{map_id}/glossary", json={
             "lang": "en",
@@ -139,7 +139,7 @@ def test_glossary_round_trip():
 def test_glossary_dedupes_by_source_term():
     """同一个源词两个译法：保留第一条。硬拒会让"手滑加了一行"整份请求 422，
     而那时用户刚整理好的整张术语表会一起丢掉。"""
-    with guest_client() as client:
+    with user_client() as client:
         map_id = _create(client, "甲")
         response = client.put(f"/api/mindmaps/{map_id}/glossary", json={
             "lang": "en",

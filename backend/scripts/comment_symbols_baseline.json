@@ -432,6 +432,29 @@
         "tests/test_graph_resolve.py:613"
       ]
     },
+    "tests/test_isolation.py  test_a_guest_can_create_and_owns_what_it_creates": {
+      "ring": "case",
+      "status": "todo",
+      "reason": "**有意保留的历史叙述**（不是漏改）：2026-12 的「游客不能写 mindmaps」把这条用例改成了 `test_a_guest_cannot_create`，而新用例的 docstring 用反引号引着旧名，因为旧名记的事实本身曾经成立——真库里 29 张图有 5 张 `guest:` 行就是它留下的，`scripts/clean_guest_maps.py` 处理的是那批存量。删掉这次改名史，下一个人只会看到为什么要清一堆「不该存在」的行。",
+      "evidence": [
+        "backend/tests/test_isolation.py",
+        "backend/app/mindmaps/router.py"
+      ],
+      "where": [
+        "tests/test_isolation.py:137"
+      ]
+    },
+    "tests/test_map_isolation.py  test_two_guests_do_not_see_each_other": {
+      "ring": "case",
+      "status": "todo",
+      "reason": "**有意保留的历史叙述**（不是漏改）：同一次改动里它变成了 `test_a_guest_row_is_invisible_to_every_guest`——旧名问的是「两个游客互不可见」，新名问的是「没人读得到那些行」。旧名留着是因为口径变更的方向本身要能读出来：从「各看各的」变成「谁都没有」。",
+      "evidence": [
+        "backend/tests/test_map_isolation.py"
+      ],
+      "where": [
+        "tests/test_map_isolation.py:118"
+      ]
+    },
     "tests/test_optimization_repair.py  test_only_three_codes": {
       "ring": "case",
       "status": "todo",

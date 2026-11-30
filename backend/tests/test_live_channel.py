@@ -48,7 +48,7 @@ from app.mindmaps import repository
 # `conftest.py` 与本文件同目录，pytest 的 `rootdir` 把它放进 `sys.path` 首位，所以
 # 这里按裸模块名导入（与 `tests/test_alias_preview.py` 同一种写法）。写成
 # `tests.conftest` 会撞到 site-packages 里一个同名的 `tests` 包。
-from conftest import guest_client
+from conftest import guest_client, user_client
 
 
 def _content(title: str = "共享的图") -> dict:
@@ -226,7 +226,7 @@ def test_without_the_channel_the_copy_never_moves():
     这不是在测"通道没做"，是在钉"通道解决的是什么"：`GET` 返回的是那一刻的快照，
     A 之后再怎么保存，B 已经拿到的那份 JSON 不会变。
     """
-    a = guest_client()
+    a = user_client()
     b = guest_client()
     created = _make_map(a)
     map_id, base = created["id"], created["version"]
@@ -250,7 +250,7 @@ def test_the_first_frame_is_hello_with_the_current_version():
     它是断线恢复的全部机制（前置条件第 5 条）：客户端拿它与自己那份比，落后就拉一次。
     没有这一帧，重连之后客户端只能靠"等下一次保存"，而那可能是几小时之后。
     """
-    a = guest_client()
+    a = user_client()
     created = _make_map(a)
     map_id = created["id"]
     _save(a, map_id, created["version"], "存过一次")
@@ -270,7 +270,7 @@ def test_a_save_reaches_the_other_client():
     打印的"推送到达耗时"是本机的广播路径耗时（`publish` → 订阅者的 loop → ASGI
     send），不含网络——这条链上根本没有 socket。
     """
-    a = guest_client()
+    a = user_client()
     b = guest_client()
     created = _make_map(a)
     map_id, base = created["id"], created["version"]
@@ -311,7 +311,7 @@ def test_the_frame_only_carries_a_version_not_the_content():
     这不是省带宽，是不制造第二个内容真相（`contracts/live.py` 的理由）。钉住它可以
     防止某天有人"顺手"把树塞进帧里——那会让两条通道各有一份内容，而它们迟早不等值。
     """
-    a = guest_client()
+    a = user_client()
     created = _make_map(a)
     map_id, base = created["id"], created["version"]
 
@@ -332,7 +332,7 @@ def test_two_maps_do_not_leak_into_each_other():
     没有这条，唯一能发现的时机是"用户看到一张跟自己无关的图被判定为过期"，而那时
     前端会去拉一次**当前这张**（它没变），于是表现为"什么都没发生"——静默的错。
     """
-    a = guest_client()
+    a = user_client()
     created = _make_map(a, "图一")
     other = _make_map(a, "图二")
     map_id, base = created["id"], created["version"]
@@ -354,7 +354,7 @@ def test_reconnect_catches_up_through_hello():
     手上那份（1）一比就知道落后了，于是拉一次——这就是前置条件第 5 条的全部机制，
     不需要 `since` 参数，也不需要状态向量。
     """
-    a = guest_client()
+    a = user_client()
     b = guest_client()
     created = _make_map(a)
     map_id, base = created["id"], created["version"]
@@ -385,7 +385,7 @@ def test_delete_closes_the_stream():
     不结束的话，那条连接会一直挂着一张**已经不存在的图**，而客户端下一次保存拿到
     404，看起来像"保存坏了"。
     """
-    a = guest_client()
+    a = user_client()
     created = _make_map(a)
     map_id, base = created["id"], created["version"]
 
@@ -406,7 +406,7 @@ def test_heartbeat_keeps_the_connection_alive(monkeypatch):
     什么都不说的连接会被 nginx 以 504 掐掉，而它其实是健康的。
     """
     monkeypatch.setattr(channel, "HEARTBEAT_SECONDS", 0.05)
-    a = guest_client()
+    a = user_client()
     created = _make_map(a)
     map_id = created["id"]
 
@@ -425,7 +425,7 @@ def test_anonymous_cannot_subscribe():
     这条钉的是"新加的端点没有绕开门禁"——绕过它的形态是"匿名可以挂一条常驻连接",
     而那种连接不消耗请求配额，只会消耗内存。
     """
-    owner = guest_client()
+    owner = user_client()
     created = _make_map(owner)
     anonymous = TestClient(app)
     response = anonymous.get(f"/api/mindmaps/{created['id']}/events")
@@ -433,8 +433,26 @@ def test_anonymous_cannot_subscribe():
     assert response.json()["code"] == "auth_required"
 
 
+def test_a_guest_can_subscribe_to_someone_elses_map():
+    """**游客订得到别人的图**：读得到的人必须订得到。
+
+    2026-12 关掉的是游客的**写**（403 `guest_cannot_save`，见
+    `app/mindmaps/router.py::_refuse_guest`），读没动。通道这一侧如果跟着收口，
+    表现就是"我能 `GET` 这张图，却看不到它变了"——那是第二种语义，而它没有对应的
+    产品含义（通道推出去的只有一个版本号，严格少于一次 `GET`）。
+    """
+    owner = user_client()
+    created = _make_map(owner)
+    map_id = created["id"]
+    viewer = guest_client()
+
+    with _SseStream(f"/api/mindmaps/{map_id}/events", _cookies(viewer)) as stream:
+        stream.read_until(_has_version(created["version"]))
+        assert [frame["kind"] for frame in stream.frames()] == ["hello"]
+
+
 def test_subscribing_to_a_missing_map_is_404():
-    a = guest_client()
+    a = user_client()
     response = a.get("/api/mindmaps/does-not-exist/events")
     assert response.status_code == 404
 
@@ -446,7 +464,7 @@ def test_subscriber_limit_refuses_with_429(monkeypatch):
     429 是可重试的（对方关掉一个标签页就腾出位置），所以它不能与 404 混成一档。
     """
     monkeypatch.setattr(channel, "MAX_SUBSCRIBERS_PER_MAP", 1)
-    a = guest_client()
+    a = user_client()
     created = _make_map(a)
     map_id = created["id"]
 
@@ -523,7 +541,7 @@ def test_versions_only_move_forward():
     与第 ③ 环的判据连起来看：通道把**合并结果**的那一版推出去，所以"两处改动都在"
     这件事是在同一版上被看到的——⑤ 不改变合并，只把它的结果送出去。
     """
-    a = guest_client()
+    a = user_client()
     created = _make_map(a)
     map_id, base = created["id"], created["version"]
 

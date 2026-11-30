@@ -2,24 +2,29 @@
 import asyncio
 import json
 import unittest
-import uuid
 from app.main import app
 
 #: 门禁要求"有身份"，而这个文件手写 ASGI scope、不经过 `TestClient` 的 cookie 罐。
-#: 直接给一个合法的游客 cookie：**得用 `store.sign_guest()` 现签**，光有 32 位
-#: 小写十六进制不够——游客 cookie 现在是 `<id>.<hmac>`，裸 id 会被当成坏 cookie
-#: 等价于没 cookie（`store.read_guest` 返回 None），于是每个请求都 401。
-#: 签名密钥从连接串派生（`dsn()`），所以必须在 `MINDMAP_PG_DSN` 定好之后才签
-#: （见 `_guest_cookie()`；`conftest.clean_env` 已经在用例开始前设好）。
-#: **同一个测试类里所有请求共用这一个 id**——不共用的话第二次 `PUT` 会撞上
-#: `map_forbidden`（图归上一个游客所有），那看起来像隔离出了 bug，其实是测试自己换了个人。
-GUEST_ID = uuid.uuid4().hex
+#:
+#: 2026-12 之前这里给的是一条**游客** cookie。那之后游客不能往 `mindmaps` 写了
+#: （403 `guest_cannot_save`，判据在 `app/mindmaps/router.py::_refuse_guest`），而
+#: 这个文件测的正是保存 / 读取 / 版本语义——所以身份换成**账号**：现建一个用户、
+#: 现开一条会话，cookie 写成 `mm_session=<token>`（与浏览器拿到的同形）。
+#:
+#: **同一个测试类里所有请求共用这一个账号**——不共用的话第二次 `PUT` 会撞上
+#: `map_forbidden`（图归上一个身份所有），那看起来像隔离出了 bug，其实是测试自己换了个人。
+USERNAME = "api_unittest"
+PASSWORD = "password123"
 
 
-def _guest_cookie() -> bytes:
-    """现签一次游客 cookie。**不能提到模块级常量**：那时 DSN 还没定下来。"""
+def _session_cookie() -> bytes:
+    """现开一条会话。**不能提到模块级常量**：那时 DSN 还没定下来。"""
     from app.auth import store as auth_store
-    return f"mm_guest={auth_store.sign_guest(GUEST_ID)}".encode()
+
+    user = auth_store.find_user(USERNAME)
+    if user is None:
+        user = auth_store.create_user(USERNAME, PASSWORD)
+    return f"mm_session={auth_store.open_session(user.id)}".encode()
 
 
 class ApiTest(unittest.TestCase):
@@ -44,7 +49,7 @@ class ApiTest(unittest.TestCase):
                      "method": method, "scheme": "http", "path": "/api" + path,
                      "raw_path": ("/api" + path).encode(), "query_string": b"",
                      "headers": [(b"content-type", b"application/json"),
-                                 (b"cookie", _guest_cookie())],
+                                 (b"cookie", _session_cookie())],
                      "client": ("127.0.0.1", 1), "server": ("test", 80)}
             await app(scope, receive, send)
             status = next(m["status"] for m in messages if m["type"] == "http.response.start")
