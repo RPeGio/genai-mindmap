@@ -81,23 +81,48 @@
 
           </section>
 
-          <!-- 左上工具条：撤销 / 重做 ｜ 视图档 -->
-          <div class="app-toolbar" role="toolbar" aria-label="画布工具">
-            <button class="app-tool" type="button" aria-label="撤销" title="撤销（Ctrl+Z）">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>
-            </button>
-            <button class="app-tool" type="button" aria-label="重做" title="重做（Ctrl+Shift+Z）" disabled>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg>
-            </button>
+          <!-- 左上那一丛：工具条在上、视野说明行在下 8px。
+               两块共用一个 flex 列容器，因为它们永远同进同退——
+               各写一个 `top` 的话，工具条在窄屏一换行，说明行就被压到它底下。 -->
+          <div class="app-tools">
 
-            <span class="app-tool-sep" aria-hidden="true"></span>
+            <!-- 工具条：五颗。撤销 / 重做 ｜ 适应宽度 / 全图 / 详情。
+                 朝向那四颗不在这里——`setDirection` 只对树型生效，
+                 鱼骨与流程图忽略它。它作为第三组出现在 08（树型时九颗），
+                 这一页画的是非树型形态，所以是五颗。
+                 详情紧挨着全图、不另起一组：它改变的是"右侧多一栏"，
+                 和"看整张还是看一条"是同一类事。
+                 「看」那三颗带文字：`适应宽度` 的图形原本是 ↔，与朝向组的
+                 「双向展开」同形，隔一条分隔线并排摆着分不出谁改视图谁改结构。 -->
+            <div class="app-toolbar" role="toolbar" aria-label="画布工具">
+              <button class="app-tool" type="button" aria-label="撤销" title="撤销（Ctrl+Z）">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>
+              </button>
+              <button class="app-tool" type="button" aria-label="重做" title="重做（Ctrl+Shift+Z）" disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg>
+              </button>
 
-            <button class="app-tool" type="button" aria-label="适应宽度" title="适应宽度" aria-pressed="true">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/><path d="M20 16v2a2 2 0 0 1-2 2h-2"/><path d="M8 20H6a2 2 0 0 1-2-2v-2"/></svg>
-            </button>
-            <button class="app-tool" type="button" aria-label="显示全图" title="显示全图" aria-pressed="false">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
-            </button>
+              <span class="app-tool-sep" aria-hidden="true"></span>
+
+              <button class="app-tool app-tool--label" type="button" aria-label="适应宽度" title="保证节点文字不小于 12 像素；装不下的部分拖动平移查看" aria-pressed="true">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v16"/><path d="M21 4v16"/><path d="M6 12h12"/><path d="m8.5 9.5-2.5 2.5 2.5 2.5"/><path d="M15.5 9.5 18 12l-2.5 2.5"/></svg>
+                <span class="lbl">适应宽度</span>
+              </button>
+              <button class="app-tool app-tool--label" type="button" aria-label="全图" title="整张图塞进视口（节点多时字会很小）" aria-pressed="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/><path d="M20 16v2a2 2 0 0 1-2 2h-2"/><path d="M8 20H6a2 2 0 0 1-2-2v-2"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg>
+                <span class="lbl">全图</span>
+              </button>
+              <button class="app-tool app-tool--label" type="button" aria-label="节点详情" title="节点详情" aria-pressed="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
+                <span class="lbl">详情</span>
+              </button>
+            </div>
+
+            <div class="app-viewrow">
+              <span>视野内 <span class="num seen">40</span> / <span class="num">136</span></span>
+              <button class="act" type="button">全部展开</button>
+            </div>
+
           </div>
 
           <!-- 右下缩放 -->
@@ -204,7 +229,9 @@
                  鱼骨与流程图忽略它。它作为第三组出现在 08（树型时九颗），
                  这一页画的是非树型形态，所以是五颗。
                  详情紧挨着全图、不另起一组：它改变的是"右侧多一栏"，
-                 和"看整张还是看一条"是同一类事。 -->
+                 和"看整张还是看一条"是同一类事。
+                 「看」那三颗带文字：`适应宽度` 的图形原本是 ↔，与朝向组的
+                 「双向展开」同形，隔一条分隔线并排摆着分不出谁改视图谁改结构。 -->
             <div class="app-toolbar" role="toolbar" aria-label="画布工具">
               <button class="app-tool" type="button" aria-label="撤销">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>
@@ -213,21 +240,22 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg>
               </button>
               <span class="app-tool-sep" aria-hidden="true"></span>
-              <button class="app-tool" type="button" aria-label="适应宽度" aria-pressed="true">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16"/><path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/></svg>
+              <button class="app-tool app-tool--label" type="button" aria-label="适应宽度" aria-pressed="true">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v16"/><path d="M21 4v16"/><path d="M6 12h12"/><path d="m8.5 9.5-2.5 2.5 2.5 2.5"/><path d="M15.5 9.5 18 12l-2.5 2.5"/></svg>
+                <span class="lbl">适应宽度</span>
               </button>
-              <button class="app-tool" type="button" aria-label="全图" aria-pressed="false">
+              <button class="app-tool app-tool--label" type="button" aria-label="全图" aria-pressed="false">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/><path d="M20 16v2a2 2 0 0 1-2 2h-2"/><path d="M8 20H6a2 2 0 0 1-2-2v-2"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg>
+                <span class="lbl">全图</span>
               </button>
-              <button class="app-tool" type="button" aria-label="节点详情" aria-pressed="false">
+              <button class="app-tool app-tool--label" type="button" aria-label="节点详情" aria-pressed="false">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
+                <span class="lbl">详情</span>
               </button>
             </div>
 
             <div class="app-viewrow">
-              <span>显示 <span class="num">40</span> / <span class="num">136</span></span>
-              <span class="dot" aria-hidden="true">·</span>
-              <span class="far">视野外 <span class="num">12</span></span>
+              <span>视野内 <span class="num seen">40</span> / <span class="num">136</span></span>
               <button class="act" type="button">全部展开</button>
             </div>
 
@@ -286,14 +314,18 @@
     <p><b>让位从字面量变成一个数。</b>现状是 <code>ChatDock.vue:1091</code> 写死
       <code>chat.open ? 'pr-4 min-[900px]:pr-[404px]' : 'pr-4'</code>——为了给右抽屉让位，
       把 404 写进了模板。这一版换成 <code>--composer-shift</code>：抽屉开时由外壳设成
-      <code>360px</code>，坞的<b>中线左移 shift/2</b>、宽度同步减掉整个 shift。<b>中线是往左走的</b>：
+      <code>400px</code>，坞的<b>中线左移 shift/2</b>、宽度同步减掉整个 shift。<b>中线是往左走的</b>：
       抽屉压在右边，坞要在"剩下那块"里重新居中。第一版这里写成了 <code>+</code>，坞整个右移、
       直接压到抽屉底下——截图上一眼就看出来了，所以第二行那一格现在是修好之后的样子。
       虚线是抽屉边缘。</p>
 
-    <p><b>左上工具条这一页是五颗：</b>撤销 / 重做 ｜ 适应宽度 / 全图 / 详情。图型切换、折叠全部、
-      导出这些<b>不在画布上</b>——它们要么是"整张图的操作"（进顶栏或抽屉），要么是"一次性动作"
-      （进菜单）。画布左上只放「我此刻在改什么 / 我正在看哪一块」，这两组东西。
+    <p><b>左上工具条这一页是五颗：</b>撤销 / 重做 ｜ 适应宽度 / 全图 / 详情。「看」那三颗带文字：
+      「适应宽度」原来的图形是 ↔，与朝向组的「双向展开」同形，隔着一条分隔线并排摆着，
+      一颗改视图、一颗改结构，读不出区别。这里换成<b>两条边界线 + 中间一段双向箭头</b>并加了字，
+      窄屏 640 以下再把字收回成图标。朝向组那四颗在 08 里用 <code>chevrons-*.svg</code>
+      的双人字——方向本身就是语义。图型切换、折叠全部、导出这些<b>不在画布上</b>——
+      它们要么是"整张图的操作"（进顶栏或抽屉），要么是"一次性动作"（进菜单）。
+      画布左上只放「我此刻在改什么 / 我正在看哪一块」，这两组东西。
       树型图还会多出第三组（四颗朝向），那一组在 08 里定——它只对树生效，所以这一页
       （非树型形态）不画。同一张工具条两页长度不同是有意的：它不是固定宽度的栏。</p>
 

@@ -88,6 +88,8 @@ node docs/previews/make-icons.mjs --check  # 只校验，过期退出 1
 | `reasoning.svg` | 深度思考（Lottie 导出，颜色写死，只能当遮罩用） |
 | `import.svg` / `export.svg` | 左抽屉脚上「导入… / 导出…」（遮罩，12px） |
 | `knowledge-base.svg` / `preference.svg` | 左抽屉脚上「知识库 / 偏好」（遮罩，12px） |
+| `chevrons-right.svg` / `chevrons-left.svg` | 画布工具条的「向右 / 向左展开」（遮罩，16px） |
+| `chevrons-down.svg` / `chevrons-up.svg` | 同上，「向下展开 / 双向展开」（遮罩，16px） |
 
 另有 `logo-source.png`（源图存档，应用不引用）。
 

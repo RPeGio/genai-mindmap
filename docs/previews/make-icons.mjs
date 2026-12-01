@@ -43,6 +43,14 @@ const ICONS = [
   ["export", "export.svg", "12px"],
   ["knowledge-base", "knowledge-base.svg", "12px"],
   ["preference", "preference.svg", "12px"],
+  // 画布工具条第三组：导图朝向。四颗都是双人字，方向只由朝向表达，
+  // 不用「箭头 + 一条轴」那种自造图形——自造图形会和视档组的「适应宽度」撞形，
+  // 两组隔一条分隔线并排摆着，用户读不出哪颗改视图、哪颗改结构。
+  // 16px：工具条按钮 28px，图标 16 是这一档的通用值（顶栏 32px 用 18）。
+  ["chevron-right", "chevrons-right.svg", "16px"],
+  ["chevron-left", "chevrons-left.svg", "16px"],
+  ["chevron-down", "chevrons-down.svg", "16px"],
+  ["chevron-up", "chevrons-up.svg", "16px"],
 ];
 
 function toDataUri(svg) {
