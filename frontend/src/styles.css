@@ -1592,6 +1592,14 @@ body {
   color: var(--color-ink);
 }
 
+/* 折的标签比右边那句状态深一档：一深一浅两段同色的灰字，读者会读成一句被折行
+ * 的长句（"账号 登录后导图存到自己名下"），而不是"标签 + 当前值"。 */
+.account-fold > summary .fold-label {
+  flex: none;
+  font-weight: 500;
+  color: var(--color-ink-soft);
+}
+
 /* 窄屏（<900）抽屉整宽：320 的抽屉放在 390 的屏上剩 70px，什么也干不了。整宽之后
  * 它就是一页，关掉才是回到画布。这条与右抽屉不同——右抽屉窄屏是整屏覆盖，
  * 由 `MessageFab` 那边管。 */

@@ -295,8 +295,15 @@ function onExportChange(event: Event): void {
           <span data-test="account-count" class="count">· 共 {{ store.maps.length }} 张</span>
         </p>
         <p v-if="store.listBusy" class="seg-empty">正在读取…</p>
+        <!--
+          这句要按登录状态分开写。同一个位置写同一句话，未登录的人读到的就是
+          "生成之后点保存就会出现在这里"——而保存对未登录的人是存到本机，不会
+          出现在这一段里。一句对一半人成立的承诺，比不写更糟。
+        -->
         <p v-else-if="!store.maps.length" class="seg-empty">
-          生成之后点顶栏的「保存」，这张图就会出现在这里。
+          {{ auth.isSignedIn
+            ? '生成之后点顶栏的「保存」，这张图就会出现在这里。'
+            : '登录后，存到账号里的导图会出现在这里。' }}
         </p>
         <ul v-else class="map-list">
           <li
@@ -382,10 +389,15 @@ function onExportChange(event: Event): void {
       </div>
 
       <!-- 账号：收成一折。low 频率的动作常驻展开时，一屏 320 宽里那行"登录后导图
-           保存到自己名下"会和历史上两段抢注意力，而用户此刻要做的是打开一张图。 -->
+           保存到自己名下"会和历史上两段抢注意力，而用户此刻要做的是打开一张图。
+
+           标签要留着。上面那段虽然也叫「账号」，但那是**列表分段**（"我存了哪几张"），
+           这一折是**身份**（"这张图存到谁名下"）——两件事，只是撞了名字。之前把标签
+           去掉试着去重，结果这一行只剩一句没有主语的句子，看着像一段说明文字而不是
+           能点开的东西；可点性在这里比去重重要。 -->
       <details class="account-fold">
         <summary>
-          <span>账号</span>
+          <span class="fold-label">账号</span>
           <span class="truncate">{{ authHint }}</span>
         </summary>
         <AuthPanel />
