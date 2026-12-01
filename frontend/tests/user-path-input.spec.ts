@@ -60,7 +60,7 @@ const ACTIONS: ActionPoint[] = [
 
   // 导图
   { name: '打开历史与更多操作', where: '顶栏', locator: { selector: '[data-test="history-toggle"]' } },
-  { name: '保存', where: '历史抽屉', locator: { text: '保存' } },
+  { name: '保存', where: '顶栏（也在历史抽屉里）', locator: { text: '保存' } },
   { name: '新建', where: '历史抽屉', locator: { text: '新建' } },
   { name: '打开', where: '历史抽屉（历史导图列表）', locator: { selector: '[title^="打开「"]' } },
   { name: '打开列表弹窗', where: '历史抽屉', locator: { selector: '[data-test="history-open-list"]' } },

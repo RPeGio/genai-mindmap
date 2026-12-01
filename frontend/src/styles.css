@@ -1171,6 +1171,468 @@ body {
   }
 }
 
+/* ============================================================================
+ * AuthView —— 登录 / 注册，一个页面两态。
+ *
+ * 这一屏只有五件东西：左上一条返回、一张 420px 卡片、卡片里的两段控件
+ * （分段选择 + 表单）、一条可能存在的辅助行、一条可能存在的错误行。
+ *
+ * **没有「为什么要注册」的段落。** 用户点开这一页是因为他已经决定了，
+ * 那时任何说服性文字都是在拖慢他；而没决定的人刚才在欢迎页，那里有一个
+ * 「免费体验」的状态条。
+ *
+ * 与预览站 `docs/previews/auth.css` 的差别只有一处：预览站把顶栏当作外层容器、
+ * `.auth-page` 只占顶栏以下；实现里 `.auth-page` 是根节点，所以它自己排成
+ * 一列（顶栏 + `.auth-body`），图案与表单在 `.auth-body` 里做两列。其余逐条对应，
+ * 改一份就会分叉。
+ * ========================================================================= */
+
+/* —— 整屏：左图右表单，顶栏占一列 ——
+ *
+ * `100svh` 而不是 `100vh`：移动端地址栏收起时 `100vh` 不变，底部会被裁掉一条。 */
+.auth-page {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  min-height: 100svh;
+  background: var(--color-white);
+}
+
+/* —— 图案与表单的那两列 ——
+ *
+ * 三层，自下而上：白底 → 图案（50%）→ 表单。
+ * 白底是有意的：图案自己很亮（底色 ≈ #92db1b），50% 压在白上会淡成
+ * 一层浅绿的水洗感，正好只做质感、不抢表单。
+ *
+ * 两列都是 `minmax(0, 1fr)`：`1fr` 的默认最小宽度是 auto，卡片撑到 420 时
+ * 会把右列顶宽、左列被压扁，两半看起来就不对称了。 */
+.auth-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  background: var(--color-white);
+}
+
+/* —— 图案层：整页贴满、缩一倍再平铺的材质图 ——
+ *
+ * 它**铺在整页底下**（`inset: 0`），表单那一列压在它的右半边之上。
+ * 所以 `.auth-page` 是 grid，而这一层是绝对定位的——两者不是同一套定位。
+ *
+ * **铺法是"缩一倍、铺四张"，不是 cover。** 一整张 1691×930 的宽图塞进
+ * 半屏只能看见一多半，节点被放大到拇指大，读起来是一张"图"；
+ * 缩到 50%×50% 后屏上正好四张，节点回到指甲盖大小，读起来是"一层布"。
+ *
+ * **不透明度 30%。** 白底会把图整体提亮一档，再压到 30% 是
+ * "只剩一层淡绿纸纹"的那一档——退到几乎读不出节点形状，但又不是白板。 */
+.auth-aside {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  background-image: url("/brand/auth-texture.webp");
+  background-size: 50% 50%;
+  background-position: 0 0;
+  background-repeat: repeat;
+  opacity: 0.3;
+
+  /* 装饰层不参与命中测试：它铺满整页，留着指针就是一整页的透明捕捉面。 */
+  pointer-events: none;
+}
+
+/* —— 右：表单列 ——
+ * 卡片在列内水平居中、垂直居中；返回那条绝对定位在本列左上角，
+ * 而不是整页左上角——整页左上角落在图案最亮的那一块上，那行灰字会消失。
+ *
+ * `grid-column: 2` 是**必须显式写的**：图案层绝对定位、不占格，
+ * 这一列成了网格里唯一的流内元素，不指定就会被放进第 1 格。
+ *
+ * **这一列必须有不透明白底**，且要压到图案之上（`z-index: 1`）：
+ * 否则 50% 的图会透上来，白底变成一层绿纱，输入框的框线立刻糊掉。
+ *
+ * **左侧一道向外的阴影**：两半的交界原本是"深绿 vs 白"的对比，白底一换，
+ * 交界就只剩"浅绿纹理 vs 纯白"，既弱又像图被裁断。这道影把右列读成
+ * 一张压在纹理上的纸——它必须**向外**投（`x` 为负）。 */
+.auth-main {
+  position: relative;
+  z-index: 1;
+  grid-column: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+  padding: 24px;
+  background: var(--color-white);
+  box-shadow: -24px 0 48px -24px rgb(15 23 42 / 0.18);
+}
+
+/* —— 标题：两列表单之上的一句话 ——
+ *
+ * 它是这一页唯一的"热情"：欢迎使用，然后是产品名。两态共用，不随
+ * 登录 / 注册变——换了模式就换一句欢迎语，等于在两态之间暗示
+ * "你是第一次来"与"你是老用户"，而这一页自己并不知道这件事。
+ *
+ * 28px 而不是欢迎页的 40px（`--text-display`）：`--text-display` 全仓
+ * 只有一处，是欢迎页的大标题；这里再用一次，两屏就都不"大"了。 */
+.auth-title {
+  margin: 0 0 22px;
+  font-size: var(--text-xl);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: var(--color-ink);
+  text-align: center;
+}
+
+/* 卡片与标题同一个宽度上限：两者左边缘对齐，读起来是一个整体。 */
+.auth-panel {
+  width: 100%;
+  max-width: 420px;
+}
+
+/* —— 左上：唯一的解释性文字 ——
+ * 它「解释」了返回之后会怎样（以游客身份继续），但它同时是一个能点的动作。
+ * 删掉之后用户会以为"返回 = 退出登录"或"返回 = 必须登录"。
+ *
+ * 绝对定位在**右列**（`.auth-main`）的左上角，不是整页左上角。
+ * 颜色是 `--color-ink-mute`：右列是白底，灰字压白底是 4.7:1，
+ * 它是一条退路，不该和标题一样亮。 */
+.auth-back {
+  position: absolute;
+  left: 24px;
+  top: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px 0 4px;
+  border-radius: var(--radius-control);
+  font-size: var(--text-xs);
+  color: var(--color-ink-mute);
+  text-decoration: none;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.auth-back:hover {
+  background: var(--color-hover);
+  color: var(--color-ink);
+}
+
+.auth-back:focus-visible {
+  outline: 2px solid var(--color-accent-deep);
+  outline-offset: 1px;
+}
+
+/* 内联 SVG（lucide）没有自带尺寸时按 300×150 的替换尺寸占位，
+ * 会把旁边那行字挤走——所以这里标高宽，`flex: none` 也不许它被压。 */
+.auth-back svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  stroke-width: 1.75;
+}
+
+/* —— 卡片 ——
+ * 420px：两个字段 + 一颗主按钮在 360 上已经挤，480 以上就空。
+ * 圆角 14（`--radius-panel`）而不是卡片的 10：这一张是「面板」，它浮在
+ * 页面中央、四周留白很大，10 的圆角在大留白里显得钝。
+ *
+ * 底色是**不透明白**，而不是玻璃。做半透明会立刻变成"毛玻璃卡片"——
+ * 那是工作页组合器的语言，属于"你正在编辑的东西浮在画布上"。
+ * 登录卡片不属于那个场景：它是一张表单，用户要读字、要看清框线。
+ *
+ * 白底压白底，光靠阴影分不出边界，所以边框用 `--color-line` 是**必须的**：
+ * 阴影只负责"浮起"，边界必须由那一道 1px 给出来。 */
+.auth-card {
+  width: 100%;
+  max-width: 420px;
+  padding: 24px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-panel);
+  background: var(--color-white);
+  box-shadow: var(--shadow-panel);
+}
+
+/* —— 分段控件：登录 / 注册 ——
+ * 一个槽里两个等宽的块，选中那块是白底 + 细阴影。**不是 tab 下划线**：
+ * 下划线暗示"这两块是同一个东西的两页文档"，而登录与注册是两个动作，
+ * 它们之间是切换而不是翻页。
+ *
+ * 槽本身是灰的（`--color-canvas`），选中的块是白的——这样"选中"不需要
+ * 额外的描边或颜色，只靠明度差，看起来更安静。 */
+.auth-modes {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  margin-bottom: 20px;
+  border-radius: 9px;
+  background: var(--color-canvas);
+  border: 1px solid var(--color-line);
+}
+
+.auth-mode {
+  flex: 1;
+  height: 30px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--color-ink-mute);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+
+.auth-mode:hover {
+  color: var(--color-ink);
+}
+
+.auth-mode[aria-selected="true"] {
+  background: var(--color-white);
+  color: var(--color-ink);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.08);
+}
+
+.auth-mode:focus-visible {
+  outline: 2px solid var(--color-accent-deep);
+  outline-offset: 1px;
+}
+
+/* —— 字段 ——
+ * 标签在框上方，12px。不做浮动标签：那个模式在"已填/未填"之间有一堆
+ * 过渡状态，而这一页只有两个字段，没有值得省下的垂直空间。
+ *
+ * 高度 40 而不是顶栏控件的 32：这是一张表单的主交互，32 在 420px 的卡片里
+ * 显得像设置面板里的一行，而不是"现在请你输入"。 */
+.auth-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.auth-field + .auth-field {
+  margin-top: 14px;
+}
+
+.auth-label {
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  color: var(--color-ink-soft);
+}
+
+.auth-input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 8px;
+  background: var(--color-white);
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--color-ink);
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.auth-input::placeholder {
+  color: #94a3b8;
+}
+
+/* 焦点环：与组合器同一套（`accent-deep` 42% 描边 + 3px 12% 外环）。
+ * 3px 在这里可以，因为输入框是直角矩形、四周留白充足；组合器那边减到 2px
+ * 是因为卡片本身已经是圆角玻璃，再加一道厚环会压过卡片的形。 */
+.auth-input:focus {
+  outline: none;
+  border-color: rgb(53 97 0 / 0.42);
+  box-shadow: 0 0 0 3px rgb(53 97 0 / 0.12);
+}
+
+.auth-input:disabled {
+  background: var(--color-canvas);
+  color: var(--color-ink-mute);
+}
+
+/* 密码框的「显示」。放在框内右侧，用文字不用图标：
+ * 一只眼睛在 40px 的框里和浏览器的密码管理器图标长得太像。 */
+.auth-pass-wrap {
+  position: relative;
+  display: block;
+}
+
+.auth-pass-wrap .auth-input {
+  padding-right: 56px;
+}
+
+/* 这一行是**能点**的东西，`--color-ink-soft` 而不是 `--color-ink-mute`：
+ * 同一行左边的 placeholder 就是 mute，两者一个色号，用户会以为「显示」
+ * 也是灰掉的提示文字。 */
+.auth-reveal {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-2xs);
+  color: var(--color-ink-soft);
+  cursor: pointer;
+}
+
+.auth-reveal:hover {
+  background: var(--color-hover);
+  color: var(--color-ink);
+}
+
+.auth-reveal:focus-visible {
+  outline: 2px solid var(--color-accent-deep);
+  outline-offset: 1px;
+}
+
+/* —— 提示槽：一条，不是两条 ——
+ * 里面要么是密码规则、要么是错误，**永远不会同时出现**。
+ * 分成两个各占 20px 的槽，中间就会横出一条 40px 的空白，看起来像表单断了一截。
+ *
+ * 20px 是写死的：这条字出现与消失时，下面那颗按钮**不许跳**。
+ * 20 = 6px 上间距 + 一行 12px/1.5 的字，刚好。
+ *
+ * 模板里也不许写两个 `v-if` 元素：后者会让"换状态"变成"换 DOM"，
+ * 高度靠各自的内容和内边距去凑，两边总有 1px 对不上。 */
+.auth-msg {
+  min-height: 20px;
+  padding-top: 6px;
+  margin: 0;
+  font-size: var(--text-2xs);
+  line-height: 1.5;
+}
+
+/* 密码规则：**只在「注册态 + 已经输入 + 还不够长」时出现**。
+ * 一进页面就把规则铺开，是在用户还没开始之前先给一条失败条件。
+ * 用 `--color-warn` 而不是红：还没提交过，这不算错，只是一条"还不够"。 */
+.auth-msg.is-hint {
+  color: var(--color-warn);
+}
+
+/* 错误：直接放后端 `ApiError.message`，**不套「操作失败：」前缀**。
+ * 后端那几句（「这个账号名已经有人用了，换一个。」）本身就是完整的人话。
+ *
+ * 颜色用 `--color-danger` 而不是更亮的红：这一行离主按钮只有 14px，
+ * 更亮的红会把按钮的注意力抢走——而这时用户最该做的事是改字段、再点一次。 */
+.auth-msg.is-error {
+  color: var(--color-danger);
+}
+
+/* —— 主按钮 ——
+ * 近黑满宽 40。**不是**品牌绿：这一页只有一个动作，那个动作用全站最强的
+ * 对比度（近黑 vs 白）来标，而不是用"我们的品牌色"。
+ *
+ * 上间距 6 而不是 14：上面那条提示槽已经占着 20px 的固定高度，
+ * 它是空的但**位置是在的**。两者相加 26 才是这一处该有的呼吸量。 */
+.auth-submit {
+  width: 100%;
+  height: 40px;
+  margin-top: 6px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--color-ink);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--color-white);
+  cursor: pointer;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+
+.auth-submit:hover:not(:disabled) {
+  background: #1e293b;
+}
+
+.auth-submit:active:not(:disabled) {
+  background: #020617;
+}
+
+.auth-submit:focus-visible {
+  outline: 2px solid var(--color-accent-deep);
+  outline-offset: 2px;
+}
+
+/* 空字段时禁用。**不用** `opacity: .4` 那种"变幽灵"的做法，也**不用**
+ * 浅底 + 白字：白字压在 #cbd5e1 上只有 1.5:1，那已经不是"未启用"，
+ * 而是"字看不清"。灰底 + 深灰字（#64748b on #e2e8f0 ≈ 4.3:1）读起来是
+ * "还没轮到它"，同时仍然是完整可读的两个字。 */
+.auth-submit:disabled {
+  background: var(--color-line);
+  color: var(--color-ink-mute);
+  cursor: default;
+}
+
+/* —— 900 以下：单列，图案整块撤掉 ——
+ *
+ * 窄屏上没有"左右两半"可区分，图案就只剩"给一张要读字的表单当底"这一个作用，
+ * 而那个作用在手机上是有害的——卡片窄到贴边，背后一片高频纹理既压不住卡片
+ * 边线，也让"这是一张要填的表"读起来像张海报。
+ *
+ * 所以这一档**整块不显示**（`display: none`，不是降透明度）：降透明度仍然
+ * 要为一层看得见的东西去调整标题、返回条、卡片边线的颜色，省不掉一点事。 */
+@media (max-width: 899px) {
+  .auth-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* 单列之后只剩第 1 格，上面那条 `grid-column: 2` 会把表单顶到一行
+   * 只存在于想象中的第 2 列去——浏览器会隐式新建一列，页面直接横向溢出。 */
+  .auth-main {
+    grid-column: 1;
+    padding: 24px 20px;
+
+    /* 投影随图案一起去掉：它原本是"纸压在纹理上"的分界，
+     * 纹理没了，这道影就投在一整页纯白上，只会脏掉左侧一条。 */
+    background: var(--color-white);
+    box-shadow: none;
+  }
+
+  .auth-aside {
+    display: none;
+  }
+}
+
+/* —— 640 以下：手机贴边 ——
+ * 返回那条挪回**流里**：宽屏上它绝对定位在列角，那是因为列高足够；
+ * 手机上列高刚好等于内容高度，它压下去就会盖住标题。
+ *
+ * 内容仍然垂直居中：这一屏只有一张卡片，垂直居中时它落在人眼第一眼的位置；
+ * 顶排会把它顶到顶栏底下，而下方留出一整片空白，看起来像没加载完。 */
+@media (max-width: 640px) {
+  .auth-main {
+    justify-content: center;
+    padding: 16px 16px 24px;
+  }
+
+  /* 返回那条进了流之后，它与标题之间就只剩各自的边距。8px 在 390 上
+   * 读起来是"两行字挨在一起"，而它们不是一组（一条是退路，一条是标题）。 */
+  .auth-back {
+    position: static;
+    align-self: flex-start;
+    margin-bottom: 16px;
+  }
+
+  .auth-title {
+    margin-bottom: 18px;
+    font-size: var(--text-lg);
+  }
+
+  .auth-card {
+    padding: 20px;
+  }
+}
+
 /*
  * 节点语义色的调色板。
  *

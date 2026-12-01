@@ -6,6 +6,7 @@ import App from '../src/views/AppView.vue';
 import type { MindMapContent } from '../src/api/types';
 import { textSource } from '../src/sources/input';
 import { useChatStore } from '../src/stores/chat';
+import { useAuthStore } from '../src/stores/auth';
 import { useMindMapStore } from '../src/stores/mindmap';
 import { useSourcesStore } from '../src/stores/sources';
 import { isPrefsRequest, prefsReply } from './helpers/prefs-stub';
@@ -66,8 +67,7 @@ function mountApp(): VueWrapper {
   return wrapper;
 }
 
-function drawerOpen(wrapper: VueWrapper): boolean {
-  const style = wrapper.get('[data-test="history-drawer"]').attributes('style') ?? '';
+function drawerOpen(wrapper: VueWrapper): boolean {  const style = wrapper.get('[data-test="history-drawer"]').attributes('style') ?? '';
   return !style.includes('display: none');
 }
 
@@ -77,7 +77,7 @@ afterEach(() => {
 });
 
 describe('瘦顶栏', () => {
-  it('只有三件东西：☰、标题、+', async () => {
+  it('只有五件东西：☰、标题、保存、新对话、设置（加身份那一颗）', async () => {
     stubFetch();
     const wrapper = mountApp();
     await flushPromises();
@@ -86,14 +86,25 @@ describe('瘦顶栏', () => {
     // 数的是**顶栏有哪些动作**，不是"实现里有几个 button 标签"。
     // 这两种口径在加一个入口时会分叉：前者要问"这个新动作该不该在顶栏"，
     // 后者只会变成一条"数目变了，改数字"的噪音。所以按 `data-test` 数。
+    //
+    // 从三件变五件的那一次，量的正是"该不该"：`☰` 是唯一通往历史与导入导出的门，
+    // 它必须在一条视野里；「保存」原来要 `☰` →「操作」→「保存」三步、前面还铺着
+    // 26 条历史，1440×900 首屏根本看不到——一张图有没有存过是这个应用第二常问的
+    // 问题，它得常驻。身份那一颗**不算动作**：游客态它是一个链接，账号态它只有
+    // 一项「退出登录」，所以它有自己的 `data-test` 而不在上面这条选择器里。
     const actions = header.findAll('[data-test="history-toggle"], '
-      + '[data-test="open-settings"], [data-test="new-run"]');
-    expect(actions).toHaveLength(3);
-    expect(header.findAll('button')).toHaveLength(3);
-    expect(header.find('input#title').exists()).toBe(true);
+      + '[data-test="topbar-save"], [data-test="new-run"], [data-test="open-settings"]');
+    expect(actions).toHaveLength(4);
+    expect(header.findAll('input#title')).toHaveLength(1);
+    // 身份那一颗在**未识别**态不渲染（`/me` 还没回来的那一帧、以及没装路由的测试里），
+    // 所以这里断的是"没认出来就不摆一颗没意义的按钮"，不是"它一直在"。
+    // 游客态与账号态各自渲染什么，见 `auth-view.spec.ts`。
+    expect(useAuthStore().kind).toBe('anonymous');
+    expect(header.find('[data-test="topbar-identity"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="history-toggle"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="open-settings"]').exists()).toBe(true);
-    expect(wrapper.get('[data-test="new-run"]').text()).toBe('+');
+    // 「新对话」从一颗 `+` 变成一个图标 + 一行字（窄屏才收成图标）。
+    expect(wrapper.get('[data-test="new-run"]').text()).toContain('新对话');
 
     // 原来那一排一个都不在顶栏里了（它们进了抽屉，见下一组用例）
     expect(header.text()).not.toContain('知识库');

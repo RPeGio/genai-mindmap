@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+// 顶栏与画布控件的图标。**不用字符当图标**（`☰` / `+` / `↑`）：字符在不同字体下
+// 的基线、粗细、留白都不一样，排在一排按钮里永远对不齐。例外是组合器提交按钮的
+// `↑`——那是形态的一部分，不是图标。
+import { PanelLeft, Plus, Save, Settings, User } from '@lucide/vue';
 
 import MindMapCanvas from '../canvas/MindMapCanvas.vue';
 import type { Direction } from '../canvas/layout/tidy';
@@ -25,6 +29,8 @@ import { displayBody, bodySource, useMindMapStore } from '../stores/mindmap';
 import { useChatStore } from '../stores/chat';
 import { useSourcesStore } from '../stores/sources';
 import { usePrefsStore } from '../stores/prefs';
+import { useAuthStore } from '../stores/auth';
+import { useRouter } from 'vue-router';
 import { resolveRefs, type ResolvedRef } from '../mindmap/refs';
 import { agentDetailVisible } from '../mindmap/run-status';
 import { EDGE_KINDS, EDGE_KIND_LABELS, NODE_COLORS, NODE_COLOR_LABELS } from '../mindmap/edits';
@@ -34,6 +40,46 @@ import { containerNoun, kindOf, topBranchesOf } from '../mindmap/shape';
 const store = useMindMapStore();
 const chat = useChatStore();
 const sources = useSourcesStore();
+const auth = useAuthStore();
+const router = useRouter();
+
+/**
+ * 身份那一颗的展开态：只装一项「退出登录」。
+ *
+ * 展开一个只有一项的菜单看起来多余，但那一项是**破坏性**的（退出之后游客态
+ * 看不到自己的图），做成"点名字直接退出"会让一次误点丢掉视野。展开之后
+ * 要再点一次，这一次点击就是确认。
+ */
+const identityOpen = ref(false);
+
+function goAuth(): void {
+  // `useRouter()` 在 `mount(AppView)` 的用例里拿到的是 `undefined`（那些用例不装路由）。
+  // 那不是缺陷，是"这一屏没有地址栏"——直接访问 `/auth` 这条路径在真机上才有意义，
+  // 所以这里静默返回，而不是让一个没人点的按钮把整棵组件树炸掉。
+  void router?.push({ name: 'auth' });
+}
+
+async function signOut(): Promise<void> {
+  identityOpen.value = false;
+  await auth.signOut();
+}
+
+/**
+ * 保存按钮的悬停提示：它得回答"为什么这颗不能点"，而不是只写"保存"。
+ *
+ * **不只是 `dirty` 才可点。** 一开始写成"没有改动就禁用"，结果把
+ * `user-path-input` 与 `app.spec` 的两条用例点掉了：示例树（`preview`）
+ * 与刚打开的一张图都是 `dirty === false`，而"把它存成一条新记录"正是
+ * 用户此刻要做的事——`preview` 的注释写得很清楚，示例图 `mapId = null`，
+ * 第一次保存走的是 `createMindMap`。按 `dirty` 禁按钮等于替用户决定
+ * "这张不许存"。所以只在**没有图**或**正在存**时禁。
+ */
+const saveTitle = computed(() => {
+  if (!store.content) return '还没有导图';
+  if (store.saving) return '保存中…';
+  if (!store.dirty) return '保存这张导图';
+  return '保存这张导图（Ctrl+S）';
+});
 
 /**
  * 选中节点的引用，解析成"能直接画"的形状。
@@ -1298,21 +1344,19 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
       版本号 / 来历徽章）一件没少，全搬进了 `HistoryDrawer`——每一件都还能找到，只是
       不再天天占着一条横边。顶栏的高度因此从 ~44px 降到 48px 以内，画布多出一整条宽。
     -->
-    <header class="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3">
+    <header class="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-line bg-white px-3">
       <div class="flex min-w-0 flex-1 items-center gap-2">
         <button
           type="button"
           data-test="history-toggle"
-          class="shrink-0 rounded-md border border-slate-200 px-2 py-1 text-slate-600 hover:bg-slate-50"
+          class="grid h-8 w-8 shrink-0 place-items-center rounded-control text-ink-soft hover:bg-hover hover:text-ink"
           :aria-expanded="historyOpen"
           aria-controls="history-drawer"
           aria-label="历史导图与更多操作"
           title="历史导图与更多操作"
           @click="toggleHistory"
         >
-          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-            <path d="M4 6h16M4 12h16M4 18h16" stroke-linecap="round" />
-          </svg>
+          <PanelLeft :size="18" :stroke-width="1.75" aria-hidden="true" />
         </button>
         <!-- 标题就是那个"当前图名"，点进去直接改名（#title 一直是同一个输入框）。 -->
         <input
@@ -1320,7 +1364,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
           :value="store.content?.title ?? ''"
           :placeholder="store.content ? '' : '新对话'"
           :disabled="!store.content"
-          class="min-w-0 flex-1 truncate rounded border border-transparent bg-transparent px-1 py-0.5 text-sm font-medium text-slate-800 outline-none hover:border-slate-200 focus:border-slate-400 disabled:text-slate-400"
+          class="h-8 min-w-0 max-w-[420px] flex-1 truncate rounded-control border border-transparent bg-transparent px-2.5 text-center text-sm font-medium text-ink outline-none placeholder:text-left placeholder:text-ink-mute hover:bg-hover focus-visible:border-line-strong focus-visible:bg-white focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent-deep disabled:text-ink-mute"
           aria-label="导图标题"
           @input="onTitleInput"
           @change="commitTitle"
@@ -1328,34 +1372,99 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
         />
       </div>
       <!--
-        模型设置入口：一个齿轮。
-        图标不带文字，顶栏的可见文字仍是"☰ / 图名 / +"——顶栏不能被一格格按钮撑长
-        这个取舍没变，见 `frontend/tests/shell-actions.spec.ts` 里按 `data-test` 数
-        "顶栏有哪些动作"的那条用例。
+        右侧四颗，顺序固定：保存 / 新对话 / 设置 / 身份。
+
+        **「保存」从抽屉搬回来了。** 它原来要 `☰` →「操作」→「保存」三步，
+        前面还铺着 26 条历史——1440×900 的首屏根本看不到。一张图有没有存过，
+        是这个应用里第二常问的问题（第一是"生成完了吗"），它得在一条视野里。
+
+        每颗都带 `title`：图标按钮不带标签时，悬停提示是它唯一的解释。
       -->
-      <button
-        type="button"
-        data-test="open-settings"
-        class="shrink-0 rounded-md border border-slate-200 px-2 py-1 text-slate-600 hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
-        :aria-expanded="settingsOpen"
-        aria-haspopup="dialog"
-        aria-label="模型设置"
-        title="模型设置（服务地址 / 密钥 / 模型名，改完立即生效）"
-        @click="settingsOpen = !settingsOpen"
-      >
-        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-          <circle cx="12" cy="12" r="3" />
-          <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.11a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.11a1.7 1.7 0 0 0 1.55-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.11a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.11a1.7 1.7 0 0 0-1.49 1z" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
-      </button>
-      <button
-        type="button"
-        data-test="new-run"
-        class="shrink-0 rounded-md bg-slate-900 px-2.5 py-1 text-xs text-white hover:bg-slate-800"
-        aria-label="新对话"
-        title="新对话（清空画布，开新的一轮）"
-        @click="newConversation"
-      >+</button>
+      <div class="flex shrink-0 items-center gap-0.5">
+        <span
+          v-if="store.dirty && store.content"
+          class="mr-1.5 hidden text-2xs text-warn min-[1280px]:inline"
+          data-test="save-hint"
+        >未保存</span>
+        <button
+          type="button"
+          data-test="topbar-save"
+          class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-control px-2.5 text-xs text-ink-soft hover:bg-hover hover:text-ink disabled:text-[#94a3b8]"
+          :disabled="!store.content || store.saving"
+          :title="saveTitle"
+          aria-label="保存"
+          @click="saveNow"
+        >
+          <Save :size="16" :stroke-width="1.75" aria-hidden="true" />
+          <span class="hidden min-[1280px]:inline">保存</span>
+        </button>
+        <button
+          type="button"
+          data-test="new-run"
+          class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-control bg-(--color-ink) px-3 text-xs font-medium text-white hover:bg-[#1e293b] active:bg-[#020617]"
+          aria-label="新对话"
+          title="新对话（清空画布，开新的一轮）"
+          @click="newConversation"
+        >
+          <Plus :size="16" :stroke-width="1.75" aria-hidden="true" />
+          <span class="hidden min-[1280px]:inline">新对话</span>
+        </button>
+        <button
+          type="button"
+          data-test="open-settings"
+          class="grid h-8 w-8 shrink-0 place-items-center rounded-control text-ink-soft hover:bg-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent-deep"
+          :aria-expanded="settingsOpen"
+          aria-haspopup="dialog"
+          aria-label="模型设置"
+          title="模型设置（服务地址 / 密钥 / 模型名，改完立即生效）"
+          @click="settingsOpen = !settingsOpen"
+        >
+          <Settings :size="18" :stroke-width="1.75" aria-hidden="true" />
+        </button>
+        <span class="mx-1 h-5 w-px shrink-0 bg-line" aria-hidden="true" />
+        <!--
+          身份三态：游客＝「登录」按钮（→ `/auth`）；账号＝名字，点开一项「退出登录」；
+          未识别＝不渲染。**不做下拉菜单**——那里只有一项，做菜单只多一层点击。
+        -->
+        <div v-if="auth.kind !== 'anonymous'" class="relative shrink-0">
+          <button
+            v-if="auth.isSignedIn"
+            type="button"
+            data-test="topbar-identity"
+            data-kind="user"
+            class="inline-flex h-8 max-w-[180px] items-center gap-1.5 rounded-control px-2.5 text-xs text-ink-soft hover:bg-hover hover:text-ink"
+            :aria-expanded="identityOpen"
+            :title="`${auth.label}（点击退出登录）`"
+            @click="identityOpen = !identityOpen"
+          >
+            <User :size="16" :stroke-width="1.75" aria-hidden="true" />
+            <span class="truncate">{{ auth.label }}</span>
+          </button>
+          <button
+            v-else
+            type="button"
+            data-test="topbar-identity"
+            data-kind="guest"
+            class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-control border border-line-strong bg-white px-2.5 text-xs text-ink-soft hover:bg-hover hover:text-ink"
+            title="登录后导图保存到自己名下"
+            @click="goAuth()"
+          >
+            <User :size="16" :stroke-width="1.75" aria-hidden="true" />
+            <span class="hidden min-[1280px]:inline">登录</span>
+          </button>
+          <div
+            v-if="identityOpen && auth.isSignedIn"
+            data-test="topbar-sign-out"
+            class="absolute right-0 top-[calc(100%+6px)] z-50 w-32 rounded-card border border-line bg-white p-1 shadow-panel"
+          >
+            <button
+              type="button"
+              class="w-full rounded-control px-2 py-1.5 text-left text-xs text-ink-soft hover:bg-hover hover:text-ink"
+              @click="signOut"
+            >退出登录</button>
+          </div>
+        </div>
+      </div>
     </header>
 
     <main class="relative flex min-h-0 flex-1">

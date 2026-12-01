@@ -206,15 +206,19 @@ describe('顶栏入口', () => {
     await flushPromises();
 
     const header = wrapper.get('header');
-    // 顶栏现在有三个动作：`☰`、齿轮、`+`。这条口径在 `shell-actions.spec.ts` 里按
-    // `data-test` 数（数的是"有哪些动作"，不是"有几个 button 标签"）。
-    expect(header.findAll('button')).toHaveLength(3);
+    // 顶栏现在有四个动作：`☰`、保存、新对话、齿轮（外加身份那一颗，它在未识别态
+    // 不渲染）。这条口径在 `shell-actions.spec.ts` 里按 `data-test` 数
+    // （数的是"有哪些动作"，不是"有几个 button 标签"）。
+    const actions = header.findAll('[data-test="history-toggle"], [data-test="topbar-save"], '
+      + '[data-test="new-run"], [data-test="open-settings"]');
+    expect(actions).toHaveLength(4);
     const toggle = wrapper.get('[data-test="open-settings"]');
     expect(toggle.element.tagName).toBe('BUTTON');
     expect(toggle.attributes('aria-label')).toBe('模型设置');
     expect(toggle.attributes('aria-haspopup')).toBe('dialog');
-    // 齿轮没有可见文字：顶栏的可见文字仍是"☰ / 图名 / +"（见 shell-actions 那条
-    // `not.toContain('知识库')` 一类断言）。
+    // 齿轮没有可见文字：图标本身 `aria-hidden`，可读名字只来自 `aria-label`。
+    // （`text()` 为空是这一条的全部意义——图标不带标签时，`aria-label` 是它唯一的
+    // 可读名字，删掉它这颗按钮对读屏就是一串空白。）
     expect(toggle.text()).toBe('');
   });
 

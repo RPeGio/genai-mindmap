@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router';
 
 import AppView from '../views/AppView.vue';
+import AuthView from '../views/AuthView.vue';
 import WelcomeView from '../views/WelcomeView.vue';
 import { useAuthStore } from '../stores/auth';
 
@@ -48,6 +49,7 @@ export const routes: RouteRecordRaw[] = [
   },
   { path: '/welcome', name: 'welcome', component: WelcomeView },
   { path: '/app', name: 'app', component: AppView },
+  { path: '/auth', name: 'auth', component: AuthView },
   { path: '/:path(.*)', redirect: { name: 'root' } },
 ];
 
