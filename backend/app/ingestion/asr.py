@@ -248,7 +248,13 @@ def _recognize_lane(pieces: list[bytes], rate: int) -> dict:
 
 
 def _lane_similarity(left: bytes, right: bytes, step: int = 97) -> float:
-    """两路波形抽样后的皮尔逊相关系数，1.0 表示同一份内容。"""
+    """两路波形抽样后的皮尔逊相关系数，1.0 表示同一份内容。
+
+    **有一路没起伏时不能答 1.0**：那一路要么是静音、要么被压成常量，此时
+    相关系数的分母是 0，数学上没有定义。答"相同"会让 `transcribe` 只留一路，
+    于是"左声道铺底噪、右声道是主说话人"这种输入会把内容整段丢掉。所以只在
+    **两路都没起伏**（都静音）时才认作相同，否则判不同——走降混，两路信号都留着。
+    """
     a = array.array("h")
     b = array.array("h")
     a.frombytes(left[: len(left) // 2 * 2])
@@ -265,8 +271,9 @@ def _lane_similarity(left: bytes, right: bytes, step: int = 97) -> float:
     cov = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys))
     var_x = sum((x - mean_x) ** 2 for x in xs)
     var_y = sum((y - mean_y) ** 2 for y in ys)
-    denom = math.sqrt(var_x * var_y)
-    return cov / denom if denom else 1.0
+    if var_x <= 0 or var_y <= 0:
+        return 1.0 if var_x <= 0 and var_y <= 0 else 0.0
+    return cov / math.sqrt(var_x * var_y)
 
 
 def _nearly_identical(left: bytes, right: bytes, step: int = 97) -> bool:

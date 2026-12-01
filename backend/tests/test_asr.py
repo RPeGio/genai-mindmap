@@ -254,6 +254,25 @@ class StereoTest(unittest.TestCase):
         right = [value + rng.randint(-3000, 3000) for value in [900, -1200, 1500] * 800]
         self.assertFalse(asr._nearly_identical(array_h(left), array_h(right)))
 
+    def test_nearly_identical_rejects_one_silent_lane(self):
+        """一路静音一路有声，绝不能判"相同"。
+
+        静音那路的方差是 0，相关系数的分母随之为 0。第一版实现在这里退化成
+        返回 1.0，而 1.0 的后果是 `transcribe` 只留一路——"左声道铺底噪、
+        右声道是主说话人"的输入会把内容整段丢掉。
+        """
+        import array
+
+        loud = array_h([1200, -1500, 900] * 600)
+        silent = array_h([0] * 1800)
+        self.assertFalse(asr._nearly_identical(loud, silent))
+        self.assertFalse(asr._nearly_identical(silent, loud))
+
+    def test_nearly_identical_accepts_doubly_silent(self):
+        """两路都静音算"相同"：没有内容可丢，也没必要跑两趟。"""
+        silent = array_h([0] * 1800)
+        self.assertTrue(asr._nearly_identical(silent, silent))
+
     def test_merge_identical_keeps_one(self):
         lane = {"text": "同一段话", "sentences": [], "usage": {}}
         self.assertEqual(asr._merge_lanes(lane, dict(lane))["text"], "同一段话")
