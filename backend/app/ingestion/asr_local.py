@@ -576,8 +576,8 @@ def transcribe(filename: str | None, raw: bytes) -> Source:
         raise AsrError("没有从音频里识别出语音内容")
 
     segments = sum(int(r.get("timings", {}).get("n_vad_segments") or 0) for r in results)
-    logger.info("本地语音转写完成：%.1f 秒 / %s → %d 字，耗时 %.2fs",
-                duration, mode, len(text), elapsed)
+    logger.info("本地语音转写完成：%.1f 秒 / %s（%d 路 / %d 段）→ %d 字，耗时 %.2fs",
+                duration, mode, lane_count, segments, len(text), elapsed)
 
     sentences = [
         AudioSentence(text=item["text"], begin_ms=item["begin_ms"], end_ms=item["end_ms"])

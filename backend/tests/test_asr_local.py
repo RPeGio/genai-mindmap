@@ -13,8 +13,6 @@ from __future__ import annotations
 import array
 import random
 import struct
-import sys
-from pathlib import Path
 
 import pytest
 

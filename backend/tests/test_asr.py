@@ -289,8 +289,6 @@ class StereoTest(unittest.TestCase):
         返回 1.0，而 1.0 的后果是 `transcribe` 只留一路——"左声道铺底噪、
         右声道是主说话人"的输入会把内容整段丢掉。
         """
-        import array
-
         loud = array_h([1200, -1500, 900] * 600)
         silent = array_h([0] * 1800)
         self.assertFalse(asr._nearly_identical(loud, silent))
