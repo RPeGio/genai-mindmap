@@ -20,7 +20,7 @@
   <div class="frame-head">
     <span class="ver">07 · 右抽屉</span>
     <span class="sep">节点详情：路径 / 标题 / 正文 / 来源 + 三块折叠</span>
-    <span class="ask">待定：360 宽够不够 · 三块折叠默认是否全收 · 正文要不要给「复制」</span>
+    <span class="ask">已定：三块折叠默认全收 · 检查与建议标题按状态变色（黑 / 黄 / 红）。待定：360 宽够不够</span>
   </div>
 
   <!-- ================================================================
@@ -114,8 +114,8 @@
                 </div>
               </details>
 
-              <details class="fold" open>
-                <summary>检查与建议</summary>
+              <details class="fold fold--diag" data-state="warn">
+                <summary>检查与建议 <span class="fold-count">· 3 条</span></summary>
                 <div class="fold-body">
                   <div class="diag" data-tone="warn">
                     <span class="bar" aria-hidden="true"></span>
@@ -195,12 +195,8 @@
             <div class="drawer-body" style="display:flex;">
               <p class="drawer-empty">在画布上点一个节点。<br>这里会显示它的正文与来源。</p>
             </div>
-            <details class="fold" open>
-              <summary>本次生成明细</summary>
-              <div class="fold-body">
-                <p>12:04:11 读入材料 3 份，切块 148，入库 148。</p>
-                <p>12:05:02 正文写完，节点 47，引用 21 处。</p>
-              </div>
+            <details class="fold fold--diag">
+              <summary>检查与建议 <span class="fold-count">· 无</span></summary>
             </details>
           </aside>
         </div>
@@ -250,13 +246,52 @@
               <details class="fold">
                 <summary>本次生成明细</summary>
               </details>
-              <details class="fold">
-                <summary>检查与建议</summary>
+              <details class="fold fold--diag" data-state="warn">
+                <summary>检查与建议 <span class="fold-count">· 3 条</span></summary>
               </details>
               <details class="fold">
                 <summary>改动记录</summary>
               </details>
             </div>
+          </aside>
+        </div>
+      </div>
+    </div>
+
+    <div class="rack-row" style="align-items:start;">
+      <div class="rack-label">检查与建议的三态<br>收起时标题就是状态灯</div>
+      <div class="rack-body" style="display:flex; gap:12px; flex-wrap:wrap;">
+        <div class="app-sample" style="height:132px; flex:1; min-width:220px;">
+          <div class="app-canvas"></div>
+          <aside class="drawer drawer--right" style="position:absolute;">
+            <div class="drawer-body" style="flex:none;">
+              <p class="node-path">无问题</p>
+            </div>
+            <details class="fold fold--diag">
+              <summary>检查与建议 <span class="fold-count">· 无</span></summary>
+            </details>
+          </aside>
+        </div>
+        <div class="app-sample" style="height:132px; flex:1; min-width:220px;">
+          <div class="app-canvas"></div>
+          <aside class="drawer drawer--right" style="position:absolute;">
+            <div class="drawer-body" style="flex:none;">
+              <p class="node-path">有建议</p>
+            </div>
+            <details class="fold fold--diag" data-state="warn">
+              <summary>检查与建议 <span class="fold-count">· 3 条</span></summary>
+            </details>
+          </aside>
+        </div>
+        <div class="app-sample" style="height:132px; flex:1; min-width:220px;">
+          <div class="app-canvas"></div>
+          <aside class="drawer drawer--right" style="position:absolute;">
+            <div class="drawer-body" style="flex:none;">
+              <p class="node-path">结构性错误</p>
+            </div>
+            <details class="fold fold--diag" data-state="error">
+              <summary>检查与建议 <span class="fold-count">· 2 条</span></summary>
+            </details>
           </aside>
         </div>
       </div>
@@ -279,10 +314,19 @@
       用户跑来右抽屉的唯一理由。同理正文<b>只读</b>——要改内容就重新生成，不给一个"改正文"
       的入口，否则"图上的正文"就有了两个真相。</p>
 
-    <p><b>三块折叠默认全收（检查与建议除外）。</b>明细是"刚才那 25 秒发生了什么"的日志，
+    <p><b>刚生成完，只展开正文与来源；三块折叠全收。</b>明细是"刚才那 25 秒发生了什么"的日志，
       账本是"这张图有史以来改过什么"的来路，两者都可能几十行，没人每次打开抽屉都要看。
-      但检查与建议默认<b>展开</b>：它是结论，而结论常常在生成之后很久才被点开一次，
-      收起来就等于没做。三块加起来收起时只占三行 30px，这是它们能同时待在一个抽屉里的原因。</p>
+      三块加起来收起时只占三行 30px，这是它们能同时待在一个抽屉里的原因。</p>
+
+    <p><b>「检查与建议」收起时，标题就是状态灯。</b>它默认收起，于是标题是用户唯一能看到的那一行；
+      这一行如果永远是同一个颜色，收起就等于把"这次生成有问题"藏起来了。所以颜色直接编码状态：
+      <b>无问题 → 纯黑（<code>--color-ink</code>）</b>，正常不该有颜色；
+      <b>有建议 → <code>--color-warn</code> #b45309</b>，不是 #eab308 那种黄——那个黄在白底上
+      对比度 2.4:1，12px 读起来像褪色，而这一行恰恰必须被读到；
+      <b>结构性错误 → <code>--color-danger</code> #b91c1c</b>，与左抽屉删除确认同一支红。
+      三角跟着 <code>currentColor</code> 走，否则一行里会出现"橙色文字 + 灰色箭头"，像两个控件拼的；
+      数量后缀用 <code>opacity</code> 压一档而不是单独给灰，否则红色那行会变成"红字 + 灰尾巴"。
+      有状态时字重也升到 500——颜色在小字号上不够，得再给一层。</p>
 
     <p><b>诊断一条一行，用左侧 2px 色条分状态，不画卡片。</b>诊断常有五六条，五六个描边框叠在
       一起会读成一个对话框，而它们其实是一份清单。每条下面那行 <code>.why</code> 说的是

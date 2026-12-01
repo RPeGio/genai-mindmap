@@ -20,7 +20,7 @@
   <div class="frame-head">
     <span class="ver">06 · 左抽屉</span>
     <span class="sep">历史：「本机」「账号」两段 + 空间 + 更多操作</span>
-    <span class="ask">待定：320 宽够不够 · 账号段是否要有删除 · 「更多操作」留几项</span>
+    <span class="ask">已定：「更多操作」四颗带图标（导入 / 导出 / 知识库 / 偏好）。待定：320 宽够不够 · 账号段是否要有删除</span>
   </div>
 
   <!-- ================================================================
@@ -129,10 +129,10 @@
               <div class="usage-bar" role="img" aria-label="本机空间已用 34%"><span style="width:34%;"></span></div>
 
               <div class="more-row">
-                <button class="more-btn" type="button">导入…</button>
-                <button class="more-btn" type="button">导出…</button>
-                <button class="more-btn" type="button">知识库</button>
-                <button class="more-btn" type="button">偏好</button>
+                <button class="more-btn" type="button"><span class="ico ico-import" aria-hidden="true"></span>导入…</button>
+                <button class="more-btn" type="button"><span class="ico ico-export" aria-hidden="true"></span>导出…</button>
+                <button class="more-btn" type="button"><span class="ico ico-knowledge-base" aria-hidden="true"></span>知识库</button>
+                <button class="more-btn" type="button"><span class="ico ico-preference" aria-hidden="true"></span>偏好</button>
               </div>
             </div>
 
@@ -194,10 +194,10 @@
               </div>
               <div class="usage-bar" role="img" aria-label="本机空间已用 2%"><span style="width:2%;"></span></div>
               <div class="more-row">
-                <button class="more-btn" type="button">导入…</button>
-                <button class="more-btn" type="button">导出…</button>
-                <button class="more-btn" type="button">知识库</button>
-                <button class="more-btn" type="button">偏好</button>
+                <button class="more-btn" type="button"><span class="ico ico-import" aria-hidden="true"></span>导入…</button>
+                <button class="more-btn" type="button"><span class="ico ico-export" aria-hidden="true"></span>导出…</button>
+                <button class="more-btn" type="button"><span class="ico ico-knowledge-base" aria-hidden="true"></span>知识库</button>
+                <button class="more-btn" type="button"><span class="ico ico-preference" aria-hidden="true"></span>偏好</button>
               </div>
             </div>
           </aside>
@@ -230,10 +230,10 @@
               </div>
               <div class="usage-bar" role="img" aria-label="本机空间已用 0%"><span style="width:0;"></span></div>
               <div class="more-row">
-                <button class="more-btn" type="button">导入…</button>
-                <button class="more-btn" type="button">导出…</button>
-                <button class="more-btn" type="button">知识库</button>
-                <button class="more-btn" type="button">偏好</button>
+                <button class="more-btn" type="button"><span class="ico ico-import" aria-hidden="true"></span>导入…</button>
+                <button class="more-btn" type="button"><span class="ico ico-export" aria-hidden="true"></span>导出…</button>
+                <button class="more-btn" type="button"><span class="ico ico-knowledge-base" aria-hidden="true"></span>知识库</button>
+                <button class="more-btn" type="button"><span class="ico ico-preference" aria-hidden="true"></span>偏好</button>
               </div>
             </div>
           </aside>
@@ -280,10 +280,10 @@
               </div>
               <div class="usage-bar" role="img" aria-label="本机空间已用 97%"><span style="width:97%;"></span></div>
               <div class="more-row">
-                <button class="more-btn" type="button">导入…</button>
-                <button class="more-btn" type="button">导出…</button>
-                <button class="more-btn" type="button">知识库</button>
-                <button class="more-btn" type="button">偏好</button>
+                <button class="more-btn" type="button"><span class="ico ico-import" aria-hidden="true"></span>导入…</button>
+                <button class="more-btn" type="button"><span class="ico ico-export" aria-hidden="true"></span>导出…</button>
+                <button class="more-btn" type="button"><span class="ico ico-knowledge-base" aria-hidden="true"></span>知识库</button>
+                <button class="more-btn" type="button"><span class="ico ico-preference" aria-hidden="true"></span>偏好</button>
               </div>
             </div>
           </aside>
@@ -313,7 +313,12 @@
       的条才有。超过 90% 整块转 warn 色（第三格实测了 97% 的样子）——此时"保存失败"是可以预见的，
       而事后弹一句「空间不足」已经晚了。<code>data-test="local-usage"</code> 挂在这一行上。</p>
 
-    <p><b>「更多操作」只留四项：</b>导入 / 导出 / 知识库 / 偏好。<b>保存与新对话不在抽屉里</b>——
+    <p><b>「更多操作」只留四项、每项带图标：</b>导入 / 导出 / 知识库 / 偏好。四颗走
+      <code>brand-icons.css</code> 的遮罩（<code>--ico-src</code> 由 <code>make-icons.mjs</code>
+      从 <code>frontend/public/brand/*.svg</code> 展开），尺寸 12px——与按钮字号齐平。放大到 14
+      就会成为这一行最高的东西，把按钮从 26 顶到 28、四颗排下来多占一行。图标用
+      <code>--color-ink-mute</code>、文字 <code>--color-ink-soft</code>，差一档：同色时四颗排成一行
+      读起来像四个词，图标起不到"这是动作类型"的作用。<b>保存与新对话不在抽屉里</b>——
       它们已经进了顶栏常驻（D13）。现状把这两件事埋在这一抽屉「操作」区里，1440×900 首屏根本
       看不到；提到顶栏是这次重写里最便宜的一处 IA 修复。同理，偏好原来在顶栏右侧、
       现在收进这里：它是<b>低频设置</b>，与"我此刻在图上的位置"无关。</p>
@@ -329,7 +334,7 @@
 
     <p><b>尺寸：</b>宽 320 / 头 44、内边距 0 8 0 16、关闭 28×28 / 段标题 12px、上下内边距 10 6 /
       条目高 36（6px 上下 + 两行 12+12）、圆角 6、条目间距 0 / 删除图标 24×24、图标 14 /
-      脚 10 16 12、空间行 12、进度条高 4 / 更多操作按钮高 26、内边距 0 8、字号 12。</p>
+      脚 10 16 12、空间行 12、进度条高 4 / 更多操作按钮高 26、内边距 0 8、字号 12、图标 12、间距 5。</p>
   </div>
 
 </div>

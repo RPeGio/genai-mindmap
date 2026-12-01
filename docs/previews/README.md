@@ -84,6 +84,8 @@ node docs/previews/make-icons.mjs --check  # 只校验，过期退出 1
 | `submit.svg` | 提交按钮的箭头（遮罩，见上） |
 | `image.svg` / `mic.svg` | 图片类材料徽标 / 语音与录音（遮罩） |
 | `reasoning.svg` | 深度思考（Lottie 导出，颜色写死，只能当遮罩用） |
+| `import.svg` / `export.svg` | 左抽屉脚上「导入… / 导出…」（遮罩，12px） |
+| `knowledge-base.svg` / `preference.svg` | 左抽屉脚上「知识库 / 偏好」（遮罩，12px） |
 
 另有 `logo-source.png`（源图存档，应用不引用）。
 

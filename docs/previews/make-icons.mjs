@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /* ============================================================================
- * 把四个品牌 SVG 从 `frontend/public/brand/` 展开成 `docs/previews/brand-icons.css`。
+ * 把品牌 SVG 从 `frontend/public/brand/` 展开成 `docs/previews/brand-icons.css`。
  *
  *     node docs/previews/make-icons.mjs            # 重新生成
  *     node docs/previews/make-icons.mjs --check    # 只校验有没有过期，过期退出 1
@@ -37,6 +37,12 @@ const ICONS = [
   ["image", "image.svg", "11px"],
   ["mic", "mic.svg", "18px"],
   ["reasoning", "reasoning.svg", "13px"],
+  // 左抽屉脚上那四颗「更多操作」。12px 与按钮字号齐平：按钮高 26、字号 12，
+  // 图标放大到 14 就会成为这一行最高的东西，把按钮顶到 28、四颗排下来多占一行。
+  ["import", "import.svg", "12px"],
+  ["export", "export.svg", "12px"],
+  ["knowledge-base", "knowledge-base.svg", "12px"],
+  ["preference", "preference.svg", "12px"],
 ];
 
 function toDataUri(svg) {

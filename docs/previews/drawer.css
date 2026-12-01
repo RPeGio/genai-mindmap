@@ -364,6 +364,9 @@
 }
 
 .more-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   height: 26px;
   padding: 0 8px;
   border: 1px solid var(--color-line-strong);
@@ -373,6 +376,18 @@
   font-size: var(--text-2xs);
   color: var(--color-ink-soft);
   cursor: pointer;
+}
+
+/* 图标走遮罩（`.ico` + `brand-icons.css` 的 `--ico-src`），尺寸由 `.ico-import`
+ * 这几颗自己给。图标用 `--color-ink-mute` 而不是继承按钮的 `--color-ink-soft`：
+ * 文字与图标同色时，四颗按钮排成一行看起来像四个词，图标没有起"这是动作类型"
+ * 的作用。差一档刚好读得出层级。 */
+.more-btn .ico {
+  color: var(--color-ink-mute);
+}
+
+.more-btn:hover .ico {
+  color: var(--color-ink-soft);
 }
 
 .more-btn:hover {
@@ -537,6 +552,43 @@
 
 .fold[open] > summary::before {
   transform: rotate(90deg);
+}
+
+/* —— 「检查与建议」这一块的标题要能当状态灯用 ——
+ *
+ * 它默认收起（结论很长，不是每次打开抽屉都要读），于是标题是用户唯一能看到的
+ * 那一行。如果这一行永远是同一个颜色，收起就等于把"这次生成有问题"藏起来了。
+ * 所以标题颜色直接编码状态：
+ *
+ *   无问题  → `--color-ink`   纯黑。这是基线，不是"绿色正常"——正常不该有颜色。
+ *   有建议  → `--color-warn`  #b45309。不是 #eab308：那个黄在白底上对比度 2.4:1，
+ *                             12px 的标题读起来像褪色，而这一行恰恰必须被读到。
+ *   结构性错误 → `--color-danger` #b91c1c。与左抽屉删除确认同一支红。
+ *
+ * 三角跟着变，否则一行里会出现"橙色文字 + 灰色箭头"，像两个控件的拼接。
+ * 数量后缀用 `opacity` 压一档而不是单独给灰：它得跟着状态色走，否则红色那行
+ * 会变成"红字 + 灰尾巴"。 */
+.fold--diag > summary {
+  color: var(--color-ink);
+}
+
+.fold--diag > summary::before {
+  border-left-color: currentColor;
+}
+
+.fold--diag[data-state="warn"] > summary {
+  color: var(--color-warn);
+  font-weight: 500;
+}
+
+.fold--diag[data-state="error"] > summary {
+  color: var(--color-danger);
+  font-weight: 500;
+}
+
+.fold-count {
+  font-weight: 400;
+  opacity: 0.72;
 }
 
 .fold .fold-body {
