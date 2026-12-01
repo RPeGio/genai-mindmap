@@ -466,13 +466,21 @@ def _envelope_similarity(left: bytes, right: bytes) -> float:
     """
     import numpy as np
 
-    lanes = [np.frombuffer(chunk, dtype="<i2").astype(np.float32) for chunk in (left, right)]
+    lanes = [np.frombuffer(chunk, dtype="<i2") for chunk in (left, right)]
     count = min(len(lanes[0]), len(lanes[1]))
     if count < _ENVELOPE_FRAME * 4:
         return 0.0      # 不足 4 帧，判不出；退到重叠率判据（宁可慢，不可静默丢内容）
     frames = count // _ENVELOPE_FRAME
-    env = [np.sqrt(np.mean(lane[:frames * _ENVELOPE_FRAME].reshape(frames, _ENVELOPE_FRAME) ** 2,
-                             axis=1)) for lane in lanes]
+    # 按秒分块算 RMS：整段 float32 的中间数组在 20 MB 上传上限下是几十 MB，
+    # 这台机器只有 2 GB，能省的中间量就省。分块后峰值只与块大小有关。
+    block = max(1, 16000 // _ENVELOPE_FRAME)
+    env = [np.empty(frames, dtype=np.float64) for _ in range(2)]
+    for start in range(0, frames, block):
+        stop = min(start + block, frames)
+        span = slice(start * _ENVELOPE_FRAME, stop * _ENVELOPE_FRAME)
+        for target, lane in zip(env, lanes):
+            window = lane[span].astype(np.float32).reshape(stop - start, _ENVELOPE_FRAME)
+            target[start:stop] = np.sqrt(np.mean(window * window, axis=1))
     # 变异系数低于这个值就当"没有起伏"。语音的 RMS 起伏远超它（实测真实素材
     # 0.6–1.4），而纯音/底噪在 0.02 以下。
     for values in env:
