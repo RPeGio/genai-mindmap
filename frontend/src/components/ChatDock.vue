@@ -1185,17 +1185,26 @@ defineExpose({
 
 <template>
   <!--
-    定位容器。`pr` 的两档给右抽屉让位：抽屉开时整块左移，两者从"横向切进去"
-    变成并排；宽度与间隙都取自 `--side-panel-*`，不再写死 404。
-    窄屏（<900px）那边抽屉自己改成整屏覆盖（`MessageFab.vue`），对话框不再让位。
+    定位容器。`pr` 三档，各让开一样东西：
+
+    - 窄屏（<900px）：**让开右下那颗消息球**。球是 `bottom-4 right-4` 的 48×48、
+      `z-40`，坞是 `z-20`；而卡片宽度是 `min(760px, 100% - 32px)`——只要视口窄于
+      888，卡片右边缘就一定压进球里，提交按钮被整个盖住（390 宽实测：`elementFromPoint`
+      打在提交按钮正中，命中的是球，点下去打开的是消息面板）。球的 48 加 8 的缝，
+      右侧就得留 72。
+    - 宽屏、消息面板关：`pr-4`，卡片按 760 居中。
+    - 宽屏、消息面板开：整块左移，两者并排。宽度与间隙取自 `--side-panel-*`，不写死 404。
+
+    窄屏那档**必须写在 `chat.open` 那档之外**：抽屉在窄屏是整屏覆盖
+    （`MessageFab.vue`），开着的时候比的不是并排，而是"卡片让到哪儿"。
 
     容器 `z-20` 是 `--z-composer` 的值：组合器在画布之上、两个抽屉之下。
   -->
   <div
     :class="props.inline
       ? 'relative flex w-full justify-center'
-      : 'pointer-events-none absolute inset-x-0 bottom-0 z-(--z-composer) flex justify-center pb-4 pl-4 transition-[padding] duration-300'
-        + (chat.open ? ' pr-4 min-[900px]:pr-[calc(1rem+var(--side-panel-width)+var(--side-panel-gap))]' : ' pr-4')"
+      : 'pointer-events-none absolute inset-x-0 bottom-0 z-(--z-composer) flex justify-center pb-4 pl-4 pr-4 transition-[padding] duration-300 max-[899px]:pr-[calc(1rem+3.5rem)]'
+        + (chat.open ? ' min-[900px]:pr-[calc(1rem+var(--side-panel-width)+var(--side-panel-gap))]' : '')"
   >
     <div
       data-test="chat-dock"
