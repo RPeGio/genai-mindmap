@@ -116,6 +116,18 @@ def _count_events(conn, map_ids: list[str]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # 输出一律 UTF-8。Windows 控制台默认按 ANSI 代码页（本机是 GBK / cp936）编码，
+    # 而本轮文里全是中文标点与「」——按 GBK 写出去，任何按 UTF-8 读它的调用方都会
+    # 在第一个生僻标点处 `UnicodeDecodeError`。真实的调用方就有一个：测试
+    # `tests/test_clean_guest_maps.py::_run()` 用 `encoding="utf-8"` 收 stdout，
+    # 于是 5 条用例在本机红、在 Linux CI 绿（那边 locale 就是 UTF-8）——又一次
+    # "判据依赖本机 locale"。改在这一侧，因为它是唯一知道自己在往管道里写字的人。
+    # `reconfigure` 在不是 TextIOWrapper 的 stdout 上不存在（被捕获/替换时），
+    # 所以取不到就跳过：那时编码也不归这个进程管。
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if reconfigure is not None:
+        reconfigure(encoding="utf-8")
+
     parser = argparse.ArgumentParser(
         description="删掉 mindmaps 表里属于游客的图（默认只报告，--apply 才真删）。")
     parser.add_argument("--apply", action="store_true",
