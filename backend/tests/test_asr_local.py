@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import array
+import random
 import struct
 import sys
 from pathlib import Path
@@ -20,8 +21,10 @@ import pytest
 from app.ingestion import asr, asr_local
 from app.ingestion.asr import AsrError, transcribe_audio
 from app.ingestion.asr_local import (
+    ENVELOPE_CORRELATION,
     OVERLAP_RATIO,
     _downmix,
+    _envelope_similarity,
     _overlap_ratio,
     _resample_lane,
 )
@@ -72,6 +75,50 @@ def interleave(left: bytes, right: bytes) -> bytes:
     for index in range(min(len(a), len(b))):
         out.append(a[index])
         out.append(b[index])
+    return out.tobytes()
+
+
+#: 音节节奏：响一段、停一段，响度也换着来。`_envelope_similarity` 看的是这条
+#: 起伏线，纯音的包络是平的、会让它拒绝作答（`_ENVELOPE_MIN_VARIATION`）。
+_SPEECH_PATTERN = ((120, 9000), (60, 0), (80, 4000), (50, 0), (140, 11000), (90, 0))
+
+
+def speech_like(milliseconds: int, rate: int = RATE) -> bytes:
+    """方波拼出的"有起伏的语音"：毛刺上是方波，包络上有停顿有重音。"""
+    count = rate * milliseconds // 1000
+    cycle = sum(span for span, _ in _SPEECH_PATTERN)
+    values = array.array("h")
+    for index in range(count):
+        position = (index * 1000 // rate) % cycle
+        amplitude = 0
+        cursor = 0
+        for span, level in _SPEECH_PATTERN:
+            if position < cursor + span:
+                amplitude = level
+                break
+            cursor += span
+        values.append(amplitude if (index // 80) % 2 == 0 else -amplitude)
+    return values.tobytes()
+
+
+def gain_and_noise(pcm: bytes, gain: float, noise: float, seed: int) -> bytes:
+    """缩放后叠一点独立噪声：模拟同一段音频被两路各自编码后的样子。
+
+    噪声**跟信号幅度走**（`uniform(-noise, noise) * |value|`），不是固定幅度的
+    白噪声。这是 AAC 在小码率下的真实形态：噪声随子带能量浮动，于是响度包络
+    几乎不变、样本却对不上。固定幅度的噪声做不到这一点——它会把静音段也灌满，
+    包络被抬平，测出来的就不是"编码噪声"了。
+
+    `noise=0.3` 时样本相关仍有 0.97，`noise=1.5` 才掉到 0.46；后者才是
+    `_nearly_identical` 判不掉、必须靠包络判据的那一档。
+    """
+    source = array.array("h")
+    source.frombytes(pcm)
+    rng = random.Random(seed)
+    out = array.array("h")
+    for value in source:
+        mixed = value * gain + rng.uniform(-noise, noise) * abs(value)
+        out.append(max(-32768, min(32767, int(mixed))))
     return out.tobytes()
 
 
@@ -303,6 +350,64 @@ def test_stereo_overlapping_uses_two_lanes(monkeypatch: pytest.MonkeyPatch) -> N
     assert len(calls) == 2
     # 两段确实不同的内容都要留下：双人分轨里丢任何一路都是信息损失。
     assert "今天要交付" in source.text and "明天再讨论" in source.text
+
+
+def test_envelope_similarity_separates_one_mic_from_two_people() -> None:
+    """包络判据要能把"单麦双声道"和"两人分轨"分开。
+
+    这条钉住的是真实素材上暴露的缺陷：单麦录音的左右两路各自被编码后，样本级
+    相关只有 0.72，过不了 `_nearly_identical`，于是白跑一趟双车道。包络（响度
+    起伏）对这同一个输入仍在 0.88 以上，而真正两人分轨的包络相关在 0.05 以下。
+    """
+    # 单麦：两路同一段起伏，只差编码噪声。
+    voice = speech_like(600)
+    left = gain_and_noise(voice, 1.0, 1.5, seed=7)
+    right = gain_and_noise(voice, 0.97, 1.5, seed=9)
+    # 这一档正是样本级判据管不了的：两路已经对不上了，但起伏还是同一条。
+    assert asr._nearly_identical(left, right) is False  # noqa: SLF001
+    assert _envelope_similarity(left, right) > ENVELOPE_CORRELATION
+
+    # 两人分轨：左路先说、右路后说，响度起伏不同步。
+    two_left = tone(300) + silence(300)
+    two_right = silence(300) + tone(300, amplitude=9000)
+    assert _envelope_similarity(two_left, two_right) < ENVELOPE_CORRELATION
+
+
+def test_envelope_similarity_declines_on_flat_lanes() -> None:
+    """稳态长音的包络是一条直线，相关系数是噪声，不许当作"同一条时间线"。"""
+    flat = tone(500)
+    assert _envelope_similarity(flat, tone(500, amplitude=9000)) == 0.0
+
+
+def test_envelope_similarity_tolerates_very_short_input() -> None:
+    """不足四帧判不出，必须退回重叠率判据，而不是断言"相同"。"""
+    assert _envelope_similarity(b"\x00\x00", b"\x00\x00") == 0.0
+
+
+def test_stereo_one_mic_with_encoding_noise_uses_downmix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """真实单麦立体声（左右各被编码过）必须降混，别白跑双车道。
+
+    回归的是 `quality_bench_test_corpus(voiced)_5min` 那条素材：样本相关 0.7195
+    过不了"逐字节近似"，重叠率恒为 1.0 又过不了交替判据，修之前会走双车道、
+    花两倍时间换同一个 CER。
+    """
+    calls: list[int] = []
+    texts = ["降混内容", "第二路"]
+
+    class FakeSession:
+        def transcribe(self, pcm, rate, duration):
+            calls.append(len(pcm))
+            return {"text": texts[len(calls) - 1], "sentences": [], "timings": {}}
+
+    monkeypatch.setattr(asr_local, "session", lambda: FakeSession())
+    voice = speech_like(600)
+    left = gain_and_noise(voice, 1.0, 1.5, seed=7)
+    right = gain_and_noise(voice, 0.97, 1.5, seed=9)
+    source = asr_local.transcribe("a.wav", make_wav(interleave(left, right), channels=2))
+    assert len(calls) == 1
+    assert source.text == "降混内容"
 
 
 def test_merge_uses_the_cloud_implementation() -> None:

@@ -61,6 +61,25 @@ _SPEECH_ABS = 50.0
 #: 一帧多少样本。10 ms @ 16 kHz。
 _FRAME_SAMPLES = 160
 
+#: 判"两路在说同一件事"的**能量包络**相关系数下限。与样本级相关系数
+#: （`asr._lane_similarity`）是两个不同的判据，别混用：
+#:
+#:     样本级 corr   同一份内容被 AAC 分别编码 → 0.99；单麦左右各自拾音 → 0.72
+#:     包络 corr     同上两类               → 0.998 / 0.88–0.99
+#:
+#: 样本级那层问的是"是不是同一份字节近似"，包络这层问的是"响度起伏是不是同一
+#: 条时间线"。单麦录音的左右两路被独立编码后样本级相关掉到 0.72，但包络相关
+#: 仍在 0.88 以上——那种输入降混一分不损（实测 CER 与双车道相同），却会被样本级
+#: 判据放进双车道白跑一趟。门限取 0.8：真实"两人分轨"的包络相关实测 −0.22 与
+#: 0.05，离它一个量级。
+ENVELOPE_CORRELATION = 0.8
+#: 包络分析的帧长。20 ms 是语音响度的常用粗糙度：更短会被音节内的爆破音打散，
+#: 更长会把相邻字的起伏抹平（实测 corpus 那条 10 ms 帧下 0.8799、20 ms 下 0.9431）。
+_ENVELOPE_FRAME = 320
+#: 包络的变异系数（std/mean）低于它就算"没有起伏"，_envelope_similarity 不再作答。
+#: 语音真实素材实测 0.6–1.4；纯音与稳态底噪在 0.02 以下，它们的包络相关是噪声。
+_ENVELOPE_MIN_VARIATION = 0.05
+
 
 def model_dir() -> str:
     return (os.getenv(MODEL_DIR_ENV, "").strip() or DEFAULT_MODEL_DIR)
@@ -431,6 +450,41 @@ def _overlap_ratio(left: bytes, right: bytes) -> float:
     return int(np.count_nonzero(loud_left & loud_right)) / either
 
 
+def _envelope_similarity(left: bytes, right: bytes) -> float:
+    """两路响度包络的相关系数：问的是"是不是同一条语音时间线"。
+
+    与 `asr._lane_similarity` 分工不同：那层比样本，问"是不是同一份字节近似"；
+    这层比 20 ms 帧的 RMS，问"响度起伏是否同步"。对单麦录音的左右两路（各自
+    被 AAC 编码过）样本级只有 0.72，包络级仍有 0.88–0.99——这种输入降混一分
+    不损，用样本级判据会白跑一趟双车道。
+
+    增益不影响结论（相关系数对线性缩放免疫），所以左右麦克风灵敏度不同也不怕。
+
+    **起伏太小就答"判不出"**：两路都是平稳长音（测试里的纯音、真实里的空调
+    底噪）时包络是一条直线，减去均值后基本是零，相关系数会退化到 ±1 的假象。
+    这种情况返回 0.0 —— 让上层退到重叠率判据，而不是凭空断言"同一条时间线"。
+    """
+    import numpy as np
+
+    lanes = [np.frombuffer(chunk, dtype="<i2").astype(np.float32) for chunk in (left, right)]
+    count = min(len(lanes[0]), len(lanes[1]))
+    if count < _ENVELOPE_FRAME * 4:
+        return 0.0      # 不足 4 帧，判不出；退到重叠率判据（宁可慢，不可静默丢内容）
+    frames = count // _ENVELOPE_FRAME
+    env = [np.sqrt(np.mean(lane[:frames * _ENVELOPE_FRAME].reshape(frames, _ENVELOPE_FRAME) ** 2,
+                             axis=1)) for lane in lanes]
+    # 变异系数低于这个值就当"没有起伏"。语音的 RMS 起伏远超它（实测真实素材
+    # 0.6–1.4），而纯音/底噪在 0.02 以下。
+    for values in env:
+        mean = float(values.mean())
+        if mean <= 0 or float(values.std()) / mean < _ENVELOPE_MIN_VARIATION:
+            return 0.0
+    a = env[0] - env[0].mean()
+    b = env[1] - env[1].mean()
+    denom = float(np.sqrt(float((a * a).sum()) * float((b * b).sum())))
+    return float((a * b).sum()) / denom if denom else 0.0
+
+
 def _downmix(left: bytes, right: bytes) -> bytes:
     """降混单声道，并峰值归一化。
 
@@ -457,8 +511,10 @@ def transcribe(filename: str | None, raw: bytes) -> Source:
     与云端那条路的输出契约完全一致（`Source(kind=audio, sentences=...)`），
     差别只有四处，且**每处都要在日志里留名**：
 
-      1. 双声道先判两路是否同时在说话（`_overlap_ratio`）。交替 → 降混跑一次
-         （省一半时间，A/B 实测 CER 不变）；重叠 → 顺序转写两路（降混会崩）。
+      1. 双声道先判两路是不是同一条语音时间线，三层判据由便宜到贵：
+         样本级相关（逐字节近似）→ 包络相关（响度起伏同步）→ 重叠率。
+         前两层为真都降混跑一次（省一半时间，实测 CER 不变）；重叠才顺序转写两路
+         （降混会崩）。
       2. 顺序跑，不并发（`MAX_WORKERS=2` 是云端的并发参数）。
       3. 8 kHz 先插值到 16 kHz（k2-fsa 的 silero_vad 只吃 16k）。
       4. 不需要 `DASHSCOPE_API_KEY`。
@@ -480,6 +536,13 @@ def transcribe(filename: str | None, raw: bytes) -> Source:
             lanes = [left]
             lane_count = 1
             mode = "单声道"
+        elif _envelope_similarity(left, right) >= ENVELOPE_CORRELATION:
+            logger.info("双声道响度同步（样本相关 %.2f 但包络相关 ≥ %.2f）：降混跑一次",
+                        asr._lane_similarity(left, right),      # noqa: SLF001
+                        ENVELOPE_CORRELATION)
+            lanes = [_downmix(left, right)]
+            lane_count = 1
+            mode = "降混"
         else:
             ratio = _overlap_ratio(left, right)
             if ratio <= OVERLAP_RATIO:
