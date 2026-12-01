@@ -113,7 +113,10 @@ async function open(notices: MergeConflictNotice[] | 'boom', mapId = MAP_ID) {
 
 /** 等那一次旁路请求落地（它不 `await`，由 `loadMap` 末尾 fire-and-forget）。 */
 async function settle(store: ReturnType<typeof useMindMapStore>) {
-  await vi.waitFor(() => expect(conflictCalls).toBeGreaterThan(0), '发起冲突查询');
+  // `vi.waitFor` 的第二个参数是 options，**不是**一句人话——本仓那些 `waitFor(..., '建立流')`
+  // 是各自 spec 里自己定义的 helper（`live-typing.spec.ts` 就是这么写的），照抄那个签名
+  // 到这里会被 `vue-tsc` 判红（`npm run build` 里那道 `vue-tsc --noEmit` 抓到了）。
+  await vi.waitFor(() => expect(conflictCalls).toBeGreaterThan(0), { timeout: 4000 });
   // 查询 resolve 之后 `status` 才被改写；再等一轮微任务。
   await new Promise((resolve) => setTimeout(resolve, 0));
   return store;
