@@ -205,7 +205,7 @@ def transcribe_audio(filename, raw):
 
 | 用例 | 判什么 | 做了吗 |
 |---|---|---|
-| `test_switch_off_is_byte_identical` | `MINDMAP_ASR_LOCAL` 未设/为 `0` 时，`transcribe_audio` 的返回值 `model_dump()` 与改动前**逐字段相等**（用 `git show <基线>:backend/app/ingestion/asr.py` 载入旧模块跑同一输入——仓库既有约定，见 AGENTS.md） | ❌ 没做，见 §9 的"还没做的" |
+| `test_switch_off_is_byte_identical` | `MINDMAP_ASR_LOCAL` 未设/为 `0` 时，`transcribe_audio` 的返回值 `model_dump()` 与改动前**逐字段相等**（用 `git show <基线>:backend/app/ingestion/asr.py` 载入旧模块跑同一输入——仓库既有约定，见 AGENTS.md） | ✅（`bfe5674`，落 `tests/test_asr.py::SwitchOffRegressionTest`，四种输入 × 两遍） |
 | `test_switch_defaults_to_off` / `test_switch_accepts_the_project_truthy_set` / `test_switch_rejects_everything_else` | 真值集合 `1/true/yes/on/y/t`（含大小写与空格）真；`0/false/no/off/空` 假 | ✅ |
 | `test_switch_off_never_touches_the_local_module` | 关着时 `asr_local.transcribe` 一次都不被调到 | ✅ |
 | `test_local_path_does_not_need_the_cloud_key` | 本地路径不需要 `DASHSCOPE_API_KEY` | ✅ |
@@ -290,8 +290,9 @@ def transcribe_audio(filename, raw):
   §真实语料复核：游戏配音 206.1 s，剥标签 CER 0.2617、只算识别错误 0.1365），
   但没有在同一段音频上跑 `qwen-audio-3.1-asr-flash` 做对照——"本地够不够用"
   这个问题因此还答不了。默认关的理由仍成立。
-- `test_switch_off_is_byte_identical` 这条用 `git show <基线>` 载旧模块的比对没做
-  ——现有 29 条云端用例全绿，但"关着时逐字段相等"是靠 `asr.py` 只加了 4 行分支
-  保证的，没有机器判据。
+- `test_switch_off_is_byte_identical` —— **2026-12-01 补上了**（`bfe5674`）。
+  用 `git show 8d49194:backend/app/ingestion/asr.py` 载旧模块，四种输入各跑两遍，
+  比 `Source.model_dump()`（摘掉每次现生成的 `id`）与发给云端的请求体。读不到
+  基线时红、不 skip。区分力也验过：改掉模型名 / 切片上限 / 合并策略，用例分别转红。
 - 5% 这个阈值的现实校准（见 §8.2 的边界）。`_nearly_identical` 的判据在真实
   语料上修过一次（见 `docs/ASR-STEREO-AB.md`），5% 那层没动。
