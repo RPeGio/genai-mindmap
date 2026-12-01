@@ -18,14 +18,17 @@
   <div class="frame-head">
     <span class="ver">04 · AuthView</span>
     <span class="sep">一页两态 · 420 卡片 · 注册成功直接进 /app</span>
-    <span class="ask">待定：A 一张图铺满（cover）/ B 缩一倍平铺四张（50% + repeat）· 两版都是 60% 不透明度 · 表单列白底</span>
+    <span class="ask">已定：左半屏一张节点材质图（50%×50% 平铺、50% 不透明度）· 右列纯白 + 向左投影 · 900 以下整块不显示</span>
   </div>
+
+  <div class="stage-tag"><b>登录态</b>｜1440 全景 —— 左侧一张节点材质图（缩一倍平铺、50%），
+    右列纯白表单 + 一道向左的投影；900 以下图案整块不显示，回到纯白单列。</div>
 
   <!-- ================================================================
        主形态：1440 下的登录态。顶栏只有 设置 + 身份（没有图名、保存、新对话），
        与欢迎页同一套。
        ================================================================ -->
-  <div class="stage" id="va">
+  <div class="stage">
     <div class="screen">
       <header class="topbar">
         <a class="brand" href="#">
@@ -46,10 +49,11 @@
 
       <div class="auth-page">
 
-        <!-- 整页的图案层。900 以下它不撤，改成"卡片浮在图案上"（见 auth.css）。
+        <!-- 整页的图案层。900 以下整块 `display: none`（不是降透明度），见 auth.css。
              这张图是宽屏的（1691×930），塞进 1:1 的左半屏只能裁掉三分之一；
              它本来就是一张横向铺开的节点场，裁掉哪边都不像"铺满"，像"截断了"。
-             所以从「左半屏一块」改成「整页一层」——右半边那部分自然落在表单背后。
+             所以从「左半屏一块」改成「整页一层」，并且缩一倍平铺四张——
+             右半边那部分自然落在表单背后。
 
              **布局没动**：表单仍然在右列、仍然居中，动的只是图案的铺法。 -->
         <div class="auth-aside" aria-hidden="true"></div>
@@ -93,82 +97,6 @@
       </div>
     </div>
   </div>
-
-  <div class="stage-tag"><b>变体 A</b>｜一张图塞满全屏 ——
-    <code>background-size: cover</code>，整张 1691×930 按视口裁切，只看得见一多半；
-    节点保持原尺寸，读起来是"一张图"。</div>
-
-  <!-- ================================================================
-       变体 B：同一张图缩到 50%×50% 再平铺，屏上四张。
-       除了 `.auth-aside` 多一个 `--tile`，其余标记与上面一模一样——
-       两段必须保持一致，改一处就要改两处（这是预览页，没有组件可复用）。
-       ================================================================ -->
-  <div class="stage" id="vb">
-    <div class="screen">
-      <header class="topbar">
-        <a class="brand" href="#">
-          <img class="brand-mark" src="../../frontend/public/brand/logo-512.png" alt="">
-          <span class="brand-name">思维导图</span>
-        </a>
-        <div class="title-field"></div>
-        <div class="actions">
-          <button class="icon-btn" type="button" aria-label="设置">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>
-          </button>
-          <button class="identity" type="button" data-kind="guest">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-            <span class="name">登录</span>
-          </button>
-        </div>
-      </header>
-
-      <div class="auth-page">
-        <div class="auth-aside auth-aside--tile" aria-hidden="true"></div>
-
-        <div class="auth-main">
-          <a class="auth-back" href="#welcome">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
-            <span>返回主页以游客身份使用</span>
-          </a>
-
-          <h1 class="auth-title">欢迎使用 Genai-Mindmap</h1>
-
-          <div class="auth-panel">
-            <div class="auth-card">
-              <div class="auth-modes" role="tablist" aria-label="登录或注册">
-                <button class="auth-mode" type="button" role="tab" aria-selected="true">登录</button>
-                <button class="auth-mode" type="button" role="tab" aria-selected="false">注册</button>
-              </div>
-
-              <form>
-                <label class="auth-field">
-                  <span class="auth-label">账号</span>
-                  <input class="auth-input" type="text" autocomplete="username" placeholder="3 到 32 位字母、数字或下划线">
-                </label>
-
-                <label class="auth-field">
-                  <span class="auth-label">密码</span>
-                  <span class="auth-pass-wrap">
-                    <input class="auth-input" type="password" autocomplete="current-password" placeholder="输入密码">
-                    <button class="auth-reveal" type="button" tabindex="-1" aria-label="显示密码">显示</button>
-                  </span>
-                </label>
-
-                <div class="auth-msg"></div>
-
-                <button class="auth-submit" type="submit" disabled>登录</button>
-              </form>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <div class="stage-tag"><b>变体 B</b>｜缩一倍再平铺 ——
-    <code>background-size: 50% 50%</code> + <code>repeat</code>，屏上四张；
-    节点只有四分之一大，读起来是"一层布"。接缝处节点会被切开，
-    这是平铺必然的代价，改用带边距的贴图才能避免。</div>
 
   <!-- ================================================================
        状态陈列
@@ -339,28 +267,37 @@
       右半边那部分自然落在表单背后，<b>布局一行没动</b>——表单还在右列、还在居中。
       分栏线仍是 900：卡片最宽 420 加上左右各 24 的内边距，一列至少要 468 才不挤。</p>
 
-    <p><b>图案坐在深绿底上，60% 透明度。</b>底色那一层不能省：图自己很亮
-      （底色 ≈ <code>#92db1b</code>），60% 直接压在纯白上会退成一张脏的浅绿；
-      压在深绿上，透出来的 40% 是"更深一档的绿"，图案才显影。</p>
+    <p><b>图案铺法是缩一倍铺四张，不是 cover。</b>一整张 1691×930 塞进半屏，
+      节点被放大到拇指大，读起来是"一张图"，人会去盯某一个节点；
+      缩到 <code>50% 50%</code> 再 <code>repeat</code>，屏上正好四张，
+      节点回到指甲盖大小，读起来是"一层布"，才像材质而不像插图。
+      平铺的代价是接缝处节点会被切开——只有换一张四周带留白的贴图才能彻底避免。</p>
 
-    <p><b>右列是自己一块白底。</b>这是这张宽图带出来的一条硬约束：图从右列背后穿过去，
+    <p><b>图案压在纯白上，50% 不透明度。</b>白底会把图整体提亮一档，
+      压深绿时那档 60% 放到白上会显得浮、把卡片边线吃掉；50% 是
+      "看得见纹理、但绝不与表单争"的那一档。</p>
+
+    <p><b>右列是自己一块白底，左缘一道向外的投影。</b>图从右列背后穿过去，
       而表单背后如果是亮的绿，<b>白色输入框就没有边界了</b>——输入框的边线是
       <code>--color-line-strong</code>，它压在白底上是 1px 的灰线，压在一片绿上什么都不剩。
-      所以左半边是图，右半边是一块不透明白，两半之间那条竖向分界就是白与图的交界。
-      卡片本身仍是不透明白：做半透明会立刻变成"毛玻璃"，而那是工作页组合器的语言
+      所以左半边是图，右半边是一块不透明白。白底一换，两半的交界就从"深绿 vs 白"
+      变成"浅绿纹理 vs 纯白"，既弱又像图被裁断；那道影把右列读成一张压在纹理上的纸，
+      而不是纹理到此为止。它必须<b>向外</b>投（x 为负、朝左）：投在列内是纯白，
+      什么都看不见。颜色取近黑 <code>rgb(15 23 42 / 0.18)</code> 而非纯黑——
+      纯黑压在白上会发灰蓝，和这套中性色对不上。</p>
+
+    <p><b>卡片本身仍是不透明白。</b>做半透明会立刻变成"毛玻璃"，而那是工作页组合器的语言
       （<code>--glass-*</code>），意味着"你正在编辑的东西浮在画布上"，不属于一张要读字的表单。
       白底压白底，卡片的边只能靠 <code>border: 1px solid --color-line</code> 给出来——
       这道边不能删，删了卡片会散在右列里。</p>
 
-    <p><b>因为右列是白的，标题与返回条留深色。</b>换成白的唯一理由原本是"压住了深绿"，
-      现在它们压在白上，白色就是不可见。</p>
-
     <ul>
-      <li><b>900 以下不是把图案撤掉，是换一种形态。</b>单列之后没有"左右两半"要区分，
-        白底列的唯一作用（把图与表单分开）也就不存在了，留着它反而会把图案压成顶栏底下
-        一道缝。所以这一档把右列改成透明、标题与返回条转白，卡片浮在图案上——
-        卡片仍是不透明的，因为它得自己撑住可读性。<b>图案同时从 60% 降到 42%</b>：
-        手机上卡片窄到贴边，60% 的亮绿会把白卡片的边线再吃掉。</li>
+      <li><b>900 以下图案整块不显示，不是降透明度。</b>单列之后图案只剩"给一张要读字的表单
+        当底"这个作用，而这个作用在手机上有害：卡片窄到贴边，背后一片高频纹理既压不住
+        卡片边线，也让"这是一张要填的表"读起来像张海报。降透明度仍然要为一层看得见的
+        东西去调标题、返回条、卡片边线的颜色，省不掉一点事还多出一套只在手机上成立的配色。
+        <code>display: none</code> 之后这一屏就是纯白，和设置页同一套语言；
+        投影也一起去掉——它原本是"纸压在纹理上"的分界，纹理没了就只是脏掉左侧一条。</li>
 
       <li><b>「返回主页以游客身份使用」是唯一允许的解释性文字</b>，而且它是一个<b>能点的动作</b>，
         不是说明。删掉它的后果是用户会以为"返回 = 退出登录"或"返回 = 必须先登录"。
@@ -397,16 +334,17 @@
       密码框的「显示」是 <code>tabindex="-1"</code> 的——键盘用户用不到它，
       而 Tab 顺序里多一颗没用的停靠点会让"账号 → 密码 → 登录"这条主路径多一步；
       提示槽写死 20px 最小高度，它出现时下面那颗按钮<b>不许跳</b>；窄屏（≤640）返回那条
-      从绝对定位改回流里，否则会和卡片撞上；手机上内容仍然垂直居中——底下一整片是图，
-      顶排会在下方留出一大块空绿，读起来像没加载完。图案层 <code>pointer-events: none</code>——
-      它盖在整页之下，不关掉指针虽不影响点击，但会让 <code>getBoundingClientRect</code>
-      这类测量拿到整页尺寸。</p>
+      从绝对定位改回流里，否则会和卡片撞上；手机上内容仍然垂直居中——单列时页面只有
+      一张卡片，顶排会把它顶到顶栏底下、下方留一整片空白，读起来像没加载完。
+      图案层 <code>pointer-events: none</code>——它是装饰层，不参与命中测试；
+      真往左半边放东西时（说明、图注），不关掉指针就会被这一层吃掉。</p>
 
     <p><b>尺寸：</b>分栏 1:1，断点 900 / 卡片 420（窄屏 <code>视口-32</code>）/ 圆角 14 /
       内边距 24（窄屏 20）/ 标题 28、与卡片间距 22 / 分段控件高 30、槽内边距 3 /
       字段高 40、间距 14 / 主按钮高 40、上间距 6（因为它上面的提示槽已占 20）/
       提示槽字号 12、最小高 20 / 返回那条高 28、字号 13 /
-      图案 A <code>cover</code> / B <code>50% 50% + repeat</code>、不透明度 60%（窄屏 42%）。</p>
+      图案 <code>50% 50% + repeat</code>、不透明度 50%（900 以下不显示）/
+      右列左缘投影 <code>-24px 0 48px -24px rgb(15 23 42 / 0.18)</code>。</p>
   </div>
 
 </div>
