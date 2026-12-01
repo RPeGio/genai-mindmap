@@ -81,6 +81,7 @@
 | reference | `docs/ARCHITECTURE_ADDENDUM.md` | 架构增量附录 | — |
 | reference | `docs/ASR-2C2G-FEASIBILITY.md` | ASR 本地推理在 2C2G ECS 上到底行不行（2026-11-30 真机实测） | — |
 | reference | `docs/ASR-LOCAL-ROLLOUT.md` | 把语音转写从云端换成本地：接线计划 | — |
+| reference | `docs/ASR-MEETING-CER.md` | 真实会议录音上的本地转写：28 分钟、2 核、单声道（2026-12-01 实测） | — |
 | reference | `docs/ASR-STEREO-AB.md` | 立体声：降混还是双车道（2026-11-30 实测，2026-12-01 真实语料复核） | — |
 | entry | `docs/BACKLOG.md` | 待办台账 | — |
 | reference | `docs/BLIND-SCORING.md` | 四维盲评：修复之后重打（20 条 × 4 维） | — |
