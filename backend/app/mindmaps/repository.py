@@ -32,7 +32,12 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
-from app.contracts.merge import MergeReport
+from app.contracts.merge import (
+    MAX_NOTICES_REPORTED,
+    MergeConflict,
+    MergeConflictNotice,
+    MergeReport,
+)
 from app.contracts.mindmap import DiagramContent, MapRecord, MindMapContent, migrate_content
 from app.contracts.mindmaps import MEMBER_ROLES, MapMember, MapMembers
 from app.db import pool as pool_module
@@ -229,9 +234,9 @@ def create_map(content: DiagramContent, *, owner: str | None = None) -> MapRecor
         owner = owner_of(current_identity())
     with closing(connect()) as conn, conn:
         conn.execute(
-            "INSERT INTO mindmaps (id, version, content, updated_at, owner) "
-            "VALUES (?, 1, ?, nowstamp(), ?)",
-            (map_id, content.model_dump_json(), owner))
+            "INSERT INTO mindmaps (id, version, content, updated_at, owner, last_owner) "
+            "VALUES (?, 1, ?, nowstamp(), ?, ?)",
+            (map_id, content.model_dump_json(), owner, owner))
     return get_map(map_id)  # type: ignore[return-value]
 
 
@@ -508,6 +513,20 @@ def _snapshot(conn: Conn, map_id: str, version: int, content: str, owner: str) -
     `ON CONFLICT DO NOTHING`：并发重试时同一个 version 会被要求存两次，而同一 version
     的内容按定义是同一份（版本号只在写成功时才 +1），谁先写都一样。用 DO NOTHING
     而不是 DO UPDATE，是为了让"某一版的快照被改写过"这件事在代码里不可能发生。
+
+    ## 它同时是**保留窗口的推进器**（冲突记录跟着同一个窗口）
+
+    第二条 DELETE 清的是 `merge_conflicts`，用的是同一个 `version - KEEP_VERSIONS`。
+    判据只有一句：**一条冲突记录只有在"它提到的那一版还可能被当成 base"时才有用**。
+
+    更细一层：`mindmap_versions` 留的是 `[current-19, current]`，所以任何一次**还能
+    成功合并**的提交，其 `base ≥ current-19`；窗口外的冲突记录描述的是一个已经退化成
+    409 的版本区间，那时界面上给的是人肉三选，而不是"你上次被覆盖了"。两个窗口用
+    同一个数，用户在 `HistoryDrawer` 里能回看到的那一段，与他能被告知的那一段因此
+    是同一条。
+
+    为什么删在这里而不是在合并分支里：普通覆盖也在推进窗口，而一张**只做普通覆盖**
+    的图会攒着老记录永远不清——那正是"表会一直长"的那条反对意见。
     """
     conn.execute(
         "INSERT INTO mindmap_versions (map_id, version, content, saved_at, owner) "
@@ -515,6 +534,84 @@ def _snapshot(conn: Conn, map_id: str, version: int, content: str, owner: str) -
         (map_id, version, content, owner))
     conn.execute("DELETE FROM mindmap_versions WHERE map_id = ? AND version <= ?",
                  (map_id, version - KEEP_VERSIONS))
+    conn.execute("DELETE FROM merge_conflicts WHERE map_id = ? AND version <= ?",
+                 (map_id, version - KEEP_VERSIONS))
+
+
+def _record_conflicts(conn: Conn, map_id: str, version: int,
+                      conflicts: list[MergeConflict], *,
+                      kept_by: str, lost_by: str) -> None:
+    """把这次合并的**全部**冲突按受众落库（`merge_conflicts`）。
+
+    两个 owner 在同一次合并里是常量：
+
+      - `kept_by` = 触发这次合并的保存者（他的改动活了）；
+      - `lost_by` = `server` 那一版的作者（他的改动没了）。
+
+    ## 为什么 `lost_by` 为空时仍然落库
+
+    空串是"不知道 `server` 那一版是谁写的"（加 `mindmaps.last_owner` 之前的老数据）。
+    此时**不猜**——不编一个 owner 出来，那会让一个无辜的人收到别人的通知。但也不
+    整批丢掉：`kept_by` 那一半是**确定知道的**，而"我覆盖了谁"这件事对触发者有真实
+    用途（他得去跟对方说一句）。丢掉它等于用"一个字段不知道"否掉"另一个字段知道"。
+
+    ## 为什么没有条数上限
+
+    回执截到 `MAX_CONFLICTS_REPORTED` 是为了界面，而这里是**投递**：只落前 200 条
+    时，第 201 条被覆盖的那个人永远收不到任何东西——那正是这一整套机制要消灭的形状。
+    `merge_tree` 的 `sink` 因此交出的是截断前的全量。
+    """
+    if not conflicts:
+        return
+    conn.executemany(
+        "INSERT INTO merge_conflicts (map_id, version, node_id, field, kind, kept, lost, "
+        "detail, kept_by, lost_by, at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, nowstamp())",
+        [(map_id, version, item.node_id, item.field, item.kind, item.kept, item.lost,
+          item.detail, kept_by, lost_by) for item in conflicts])
+
+
+def conflicts_for(map_id: str, *, owner: str | None = None, since: int = 0,
+                  ) -> tuple[list[MergeConflictNotice], int]:
+    """窗口内、**与 `owner` 有关**的冲突记录。返回（记录, 被截掉的条数）。
+
+    ## "跟我有关"是两条不同的查询，措辞也不同
+
+    一条记录记的是"节点 X 的 label，活下来的是 B 的值，没了的是 A 的值"。对 A 与对 B
+    它意味着**相反的两件事**，所以 `role` 由**读的人是谁**决定，不是由记录本身决定：
+
+      - `lost_by = 我` → `role = "lost"` → 界面上说"**你的一处改动被覆盖**"
+      - `kept_by = 我` → `role = "kept"` → 界面上说"**你的一处改动覆盖了别人**"
+
+    两条都返回。`kept` 那一面在触发者的保存回执里已经出现过一次（`MergeReport.
+    conflicts`），这里再给一遍不是为了提醒，而是**让他知道该跟谁说一句**——d 档语义下
+    "我赢了"是一个对方会察觉的事实，而"我覆盖了谁"只有服务端知道。
+
+    ## `lost` 优先于 `kept`
+
+    同一个人可以既是 `kept_by` 又是 `lost_by`（他连着保存两次、第二次基于旧版本）。
+    这时判 `lost`：**"你的改动被覆盖了"是更要紧的那条信息**，而"你覆盖了你自己"没有
+    信息量。SQL 里那个 `CASE WHEN lost_by = ? THEN 'lost' ELSE 'kept' END` 就是这一句。
+
+    ## 为什么 `since` 是版本号而不是时间戳
+
+    版本号是这张图上**单调**的那一个量，而时间戳在同一个 `nowstamp()` 精度内会撞
+    （同一秒的两次保存）。客户端拿"我已经知道到哪一版"当游标，语义因此是精确的：
+    `version > since`。它不是服务端的已读标记——那需要每人每图一行状态与一套清理
+    规则，而它要解决的只是"同一件事说两遍"（见 `MergeConflictFeed` 的 docstring）。
+    """
+    me = _actor(owner)
+    with closing(connect()) as conn:
+        rows = conn.execute(
+            "SELECT version, node_id, field, kind, kept, lost, detail, kept_by, lost_by, "
+            "at, CASE WHEN lost_by = ? THEN 'lost' ELSE 'kept' END AS role "
+            "FROM merge_conflicts "
+            "WHERE map_id = ? AND version > ? AND (lost_by = ? OR kept_by = ?) "
+            "ORDER BY version, id",
+            (me, map_id, since, me, me)).fetchall()
+    total = len(rows)
+    notices = [MergeConflictNotice(**row) for row in rows[:MAX_NOTICES_REPORTED]]
+    return notices, max(0, total - MAX_NOTICES_REPORTED)
 
 
 def update_map(
@@ -556,17 +653,18 @@ def update_map(
             verdict = _access_verdict(conn, map_id, owner, allow_unowned, need="write")
             if verdict != "mine":
                 return UpdateOutcome(verdict)
-            row = conn.execute("SELECT version, content FROM mindmaps WHERE id = ?",
-                               (map_id,)).fetchone()
+            row = conn.execute(
+                "SELECT version, content, last_owner FROM mindmaps WHERE id = ?",
+                (map_id,)).fetchone()
             if row is None:
                 return UpdateOutcome("missing")
             current = int(row["version"])
             if current == version:
                 _snapshot(conn, map_id, current, row["content"], owner)
                 result = conn.execute("""UPDATE mindmaps SET content = ?, version = version + 1,
-                    updated_at = nowstamp()
+                    updated_at = nowstamp(), last_owner = ?
                     WHERE id = ? AND version = ?""",
-                    (content.model_dump_json(), map_id, version))
+                    (content.model_dump_json(), owner, map_id, version))
                 if result.rowcount:
                     return UpdateOutcome("updated")
                 continue
@@ -582,18 +680,33 @@ def update_map(
                 # 形状不是树（鱼骨 / 流程 / 坏数据）。**不做半套合并**：给出"合并成功"
                 # 的假象却丢掉一根骨，比留一条 409 让人肉选糟得多。
                 return UpdateOutcome("conflict")
+            # **`lost_by` = `server` 那一版是谁写的。** 这是整个投递机制的锚：没有它，
+            # 那条"谁的改动没了"只能寄给触发合并的人（也就是 `kept_by` 本人），而被
+            # 覆盖的那位永远收不到（`docs/SCOPE.md` §3.1.9 那个缺口）。
+            #
+            # 空串是**诚实值**：加这一列之前写下的版本没人知道作者是谁。此时
+            # `_record_conflicts` 不会投递——与"拿不到 base 快照就回 409"同一条原则，
+            # 不知道就不猜。它不影响本次合并的结果，只影响"谁被告知"。
+            lost_by = row["last_owner"] or ""
+            # 回执里的 `conflicts` 被截到 `MAX_CONFLICTS_REPORTED`，而这个列表拿**全部**：
+            # 投递的读者与回执的读者不是同一批人（见 `merge_tree` 的 `sink` 注释）。
+            conflicts: list[MergeConflict] = []
             try:
                 merged, report = merge_tree(base, content, server,
                                             base_version=version,
-                                            server_version=current)
+                                            server_version=current, sink=conflicts)
             except MergeFailed:
                 return UpdateOutcome("conflict")
             _snapshot(conn, map_id, current, row["content"], owner)
             result = conn.execute("""UPDATE mindmaps SET content = ?, version = version + 1,
-                updated_at = nowstamp()
+                updated_at = nowstamp(), last_owner = ?
                 WHERE id = ? AND version = ?""",
-                (merged.model_dump_json(), map_id, current))
+                (merged.model_dump_json(), owner, map_id, current))
             if result.rowcount:
+                # **落库要排在 `rowcount` 之后**：这一下没抢到（另一个人刚落库）时
+                # 循环会重算一次合并，那时这批记录属于一次没发生过的合并。
+                _record_conflicts(conn, map_id, current + 1, conflicts,
+                                  kept_by=owner, lost_by=lost_by)
                 logger.info(
                     "自动合并导图：map_id=%s base=%s server=%s → %s（落地 %s 处 / 丢弃 %s 处"
                     " / 冲突 %s 条）", map_id, version, current, current + 1,
@@ -668,6 +781,10 @@ def delete_map(
         conn.execute("DELETE FROM edit_events WHERE map_id = ?", (map_id,))
         conn.execute("DELETE FROM map_members WHERE map_id = ?", (map_id,))
         conn.execute("DELETE FROM mindmap_versions WHERE map_id = ?", (map_id,))
+        # 冲突记录跟着版本快照走：它是"某一版的改动被谁覆盖"的记录，那一版没了它
+        # 就没有指代对象。留下的形态比成员行更糟——同一个 `map_id` 被重建时，新图上
+        # 会冒出一批"你的改动被覆盖了"，而那些事发生在**另一棵树**上。
+        conn.execute("DELETE FROM merge_conflicts WHERE map_id = ?", (map_id,))
         # 译文与术语表一起删。**两条 SQL 内联在这里，不 import `translate.store`**：
         # 那个模块在模块级 import 本模块（它要 `connect`），在函数里 import 它会在
         # 本模块初始化到一半时被拉起来——而成环的后果是"删图偶尔 500"，只在某些

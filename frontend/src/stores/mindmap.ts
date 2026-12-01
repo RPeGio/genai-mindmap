@@ -2,8 +2,8 @@ import type { Edge as FlowEdge, Node as FlowNode } from '@vue-flow/core';
 import { defineStore } from 'pinia';
 import { computed, ref, watch } from 'vue';
 
-import { ApiError, createMindMap, deleteMindMap, getMapLanguages, getMapTranslations, getMindMap, getRun, listMindMaps, listRuns, markRunSaved, runAgentStream, streamMindMapChanges, translateMap, updateMindMap } from '../api/client';
-import type { AgentEvent, AgentRunRequest, DiagramContent, DiagramTypeChoice, EdgeKind, LanguageGuess, MapChange, MapRecord, MergeReport, MindEdge, MindMapContent, MindNode, MindRelation, NodeColor, NodeTranslation, OpBatch, RunSummary, SaveReceipt, Source, SourceRef, TargetLang, TranslateReport, TranslationView } from '../api/types';
+import { ApiError, createMindMap, deleteMindMap, getMapLanguages, getMapTranslations, getMindMap, getRun, listMapConflicts, listMindMaps, listRuns, markRunSaved, runAgentStream, streamMindMapChanges, translateMap, updateMindMap } from '../api/client';
+import type { AgentEvent, AgentRunRequest, DiagramContent, DiagramTypeChoice, EdgeKind, LanguageGuess, MapChange, MapRecord, MergeConflictNotice, MergeReport, MindEdge, MindMapContent, MindNode, MindRelation, NodeColor, NodeTranslation, OpBatch, RunSummary, SaveReceipt, Source, SourceRef, TargetLang, TranslateReport, TranslationView } from '../api/types';
 import { directionOf, withDirection } from '../mindmap/direction';
 import {
   detachMessage,
@@ -2153,6 +2153,24 @@ export const useMindMapStore = defineStore('mindmap', () => {
    * 之后，用户看不见"我改的字被抵掉了"这件事，而那正是这一环承诺过不许静默的东西。
    */
   const mergeNotice = ref<MergeReport | null>(null);
+  /**
+   * 已经念过的冲突记录（会话内，**不持久化**）。
+   *
+   * ## 它防的是什么
+   *
+   * 这条提示的触发点是"打开图"与"收到 `saved` 帧"，而一张图在一次会话里会被打开／
+   * 同步很多次。没有这一层，同一条"你的一处改动被覆盖"会每帧念一遍——那就是噪声，
+   * 而噪声的下场是被无视（本项目没有 presence，`contracts/live.py` 判过同一条）。
+   *
+   * 键里含 `map_id`：换图之后旧键撞不上新图，所以不用在换图时清空也能正确工作。
+   * 但换图时仍然清一次——不清的话它随会话无界增长，而这张 Set 的生命周期本来就该
+   * 跟着"这一轮正在看哪张图"。
+   *
+   * 刷新页面之后它是空的，于是同一批记录会再念一遍。**这是可接受的**：它不假，而且
+   * 落在 `status` 一行上，不弹窗、不挡任何操作。做一张服务端的每人每图已读表能省掉
+   * 这一次重复，代价是一张新表 + 一套清理规则——为省一句话不值得。
+   */
+  const announcedConflicts = new Set<string>();
   /** 打开列表用的缓存。 */
   const maps = ref<MapRecord[]>([]);
   const listOpen = ref(false);
@@ -4080,6 +4098,10 @@ export const useMindMapStore = defineStore('mindmap', () => {
   function loadMap(next: DiagramContent, record: { id: string; version: number; updated_at: string }) {
     cancel();
     mapSession += 1;
+    // 换了一张图：上一张图"已经念过哪几条冲突"没有意义（键里本来就带 map_id，撞不上，
+    // 但让这个 Set 跟着会话无界增长更糟）。**同一张图的刷新不清**——`syncFromChannel`
+    // 走的就是这条路，清掉会让同一条提示每帧重念一次。
+    if (record.id !== mapId.value) announcedConflicts.clear();
     // 换了一张图，上一轮生成的工作副本与"改了什么"没有任何意义：留着它，一次
     // 误操作就会把那张图的内容装进这张图。
     draft.value = null;
@@ -4111,6 +4133,11 @@ export const useMindMapStore = defineStore('mindmap', () => {
     // 一张别人摆过的图仍然直接进摆位置模式。
     freeLayoutMode.value = false;
     status.value = `已打开导图，版本 ${record.version}。`;
+    // **打开图时拉一次**"有没有跟我有关的冲突"（`docs/SCOPE.md` §3.1.9）。放在这里
+    // 而不是每个入口各写一遍：`loadMap` 是"这张图刚落到画布上"的唯一一处，加图的
+    // 新路径忘了调它时也就不会漏——而漏掉的形态是"那个人永远不知道自己的值没了"，
+    // 正是这一条要消灭的东西。
+    void announceConflicts();
   }
 
   function newMap() {
@@ -4199,6 +4226,98 @@ export const useMindMapStore = defineStore('mindmap', () => {
   /** 关掉合并回执。冲突明细已经落在这条回执里，读过了就收起来。 */
   function dismissMergeNotice(): void {
     mergeNotice.value = null;
+  }
+
+  /**
+   * 一条冲突记录在**本次会话里**的身份（去重键）。
+   *
+   * 它必须含 `version`：同一个人可能在两版上各被覆盖一次同一字段（改回来又被覆盖），
+   * 那是**两件事**，只说一件会漏掉另一件。也必须含 `role`：同一条记录对 `kept_by`
+   * 与 `lost_by` 是两句不同的话，而这两个人可能在不同会话里读到它。
+   */
+  function conflictKey(mapId: string, item: MergeConflictNotice): string {
+    return [mapId, item.version, item.node_id ?? '', item.field ?? '', item.kind,
+            item.role, item.kept_by, item.lost_by].join('|');
+  }
+
+  /**
+   * 把一批**跟我有关**的冲突念成 `status` 那一行。
+   *
+   * ## 为什么是这一行，不是一张卡片
+   *
+   * `mergeNotice` 那张卡片说的是"**你刚才那次保存**合了什么"——它跟着一次用户动作，
+   * 出现与消失都有明确的对象。这一条不同：它说的是"**你不在的时候**（或你以为成功的
+   * 那次之后）你的值被谁改了"，没有对应的动作。做成卡片就成了一个没有来由的弹窗，
+   * 而本项目在没有 presence 时的判决是"不做实时通知"（`docs/SCOPE.md` §3.1.9 第四点）。
+   *
+   * ## 措辞：两个方向是两句话
+   *
+   * `lost` 与 `kept` 不是同一件事的两种说法，它们对读者的**下一步**不同：
+   *   - 被覆盖了 → "要不要把它改回来"（他得知道原值和现值）
+   *   - 覆盖了别人 → "要不要跟对方说一句"（他知道自己是那个赢的人）
+   *
+   * 多条时只说"有几处"+ 最近一条：一行放不下三条，而**数量本身是信息**
+   * （"你被覆盖了 3 处"与"被覆盖了 1 处"该做的决定不一样）。
+   */
+  function conflictSentence(notices: MergeConflictNotice[]): string {
+    const lost = notices.filter((item) => item.role === 'lost');
+    const kept = notices.filter((item) => item.role === 'kept');
+    const where = (item: MergeConflictNotice): string => {
+      const at = item.node_id ? `${item.node_id}${item.field ? `.${item.field}` : ''}` : '这张图';
+      return at;
+    };
+    const parts: string[] = [];
+    if (lost.length) {
+      const first = lost[0]!;
+      const more = lost.length > 1 ? `（共 ${lost.length} 处）` : '';
+      parts.push(`你的一处改动被覆盖${more}：${where(first)} 现在是「${first.kept ?? '空'}」，`
+        + `你写的「${first.lost ?? '空'}」没了。`);
+    }
+    if (kept.length) {
+      const first = kept[0]!;
+      const more = kept.length > 1 ? `（共 ${kept.length} 处）` : '';
+      parts.push(`你的一处改动覆盖了别人${more}：${where(first)} 现在是「${first.kept ?? '空'}」，`
+        + `原来是「${first.lost ?? '空'}」。`);
+    }
+    return parts.join(' ');
+  }
+
+  /**
+   * 拉一次**跟我有关**的合并冲突，有新东西就说一句（`docs/SCOPE.md` §3.1.9）。
+   *
+   * 挂两个点：打开图之后（`loadMap` 末尾）与收到 `saved` 帧之后（`syncFromChannel`
+   * 会走 `loadMap`，所以一处就够）。**不做定时轮询、不做实时推送**：没有 presence
+   * 时那两者都会变成常噪声，而这一条的读者只需要"下次打开图时被告知"。
+   *
+   * 失败**静默**：它是旁路。一次网络抖动把"已打开导图，版本 7"换成"读取冲突失败"，
+   * 是拿一条不重要的信息盖掉重要的那条——与 `status` 上其它旁路（译文、来源）同一条
+   * 取向。真正要紧的保存失败仍然由 `save()` 自己那一套处理。
+   *
+   * `try` 包住**整个函数体**而不只是那一行请求：`void announceConflicts()` 是 fire-and-
+   * forget，任何漏出去的 rejection 都会变成一个未处理的 Promise 错误，而它既不显示在
+   * 界面上、又会让整条链路在看日志时像"保存之后炸了"。响应形状不对也算一种失败。
+   */
+  async function announceConflicts(): Promise<void> {
+    const id = mapId.value;
+    if (!id) return;
+    const session = mapSession;
+    try {
+      const feed = await listMapConflicts(id);
+      // 等待期间可能切了图：这份响应不能念到别的图上（与 `syncFromChannel` 同一个判据）。
+      if (session !== mapSession || mapId.value !== id) return;
+      const fresh = feed.notices.filter(
+        (item) => !announcedConflicts.has(conflictKey(id, item)));
+      if (!fresh.length) return;
+      for (const item of fresh) announcedConflicts.add(conflictKey(id, item));
+      let sentence = conflictSentence(fresh);
+      if (feed.truncated > 0) {
+        sentence += ` 另有 ${feed.truncated} 条没列出来。`;
+      }
+      status.value = sentence;
+    } catch {
+      // 旁路失败不说话。理由见 docstring。
+      return;
+    }
   }
 
   /**
@@ -5955,6 +6074,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
     // 第 ③ 环：上一次保存被服务端自动合并时的回执（冲突明细在它里面）
     mergeNotice,
     dismissMergeNotice,
+    announceConflicts,
     // 多语言翻译：**旁路**状态（译文不进 `content`，见这段状态顶上的三条约束）。
     // `translationSummary` 的四个数原样取自后端——`stale` 与 `missing` 前端算不出来，
     // 也不许算。

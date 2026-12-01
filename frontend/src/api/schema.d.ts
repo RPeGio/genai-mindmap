@@ -349,6 +349,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/mindmaps/{map_id}/conflicts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Conflicts
+         * @description **跟当前身份有关**的那些合并冲突（`docs/SCOPE.md` §3.1.9 那个缺口的补法）。
+         *
+         *     ## 它回答的那个问题
+         *
+         *     一次自动合并算得出"谁的值活了、谁的值没了"，但那份回执（`MergeReport`）挂在
+         *     **触发合并的那次保存**上。三人改同一字段时，第一个保存者拿到的是
+         *     `200 + merge: null`（普通覆盖，他以为成功了），他的值随后被第二、第三个人覆盖，
+         *     而那两条 kept/lost 记录寄给了覆盖他的人——**被覆盖的人永远收不到自己的那一份**。
+         *
+         *     这条端点把"谁该知道"与"谁触发了合并"分开：记录按 `lost_by` / `kept_by` 存
+         *     （`merge_conflicts`），这里按当前身份过滤读回来。
+         *
+         *     ## 为什么是 `GET`，不是又一条推送
+         *
+         *     `contracts/live.py` 判过"帧里只有一个版本号"，而且本项目**没有 presence**——没有
+         *     在场状态时，节点级的"被别人改过"会变成常噪声。所以形态是"打开图 / 收到 `saved`
+         *     帧时拉一次"，只在真有跟我有关的记录时说话，且那句话落在既有的 `status` 一行。
+         *
+         *     ## `since` 缺省 0 = 窗口内全部
+         *
+         *     客户端传"我已经知道到哪一版"，避免同一件事说两遍。缺省 0 表示"都给我"——刷新
+         *     页面之后重说一遍是可接受的（它不假，也不挡任何操作），而服务端不做已读表：那
+         *     需要每人每图一行状态与一套清理规则，只为省掉一次重复提示。
+         *
+         *     ## 不存在的图回 404
+         *
+         *     与 `edit_summary` 同一条：给一个不存在的 id 查冲突是调用方错了，返回空列表会让
+         *     它以为"这张图上没有冲突"——那是完全不同的一件事。
+         */
+        get: operations["list_conflicts_api_mindmaps__map_id__conflicts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/mindmaps/import": {
         parameters: {
             query?: never;
@@ -2656,6 +2703,85 @@ export interface components {
             detail: string;
         };
         /**
+         * MergeConflictFeed
+         * @description `GET /mindmaps/{id}/conflicts` 的响应：**窗口内、与我有关**的那些冲突。
+         *
+         *     ## 为什么它是"拉"的，不是"推"的
+         *
+         *     帧里只推版本号（`contracts/live.py` 的模块 docstring 判过这条），而且本项目
+         *     **没有 presence**——没有在场状态时，"实时通知"会变成常噪声：谁在这张图上待过
+         *     就收到一堆"有人改了这个"。所以形态是"打开图 / 收到 `saved` 帧时拉一次"，说话
+         *     落在既有的 `status` 一行，不弹窗（`docs/SCOPE.md` §3.1.9 第四点）。
+         *
+         *     ## `since` 的语义
+         *
+         *     `version > since` 的那些。它不是一个服务端的"已读"标记——那需要每人每图一行
+         *     状态与一套清理规则，而它要解决的只是"同一件事说两遍"。客户端在本次会话里记住
+         *     自己已经知道到哪一版，刷新页面就从 0 重来（**重说一遍是可接受的**：它不是假的，
+         *     而且落在状态行上不挡任何操作）。
+         */
+        MergeConflictFeed: {
+            /** Map Id */
+            map_id: string;
+            /** Since */
+            since: number;
+            /** Version */
+            version: number;
+            /** Window */
+            window: number;
+            /** Notices */
+            notices: components["schemas"]["MergeConflictNotice"][];
+            /**
+             * Truncated
+             * @default 0
+             */
+            truncated: number;
+        };
+        /**
+         * MergeConflictNotice
+         * @description 一条**寄给具体某个人**的冲突记录。
+         *
+         *     与 `MergeConflict` 的差别只有一件事：那一条说的是"这次合并里哪儿没能两全"，
+         *     不知道读者是谁；这一条说的是"**这件事跟你有关系，以及是什么关系**"。
+         *
+         *     ## 为什么继承而不是复制一份
+         *
+         *     字段（`kind` / `node_id` / `field` / `kept` / `lost` / `detail`）逐字相同，抄一遍
+         *     等于两处维护同一件事：`merge.py` 里加一个冲突种类时，总有一份会被忘掉。继承
+         *     之后"界面上怎么念一条冲突"那段文案（`MergeNotice.vue` 的 `CONFLICT_LABELS`）
+         *     对两种形态同时成立。
+         */
+        MergeConflictNotice: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "field" | "structure" | "order" | "move" | "removed" | "orphan" | "edge" | "relation" | "top";
+            /** Node Id */
+            node_id?: string | null;
+            /** Field */
+            field?: string | null;
+            /** Kept */
+            kept?: string | null;
+            /** Lost */
+            lost?: string | null;
+            /** Detail */
+            detail: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "lost" | "kept";
+            /** Version */
+            version: number;
+            /** At */
+            at: string;
+            /** Kept By */
+            kept_by: string;
+            /** Lost By */
+            lost_by: string;
+        };
+        /**
          * MergeReport
          * @description 一次自动合并的读数。挂在保存回执上（`SaveReceipt.merge`），只在**真的合并过**
          *     的那一次出现；版本没冲突的普通保存没有它。
@@ -4398,6 +4524,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EditEventRow"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_conflicts_api_mindmaps__map_id__conflicts_get: {
+        parameters: {
+            query?: {
+                since?: number;
+            };
+            header?: never;
+            path: {
+                map_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MergeConflictFeed"];
                 };
             };
             /** @description Validation Error */

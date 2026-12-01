@@ -43,7 +43,7 @@ from app.auth import identity as identity_module
 from app.auth import owner as owner_module
 from app.auth import store as auth_store
 from app.contracts.edits import EditEventRow, EditHealth, EditSummary
-from app.contracts.merge import SaveReceipt
+from app.contracts.merge import MergeConflictFeed, SaveReceipt
 from app.contracts.mindmap import MapRecord, SaveRequest, UpdateRequest
 from app.contracts.mindmaps import MapMembers, MemberGrant
 from app.core.errors import AppError
@@ -461,3 +461,48 @@ def list_edits(
     if repository.get_map(map_id) is None:
         raise HTTPException(status_code=404, detail="导图不存在")
     return edits.recent(map_id, limit)
+
+
+@router.get("/{map_id}/conflicts", response_model=MergeConflictFeed)
+def list_conflicts(map_id: str, since: int = Query(default=0, ge=0)):
+    """**跟当前身份有关**的那些合并冲突（`docs/SCOPE.md` §3.1.9 那个缺口的补法）。
+
+    ## 它回答的那个问题
+
+    一次自动合并算得出"谁的值活了、谁的值没了"，但那份回执（`MergeReport`）挂在
+    **触发合并的那次保存**上。三人改同一字段时，第一个保存者拿到的是
+    `200 + merge: null`（普通覆盖，他以为成功了），他的值随后被第二、第三个人覆盖，
+    而那两条 kept/lost 记录寄给了覆盖他的人——**被覆盖的人永远收不到自己的那一份**。
+
+    这条端点把"谁该知道"与"谁触发了合并"分开：记录按 `lost_by` / `kept_by` 存
+    （`merge_conflicts`），这里按当前身份过滤读回来。
+
+    ## 为什么是 `GET`，不是又一条推送
+
+    `contracts/live.py` 判过"帧里只有一个版本号"，而且本项目**没有 presence**——没有
+    在场状态时，节点级的"被别人改过"会变成常噪声。所以形态是"打开图 / 收到 `saved`
+    帧时拉一次"，只在真有跟我有关的记录时说话，且那句话落在既有的 `status` 一行。
+
+    ## `since` 缺省 0 = 窗口内全部
+
+    客户端传"我已经知道到哪一版"，避免同一件事说两遍。缺省 0 表示"都给我"——刷新
+    页面之后重说一遍是可接受的（它不假，也不挡任何操作），而服务端不做已读表：那
+    需要每人每图一行状态与一套清理规则，只为省掉一次重复提示。
+
+    ## 不存在的图回 404
+
+    与 `edit_summary` 同一条：给一个不存在的 id 查冲突是调用方错了，返回空列表会让
+    它以为"这张图上没有冲突"——那是完全不同的一件事。
+    """
+    record = repository.get_map(map_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="导图不存在")
+    notices, truncated = repository.conflicts_for(map_id, since=since)
+    return MergeConflictFeed(
+        map_id=map_id,
+        since=since,
+        version=record.version,
+        window=repository.KEEP_VERSIONS,
+        notices=notices,
+        truncated=truncated,
+    )

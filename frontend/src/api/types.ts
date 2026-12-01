@@ -559,6 +559,24 @@ export type MergeReport = components['schemas']['MergeReport'];
  */
 export type SaveReceipt = MapRecord & { merge?: MergeReport | null };
 
+// ---- 冲突的**受众**（`GET /api/mindmaps/{id}/conflicts`，`docs/SCOPE.md` §3.1.9）----
+//
+// 三个类型同样直接取生成结果，理由与上面那一段逐字相同。
+//
+// 它们存在的理由只有一句话：**那条"你的值没了"原本没有寄给该收的人。** 一次自动合并
+// 算得出谁的值活了、谁的没了，但那份回执挂在**触发合并的那次保存**上——三人同字段时，
+// 第一个保存者拿到 `200 + merge: null`，他的值随后被覆盖，而记录寄给了覆盖他的人。
+// 这三个类型描述的就是"换一个读者再看同一件事"。
+
+/** 一条记录对这个读者意味着什么：`lost` = 我被覆盖，`kept` = 我覆盖了别人。 */
+export type ConflictRole = components['schemas']['MergeConflictNotice']['role'];
+
+/** 一条**寄给具体某个人**的冲突（镜像后端 `MergeConflictNotice`）。 */
+export type MergeConflictNotice = components['schemas']['MergeConflictNotice'];
+
+/** 窗口内、**与我有关**的那些冲突（镜像后端 `MergeConflictFeed`）。 */
+export type MergeConflictFeed = components['schemas']['MergeConflictFeed'];
+
 // ---- 常驻通道（`GET /api/mindmaps/{id}/events`，协作五环的第 ⑤ 环）----
 
 /**

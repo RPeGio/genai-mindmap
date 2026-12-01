@@ -28,6 +28,15 @@ interface Call {
 
 let calls: Call[] = [];
 
+/**
+ * 只数**内容**请求。
+ *
+ * `/conflicts` 是另一条读路径（`docs/SCOPE.md` §3.1.9 的受众查询：打开图与收到 `saved`
+ * 帧时各拉一次），它不读那棵树、也不改它。把它算进下面那些"发了几次请求"的断言，会让
+ * 一条真实的多余内容请求被一个合法的冲突查询掩盖过去——而那些断言本来就是抓那件事的。
+ */
+const contentCalls = (): Call[] => calls.filter(call => !call.url.includes('/conflicts'));
+
 /** 构造一个立刻给出 done 帧再 [DONE] 的 SSE 响应，用来跑通一次 agent 运行。 */
 function streamWithDone(content: MindMapContent): Response {
   const encoder = new TextEncoder();
@@ -88,7 +97,7 @@ describe('保存', () => {
     store.newMap();
     await store.openMap('mixed');
 
-    expect(calls.map(call => call.method)).toEqual(['POST', 'PUT', 'GET']);
+    expect(contentCalls().map(call => call.method)).toEqual(['POST', 'PUT', 'GET']);
     expect((calls[0].body as { content: MindMapContent }).content.source_usage).toEqual(sourceUsage);
     expect((calls[1].body as { content: MindMapContent }).content.source_usage).toEqual(sourceUsage);
     expect(store.content?.source_usage).toEqual(sourceUsage);
@@ -370,10 +379,11 @@ describe('保存', () => {
     store.renameTitle('B 导图改名');     // 在 B 上改点东西
     await store.save();                 // 保存 B
 
-    expect(calls).toHaveLength(2);
-    expect(calls[0].url).toBe('/api/mindmaps/m1');
-    expect(calls[1].url).toBe('/api/mindmaps/m2');
-    expect(calls[1].method).toBe('PUT');
+    const sent = contentCalls();
+    expect(sent).toHaveLength(2);
+    expect(sent[0].url).toBe('/api/mindmaps/m1');
+    expect(sent[1].url).toBe('/api/mindmaps/m2');
+    expect(sent[1].method).toBe('PUT');
   });
 
   it('保存期间新建导图：响应同样不改身份', async () => {

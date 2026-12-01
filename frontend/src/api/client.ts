@@ -26,6 +26,7 @@ import type {
   MapRecord,
   MapMembers,
   MemberGrant,
+  MergeConflictFeed,
   MindMapContent,
   DiagramContent,
   ModelSettings,
@@ -308,6 +309,32 @@ export function listEditEvents(id: string, limit = 50): Promise<EditEventRow[]> 
 export function getEditHealth(): Promise<EditHealth> {
   return request<EditHealth>('/mindmaps/edits/health');
 }
+
+/**
+ * **跟我有关**的那些合并冲突（`docs/SCOPE.md` §3.1.9）。
+ *
+ * ## 它补的那件事
+ *
+ * 一次自动合并的回执（`MergeReport`）挂在**触发那次合并的保存**上。三人改同一字段时，
+ * 第一个保存者拿到的是 `200 + merge: null`（普通覆盖，他以为成功了），他的值随后被
+ * 第二、第三个人覆盖，而那两条 kept/lost 记录寄给了覆盖他的人——**被覆盖的人永远
+ * 收不到自己的那一份**。从那个人的视角：他改成功了，然后它变了，而没人告诉他为什么。
+ *
+ * 这条请求把"谁该知道"与"谁触发了合并"分开：服务端按 `lost_by` / `kept_by` 过滤，
+ * 于是每个人都只拿到**关于自己的**那部分，且 `role` 说清是"被覆盖"还是"覆盖了别人"。
+ *
+ * ## `since` = "我已经知道到哪一版"
+ *
+ * 传 `version` 而不是时间戳：版本号在这张图上是单调的，而时间戳在同一秒的两次保存上
+ * 会撞。它不是服务端的已读标记——刷新页面之后从 0 重来，重说一遍是可接受的（它不假，
+ * 也不挡任何操作），而做一张每人每图的已读表只为省掉一次重复提示，不值得。
+ */
+export function listMapConflicts(id: string, since = 0): Promise<MergeConflictFeed> {
+  return request<MergeConflictFeed>(
+    `/mindmaps/${encodeURIComponent(id)}/conflicts?since=${encodeURIComponent(since)}`,
+  );
+}
+
 
 // ---- SSE：生成流与协作通道共用同一份帧读取 ----
 
