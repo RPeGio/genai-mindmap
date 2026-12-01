@@ -29,11 +29,16 @@
   z-index: var(--z-drawer-left);
 }
 
-/* 右抽屉贴右：投影往左投。 */
+/* 右抽屉贴右：投影往左投。
+ *
+ * 宽 400，不是 360。这一格要装一整段正文（`.node-detail` 是全应用唯一的长阅读区）、
+ * 三条来源（每条一个 18 的序号 + 两行引文）、三块折叠——360 时那两行引文基本每行都要
+ * 在词中间断一次。400 也正好是 PLAN §3.3 给 wide 档定的值，于是"抽屉开时坞让位多少"
+ * 变成一个常数，不再随断点变；代价是 900–1279 这一档画布少 40px。 */
 .drawer--right {
   position: absolute;
   inset: 0 0 0 auto;
-  width: 360px;
+  width: 400px;
   max-width: 100%;
   border-left: 1px solid var(--color-line);
   z-index: var(--z-panel-right);

@@ -108,142 +108,11 @@
   color: var(--color-ink-mute);
 }
 
-/* —— 画布左上工具条：撤销 / 重做 ｜ 视图档 ——
+/* —— 画布上的浮层控件已迁出 ——
  *
- * 一块合成的浮板，不是三颗独立按钮：它们**同属"改这张图"这一件事**，
- * 分成三块飘在画布上会让左上角看起来像散落的碎片。
- *
- * 半透明白 + 8px 模糊：画布内容会从它底下经过，纯白板会像贴了一张纸。
- * 只给 `--shadow-card`（1px 两道），不给大投影——工具条是常驻的，
- * 影子越重越像一个"弹出来的东西"，而它不该有"弹出来"的语义。 */
-.app-toolbar {
-  position: absolute;
-  left: 12px;
-  top: 12px;
-  z-index: var(--z-canvas-overlay);
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--color-line);
-  border-radius: 8px;
-  background: rgb(255 255 255 / 0.86);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
-  box-shadow: var(--shadow-card);
-}
-
-/* 28×28：比顶栏的 32 小一档。工具条浮在画布上，控件若与顶栏同大，
- * 左上角会出现两块体量相当的东西，读起来像两个栏。 */
-.app-tool {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--color-ink-soft);
-  cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
-}
-
-.app-tool svg {
-  width: 16px;
-  height: 16px;
-  stroke-width: 1.75;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  fill: none;
-  stroke: currentColor;
-}
-
-.app-tool:hover {
-  background: var(--color-hover);
-  color: var(--color-ink);
-}
-
-.app-tool:active {
-  background: var(--color-press);
-}
-
-.app-tool:focus-visible {
-  outline: 2px solid var(--color-accent-deep);
-  outline-offset: 1px;
-}
-
-/* 无可撤销时是"现在按不了"，不是"这个功能不在"：#94a3b8（2.6:1）
- * 明显亮于装饰线，又明显暗于正文，两者分得开。 */
-.app-tool:disabled {
-  color: #94a3b8;
-  cursor: default;
-  background: transparent;
-}
-
-/* 选中的视图档：浅绿底 + 深绿字。这套强调色的规矩是不拿亮绿做底压白字
- * （1.94:1），只拿它做"这里被选中了"的信号。 */
-.app-tool[aria-pressed="true"] {
-  background: var(--color-accent-wash);
-  color: var(--color-accent-deep);
-}
-
-/* 组间分隔：1×16。比顶栏那道 1×20 短，因为它两边都是小控件。 */
-.app-tool-sep {
-  width: 1px;
-  height: 16px;
-  margin: 0 3px;
-  background: var(--color-line);
-  flex: none;
-}
-
-/* —— 右下缩放 ——
- * 放右下而不是跟撤销挤在左上：撤销是"改这张图"，缩放是"看这张图的哪个部分"，
- * 两件事不该在同一块板里；而右下是画布上唯一没被坞占住的一角。
- * 结构是 `[-] [100%] [+]`，中间那格是**按钮**（点一下回到 100%），不是标签。 */
-.app-zoom {
-  position: absolute;
-  right: 12px;
-  bottom: 12px;
-  z-index: var(--z-canvas-overlay);
-  display: flex;
-  align-items: center;
-  gap: 1px;
-  padding: 3px;
-  border: 1px solid var(--color-line);
-  border-radius: 8px;
-  background: rgb(255 255 255 / 0.86);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
-  box-shadow: var(--shadow-card);
-}
-
-/* 百分比单独占一格，宽 46：`100%` 与 `67%` 在这条等比字体里宽度差 3px，
- * 不给固定宽度的话点 [+]/[-] 时整块板会左右抖。 */
-.app-zoom .pct {
-  min-width: 46px;
-  height: 28px;
-  padding: 0 2px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  font: inherit;
-  font-size: var(--text-2xs);
-  font-variant-numeric: tabular-nums;
-  color: var(--color-ink-soft);
-  cursor: pointer;
-}
-
-.app-zoom .pct:hover {
-  background: var(--color-hover);
-  color: var(--color-ink);
-}
-
-.app-zoom .pct:focus-visible {
-  outline: 2px solid var(--color-accent-deep);
-  outline-offset: 1px;
-}
+ * 工具条 / 视野说明行 / 右下缩放三件，连同它们的窄屏规则，现在都在
+ * `toolbar.css` 里，对应将来那个 `<CanvasTools>` 组件。这个文件只留
+ * 外壳（网格、空态、坞、抽屉压边）。 */
 
 /* —— 坞：落点在这里定死 ——
  *
@@ -273,18 +142,9 @@
 
 /* —— 窄屏（≤900）——
  * 工作页这一轮不做平板/手机布局（PLAN D7），但也不能一进 390 就横向溢出。
- * 这里只收三处：工具条与缩放的边距、坞的边距、空态字号。 */
+ * 工具条与缩放那两块的窄屏规则跟着它们一起搬去了 `toolbar.css`，
+ * 这里只剩坞的边距。 */
 @media (max-width: 900px) {
-  .app-toolbar {
-    left: 8px;
-    top: 8px;
-  }
-
-  .app-zoom {
-    right: 8px;
-    bottom: 8px;
-  }
-
   .app-dock {
     width: min(760px, calc(100% - 24px - var(--composer-shift, 0px)));
     bottom: 12px;
@@ -313,6 +173,36 @@
   border: 1px solid var(--color-line);
   border-radius: 10px;
   overflow: hidden;
+}
+
+/* 浮层样本的定位框：`.app-toolbar` / `.app-zoom` / `.app-viewrow` 都是
+ * `position: absolute`（有例外），陈列里必须给它们一个定位祖先。
+ * 不给的后果不是"位置差一点"，是**整页右下角叠成一堆**——它们会一路找到
+ * `.frame` 去定位，于是四份缩放样本全压在同一个角上，只能看见最后一份。
+ * 第一版就是这么翻车的。 */
+.app-float {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 56px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-canvas);
+}
+
+/* 陈列里的缩放要的是"这块板本身"，不是它钉在画布右下角的样子——
+ * 钉住的话每张样本都缩到盒子的角上，三态并排变成三个歪着的角。
+ * 尺寸、内边距、圆角全是同一份样式，只有定位被摘掉。 */
+.app-float .app-zoom {
+  position: static;
+}
+
+/* 同理：工具条本体也是定位元素，钉着的话 `.app-float` 会被撑成 0 宽，
+ * 只剩一圈内边距。陈列里要量的是它自己的宽高。 */
+.app-float .app-toolbar {
+  position: static;
 }
 
 /* 假节点：只为了说明"画布上有内容时工具条压在上面还看得清"。
@@ -384,7 +274,7 @@
   top: 0;
   bottom: 0;
   right: 0;
-  width: 360px;
+  width: var(--composer-shift, 360px);
   border-left: 1px dashed var(--color-accent-edge);
   background: repeating-linear-gradient(
     -45deg,
