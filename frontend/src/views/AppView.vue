@@ -1360,8 +1360,8 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
       版本号 / 来历徽章）一件没少，全搬进了 `HistoryDrawer`——每一件都还能找到，只是
       不再天天占着一条横边。顶栏的高度因此从 ~44px 降到 48px 以内，画布多出一整条宽。
     -->
-    <header class="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-line bg-white px-3">
-      <div class="flex min-w-0 flex-1 items-center gap-2">
+    <header class="flex h-12 shrink-0 items-center gap-3 border-b border-line bg-white px-3">
+      <div class="flex shrink-0 items-center gap-2">
         <!--
           品牌块：`logo-512.png` 缩到 22px + 纯文字字标，与欢迎页、登录页同一个东西。
 
@@ -1401,12 +1401,25 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
           <PanelLeft :size="18" :stroke-width="1.75" aria-hidden="true" />
         </button>
         <!-- 标题就是那个"当前图名"，点进去直接改名（#title 一直是同一个输入框）。 -->
+      </div>
+      <!--
+        图名单独占中间那一段，**在整条顶栏里居中**，不是跟在品牌后面左靠。
+
+        样板 `docs/previews/05-app.html:34-50` 把顶栏切成三段：品牌 `flex:none`、
+        中间 `.title-field{flex:1; justify-content:center}`、右侧 `.actions{flex:none}`。
+        跟左靠的差别在 1600 宽时是 359 与 800 两个落点——左靠时图名被挤在品牌与
+        `☰` 后面，读起来像"品牌名的后缀"，而它才是这一屏的主语。
+
+        输入框自身仍然满宽 + `text-align` 切居中/左靠（`:placeholder-shown` 时左靠）：
+        宽度不随字变，打字时光标底下的位置才不动。
+      -->
+      <div class="flex min-w-0 flex-1 justify-center">
         <input
           id="title"
           :value="store.content?.title ?? ''"
           :placeholder="store.content ? '' : '未命名导图'"
           :disabled="!store.content"
-          class="h-8 min-w-0 max-w-[420px] flex-1 truncate rounded-control border border-transparent bg-transparent px-2.5 text-center text-sm font-medium text-ink outline-none placeholder:text-left placeholder:text-ink-mute hover:bg-hover focus-visible:border-line-strong focus-visible:bg-white focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent-deep disabled:text-ink-mute"
+          class="h-8 w-full max-w-[420px] min-w-0 truncate rounded-control border border-transparent bg-transparent px-2.5 text-center text-sm font-medium text-ink outline-none placeholder:text-left placeholder:text-ink-mute hover:bg-hover focus-visible:border-line-strong focus-visible:bg-white focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent-deep disabled:text-ink-mute"
           aria-label="导图标题"
           @input="onTitleInput"
           @change="commitTitle"

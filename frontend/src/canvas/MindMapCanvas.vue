@@ -1135,7 +1135,19 @@ onBeforeUnmount(() => {
       :fit-view-on-init="false"
       class="h-full w-full"
     >
-      <Background :gap="20" pattern-color="#e2e8f0" />
+      <!--
+        两层网格：20px 细格给"可以吸附到哪儿"，100px 粗格给"我现在在图的哪一段"。
+
+        只画细格时，平移到空白处整屏是均匀的灰，眼睛失去参照物——粗格就是坐标。
+        用两个 `Background` 叠出来而不是换成一张静态 CSS 底纹：这张图是要拖、要缩的，
+        底纹若钉在屏幕上，拖动时画布在动、格子不动，读起来像"节点在格子上面滑"。
+
+        粗格透明度 0.07、细格 0.035（`docs/previews/app.css:48-63` 的同一对数）。
+        早期一版整层用了 0.12，63 个节点的图看上去像画在白格纸上的草稿：网格是
+        **背景**，节点才是内容。
+      -->
+      <Background :gap="100" variant="lines" pattern-color="rgb(15 23 42 / 0.07)" />
+      <Background :gap="20" variant="lines" pattern-color="rgb(15 23 42 / 0.035)" />
       <template #node-mind="nodeProps">
         <MindNode
           v-bind="nodeProps"
@@ -1174,37 +1186,6 @@ onBeforeUnmount(() => {
         <FishboneEdge v-bind="edgeProps" />
       </template>
     </VueFlow>
-
-    <!--
-      自由摆放：拖动落点是**坐标**还是**结构**的开关（`store.freeLayout`）。
-
-      它必须是一个看得见的按钮，而不是一个修饰键：同一个拖动手势在两个模式下的结果
-      完全不同（一边换父子关系、一边摆位置），只有一个明示的状态能让用户知道自己
-      现在在改哪一种。这也是"`pos` 只在用户亲手摆时才写"在界面上的唯一出口——自动
-      布局永远不会点这个按钮。
-
-      摆在画布而不是顶栏：它与"这一张图现在怎么排"有关，与全局设置无关。也只对树型
-      出现（`isTreeContent`）——流程图的阶段主轴与鱼骨图的主骨都是算出来的线，节点
-      被挪走而线不跟着走，画出来是断的。
-
-      `@pointerdown.stop`：它是浮在画布上的，不挡节点拖动；而画布本身有"点空白处
-      取消选中"的行为，不清掉冒泡会让点这个按钮顺手把选中清空。
-    -->
-    <button
-      v-if="store.content && store.isTreeContent"
-      type="button"
-      data-test="free-layout"
-      class="absolute right-4 top-4 z-20 rounded-md border px-2.5 py-1 text-xs shadow-sm"
-      :class="store.freeLayout
-        ? 'border-slate-900 bg-slate-900 text-white'
-        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'"
-      :aria-pressed="store.freeLayout"
-      title="自由摆放：开启后拖动节点是移动位置（坐标随图保存，别人打开看到同一格）；关闭后拖动是改父子关系"
-      @pointerdown.stop
-      @click="store.setFreeLayout(!store.freeLayout)"
-    >
-      自由摆放
-    </button>
 
     <!--
       拖动落点指示。**这是"拖动改结构"能被看懂的唯一原因**，不是可选装饰：
@@ -1264,25 +1245,27 @@ onBeforeUnmount(() => {
     <div
       v-if="store.nodeCount === 0 && !store.busy"
       data-test="canvas-empty"
-      class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 px-6 text-center"
+      class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-6 text-center"
     >
+      <!-- 空态的画是"一个还没长开的图"，不是插画：一个父位、两个子位、一条还没接上的
+           折线。56px 是这一屏唯一能撑住重量的尺寸——44px 在 1440 宽的画布里淡到像
+           一块没加载出来的图。描边压到 22% 而不是取 `--color-line-strong`：它得退到
+           文字后面去，否则读者先看见框、后看见那句话。 -->
       <svg
-        class="mb-3 text-line-strong"
-        width="44"
-        height="44"
+        class="mb-3 h-14 w-14"
         viewBox="0 0 44 44"
         fill="none"
-        stroke="currentColor"
+        stroke="rgb(15 23 42 / 0.22)"
         stroke-width="1.5"
         aria-hidden="true"
       >
-        <rect x="17" y="2.5" width="10" height="7" rx="2" />
-        <rect x="2.5" y="24" width="10" height="7" rx="2" />
-        <rect x="17" y="34.5" width="10" height="7" rx="2" />
-        <path d="M22 9.5v6M22 15.5h-9.5a2 2 0 0 0-2 2v6.5M22 15.5h9.5a2 2 0 0 1 2 2v6.5M22 21.5v13" stroke-linecap="round" />
+        <rect x="3" y="17" width="12" height="10" rx="2.5" />
+        <rect x="29" y="5" width="12" height="10" rx="2.5" />
+        <rect x="29" y="29" width="12" height="10" rx="2.5" />
+        <path d="M15 22h6v-12h8M21 22v12h8" stroke-linecap="round" />
       </svg>
       <p class="text-sm font-medium text-ink-soft">这张图还是空的</p>
-      <p class="text-xs text-ink-mute">在下方写下主题，或者上传材料</p>
+      <p class="text-2xs text-ink-mute">在下方写下主题，或者上传材料</p>
     </div>
     <p
       v-else-if="store.nodeCount === 0 && store.busy"
@@ -1329,17 +1312,19 @@ onBeforeUnmount(() => {
           type="button"
           data-test="view-mode-width"
           class="app-tool app-tool--label"
+          aria-label="适应宽度"
           :aria-pressed="viewMode === 'fit-width'"
           title="保证节点文字不小于 12 像素；装不下的部分拖动平移查看"
           @click="setView('fit-width')"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4v16" /><path d="M21 4v16" /><path d="M6 12h12" /><path d="m8.5 9.5-2.5 2.5 2.5 2.5" /><path d="M15.5 9.5 18 12l-2.5 2.5" /></svg>
-          <span class="lbl">适应</span>
+          <span class="lbl">适应宽度</span>
         </button>
         <button
           type="button"
           data-test="view-mode-all"
           class="app-tool app-tool--label"
+          aria-label="全图"
           :aria-pressed="viewMode === 'fit-all'"
           title="整张图塞进视口（节点多时字会很小）"
           @click="setView('fit-all')"
@@ -1350,11 +1335,42 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="app-tool app-tool--label"
+          aria-label="节点详情"
           title="节点详情与本次改动"
           @click="emit('toggle-side')"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M15 4v16" /></svg>
           <span class="lbl">详情</span>
+        </button>
+        <!--
+          自由摆放：拖动落点是**坐标**还是**结构**的开关（`store.freeLayout`）。
+
+          它必须是一个看得见的按钮，而不是一个修饰键：同一个拖动手势在两个模式下的
+          结果完全不同（一边换父子关系、一边摆位置），只有一个明示的状态能让用户知道
+          自己现在在改哪一种。这也是"`pos` 只在用户亲手摆时才写"在界面上的唯一出口——
+          自动布局永远不会点这个按钮。
+
+          挂在「详情」右边、**在分隔线之前**：它改的是"这一屏怎么呈现"，与视档同一类；
+          而朝向四颗改的是图的结构，隔在分隔线另一头。也只对树型出现
+          （`isTreeContent`）——流程图的阶段主轴与鱼骨图的主骨都是算出来的线，节点被
+          挪走而线不跟着走，画出来是断的。
+
+          `@pointerdown.stop`：它浮在画布上，而画布有"点空白处取消选中"的行为，不清掉
+          冒泡会让点这个按钮顺手把选中清空。
+        -->
+        <button
+          v-if="store.isTreeContent"
+          type="button"
+          data-test="free-layout"
+          class="app-tool app-tool--label"
+          :aria-pressed="store.freeLayout"
+          aria-label="自由摆放"
+          title="自由摆放：开启后拖动节点是移动位置（坐标随图保存，别人打开看到同一格）；关闭后拖动是改父子关系"
+          @pointerdown.stop
+          @click="store.setFreeLayout(!store.freeLayout)"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M3 12h18" /><path d="m15 6-3-3-3 3" /><path d="m15 18-3 3-3-3" /><path d="m6 15-3-3 3-3" /><path d="m18 15 3-3-3-3" /></svg>
+          <span class="lbl">自由摆放</span>
         </button>
 
         <template v-if="store.content && store.isTreeContent">
