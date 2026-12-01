@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>预览 05 · 工作页骨架 AppShell</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="frame.css">
+<link rel="stylesheet" href="brand-icons.css">
+<link rel="stylesheet" href="topbar.css">
+<link rel="stylesheet" href="composer.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<div class="frame">
+
+  <div class="frame-head">
+    <span class="ver">05 · AppShell</span>
+    <span class="sep">工作页外壳：顶栏 + 画布 + 工具条 + 坞</span>
+    <span class="ask">待定：坞与右抽屉让位的关系 · 左上工具条只留撤销/重做＋视图档 · 右下缩放要不要留</span>
+  </div>
+
+  <!-- ================================================================
+       主形态：1440×900 的完整工作页。空画布（还没生成）。
+       这一版没有抽屉——抽屉是 06 / 07 两页，各自独立。
+       ================================================================ -->
+  <div class="stage">
+    <div class="screen">
+      <div class="app-shell">
+
+        <header class="topbar">
+          <a class="brand" href="#">
+            <img class="brand-mark" src="../../frontend/public/brand/logo-512.png" alt="">
+            <span class="brand-name">思维导图</span>
+          </a>
+
+          <div class="title-field">
+            <input class="title-input" type="text" value="RAG 是怎么工作的" placeholder="未命名导图" aria-label="图名">
+          </div>
+
+          <div class="actions">
+            <span class="unsaved">未保存</span>
+            <button class="text-btn" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/></svg>
+              <span class="lbl">保存</span>
+            </button>
+
+            <button class="primary-btn" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+              <span class="lbl">新对话</span>
+            </button>
+
+            <button class="icon-btn" type="button" aria-label="设置">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+
+            <span class="divider" aria-hidden="true"></span>
+
+            <button class="identity" type="button" data-kind="user">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              <span class="name">chen</span>
+            </button>
+          </div>
+        </header>
+
+        <main class="app-main">
+
+          <!-- 画布区。整页只有这一个 section（shell-layout.spec.ts 用
+               :scope > section 数它）。 -->
+          <section class="app-canvas" aria-label="导图画布">
+
+            <!-- 空态：一屏没有图。两行字，压在最底层。 -->
+            <div class="app-empty">
+              <svg class="glyph" viewBox="0 0 44 44" aria-hidden="true"><rect x="3" y="17" width="12" height="10" rx="2.5"/><rect x="29" y="5" width="12" height="10" rx="2.5"/><rect x="29" y="29" width="12" height="10" rx="2.5"/><path d="M15 22h6v-12h8M21 22v12h8"/></svg>
+              <p class="line">这张图还是空的</p>
+              <p class="sub">在下方写下主题，或者上传材料</p>
+            </div>
+
+          </section>
+
+          <!-- 左上工具条：撤销 / 重做 ｜ 视图档 -->
+          <div class="app-toolbar" role="toolbar" aria-label="画布工具">
+            <button class="app-tool" type="button" aria-label="撤销" title="撤销（Ctrl+Z）">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>
+            </button>
+            <button class="app-tool" type="button" aria-label="重做" title="重做（Ctrl+Shift+Z）" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg>
+            </button>
+
+            <span class="app-tool-sep" aria-hidden="true"></span>
+
+            <button class="app-tool" type="button" aria-label="适应宽度" title="适应宽度" aria-pressed="true">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/><path d="M20 16v2a2 2 0 0 1-2 2h-2"/><path d="M8 20H6a2 2 0 0 1-2-2v-2"/></svg>
+            </button>
+            <button class="app-tool" type="button" aria-label="显示全图" title="显示全图" aria-pressed="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+            </button>
+          </div>
+
+          <!-- 右下缩放 -->
+          <div class="app-zoom" role="group" aria-label="缩放">
+            <button class="app-tool" type="button" aria-label="缩小" title="缩小">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
+            </button>
+            <button class="pct" type="button" aria-label="重置为 100%" title="重置为 100%">100%</button>
+            <button class="app-tool" type="button" aria-label="放大" title="放大">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+            </button>
+          </div>
+
+          <!-- 坞：与欢迎页同一张卡片，工作页多两行（材料、三颗胶囊） -->
+          <div class="app-dock">
+            <div data-test="chat-dock" class="composer">
+              <textarea class="composer-input" rows="2" placeholder="再补充一句，或者直接开始生成…" aria-label="主题">RAG 是怎么工作的</textarea>
+
+              <div data-test="intent-box" class="composer-actions">
+                <button class="composer-submit" type="button" aria-label="生成导图"><i class="ico ico-submit" aria-hidden="true"></i></button>
+
+                <div class="composer-switches">
+                  <button class="composer-pill order-1" type="button" aria-pressed="false" aria-label="深度思考" title="这一次走推理模型：先想一遍再动手，慢一些，拆解更稳。">
+                    <i class="ico ico-reasoning" aria-hidden="true"></i>
+                    <span class="pill-lbl">深度思考</span>
+                  </button>
+
+                  <label class="composer-pill order-2" aria-pressed="true" aria-label="智能搜索" title="检索会同时查外部来源">
+                    <input type="checkbox" class="sr-only" checked>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>
+                    <span class="pill-lbl">智能搜索</span>
+                  </label>
+
+                  <button class="composer-pill order-3" type="button" aria-label="检查与建议" title="检查这张图并给出建议：结构问题、修改建议、引用能否核验。">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/></svg>
+                    <span class="pill-lbl">检查与建议</span>
+                  </button>
+                </div>
+
+                <button class="composer-icon attach" type="button" aria-label="添加材料" title="添加材料（文档 / 图片 / 文本 / 录音）">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                </button>
+
+                <button class="composer-icon voice" type="button" aria-label="语音输入" title="语音输入（按住说话）">
+                  <i class="ico ico-mic" aria-hidden="true"></i>
+                </button>
+              </div>
+            </div>
+          </div>
+
+        </main>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================================
+       状态陈列
+       ================================================================ -->
+  <div class="rack">
+
+    <div class="rack-row" style="align-items:start;">
+      <div class="rack-label">有图<br>工具条压在画布内容上</div>
+      <div class="rack-body" style="display:block;">
+        <div class="app-sample">
+          <div class="app-canvas"></div>
+
+          <div class="app-mock-node is-root" style="left:50%; top:50%;">RAG 是怎么工作的</div>
+          <div class="app-mock-node" style="left:24%; top:26%;">索引</div>
+          <div class="app-mock-node" style="left:24%; top:50%;">召回</div>
+          <div class="app-mock-node" style="left:24%; top:74%;">重排</div>
+          <div class="app-mock-node" style="left:76%; top:26%;">分块</div>
+          <div class="app-mock-node" style="left:76%; top:50%;">融合</div>
+          <div class="app-mock-node" style="left:76%; top:74%;">生成</div>
+
+          <div class="app-toolbar" role="toolbar" aria-label="画布工具（样本）">
+            <button class="app-tool" type="button" aria-label="撤销">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>
+            </button>
+            <button class="app-tool" type="button" aria-label="重做">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg>
+            </button>
+            <span class="app-tool-sep" aria-hidden="true"></span>
+            <button class="app-tool" type="button" aria-label="适应宽度" aria-pressed="true">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/><path d="M20 16v2a2 2 0 0 1-2 2h-2"/><path d="M8 20H6a2 2 0 0 1-2-2v-2"/></svg>
+            </button>
+            <button class="app-tool" type="button" aria-label="显示全图" aria-pressed="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+            </button>
+          </div>
+
+          <div class="app-zoom" role="group" aria-label="缩放（样本）">
+            <button class="app-tool" type="button" aria-label="缩小">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
+            </button>
+            <button class="pct" type="button" aria-label="重置为 100%">67%</button>
+            <button class="app-tool" type="button" aria-label="放大">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="rack-row" style="align-items:start;">
+      <div class="rack-label">右抽屉开<br>坞在中线左移 · 宽度同步收</div>
+      <div class="rack-body" style="display:block;">
+        <div class="app-sample" style="--composer-shift: 360px;">
+          <div class="app-canvas"></div>
+          <div class="app-drawer-edge"><span>右抽屉 360</span></div>
+
+          <div class="app-dock">
+            <div class="composer">
+              <textarea class="composer-input" rows="2" aria-label="主题占位" placeholder="再补充一句，或者直接开始生成…"></textarea>
+              <div data-test="intent-box" class="composer-actions">
+                <button class="composer-submit" type="button" disabled aria-label="生成导图"><i class="ico ico-submit" aria-hidden="true"></i></button>
+                <button class="composer-icon attach" type="button" aria-label="添加材料">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                </button>
+                <button class="composer-icon voice" type="button" aria-label="语音输入">
+                  <i class="ico ico-mic" aria-hidden="true"></i>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <div class="note">
+    <p><b>这一页只定外壳，不定抽屉。</b>左抽屉（历史两段）与右抽屉（节点详情 / 本来源）各自单独一页，
+      原因是它们要量的东西不一样：抽屉要量的是内部密度与两段的排布，外壳要量的是
+      「几块东西各自占哪儿、谁压着谁」。混在一页里，抽屉的尺寸会跟着画布缩，量出来的数全是假的。</p>
+
+    <p><b>结构上有一条硬约束来自测试：</b><code>frontend/tests/shell-layout.spec.ts</code> 用
+      <code>querySelectorAll(':scope > section')</code> 数 <code>main</code> 的直接子级，
+      要求<b>恰好一个 <code>&lt;section&gt;</code> 且它就是画布</b>。所以工具条、坞、将来的抽屉
+      一律是 <code>div</code> / <code>aside</code>——这条不是风格偏好，是既有用例的口径，换标签就红。</p>
+
+    <p><b>让位从字面量变成一个数。</b>现状是 <code>ChatDock.vue:1091</code> 写死
+      <code>chat.open ? 'pr-4 min-[900px]:pr-[404px]' : 'pr-4'</code>——为了给右抽屉让位，
+      把 404 写进了模板。这一版换成 <code>--composer-shift</code>：抽屉开时由外壳设成
+      <code>360px</code>，坞的<b>中线左移 shift/2</b>、宽度同步减掉整个 shift。<b>中线是往左走的</b>：
+      抽屉压在右边，坞要在"剩下那块"里重新居中。第一版这里写成了 <code>+</code>，坞整个右移、
+      直接压到抽屉底下——截图上一眼就看出来了，所以第二行那一格现在是修好之后的样子。
+      虚线是抽屉边缘。</p>
+
+    <p><b>左上工具条为什么只有五颗：</b>撤销 / 重做 ｜ 适应宽度 / 显示全图。图型切换、折叠全部、
+      导出这些<b>不在画布上</b>——它们要么是"整张图的操作"（进顶栏或抽屉），要么是"一次性动作"
+      （进菜单）。画布左上只放「我此刻在改什么 / 我正在看哪一块」，这两组东西。</p>
+
+    <p><b>右下缩放要不要留，是这一版真正要你拍板的事。</b>支持留下的理由：这张图的节点是固定
+      180×48，用户会想放大读长标题；不支持的理由：顶部已经有两个"适应"档，缩放条是第三条
+      控制同一件事的路径。留着的代价是多一块常驻浮层（画布右下角永远有一块不透明区域）。
+      <b>我倾向留</b>，因为"适应宽度"与"我要看这一个节点"是两件事，而后者没有别的入口。</p>
+
+    <p><b>空画布为什么只有一行字和一枚线稿，没有按钮：</b>这一屏唯一该做的动作在底部的坞里，
+      中央再放一颗「开始生成」就是两个入口，而两个入口的界面永远会让用户先犹豫。
+      那枚线稿（一个根节点分出两支）说的是"这里会长出一张图"，不画任何具体内容——
+      画三个带字的假节点，用户就会去读它们。它也不空着：第一版是个空方框，截图里淡到像一块脏，
+      读者只能把它读成"图片没加载出来"。浓度取 <code>rgb(15 23 42 / 0.22)</code> 而不是
+      <code>--color-line-strong</code>：后者与 20px 网格线同档，整块会沉进背景里。</p>
+
+    <p><b>窄屏（390）不在这一页里。</b>最初排了一格"390 手机框"，截图里它显示的是<b>桌面顶栏</b>——
+      媒体查询跟的是视口宽度，一个 390px 宽的容器放在 1440 的页面里，里面所有 <code>max-width:720px</code>
+      的规则都不会触发。那一格是个假证据，已删。窄屏请直接看
+      <code>shots/05-app-390.png</code>（真 390 视口）。</p>
+
+    <p><b>尺寸：</b>顶栏 48 / 工具条左 12 上 12、内边距 3、按钮 28、图标 16、组间分隔 1×16 /
+      缩放右下 12、百分比格 46×28 / 坞距底 16、宽 <code>min(760px, 100% - 32px - shift)</code> /
+      画布网格 20 与 100 两档 / 空态线稿 56、行 14、副行 12。</p>
+  </div>
+
+</div>
+
+</body>
+</html>
