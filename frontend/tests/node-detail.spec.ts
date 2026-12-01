@@ -2,7 +2,7 @@ import { mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia } from 'pinia';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import App from '../src/App.vue';
+import App from '../src/views/AppView.vue';
 import MindNode from '../src/canvas/MindNode.vue';
 import type { MindMapContent, MindNode as MindNodeModel } from '../src/api/types';
 import { bodySource, displayBody, displayTitle, useMindMapStore } from '../src/stores/mindmap';

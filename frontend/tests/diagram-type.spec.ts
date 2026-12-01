@@ -2,7 +2,7 @@ import { mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import App from '../src/App.vue';
+import App from '../src/views/AppView.vue';
 import type { DiagramTypeChoice, MindMapContent, Source } from '../src/api/types';
 import { useMindMapStore } from '../src/stores/mindmap';
 import { THINKING_MODEL_OPTIONS } from '../src/stores/options';

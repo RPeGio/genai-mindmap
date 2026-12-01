@@ -2,7 +2,7 @@ import { mount } from '@vue/test-utils';
 import { createPinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import App from '../src/App.vue';
+import App from '../src/views/AppView.vue';
 
 /**
  * 这个用例不 mock 画布：jsdom 里挂真实的 Vue Flow，确认组件树能建立。

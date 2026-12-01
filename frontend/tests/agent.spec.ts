@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import AgentPanel from '../src/components/AgentPanel.vue';
-import App from '../src/App.vue';
+import App from '../src/views/AppView.vue';
 import SourceInputs from '../src/components/SourceInputs.vue';
 import type { MindMapContent, Source } from '../src/api/types';
 import { textSource } from '../src/sources/input';

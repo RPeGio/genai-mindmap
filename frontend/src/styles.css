@@ -1,5 +1,122 @@
 @import "tailwindcss";
 
+/* ============================================================================
+ * 令牌层。
+ *
+ * Tailwind v4 是 CSS-first：没有 `tailwind.config.js`，令牌写在这里的 `@theme`，
+ * 组件只认 `var(--…)` 或由它生成的工具类（`bg-ink` / `text-ink-mute` / `rounded-card`）。
+ *
+ * **与 `docs/previews/tokens.css` 一一对应。** 那份是预览站的临时副本（纯静态 HTML
+ * 没有构建步骤，只能用普通 `:root` 再声明一遍），两份必须同时改，否则预览与实现会
+ * 静默分叉——而分叉是这一轮最不该出现的事。
+ *
+ * 下面这段不写进 `:root` 而是写进 `@theme`：`@theme` 里的变量同时**生成工具类**，
+ * 写进 `:root` 的只生成变量。要的是前者，所以在这里。
+ * ========================================================================= */
+@theme {
+  /* —— 强调色：只做填充，不做文字 ——
+   * `#7dcf19` 对白底只有 **1.94:1**，连非文本门槛 3:1 都不到。它只有三种合法用法：
+   * 填充块压近黑字（9.20:1）、实心小面积白字（直径 ≥8px）、深色变体当线。
+   * **不能**用它做 1px 边框、做白底文字、做图标线。 */
+  --color-accent: #7dcf19;
+  --color-accent-deep: #356100;
+  --color-accent-wash: #f2fbdf;
+  --color-accent-edge: #a8dd6b;
+
+  /* —— 中性 —— */
+  --color-ink: #0f172a;
+  --color-ink-soft: #334155;
+  --color-ink-mute: #64748b;
+  --color-line: #e2e8f0;
+  --color-canvas: #f8fafc;
+  --color-white: #ffffff;
+
+  /* `--color-line`(#e2e8f0) 对白底只有 1.19:1：当**分隔线**够，当**可交互控件的描边**
+   * 太弱——鼠标停在按钮上时看不出"这里可以点"。所以拆出 `line-strong` 专管输入框与
+   * 次级按钮的边框。 */
+  --color-line-strong: #cbd5e1;
+  --color-hover: #f1f5f9;
+  --color-press: #e2e8f0;
+
+  /* —— 状态（与画布节点语义色无关，别混用） —— */
+  --color-danger: #b91c1c;
+  --color-warn: #b45309;
+  --color-ok: #15803d;
+
+  /* —— 字号：舒适档，七档 ——
+   * 覆盖 Tailwind 的默认值是有意的：默认那一套是 12 / 14 / 16 / 18 / 20，中文字
+   * 在 12px 上偏挤、18 与 16 差不开。改的是**整体标度**，不是某几个组件的补丁。 */
+  --text-2xs: 12px;
+  --text-xs: 13px;
+  --text-sm: 14px;
+  --text-base: 16px;
+  --text-lg: 20px;
+  --text-xl: 28px;
+  --text-display: 40px;
+
+  /* —— 圆角 —— */
+  --radius-control: 6px;
+  --radius-card: 10px;
+  --radius-panel: 14px;
+
+  /* —— 阴影 —— */
+  --shadow-card: 0 1px 2px rgb(15 23 42 / 0.06), 0 1px 3px rgb(15 23 42 / 0.04);
+  --shadow-panel: 0 10px 30px -12px rgb(15 23 42 / 0.18);
+
+  /* —— 毛玻璃（ComposerBox 外壳） ——
+   * 三个值是**一组**：透明白给"玻璃厚度"、blur 给"磨砂"、白描边给"边缘折光"。
+   * 只加 blur 不加描边，卡片边会溶进背景、看着像没加载完；只加描边不加 blur，
+   * 那是半透明面板，不是玻璃。
+   * 透明度取 0.62 而不是更薄：卡片底下是画布网格与节点，再透一点网格线就会穿过
+   * 文字基线。玻璃是给"层次"的，不是给"看穿"的。 */
+  --glass-bg: rgb(255 255 255 / 0.62);
+  --glass-blur: 20px;
+  --glass-saturate: 180%;
+  --glass-edge: rgb(255 255 255 / 0.72);
+  /* 微光边在浅底上自己是不存在的（白描白），所以外面还要一道 1px 淡墨描边把边界
+   * 画出来。两个一起才是"玻璃片有厚度、也有轮廓"。 */
+  --glass-rim: rgb(15 23 42 / 0.07);
+  --glass-shadow: 0 10px 34px -10px rgb(15 23 42 / 0.16);
+
+  /* —— 控件高度 —— */
+  --control-h: 32px;
+
+  /* 顶栏高。独立成一个令牌，是因为"一屏"的每一处计算都要减掉它：欢迎页的内容区、
+   * 登录页的居中高度、抽屉与浮层的 `top`。各自写死 48 的后果是改顶栏那天要全局搜一遍。 */
+  --topbar-h: 48px;
+
+  /* —— 层级 ——
+   * 只在这里定义，组件写 `z-(--z-composer)`。散落的 `z-30` 是"往上加一个数字"的开始，
+   * 一轮之后没人说得清谁盖谁。 */
+  --z-canvas: 0;
+  --z-canvas-overlay: 10;
+  --z-composer: 20;
+  --z-panel-right: 30;
+  --z-drawer-left: 40;
+  --z-modal: 50;
+  --z-toast: 60;
+
+  /* —— 右抽屉让位 ——
+   * 组合器不在网格里，它盖在画布上。"右抽屉开的时候组合器往左让"这件事，此前是
+   * `ChatDock.vue` 里写死的 `pr-[404px]`（380 + 24 的间隙）——抽屉宽度一改，那个数
+   * 就悄悄错了，而错的表现只是"组合器贴着抽屉边"。现在宽度与间隙都在这两个变量里。 */
+  --side-panel-width: 360px;
+  --side-panel-gap: 16px;
+
+  /* —— 字体 —— */
+  --font-sans: "Inter Variable", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+}
+
+/* Inter 的拉丁子集（48 KB），`font-display: swap` 让中文在它到达之前就用系统字体排，
+ * 不留一段空白。路径是绝对路径：`public/` 在 dev 与构建产物里都挂在站点根。 */
+@font-face {
+  font-family: "Inter Variable";
+  src: url("/fonts/inter-var-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 html,
 body,
 #app {
@@ -8,7 +125,16 @@ body,
 
 body {
   margin: 0;
-  font-family: system-ui, "Microsoft YaHei", sans-serif;
+  font-family: var(--font-sans);
+  color: var(--color-ink);
+  background: var(--color-canvas);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* 数字用等宽变体：顶栏里的版本号、计数、字数原位更新时不跳字。 */
+.tabular {
+  font-variant-numeric: tabular-nums;
 }
 
 /*
