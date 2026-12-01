@@ -45,6 +45,18 @@ const structure = useStructureStore();
 const emit = defineEmits<{ detail: []; submit: [goal: string] }>();
 
 /**
+ * 摆放方式。默认 `dock`：贴视口底部、`absolute`（工作页）。
+ *
+ * 欢迎页必须有 `inline`：那一屏的组合器在**文档流里**（垂直居中的卡片位），
+ * 而 `absolute` 会把它从流里摘出去、锚到最近的一个定位祖先上——那里最近的正是
+ * `.welcome`（整屏），于是卡片会跑到屏幕最底下，正好与"居中"相反。
+ *
+ * 两种形态共用同一个组件是"下沉无缝"的前提（见 `WelcomeView` 的文件头），
+ * 所以这里只换外层的定位类，里面一个字节不变。
+ */
+const props = defineProps<{ inline?: boolean; minimal?: boolean }>();
+
+/**
  * 静默多久之后把阶段文案换成「模型正在思考」。
  *
  * 后端只在静默达到 10 秒才发心跳，所以 `waitedMs >= 10` 基本等价于"已经静默 10 秒"。
@@ -238,6 +250,9 @@ const intentButton = computed(() => {
 });
 
 const intentPlaceholder = computed(() => {
+  // 欢迎页的占位文案是**邀请**，不是工作页那种"发消息或写一个主题…"的指令：
+  // 这一屏没有上一条消息可"发"，也没有既有的图要"改"。
+  if (props.minimal && intentState.value === 'create') return '把你想弄清楚的事写在这儿…';
   if (intentState.value === 'create') return '发消息或写一个主题…';
   if (intentState.value === 'edit-all') return '说说你想怎么改';
   return selectionCount.value === 1 ? '改选中的这个节点…' : `改选中的这 ${selectionCount.value} 个节点…`;
@@ -1103,6 +1118,9 @@ onMounted(() => window.addEventListener('beforeunload', guardUnload));
 
 defineExpose({
   openComposer, openMaterial, closeMaterial, focusInput: () => openComposer(), takeDraft,
+  // 欢迎页的示例主题要"填字 + 提交"走同一条路：它们不能自己调 `runGeneration`，
+  // 那会绕过材料合法性闸门、选区与 `prefs_applied` 的计算。
+  submit: submitIntent,
 });
 </script>
 
@@ -1115,8 +1133,10 @@ defineExpose({
     容器 `z-20` 是 `--z-composer` 的值：组合器在画布之上、两个抽屉之下。
   -->
   <div
-    class="pointer-events-none absolute inset-x-0 bottom-0 z-(--z-composer) flex justify-center pb-4 pl-4 transition-[padding] duration-300"
-    :class="chat.open ? 'pr-4 min-[900px]:pr-[calc(1rem+var(--side-panel-width)+var(--side-panel-gap))]' : 'pr-4'"
+    :class="props.inline
+      ? 'relative flex w-full justify-center'
+      : 'pointer-events-none absolute inset-x-0 bottom-0 z-(--z-composer) flex justify-center pb-4 pl-4 transition-[padding] duration-300'
+        + (chat.open ? ' pr-4 min-[900px]:pr-[calc(1rem+var(--side-panel-width)+var(--side-panel-gap))]' : ' pr-4')"
   >
     <div
       data-test="chat-dock"
@@ -1226,7 +1246,15 @@ defineExpose({
         </template>
 
         <div class="flex flex-col gap-1.5 p-2.5">
-          <div class="flex items-center justify-between gap-2">
+          <!--
+            `minimal`：欢迎页只留三件东西——输入框、回形针、提交按钮。
+
+            那一屏要回答的是"这是干什么的、从哪儿开始"，而工作页这套开关里的每一个都
+            要人来读一遍才知道要不要点（「拆解方式」「图型」「检查与建议」全都预设好了，
+            摆在第一屏只是让人犹豫）。所以它们在欢迎页**整块不渲染**，不是视觉隐藏：
+            `v-if` 让它们连 DOM 都不进，Tab 也就走不到。
+          -->
+          <div v-if="!props.minimal" class="flex items-center justify-between gap-2">
             <label for="intent" class="text-xs font-medium text-ink-soft">{{ intentLabel }}</label>
             <span
               v-if="selectionLabel"
@@ -1288,7 +1316,7 @@ defineExpose({
             `thinking_model`，也不生成骨架。摆一个选了不起作用的控件比不摆更糟。
           -->
           <details
-            v-if="intentState === 'create'"
+            v-if="intentState === 'create' && !props.minimal"
             class="rounded-control border border-line bg-canvas/60 px-2 py-1"
           >
             <summary class="cursor-pointer text-2xs text-ink-mute">
@@ -1355,6 +1383,7 @@ defineExpose({
           </details>
 
           <p
+            v-if="!props.minimal"
             data-test="intent-hint"
             class="composer-hint"
             :class="intentHintWarn ? 'is-warn' : ''"
@@ -1376,7 +1405,8 @@ defineExpose({
               <i class="ico ico-submit" aria-hidden="true"></i>
               <span class="sr-only">{{ intentButton }}</span>
             </button>
-            <div class="composer-switches">
+            <!-- 欢迎页只留"上传 + 提交"：开关组整块不渲染（理由见上面 `minimal` 那段）。 -->
+            <div v-if="!props.minimal" class="composer-switches">
               <!-- 「深度思考」：这一次的开关（不是设置）。 -->
               <button
                 type="button"
@@ -1451,7 +1481,7 @@ defineExpose({
                 <span class="pill-lbl">{{ structure.busy ? '检查中…' : structureAlert > 0 ? `检查与建议 · ${structureAlert}` : '检查与建议' }}</span>
               </button>
             </div>
-            <p class="composer-inline-hint" data-test="external-search-hint">
+            <p v-if="!props.minimal" class="composer-inline-hint" data-test="external-search-hint">
               {{ externalSearchHint }}
             </p>
             <button
