@@ -1,7 +1,13 @@
 """语音转写的边界行为。全部离线，不访问阿里云。"""
+import importlib.util
 import io
+import json
+import subprocess
+import sys
+import tempfile
 import unittest
 import wave
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from app.contracts.source import SourceKind
@@ -27,6 +33,28 @@ def make_wav(seconds=1.0, rate=16000, channels=1, width=2):
         handle.setsampwidth(width)
         handle.setframerate(rate)
         handle.writeframes(b"\x00" * int(seconds * rate * channels * width))
+    return buffer.getvalue()
+
+
+#: 双声道素材用的两路波形。要真的不同（否则会被判成同一份内容、只发一次请求），
+#: 但也不能是随机噪声——基线模块与当前模块必须喂同一份字节。
+LEFT_TONE = [700, -900, 1200, -400] * 8000
+RIGHT_TONE = [-300, 1500, -800, 200] * 8000
+
+
+def stereo_wav(left, right):
+    """把两路样本交叉成双声道 WAV。两路长度不等时按短的截。"""
+    frames = min(len(left), len(right))
+    interleaved = []
+    for index in range(frames):
+        interleaved.append(left[index])
+        interleaved.append(right[index])
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as handle:
+        handle.setnchannels(2)
+        handle.setsampwidth(2)
+        handle.setframerate(16000)
+        handle.writeframes(array_h(interleaved))
     return buffer.getvalue()
 
 
@@ -294,6 +322,89 @@ class StereoTest(unittest.TestCase):
         wav = make_wav(1.0, channels=2)   # 两路都是零，必然相同
         _, fake = run_with([body()], wav)
         self.assertEqual(len(fake.calls), 1)
+
+
+class SwitchOffRegressionTest(unittest.TestCase):
+    """开关关着时，输出必须与加开关之前那一版**逐字段相同**。
+
+    仓库约定（AGENTS.md）：改开关要拿 `git show <基线>:path` 载旧模块跑同一批输入
+    做逐字节比对，而不是"测试还绿"——绿只说明没覆盖到的地方没被碰到。
+    CI 已配 `fetch-depth: 0`，基线可达。
+    """
+
+    #: 本地 ASR 那串改动之前的提交（`docs: 本地 ASR 接线计划`）。
+    BASELINE_REV = "8d49194"
+
+    @classmethod
+    def _load_baseline(cls):
+        """把基线版本的 `asr.py` 载成模块。读不到就让用例红，不 skip。"""
+        repo = Path(__file__).resolve().parents[2]
+        completed = subprocess.run(
+            ["git", "show", f"{cls.BASELINE_REV}:backend/app/ingestion/asr.py"],
+            cwd=repo, capture_output=True, text=True, encoding="utf-8",
+        )
+        if completed.returncode != 0:
+            raise AssertionError(
+                f"读不到基线 {cls.BASELINE_REV} 的 asr.py，这条用例不能判："
+                f"{completed.stderr.strip()}；CI 需要 actions/checkout 的 fetch-depth: 0")
+        name = f"baseline_asr_{cls.BASELINE_REV}"
+        if name in sys.modules:
+            return sys.modules[name]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / f"_{name}.py"
+            path.write_text(completed.stdout, encoding="utf-8")
+            spec = importlib.util.spec_from_file_location(name, path)
+            assert spec and spec.loader
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[name] = module
+            try:
+                spec.loader.exec_module(module)
+            except BaseException:
+                sys.modules.pop(name, None)
+                raise
+        return module
+
+    def test_switch_off_is_byte_identical(self):
+        baseline = self._load_baseline()
+        self.assertFalse(hasattr(baseline, "local_enabled"),
+                         "基线里不该有开关，比对才有意义")
+
+        cases = {
+            "单声道": (make_wav(2.0, channels=1), [body("会议决定周三评审")]),
+            "双声道两路不同": (stereo_wav(left=LEFT_TONE, right=RIGHT_TONE),
+                        [body("左路"), body("右路")]),
+            "双声道两路相同": (stereo_wav(left=LEFT_TONE, right=LEFT_TONE),
+                        [body("同一路")]),
+            "两段切片": (make_wav(6.0, channels=1), [body("前半"), body("后半")]),
+        }
+        for label, (wav, bodies) in cases.items():
+            with self.subTest(case=label):
+                old_source, old_calls = self._run(baseline, bodies, wav)
+                new_source, new_calls = self._run(asr, bodies, wav)
+                # `id` 是每次现生成的 uuid4（contracts/source.py:232），逐字段比
+                # 之前先摘掉——它不是这条用例要守的东西，留着只会让人以为差在别处。
+                self.assertEqual(self._comparable(old_source),
+                                 self._comparable(new_source),
+                                 f"{label}：Source 形状变了")
+                self.assertEqual(
+                    [call["payload"] for call in old_calls],
+                    [call["payload"] for call in new_calls],
+                    f"{label}：发给云端的请求变了")
+
+    @staticmethod
+    def _comparable(source):
+        dump = source.model_dump()
+        dump.pop("id", None)
+        return json.dumps(dump, ensure_ascii=False, sort_keys=True)
+
+    def _run(self, module, bodies, wav):
+        """用给定模块跑一次 transcribe_audio，返回 (Source, 请求列表)。"""
+        fake = FakeHttp(bodies)
+        with patch.dict("os.environ", ENV, clear=False), \
+             patch.object(module, "httpx") as httpx_module:
+            httpx_module.Client.return_value = fake
+            source = module.transcribe_audio("录音.wav", wav)
+        return source, fake.calls
 
 
 class ServiceBranchTest(unittest.TestCase):
