@@ -120,8 +120,10 @@ describe('右栏改成覆盖式抽屉', () => {
     const wrapper = mountApp();
     const aside = wrapper.get(DRAWER);
     expect(drawerOpen(wrapper)).toBe(false);
-    expect(aside.classes()).toContain('absolute');
-    expect(aside.classes()).toContain('w-[360px]');
+    // 宽度与定位都收在 `.app-drawer` 里（`styles.css`：`--side-panel-width` 400px、
+    // 绝对定位的覆盖层）。这里只断言"它用了那套类"，具体像素归 CSS 管——
+    // 在测试里钉像素等于把样式表抄第二份，改宽度就要改测试。
+    expect(aside.classes()).toContain('app-drawer');
     // 非模态：它是 complementary，不是 dialog。模态会挡住画布交互，
     // 也会和知识库、原文两个真模态抽屉抢 Esc。
     expect(aside.attributes('role')).toBeUndefined();
@@ -184,7 +186,7 @@ describe('右栏改成覆盖式抽屉', () => {
     expect(aside.find('[aria-label="节点详情"]').exists()).toBe(true);
     // 流程图唯一的补边入口：它在抽屉里，不能因为收起来就丢掉
     expect(aside.find('[aria-label="附加关系"]').exists()).toBe(true);
-    expect(aside.text()).toContain('本图来源（1）');
+    expect(aside.text()).toContain('本图来源');
     expect(aside.find('h2').text()).toBe('材料齐全吗');
   });
 

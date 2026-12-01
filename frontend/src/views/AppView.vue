@@ -237,7 +237,6 @@ function loadSample(id: string) {
 }
 
 const selected = computed(() => store.selectedNode);
-const pathText = computed(() => store.breadcrumb.map(node => node.label.trim()).join(' / '));
 
 /**
  * 「节点详情」分区的正文。
@@ -1582,116 +1581,47 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
         id="side-panel"
         data-test="side-panel"
         aria-label="节点详情与本次改动"
-        class="absolute inset-y-0 right-0 z-30 flex w-[360px] max-w-full flex-col border-l border-slate-200 bg-white shadow-2xl"
+        class="app-drawer"
       >
-        <div class="flex items-center justify-between border-b border-slate-200 px-4 py-2">
-          <p class="text-xs font-semibold text-slate-700">节点详情与本次改动</p>
+        <div class="app-drawer-head">
+          <p class="app-drawer-title">节点详情</p>
           <button
             type="button"
             data-test="side-close"
-            class="text-xs text-slate-500 hover:text-slate-900"
+            class="app-drawer-close"
             title="关闭（Esc）"
+            aria-label="关闭详情"
             @click="closeSide"
-          >关闭</button>
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+          </button>
         </div>
 
-        <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
+        <div class="app-drawer-body flex flex-col">
           <!--
-            本次生成的明细（工具进度、改动清单、诊断、预览、冲突裁决）。
-
-            默认折叠：打开抽屉时多半是来看节点详情的，一份改动清单挡在上面就成了新的
-            遮挡。状态行上的「明细」按钮会把它撑开——那里是"我关心这次改了什么"的入口。
+            节点详情：路径 / 标题 / 正文 / 来源引用。它是抽屉的主体，所以排在最前——
+            抽屉的名字叫「节点详情」，打开它的人十次有九次是来看这一处正在编辑的东西。
           -->
-          <details
-            v-if="agentHasDetail"
-            :open="agentDetailOpen"
-            data-test="agent-detail"
-            class="text-xs"
-            @toggle="agentDetailOpen = ($event.target as HTMLDetailsElement).open"
-          >
-            <summary class="cursor-pointer rounded-md border border-slate-200 bg-slate-50 px-2 py-1 font-medium text-slate-600">
-              本次生成明细
-            </summary>
-            <div class="mt-2"><AgentPanel /></div>
-          </details>
-
-          <!--
-            检查与建议（手动那一下打 `/optimization/suggest`，它内含 `/check`）：诊断逐条 +
-            候选建议。这里只是它的**常驻位置**，文案与判据都在 `StructureCheck.vue` 里。
-
-            **放在右抽屉里，不给它自己的浮层**。上一轮刚解决的是"诊断/建议不许挡住
-            画布"：抽屉是覆盖式的（`absolute` 挂在 `<main>` 上，不参与主区 flex），
-            它开合时画布宽度一个像素都没变，也不会触发一次自动 fitView。
-
-            它排在上面那块「本次生成明细」之后：明细是"刚才那 25 秒发生了什么"的日志，
-            结构检查是"这张图现在有什么问题"的结论——后者常常在生成之后很久才被点开，
-            所以不该把它压在一份长日志的下方，也不该顶在节点详情前面。
-
-            自己判可见性（没跑过、没有发现、没有错误时整块不渲染），这里不再套一层
-            `v-if`——那会让"有没有东西可说"这件事在 App 与组件里各写一遍。
-          -->
-          <StructureCheck />
-
-          <!--
-            账本：**这张图有史以来改过什么**（跨会话，来自 `edit_events` 表）。
-
-            与上面那块「本次生成明细」不是一个东西：那块是"刚才那 25 秒"，数据在
-            chat store 里，关掉页面就没了；账本读的是已落库的事件，含每一次手工编辑与
-            每一次一键修复。两者唯一的共同点是"都长得像日志"。
-
-            排在 `StructureCheck` 之后、节点详情之前：检查结果是"这张图现在有什么
-            问题"（结论，常常在生成之后很久才被点开），账本是"它怎么变成现在这样"
-            （来路）。先结论后来路——来路展开一次往往有几十行。
-
-            **它自己判可见性与空态**（没保存过、没事件、读不到都各有话说），这里不给
-            `v-if`，理由与 `StructureCheck` 那段相同：那会让"有没有东西可说"这件事在
-            App 与组件里各写一遍。
-          -->
-          <EditLedger />
-
-          <!--
-            成员：**现在谁能读 / 写 / 管这张图**（协作五环的第 ② 环）。
-
-            排在账本之后：账本是"它怎么变成现在这样"（来路，往往几十行），成员是"接下来
-            谁能动它"。两者都自己判可见性与空态（没保存过、读不到各有话说），这里不给
-            `v-if`，理由与上面两块相同。
-
-            这一块是第 ② 环**全部的界面**：判据、端点、表都在后端，界面上只做"看名单 /
-            授权 / 收回"三件事。没有它，成员表只能靠手工 SQL 改——那正是"做了但用户看不
-            到"那一类。
-          -->
-          <MapMembers />
-
-          <!--
-            译文：**接口之后的最后一段**（`backend/app/translate/router.py` 三个端点）。
-
-            排在成员之后、节点详情之前：成员是"接下来谁能动它"（协作面），译文是
-            "这张图在另一种语言里长什么样"（阅读面）——后者是看一眼就走的事，不该顶在
-            节点详情（此刻正在编辑的那一处）前面。
-
-            **默认收起，收起时一个请求都不发**：抽屉里已经有三块自发请求的区块，再多
-            一块"一挂载就问后端"会让打开任何一张图都多一次往返，而译文对绝大多数会话
-            是零需求。展开 + 选语言才 GET（免费），点「翻译」才 POST（花钱，会调模型）。
-          -->
-          <MapTranslate />
-
           <template v-if="selected">
-          <p class="text-xs text-slate-400">{{ pathText }}</p>
+          <p class="node-path" data-test="node-path">
+            <template v-for="(crumb, index) in store.breadcrumb" :key="crumb.id">
+              <span v-if="index" class="sep" aria-hidden="true">›</span><b v-if="index">{{ crumb.label.trim() }}</b><template v-else>{{ crumb.label.trim() }}</template>
+            </template>
+          </p>
           <!-- 标题：与画布上那颗节点是同一段文字（双击节点改的就是它） -->
-          <h2 class="text-sm font-semibold">
+          <h2 class="node-title">
             {{ selected.node.label.trim() }}
           </h2>
 
           <!--
-            详情分区（只读）：生成产出的正文。
-            `detail` 是模型写的，界面不提供编辑入口——要改内容就重新生成，
-            或者写到下面的「我的备注」里。两个字段分开存，正是为了这两种意图
-            不会互相覆盖。
+            正文长什么样（模型的说明 / 用户备注 / 标题兜底）由 `bodyFrom` 决定。
+            下面那行小字**每一档都出现**（含 `detail`）：它是这段字的出处，读的人
+            需要知道"这是模型写的"还是"这是你自己以前写的备注"——两者都在同一个
+            位置、同一个排版里，不说明就分不开。样式上压到最灰，不抢正文。
           -->
-          <section class="flex flex-col gap-1" aria-label="节点详情">
-            <h3 class="text-xs font-medium text-slate-500">详情</h3>
-            <p class="whitespace-pre-wrap break-words rounded-md bg-slate-50 px-2 py-1.5 text-sm leading-relaxed text-slate-700">{{ bodyText }}</p>
-            <p class="text-xs text-slate-400">{{ BODY_SOURCE_NOTE[bodyFrom] }}</p>
+          <section aria-label="节点详情">
+            <p class="node-detail" data-test="node-detail">{{ bodyText }}</p>
+            <p class="node-detail node-detail--source">{{ BODY_SOURCE_NOTE[bodyFrom] }}</p>
           </section>
 
           <!--
@@ -1757,7 +1687,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
 
           <!-- 备注框不再用 `flex-1` 争抢高度：抽屉的滚动容器里没有"剩余高度"可分，
                那会让滚动区忽高忽低；固定 `min-h-24` + 可拖拽更可预测。 -->
-          <label class="flex flex-col gap-1">
+          <label class="flex flex-col gap-1 px-4 pb-3">
             <span class="text-xs text-slate-400">
               我的备注 {{ noteLength }} / 2000
               <span v-if="!(selected.node.note ?? '').trim()">· 现在是空的，不影响详情与导出</span>
@@ -1773,11 +1703,12 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             />
           </label>
 
-          <section v-if="selectedRefs.length" class="flex flex-col gap-2 border-t border-slate-200 pt-3">
-            <h3 class="text-xs font-medium text-slate-500">来源引用（{{ selectedRefs.length }}）</h3>
-            <ul class="flex flex-col gap-1.5">
-              <li v-for="(item, index) in selectedRefs" :key="`${item.ref.source_id}-${index}`">
-                <div class="rounded-md border border-slate-200 px-2 py-1.5 hover:border-slate-300 hover:bg-slate-50">
+          <section v-if="selectedRefs.length" class="refs" data-test="ref-list">
+            <p class="refs-title">来源 <span class="count">· {{ selectedRefs.length }} 条</span></p>
+            <ul class="flex flex-col">
+              <li v-for="(item, index) in selectedRefs" :key="`${item.ref.source_id}-${index}`" class="ref-item">
+                <span class="ref-no">{{ index + 1 }}</span>
+                <div class="ref-body">
                   <!--
                     有原文地址的来源（外部检索的维基条目 / arXiv 论文）名字就是链接：
                     用户读完这句可以直接去核对出处，而不是只能在抽屉里看一段没有上下文的
@@ -1788,27 +1719,25 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
                     :href="item.url"
                     target="_blank"
                     rel="noopener noreferrer"
-                    class="block truncate text-xs text-sky-700 underline decoration-sky-300 underline-offset-2 hover:text-sky-900"
+                    class="ref-src"
                     :title="`在新窗口打开原文：${item.url}`"
                   >
-                    {{ item.name }}<span v-if="item.where" class="text-slate-500"> · {{ item.where }}</span>
+                    {{ item.name }}<span v-if="item.where" class="text-slate-400"> · {{ item.where }}</span>
                   </a>
                   <button
                     v-else
                     type="button"
-                    class="w-full text-left"
+                    class="ref-src text-left"
                     @click="activeRef = item"
                   >
-                    <span class="block truncate text-xs text-slate-600">
-                      {{ item.name }}<span v-if="item.where"> · {{ item.where }}</span>
-                    </span>
+                    {{ item.name }}<span v-if="item.where" class="text-slate-400"> · {{ item.where }}</span>
                   </button>
                   <button
                     type="button"
-                    class="mt-0.5 block w-full text-left"
+                    class="block w-full text-left"
                     @click="activeRef = item"
                   >
-                    <span class="line-clamp-2 block text-xs leading-relaxed text-slate-500">
+                    <span class="ref-quote">
                       {{ item.quote || '（这条引用没有摘录）' }}
                     </span>
                   </button>
@@ -1837,14 +1766,14 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
           -->
           <section
             v-else
-            class="flex flex-col gap-1 border-t border-slate-200 pt-3"
+            class="refs"
             data-test="ref-empty"
           >
             <p class="text-xs text-slate-500">这个节点没有原文引用。</p>
-            <p class="text-xs leading-relaxed text-slate-500" data-test="ref-empty-why">
+            <p class="mt-1 text-xs leading-relaxed text-slate-500" data-test="ref-empty-why">
               {{ noCiteNote }}
             </p>
-            <p v-if="citationSummary" class="text-xs leading-relaxed text-slate-400">
+            <p v-if="citationSummary" class="mt-1 text-xs leading-relaxed text-slate-400">
               {{ citationSummary }}
             </p>
           </section>
@@ -2022,41 +1951,41 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
               关系由树本身表达。
             </p>
           </section>
-          <div class="grid grid-cols-2 gap-2">
+          <div class="grid grid-cols-2 gap-2 px-4 pb-3">
             <button
               type="button"
-              class="rounded-md border border-slate-300 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
+              class="drawer-btn"
               @click="store.beginEdit(selected.node.id)"
             >
               改文字（F2）
             </button>
             <button
               type="button"
-              class="rounded-md border border-slate-300 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
+              class="drawer-btn"
               @click="store.addChildTo(selected.node.id)"
             >
               加子节点（Tab）
             </button>
             <button
               type="button"
-              class="rounded-md border border-slate-300 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
+              class="drawer-btn"
               @click="store.addSiblingTo(selected.node.id)"
             >
               加兄弟（Enter）
             </button>
             <button
               type="button"
-              class="rounded-md border border-slate-300 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              class="drawer-btn drawer-btn--danger"
               :disabled="store.isContainerRootId(selected.node.id)"
               @click="store.deleteNode(selected.node.id)"
             >
               删除（Delete）
             </button>
           </div>
-          <div class="flex items-center gap-2">
+          <div class="flex items-center gap-2 px-4 pb-4">
             <button
               type="button"
-              class="rounded-md border border-slate-300 px-3 py-1.5 text-xs text-slate-700"
+              class="drawer-btn"
               @click="copyBody"
             >
               复制全文
@@ -2065,26 +1994,84 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
           </div>
         </template>
         <template v-else>
-          <h2 class="text-sm font-semibold">节点详情</h2>
-          <p class="text-xs leading-relaxed text-slate-500">
-            点击画布上的任意节点查看完整内容与层级；双击节点可以直接改文字。
+          <p class="drawer-empty">
+            在画布上点一个节点。<br>这里会显示它的正文与来源。
           </p>
         </template>
+
+        <!--
+          下面这几块**不挂在 `v-if="selected"` 里**：它们讲的是"这次生成"与"这张图"，
+          没选中节点时照样有话说。挂进那个分支会让"没点节点 → 抽屉里一片空白"，
+          连状态行「明细」按钮要打开的「本次生成明细」都够不着。
+
+          顺序按样板 07：明细（刚才那 25 秒）→ 检查与建议（这张图现在有什么问题）
+          → 账本（它怎么变成现在这样）→ 成员（接下来谁能动它）→ 译文（另一种语言）。
+          从"最近发生"走到"整图属性"，读的人越往下越接近一张图本身的属性。
+        -->
+
+        <!--
+          本次生成的明细（工具进度、改动清单、诊断、预览、冲突裁决）。
+
+          默认折叠：打开抽屉时多半是来看节点详情的，一份改动清单挡在上面就成了新的
+          遮挡。状态行上的「明细」按钮会把它撑开——那里是"我关心这次改了什么"的入口。
+        -->
+        <details
+          v-if="agentHasDetail"
+          :open="agentDetailOpen"
+          data-test="agent-detail"
+          class="fold"
+          @toggle="agentDetailOpen = ($event.target as HTMLDetailsElement).open"
+        >
+          <summary>本次生成明细</summary>
+          <div class="fold-body"><AgentPanel /></div>
+        </details>
+
+        <!--
+          检查与建议（手动那一下打 `/optimization/suggest`，它内含 `/check`）：诊断逐条 +
+          候选建议。这里只是它的**常驻位置**，文案与判据都在 `StructureCheck.vue` 里。
+
+          **放在右抽屉里，不给它自己的浮层**。上一轮刚解决的是"诊断/建议不许挡住
+          画布"：抽屉是覆盖式的，它开合时画布宽度一个像素都没变，也不会触发一次自动
+          fitView。它自己判可见性（没跑过、没有发现、没有错误时整块不渲染）。
+        -->
+        <StructureCheck />
+
+        <!--
+          账本：**这张图有史以来改过什么**（跨会话，来自 `edit_events` 表）。与「本次生成
+          明细」不是一个东西：那块是"刚才那 25 秒"，关掉页面就没了；账本读的是已落库的
+          事件。它自己判可见性与空态。
+        -->
+        <EditLedger />
+
+        <!--
+          成员：**现在谁能读 / 写 / 管这张图**（协作五环的第 ② 环）。这一块是第 ② 环
+          **全部的界面**：判据、端点、表都在后端，界面上只做"看名单 / 授权 / 收回"。
+        -->
+        <MapMembers />
+
+        <!--
+          译文：**接口之后的最后一段**（`backend/app/translate/router.py` 三个端点）。
+          **默认收起，收起时一个请求都不发**：抽屉里已经有三块自发请求的区块，再多一块
+          "一挂载就问后端"会让打开任何一张图都多一次往返。
+        -->
+        <MapTranslate />
         <!-- 本图来源：整图口径的来源清单，与各节点自己的引用互为对照。
              它留在抽屉最底部——它属于"这张图整体"的信息，与节点详情不同层级。 -->
-        <details v-if="store.content?.source_usage?.length" class="border-t border-slate-200 pt-3 text-xs text-slate-600" open>
-          <summary class="cursor-pointer font-medium">本图来源（{{ store.content.source_usage.length }}）</summary>
-          <ul class="mt-2 flex flex-col gap-2">
-            <li v-for="(source, index) in store.content.source_usage" :key="source.source_id" class="break-words">
-              {{ SOURCE_LABELS[source.kind] }} · {{ source.filename || `来源 ${index + 1}` }} · {{ source.char_count }} 字
-              <span
-                v-if="store.refIndex.counts[source.source_id]"
-                class="text-slate-400"
-              >· 被 {{ store.refIndex.counts[source.source_id] }} 个节点引用</span>
-              <span v-else class="text-amber-700">· 没有节点引用</span>
-            </li>
-          </ul>
-          <p class="mt-2 leading-relaxed text-slate-400">生成时用到的来源；具体出处见各节点引用，原文未随导图保存。</p>
+        <details v-if="store.content?.source_usage?.length" class="fold" open>
+          <summary>本图来源 <span class="fold-count">· {{ store.content.source_usage.length }}</span></summary>
+          <div class="fold-body">
+            <ul class="flex flex-col gap-2">
+              <li v-for="(source, index) in store.content.source_usage" :key="source.source_id" class="break-words">
+                {{ SOURCE_LABELS[source.kind] }} · {{ source.filename || `来源 ${index + 1}` }} · {{ source.char_count }} 字
+                <span
+                  v-if="store.refIndex.counts[source.source_id]"
+                  class="text-slate-400"
+                >· 被 {{ store.refIndex.counts[source.source_id] }} 个节点引用</span>
+                <span v-else class="text-amber-700">· 没有节点引用</span>
+              </li>
+            </ul>
+            <p class="mt-2 leading-relaxed">生成时用到的来源；具体出处见各节点引用，原文未随导图保存。</p>
+          </div>
         </details>
         </div>
       </aside>

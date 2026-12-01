@@ -101,8 +101,8 @@ describe('侧栏分区', () => {
     expect(wrapper.find('aside h2').text()).toBe('申请与复核');
     // 详情区显示 detail 全文
     const detail = wrapper.find(DETAIL_SECTION);
-    expect(detail.exists()).toBe(true);
     expect(detail.text()).toContain('部门先提交申请，财务在 3 个工作日内完成复核');
+    // 正文后面那行小字说明它的来源，仍在同一块里
     expect(detail.text()).toContain('这次生成写的说明');
     // 备注框里是 note，而不是 detail
     const note = wrapper.find(NOTE_TEXTAREA);
@@ -180,7 +180,7 @@ describe('侧栏分区', () => {
 
     const detail = wrapper.find(DETAIL_SECTION);
     expect(detail.text()).not.toContain('财务在三个工作日内完成复核');
-    expect(wrapper.text()).toContain('来源引用');
+    expect(wrapper.find('[data-test="ref-list"]').exists()).toBe(true);
   });
 });
 

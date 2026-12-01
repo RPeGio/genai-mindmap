@@ -164,7 +164,7 @@ describe('App', () => {
 
   it('没有选中节点时详情面板给出说明', () => {
     const wrapper = mountApp();
-    expect(wrapper.text()).toContain('点击画布上的任意节点');
+    expect(wrapper.text()).toContain('在画布上点一个节点');
   });
 
   it('后端返回非 2xx 时展示 message 文案', async () => {
@@ -320,7 +320,7 @@ describe('节点引用', () => {
     store.select('a');
     await wrapper.vm.$nextTick();
 
-    expect(wrapper.text()).toContain('来源引用（1）');
+    expect(wrapper.text()).toContain('来源 · 1 条');
     expect(wrapper.text()).toContain('第 2 页');
     expect(wrapper.text()).toContain('矩阵的秩');
   });

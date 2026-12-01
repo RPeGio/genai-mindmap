@@ -1381,7 +1381,7 @@ onBeforeUnmount(() => {
         所以这行**常驻**（有截断就显示），并且带一个「全部展开」的出口：
         不是"可点开就行"，是"随时能看见总量 + 一键看全"。
       -->
-      <div v-if="store.nodeCount > 0" class="app-viewrow">
+      <div v-if="store.nodeCount > 0 && (store.hiddenNodeCount > 0 || store.viewExpandAll || store.viewExpandedNodes.size)" class="app-viewrow">
         <template v-if="store.hiddenNodeCount > 0">
           <span data-test="view-fold-state">视野内 <span class="num seen">{{ store.nodes.length }}</span> / <span class="num">{{ store.nodeCount }}</span></span>
           <button
