@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
+import { Globe, ListChecks, Paperclip } from '@lucide/vue';
+
+import ComposerBox from './composer/ComposerBox.vue';
 import SourceInputs from './SourceInputs.vue';
 import VoicePress from './VoicePress.vue';
 import { mergedCharCount, SHORT_MATERIAL_CHARS, materialTitle, SOURCE_LABELS } from '../sources/input';
@@ -10,7 +13,7 @@ import { useGenerationOptions, DIAGRAM_TYPE_OPTIONS, THINKING_MODEL_OPTIONS } fr
 import { usePrefsStore, DIAGRAM_PREF_KEY, EXTERNAL_SEARCH_PREF_KEY, THINKING_PREF_KEY } from '../stores/prefs';
 import { useSourcesStore } from '../stores/sources';
 import { useStructureStore } from '../stores/structure';
-import type { DiagramTypeChoice } from '../api/types';
+import type { DiagramTypeChoice, SourceKind } from '../api/types';
 import { agentDetailVisible, diagnosticCount, diagnosticsHint } from '../mindmap/run-status';
 import { structureHint } from '../mindmap/diagnostics';
 
@@ -197,8 +200,23 @@ async function toggleExternalSearch(next: boolean, event: Event): Promise<void> 
   (event.target as HTMLInputElement).checked = prefs.externalSearchEnabled;
 }
 
-/** 这一次运行**实际带着哪些偏好**（与 `stores/options.ts` 同一口径，多一条联网检索）。 */
-function appliedKeys(): string[] {
+/**
+ * 材料缩略块左边那个小徽标的形状：有品牌图标的（图片 / 语音）用遮罩图标，
+ * 其余（文本 / 文档 / 网页 / 论文）用两三个字的缩写——给它们各造一个图标，
+ * 认起来比字还慢。
+ */
+function chipIcon(kind: SourceKind): string | null {
+  if (kind === 'image') return 'ico-image';
+  if (kind === 'audio') return 'ico-mic';
+  return null;
+}
+
+/** 徽标底色：只有文件类（文档 / 论文 / 网页 / Markdown）用淡底，文本类不抢眼。 */
+function chipKindClass(kind: SourceKind): string {
+  return chipIcon(kind) ? '' : 'is-text';
+}
+
+/** 这一次运行**实际带着哪些偏好**（与 `stores/options.ts` 同一口径，多一条联网检索）。 */function appliedKeys(): string[] {
   const keys = options.appliedKeys();
   if (externalSearchApplies.value && prefs.value(EXTERNAL_SEARCH_PREF_KEY) !== null) {
     keys.push(`${EXTERNAL_SEARCH_PREF_KEY}=${prefs.externalSearchEnabled ? 'true' : 'false'}`);
@@ -263,7 +281,7 @@ const intentHint = computed(() => {
     }
     return materialTopicChoice.value.reason
       ? `${materialTopicChoice.value.reason}——写一个主题，或者换一份标题像样的材料。`
-      : '写一个主题，或者点「+」添加材料。';
+      : '写一个主题，或者添加材料。';
   }
   if (intentState.value === 'edit-all') {
     return '先在画布上选中节点，或直接描述要改哪里（按住 Ctrl 点节点可以多选）。';
@@ -312,7 +330,7 @@ const deepThinking = ref(false);
  *
  * 可见性由两个输入决定：
  *
- *   1. `materialByUser`——他点过「管理材料」/「+」之后，**任何自动收起都不执行**，
+ *   1. `materialByUser`——他点过「管理材料」/ 回形针之后，**任何自动收起都不执行**，
  *      直到他自己点「收起」。这是这个对话框里反复出现的那条纪律的另一半：自动行为
  *      不许覆盖用户刚做的操作（同 `pinned`、同淡出那三条刹车）。
  *   2. 自动态——初始收起；生成开始与生成成功各收一次（见 `autoCloseMaterial` 的两个
@@ -358,7 +376,7 @@ async function submitIntent() {
   // 接下来该按状态判（生成中就收起、成功就淡出）。
   pinned.value = false;
   // 「管理材料」那个用户意图只对这一轮有效：材料已经随请求发出去了，面板在这一轮
-  // 结束之后该回到收起。不清的话，他最常走的那条路（点「+」传材料 → 生成）会恰好
+  // 结束之后该回到收起。不清的话，他最常走的那条路（点「添加材料」传材料 → 生成）会恰好
   // 把面板留成展开的样子——那正是"生成完一直挡着画布"。
   materialByUser.value = false;
   // 那句"这段正文已放进材料"的提示随着这一轮发出去就过期了：材料进了请求体，
@@ -390,9 +408,9 @@ function onIntentKeydown(event: KeyboardEvent) {
 
 // ---------------------------------------------------------------- 粘贴 = 材料
 //
-// 「粘贴正文」以前只有一条路：点「+」→ 面板展开 → 点里面那个粘贴框 → Ctrl+V →
+// 「粘贴正文」以前只有一条路：点回形针 → 面板展开 → 点里面那个粘贴框 → Ctrl+V →
 // 点「添加文本到来源」→ 收起面板，五步，而且藏在"上传附件"的图标后面。入口分类错了：
-// 「+」是**传文件**，粘贴是**另一种输入**，它不是附件的子类。
+// 回形针是**传文件**，粘贴是**另一种输入**，它不是附件的子类。
 //
 // 处置：长正文直接由那个"唯一说一句话的地方"接住。粘进来超过 `PASTE_AS_MATERIAL_CHARS`
 // 的，就地变成一份材料，不进主题框；同时给一条能一键放回去的提示——自动分流必须是
@@ -833,20 +851,20 @@ const statusTone = computed(() => {
     case 'conflict':
       return 'border-amber-300 bg-amber-50 text-amber-900 ring-1 ring-amber-200';
     case 'ok':
-      return 'border-emerald-200 bg-white text-slate-700';
+      return 'border-line bg-white text-ink-soft';
     default:
-      return 'border-slate-200 bg-white text-slate-700';
+      return 'border-line bg-white text-ink-soft';
   }
 });
 
 const statusDot = computed(() => {
   switch (statusKind.value) {
-    case 'running': return 'bg-sky-500';
+    case 'running': return 'bg-accent';
     case 'error': return 'bg-rose-500';
     case 'warn':
     case 'conflict': return 'bg-amber-500';
     case 'ok': return 'bg-emerald-500';
-    default: return 'bg-sky-400';
+    default: return 'bg-accent-edge';
   }
 });
 
@@ -860,7 +878,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
 // ---------------------------------------------------------------- 状态机
 
 /**
- * 强制把对话框叫回来（选中节点点「改」、点「+」、点悬浮球里的一条）。
+ * 强制把对话框叫回来（选中节点点「改」、点回形针、点悬浮球里的一条）。
  *
  * 它只压住"淡出"这一件事，不改生成中的形态：正在跑的时候点「改」仍然只看到进度条，
  * 因为那会儿改不了任何东西。
@@ -1008,6 +1026,14 @@ const materialEntryLabel = computed(() => {
   return `${materialOpen.value ? '收起材料' : '管理材料'} · ${sources.items.length} 份`;
 });
 
+/**
+ * 按钮行里那颗材料胶囊的词。
+ *
+ * 有材料时（顶上那行在）它会说「管理材料 · N 份」——与顶上那颗同一个词，因为它们是
+ * 同一个动作的两个位置；没有材料时顶上那行整行不存在，这里就说「添加材料」。
+ */
+const materialChipLabel = computed(() => materialEntryLabel.value);
+
 function toggleMaterial(): void {
   if (materialOpen.value) closeMaterial();
   else openMaterial();
@@ -1039,7 +1065,7 @@ watch(running, now => { if (now) autoCloseMaterial(); });
 watch(materialBusy, busy => { if (!busy && autoClosePending.value) autoCloseMaterial(); });
 
 function pickFiles(): void {
-  // 「+」既开材料面板又直接弹文件选择框：它是截图里那个加号，用户点它是想传东西。
+  // 回形针既开材料面板又直接弹文件选择框：用户点它是想传东西，两步一次做完。
   openMaterial();
   void nextTick(() => fileInput.value?.click());
 }
@@ -1082,13 +1108,15 @@ defineExpose({
 
 <template>
   <!--
-    `pr` 的两档：消息面板停在右下角时，这里让出它的宽度（380 + 24 的间隙），
-    对话框整块左移居中——两者从"横向切进去 136px"变成并排。
-    窄屏（<900px）那边面板自己改成整屏抽屉（`MessageFab.vue`），对话框不再让位。
+    定位容器。`pr` 的两档给右抽屉让位：抽屉开时整块左移，两者从"横向切进去"
+    变成并排；宽度与间隙都取自 `--side-panel-*`，不再写死 404。
+    窄屏（<900px）那边抽屉自己改成整屏覆盖（`MessageFab.vue`），对话框不再让位。
+
+    容器 `z-20` 是 `--z-composer` 的值：组合器在画布之上、两个抽屉之下。
   -->
   <div
-    class="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex justify-center pb-4 pl-4 transition-all duration-300"
-    :class="chat.open ? 'pr-4 min-[900px]:pr-[404px]' : 'pr-4'"
+    class="pointer-events-none absolute inset-x-0 bottom-0 z-(--z-composer) flex justify-center pb-4 pl-4 transition-[padding] duration-300"
+    :class="chat.open ? 'pr-4 min-[900px]:pr-[calc(1rem+var(--side-panel-width)+var(--side-panel-gap))]' : 'pr-4'"
   >
     <div
       data-test="chat-dock"
@@ -1103,31 +1131,28 @@ defineExpose({
       <div
         v-if="compact"
         data-test="run-status"
-        class="flex items-center gap-2 rounded-full border border-slate-200 bg-white px-4 py-2 text-xs shadow-lg"
+        class="flex items-center gap-2 rounded-full border border-line bg-white px-4 py-2 text-xs shadow-card"
         aria-live="polite"
       >
-        <span class="h-2 w-2 shrink-0 animate-pulse rounded-full bg-sky-500" aria-hidden="true" />
+        <span class="h-2 w-2 shrink-0 animate-pulse rounded-full bg-accent" aria-hidden="true" />
         <span class="min-w-0 flex-1">
-          <span class="block truncate font-medium text-slate-700" data-test="run-status-text">
+          <span class="block truncate font-medium text-ink" data-test="run-status-text">
             {{ statusText }}
           </span>
           <!--
             模型正在思考的那一行：**固定一行、只显示尾部、滚动更新**。
 
             用户的原话是"固定只流式显示 1 行，让用户知道模型在跑就行，不关注思考
-            内容本身"。所以这里既不做展开、也不可选中：`truncate` + `text-slate-400`
-            让它明显是"背景噪声"而不是要读的内容；`aria-hidden` 让屏幕阅读器跳过
-            ——每几百毫秒蹦一句半截话对读屏用户是纯粹的干扰，而"它在动"这件事
-            已经由上面那行状态与旋转的圆点表达了。
-
-            `direction: rtl` 的替代做法是只用尾部文字：`statusText` 那边已经
-            保证不会同时挂"已等 N 秒"，两句话不会互相打架。
+            内容本身"。所以这里既不做展开、也不可选中：`truncate` + 弱色让它明显是
+            "背景噪声"而不是要读的内容；`aria-hidden` 让屏幕阅读器跳过——每几百毫秒
+            蹦一句半截话对读屏用户是纯粹的干扰，而"它在动"这件事已经由上面那行状态
+            与旋转的圆点表达了。
           -->
           <span
             v-if="store.thinkingTail"
             data-test="run-status-thinking"
             aria-hidden="true"
-            class="block truncate text-[11px] leading-tight text-slate-400"
+            class="block truncate text-2xs leading-tight text-ink-mute"
           >{{ store.thinkingTail }}</span>
         </span>
         <button
@@ -1135,104 +1160,82 @@ defineExpose({
           :key="action.key"
           type="button"
           :data-test="action.test"
-          class="shrink-0 rounded-full border border-slate-300 bg-white px-3 py-0.5 text-xs hover:bg-slate-50"
+          class="shrink-0 rounded-full border border-line-strong bg-white px-3 py-0.5 text-2xs hover:bg-hover"
           @click="action.run()"
         >{{ action.label }}</button>
       </div>
 
       <!-- 空闲 / 失败 / 有草稿：完整对话框。 -->
-      <div
-        v-else
-        class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl shadow-slate-900/5"
-      >
-        <!-- 材料缩略图区：左栏那个 320px 常驻区块的内容全在这里（横向），画布因此
-             回到全宽。每份材料一个缩略块 + ✕；状态（解析中/失败）就地显示。
-
-             `flex-nowrap` + `overflow-x-auto`：材料多了就**横向滚**，不换行也不撑宽
-             ——换行会把对话框一层层顶高，直到把画布盖住。`min-w-0` 是那半个坑：
-             这一行是 flex 子项，默认 `min-width:auto` 会按内容的最小宽度顶回去，
-             溢出容器就白设了。
-
-             「管理材料」放在滚动区**外面**（不是当成最后一个缩略块）：它是个常驻
-             入口，材料一多就被推出视野、得先滚到底才点得到，等于没有。
-
-             **这一行不再要求"已经有材料"**。以前整行挂在 `v-if="sources.items.length"`
-             上，于是第一次来的人只看得到一个 `+` 图标（含义只在 title 里），"材料能
-             怎么给"——粘贴正文 / 上传文件 / 录音——一个字都没出现在屏幕上。空状态现在
-             也有一个词：「添加材料」。面板仍然默认收起（理由见 `materialOpen`），
-             变的只是入口在不在。
-        -->
-        <div
-          class="flex items-center gap-2 border-b border-slate-100 pr-3"
-          :class="sources.items.length ? '' : 'pl-3'"
-        >
-          <div
-            v-if="sources.items.length"
-            data-test="thumbs"
-            class="flex min-w-0 flex-1 flex-nowrap gap-2 overflow-x-auto overflow-y-hidden px-3 py-2"
-          >
-            <div
-              v-for="item in sources.items"
-              :key="item.key"
-              class="group relative flex w-[132px] shrink-0 flex-col gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5"
-              :title="item.label"
-            >
-              <button
-                type="button"
-                class="absolute -right-1.5 -top-1.5 z-10 flex h-5 w-5 items-center justify-center rounded-full border border-slate-300 bg-white text-[11px] text-slate-500 hover:text-rose-600 disabled:opacity-50"
-                :aria-label="`移除 ${item.label}`"
-                :disabled="store.busy"
-                @click="sources.remove(item.key)"
-              >✕</button>
-              <span class="truncate text-[11px] font-medium text-slate-700">{{ item.label }}</span>
-              <span class="text-[10px] text-slate-500">
-                {{ SOURCE_LABELS[item.kind] }}
-                <template v-if="item.state === 'ready' && item.source">
-                  · {{ Array.from(item.source.text?.trim() ?? '').length }} 字
-                </template>
-              </span>
-              <span v-if="item.state === 'queued'" class="text-[10px] text-slate-500">等待解析…</span>
-              <span v-else-if="item.state === 'parsing'" class="text-[10px] text-slate-500" aria-live="polite">
-                正在解析…{{ item.seconds }} 秒
-              </span>
-              <span v-else-if="item.state === 'failed'" class="text-[10px] leading-tight text-rose-700" role="alert">
-                {{ item.error }}
-              </span>
-              <button
-                v-if="item.state === 'failed'"
-                type="button"
-                class="text-left text-[10px] text-slate-600 underline disabled:opacity-50"
-                :disabled="store.busy"
-                @click="sources.retry(item.key)"
-              >重试</button>
-            </div>
-          </div>
-          <button
-            type="button"
-            data-test="manage-materials"
-            class="shrink-0 whitespace-nowrap rounded-lg border border-dashed border-slate-300 px-2 text-[11px] text-slate-500 hover:bg-slate-50"
-            :aria-expanded="materialOpen"
-            :title="materialOpen ? '收起材料面板' : '展开材料面板：粘贴正文 / 上传文件 / 录音'"
-            @click="toggleMaterial"
-          >{{ materialEntryLabel }}</button>
-        </div>
-
+      <ComposerBox v-else>
         <!--
-          `data-test="intent-box"` 保留在这个容器上：一批用例按它定位提交按钮
-          （`[data-test="intent-box"] button` 取文档顺序第一个）。所以提交按钮是这个
-          容器里的**第一个** button，视觉位置靠 `order-last` 排到最右。
+          材料缩略图区。`flex-nowrap` + `overflow-x-auto`：材料多了就**横向滚**，
+          不换行也不撑宽——换行会把对话框一层层顶高，直到把画布盖住。
+
+          **空状态整行不出现**：一张只有"添加材料"一颗胶囊的顶栏，在没材料的卡片
+          上就是一块悬在标题上方的浮屑。那时入口在下面的开关组里（与深度思考同级），
+          有材料了才升到顶上与缩略块并排——因为它此时的功能是"管理已加的这些"。
         -->
-        <div data-test="intent-box" role="group" aria-label="生成与改图" class="flex flex-col gap-1.5 p-2.5">
+        <template v-if="sources.items.length" #leading>
+          <div class="flex items-center gap-2 pr-2">
+            <div data-test="thumbs" class="composer-materials min-w-0 flex-1">
+              <span
+                v-for="item in sources.items"
+                :key="item.key"
+                class="material-chip"
+                :data-state="item.state"
+                :title="item.label"
+              >
+                <span class="kind" :class="chipKindClass(item.kind)">
+                  <i v-if="chipIcon(item.kind)" :class="['ico', chipIcon(item.kind)]" aria-hidden="true"></i>
+                  <template v-else>{{ SOURCE_LABELS[item.kind] }}</template>
+                </span>
+                <span class="name">{{ item.label }}</span>
+                <span v-if="item.state === 'failed'" class="meta" role="alert">{{ item.error }}</span>
+                <span v-else-if="item.state === 'parsing'" class="meta" aria-live="polite">
+                  解析中…{{ item.seconds }} 秒
+                </span>
+                <span v-else-if="item.state === 'queued'" class="meta">等待解析…</span>
+                <span v-else-if="item.source" class="meta">
+                  {{ Array.from(item.source.text?.trim() ?? '').length }} 字
+                </span>
+                <button
+                  v-if="item.state === 'failed'"
+                  type="button"
+                  class="x text-2xs underline"
+                  :disabled="store.busy"
+                  @click="sources.retry(item.key)"
+                >重试</button>
+                <button
+                  type="button"
+                  class="x"
+                  :aria-label="`移除 ${item.label}`"
+                  :disabled="store.busy"
+                  @click="sources.remove(item.key)"
+                >✕</button>
+              </span>
+            </div>
+            <button
+              type="button"
+              data-test="manage-materials"
+              class="shrink-0 whitespace-nowrap rounded-full border border-dashed border-line-strong px-2.5 py-1 text-2xs text-ink-mute hover:bg-hover"
+              :aria-expanded="materialOpen"
+              :title="materialOpen ? '收起材料面板' : '展开材料面板：粘贴正文 / 上传文件 / 录音'"
+              @click="toggleMaterial"
+            >{{ materialEntryLabel }}</button>
+          </div>
+        </template>
+
+        <div class="flex flex-col gap-1.5 p-2.5">
           <div class="flex items-center justify-between gap-2">
-            <label for="intent" class="text-xs font-medium text-slate-600">{{ intentLabel }}</label>
+            <label for="intent" class="text-xs font-medium text-ink-soft">{{ intentLabel }}</label>
             <span
               v-if="selectionLabel"
               data-test="edit-selection"
-              class="shrink-0 rounded bg-sky-50 px-1 py-0.5 text-[11px] text-sky-700"
+              class="shrink-0 rounded bg-accent-wash px-1 py-0.5 text-2xs text-accent-deep"
             >{{ selectionLabel }}</span>
           </div>
 
-          <!-- 语音态：输入框换成「按住说话」。右侧那个 ⌨ 把键盘输入换回来。 -->
+          <!-- 语音态：输入框换成「按住说话」。右侧那个按钮把键盘输入换回来。 -->
           <VoicePress
             v-if="voiceMode"
             :disabled="runBlocked"
@@ -1247,7 +1250,7 @@ defineExpose({
             v-model="intentText"
             rows="2"
             aria-label="主题或修改指令"
-            class="resize-none rounded border border-slate-300 px-2 py-1 text-xs outline-none focus:border-slate-500 disabled:opacity-50"
+            class="composer-input"
             :disabled="runBlocked"
             :placeholder="intentPlaceholder"
             @keydown="onIntentKeydown"
@@ -1262,7 +1265,7 @@ defineExpose({
           <div
             v-if="pastedMaterial"
             data-test="paste-material"
-            class="flex items-center gap-2 rounded border border-sky-200 bg-sky-50 px-2 py-1 text-[11px] text-sky-900"
+            class="flex items-center gap-2 rounded-control border border-accent-edge bg-accent-wash px-2 py-1 text-2xs text-accent-deep"
           >
             <span class="min-w-0 flex-1">
               <template v-if="pastedMaterial.link">
@@ -1275,7 +1278,7 @@ defineExpose({
             <button
               type="button"
               data-test="paste-material-undo"
-              class="shrink-0 underline decoration-sky-400 underline-offset-2 hover:text-sky-700"
+              class="shrink-0 underline underline-offset-2 hover:text-accent-deep"
               @click="undoPastedMaterial"
             >放回输入框</button>
           </div>
@@ -1286,31 +1289,31 @@ defineExpose({
           -->
           <details
             v-if="intentState === 'create'"
-            class="rounded border border-slate-100 bg-slate-50/60 px-2 py-1"
+            class="rounded-control border border-line bg-canvas/60 px-2 py-1"
           >
-            <summary class="cursor-pointer text-[11px] text-slate-500">
-              拆解方式与图型<span v-if="options.prefilled.thinking || options.prefilled.diagram" class="text-sky-700">（含偏好预填）</span>
+            <summary class="cursor-pointer text-2xs text-ink-mute">
+              拆解方式与图型<span v-if="options.prefilled.thinking || options.prefilled.diagram" class="text-accent-deep">（含偏好预填）</span>
             </summary>
             <div class="mt-1 flex flex-col gap-1">
-              <div class="flex items-center gap-1.5 text-[11px] text-slate-500">
+              <div class="flex items-center gap-1.5 text-2xs text-ink-mute">
                 <label for="thinking-model" class="w-14 shrink-0">拆解方式</label>
                 <select
                   id="thinking-model"
                   :value="options.thinkingModel"
                   :disabled="runBlocked"
                   title="按这种方式拆解主题"
-                  class="min-w-0 flex-1 rounded border border-slate-300 px-1 py-1 text-[11px] outline-none focus:border-slate-500 disabled:opacity-50"
+                  class="min-w-0 flex-1 rounded-control border border-line-strong px-1 py-1 text-2xs outline-none focus:border-accent-deep disabled:opacity-50"
                   @change="options.chooseThinking(($event.target as HTMLSelectElement).value)"
                 >
                   <option v-for="item in THINKING_MODEL_OPTIONS" :key="item.value" :value="item.value">{{ item.label }}</option>
                 </select>
               </div>
-              <div class="flex items-center justify-between gap-2 text-[11px]">
-                <p class="leading-tight text-slate-400">
+              <div class="flex items-center justify-between gap-2 text-2xs">
+                <p class="leading-tight text-ink-mute">
                   按这种方式拆解主题
-                  <span v-if="options.prefilled.thinking" class="text-sky-700">（来自偏好：{{ options.thinkingLabel }}）</span>
+                  <span v-if="options.prefilled.thinking" class="text-accent-deep">（来自偏好：{{ options.thinkingLabel }}）</span>
                 </p>
-                <label class="flex shrink-0 items-center gap-1 text-slate-500">
+                <label class="flex shrink-0 items-center gap-1 text-ink-mute">
                   <input
                     v-model="stickyThinking"
                     type="checkbox"
@@ -1320,25 +1323,25 @@ defineExpose({
                   以后都这样
                 </label>
               </div>
-              <div class="flex items-center gap-1.5 text-[11px] text-slate-500">
+              <div class="flex items-center gap-1.5 text-2xs text-ink-mute">
                 <label for="diagram-type" class="w-14 shrink-0">图型</label>
                 <select
                   id="diagram-type"
                   :value="options.diagramType"
                   :disabled="runBlocked"
                   title="这张图要画成什么形状"
-                  class="min-w-0 flex-1 rounded border border-slate-300 px-1 py-1 text-[11px] outline-none focus:border-slate-500 disabled:opacity-50"
+                  class="min-w-0 flex-1 rounded-control border border-line-strong px-1 py-1 text-2xs outline-none focus:border-accent-deep disabled:opacity-50"
                   @change="options.chooseDiagram(($event.target as HTMLSelectElement).value as DiagramTypeChoice)"
                 >
                   <option v-for="item in DIAGRAM_TYPE_OPTIONS" :key="item.value" :value="item.value">{{ item.label }}</option>
                 </select>
               </div>
-              <div class="flex items-center justify-between gap-2 text-[11px]">
-                <p class="leading-tight text-slate-400">
+              <div class="flex items-center justify-between gap-2 text-2xs">
+                <p class="leading-tight text-ink-mute">
                   {{ options.diagramHint }}
-                  <span v-if="options.prefilled.diagram" class="text-sky-700">（来自偏好：{{ options.diagramLabel }}）</span>
+                  <span v-if="options.prefilled.diagram" class="text-accent-deep">（来自偏好：{{ options.diagramLabel }}）</span>
                 </p>
-                <label class="flex shrink-0 items-center gap-1 text-slate-500">
+                <label class="flex shrink-0 items-center gap-1 text-ink-mute">
                   <input
                     v-model="stickyDiagram"
                     type="checkbox"
@@ -1351,119 +1354,139 @@ defineExpose({
             </div>
           </details>
 
+          <p
+            data-test="intent-hint"
+            class="composer-hint"
+            :class="intentHintWarn ? 'is-warn' : ''"
+          >{{ intentHint }}</p>
+
           <!-- 按钮行。视觉顺序靠 `order`，DOM 顺序靠"提交在最前"——后者是测试契约。 -->
-          <div class="flex items-center gap-1.5 text-[11px]">
+          <div class="composer-actions">
             <button
               type="button"
-              class="order-last flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-white before:content-['↑'] disabled:opacity-30"
-              :disabled="!canSubmit"
+              class="composer-submit"
+              :class="running ? 'is-running' : ''"
+              :disabled="!canSubmit && !running"
               :aria-label="intentButton"
               :title="submitTitle"
               @click="submitIntent"
             >
-              <!-- 箭头用 CSS 伪元素画：`text()` 里只剩按钮语义（"生成导图 / 改这张图"），
-                   读屏不会读成一个孤零零的箭头，用例也不必为它改断言。 -->
+              <!-- 箭头是品牌资产 `submit.svg` 的遮罩，天然居中；不再用伪元素画 `↑`：
+                   字形有一份 baseline，垂直居中要手工配 `line-height`，换字体就偏。 -->
+              <i class="ico ico-submit" aria-hidden="true"></i>
               <span class="sr-only">{{ intentButton }}</span>
             </button>
-            <!-- 「深度思考」：这一次的开关（不是设置）。 -->
-            <button
-              type="button"
-              data-test="deep-thinking"
-              class="order-1 shrink-0 rounded-full border px-2 py-0.5"
-              :class="deepThinking
-                ? 'border-sky-300 bg-sky-50 text-sky-700'
-                : 'border-slate-200 text-slate-500 hover:bg-slate-50'"
-              :aria-pressed="deepThinking"
-              :disabled="runBlocked"
-              title="这一次走推理模型：先想一遍再动手，慢一些，拆解更稳。检索仍走普通模型。"
-              @click="deepThinking = !deepThinking"
-            >深度思考</button>
-            <!-- 「智能搜索」：原来那个联网检索开关。它写的是偏好，所以勾一下就落库。 -->
-            <label
-              class="order-2 shrink-0 cursor-pointer rounded-full border px-2 py-0.5"
-              :class="prefs.externalSearchEnabled && externalSearchApplies
-                ? 'border-sky-300 bg-sky-50 text-sky-700'
-                : externalSearchApplies
-                  ? 'border-slate-200 text-slate-500 hover:bg-slate-50'
-                  : 'border-slate-200 text-slate-400'"
-              :title="externalSearchHint"
-            >
-              <input
-                type="checkbox"
-                class="sr-only"
-                :checked="prefs.externalSearchEnabled"
-                :disabled="runBlocked || !externalSearchApplies || prefs.saving === EXTERNAL_SEARCH_PREF_KEY"
-                data-test="external-search"
-                @change="toggleExternalSearch(($event.target as HTMLInputElement).checked, $event)"
-              />
-              智能搜索
-            </label>
-            <!--
-              「检查与建议」：手动跑一次 `/optimization/suggest`（它内部就调 `check`，
-              响应对里带 `diagnostics`，所以不需要再打一遍 `/check`）。
+            <div class="composer-switches">
+              <!-- 「深度思考」：这一次的开关（不是设置）。 -->
+              <button
+                type="button"
+                data-test="deep-thinking"
+                class="composer-pill"
+                :aria-pressed="deepThinking"
+                :disabled="runBlocked"
+                title="这一次走推理模型：先想一遍再动手，慢一些，拆解更稳。检索仍走普通模型。"
+                @click="deepThinking = !deepThinking"
+              >
+                <i class="ico ico-reasoning" aria-hidden="true"></i>
+                <span class="pill-lbl">深度思考</span>
+              </button>
+              <!-- 「智能搜索」：原来那个联网检索开关。它写的是偏好，所以勾一下就落库。 -->
+              <label
+                class="composer-pill"
+                :aria-pressed="prefs.externalSearchEnabled && externalSearchApplies"
+                :aria-disabled="externalSearchApplies ? undefined : 'true'"
+                :title="externalSearchHint"
+              >
+                <input
+                  type="checkbox"
+                  class="sr-only"
+                  :checked="prefs.externalSearchEnabled"
+                  :disabled="runBlocked || !externalSearchApplies || prefs.saving === EXTERNAL_SEARCH_PREF_KEY"
+                  data-test="external-search"
+                  @change="toggleExternalSearch(($event.target as HTMLInputElement).checked, $event)"
+                />
+                <Globe :size="13" :stroke-width="1.9" aria-hidden="true" />
+                <span class="pill-lbl">智能搜索</span>
+              </label>
+              <!-- 纸夹同形。它不是"上传按钮的副本"：回形针直接开文件选择框，这颗打开材料面板
+                   （粘贴正文 / 上传 / 录音三条路都在里面）。两件事、两个入口。 -->
+              <button
+                type="button"
+                data-test="manage-materials"
+                class="composer-pill"
+                :aria-expanded="materialOpen"
+                title="材料面板：粘贴正文 / 上传文件 / 录音"
+                @click="toggleMaterial"
+              >
+                <Paperclip :size="13" :stroke-width="1.9" aria-hidden="true" />
+                <span class="pill-lbl">{{ materialChipLabel }}</span>
+              </button>
+              <!--
+                「检查与建议」：手动跑一次 `/optimization/suggest`（它内部就调 `check`，
+                响应对里带 `diagnostics`，所以不需要再打一遍 `/check`）。
 
-              名字与返回值对齐：它给回来的**不只是结构问题**——还有 dedupe / expand 那
-              几类建议、补关系那一层，以及带上材料之后的引用核验。叫「检查结构」是低报，
-              用户会以为点了只得到"结构对不对"。
+                名字与返回值对齐：它给回来的**不只是结构问题**——还有 dedupe / expand
+                那几类建议、补关系那一层，以及带上材料之后的引用核验。叫「检查结构」
+                是低报，用户会以为点了只得到"结构对不对"。
 
-              自动那次（生成落地之后）只跑 check、不带材料；这里**带上材料**，所以后端
-              会连第三层引用核验一起做——那是"点引用能跳回原文"的依据。
+                自动那次（生成落地之后）只跑 check、不带材料；这里**带上材料**，所以
+                后端会连第三层引用核验一起做——那是"点引用能跳回原文"的依据。
 
-              **只在画布上有图时出现**：没有图就没有检查对象，摆一个点了没反应的按钮
-              比不摆更糟。数字只在有 warn / 建议时出现（info 那一档不进这里，理由见
-              `structureAlert`）。
-            -->
-            <button
-              v-if="store.content"
-              type="button"
-              data-test="structure-check-run"
-              class="order-3 shrink-0 rounded-full border px-2 py-0.5"
-              :class="structureAlert > 0
-                ? 'border-amber-300 bg-amber-50 text-amber-800'
-                : 'border-slate-200 text-slate-500 hover:bg-slate-50'"
-              :disabled="runBlocked || structure.busy"
-              :title="structureAlert > 0
-                ? `这张图有 ${structureAlert} 处值得看一眼；打开右侧逐条看`
-                : '检查这张图并给出建议：结构问题（单子节点 / 深度上限 / 同级重名）、修改建议、以及引用能否核验。只读，不改任何东西。'"
-              @click="runStructureCheck"
-            >{{ structure.busy ? '检查中…' : structureAlert > 0 ? `检查与建议 · ${structureAlert}` : '检查与建议' }}</button>
-            <p class="order-4 min-w-0 flex-1 truncate text-right leading-tight text-slate-400" data-test="external-search-hint">
+                **只在画布上有图时出现**：没有图就没有检查对象，摆一个点了没反应的按钮
+                比不摆更糟。数字只在有 warn / 建议时出现。
+              -->
+              <button
+                v-if="store.content"
+                type="button"
+                data-test="structure-check-run"
+                class="composer-pill"
+                :class="structureAlert > 0 ? 'is-warn' : ''"
+                :disabled="runBlocked || structure.busy"
+                :title="structureAlert > 0
+                  ? `这张图有 ${structureAlert} 处值得看一眼；打开右侧逐条看`
+                  : '检查这张图并给出建议：结构问题（单子节点 / 深度上限 / 同级重名）、修改建议、以及引用能否核验。只读，不改任何东西。'"
+                @click="runStructureCheck"
+              >
+                <ListChecks :size="13" :stroke-width="1.9" aria-hidden="true" />
+                <span class="pill-lbl">{{ structure.busy ? '检查中…' : structureAlert > 0 ? `检查与建议 · ${structureAlert}` : '检查与建议' }}</span>
+              </button>
+            </div>
+            <p class="composer-inline-hint" data-test="external-search-hint">
               {{ externalSearchHint }}
             </p>
             <button
               type="button"
               data-test="attach"
-              class="order-5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+              class="composer-icon attach"
               :disabled="runBlocked"
               aria-label="添加材料"
               title="添加材料（文档 / 图片 / 文本 / 录音）"
               @click="pickFiles"
-            >+</button>
+            >
+              <!-- 纸夹不是品牌资产，用图标库。尺寸与描边由 `.composer-icon > svg` 统一。 -->
+              <Paperclip :size="18" :stroke-width="1.75" aria-hidden="true" />
+            </button>
             <button
               type="button"
               data-test="voice-toggle"
-              class="order-6 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40"
-              :class="voiceMode ? 'border-slate-900 bg-slate-100 text-slate-900' : ''"
-              :disabled="runBlocked"
+              class="composer-icon voice"
               :aria-pressed="voiceMode"
+              :disabled="runBlocked"
               :aria-label="voiceMode ? '切回键盘输入' : '语音输入'"
               :title="voiceMode ? '切回键盘输入' : '语音输入（按住说话）'"
               @click="toggleVoice"
-            >{{ voiceMode ? '⌨' : '🎤' }}</button>
+            >
+              <template v-if="voiceMode">⌨</template>
+              <i v-else class="ico ico-mic" aria-hidden="true"></i>
+            </button>
           </div>
-
-          <p
-            data-test="intent-hint"
-            class="text-[11px] leading-tight"
-            :class="intentHintWarn ? 'text-amber-700' : 'text-slate-400'"
-          >{{ intentHint }}</p>
 
           <!-- 状态行：失败 / 部分完成 / 冲突 / 成功。运行中的那一版在上面的细进度条里。 -->
           <div
             v-if="statusKind"
             data-test="run-status"
             aria-live="polite"
-            class="flex items-center gap-2 rounded-lg border px-2 py-1.5 text-xs"
+            class="flex items-center gap-2 rounded-control border px-2 py-1.5 text-xs"
             :class="statusTone"
           >
             <span class="h-2 w-2 shrink-0 rounded-full" :class="statusDot" aria-hidden="true" />
@@ -1475,14 +1498,14 @@ defineExpose({
               :key="action.key"
               type="button"
               :data-test="action.test"
-              class="shrink-0 rounded-md border border-slate-300 bg-white px-2 py-0.5 text-xs hover:bg-slate-50"
+              class="shrink-0 rounded-control border border-line-strong bg-white px-2 py-0.5 text-2xs hover:bg-hover"
               @click="action.run()"
             >{{ action.label }}</button>
             <button
               v-if="showDetailAction && agentHasDetail"
               type="button"
               data-test="run-status-detail"
-              class="shrink-0 rounded-md px-2 py-0.5 text-xs underline decoration-dotted underline-offset-2 hover:bg-white/60"
+              class="shrink-0 rounded-control px-2 py-0.5 text-2xs underline decoration-dotted underline-offset-2 hover:bg-white/60"
               :title="detailTitle"
               @click="emit('detail')"
             >{{ detailLabel }}</button>
@@ -1495,17 +1518,16 @@ defineExpose({
             上一次的结果还没保存"这种最普通的情形下，它被状态行遮住，随后跟着对话框
             一起淡出——`runs` 表里那份结果从"该被捡回来"变成"没人知道它在"。
             它是一件**等用户做决定**的待办（载入 / 不用了），不是"此刻的状态"，
-            所以不能被抢位。但它**不**参与淡出判定：那是实测之后放弃的（见
-            `shouldKeep` 的注释）——它在唯一会生效的场景下正好挡错了人。
+            所以不能被抢位。但它**不**参与淡出判定：那是实测之后放弃的。
           -->
           <div
             v-if="resumable"
             data-test="resumable-notice"
             aria-label="上次的生成结果"
             aria-live="polite"
-            class="flex items-center gap-2 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1.5 text-xs text-sky-900"
+            class="flex items-center gap-2 rounded-control border border-accent-edge bg-accent-wash px-2 py-1.5 text-xs text-accent-deep"
           >
-            <span class="h-2 w-2 shrink-0 rounded-full bg-sky-400" aria-hidden="true" />
+            <span class="h-2 w-2 shrink-0 rounded-full bg-accent" aria-hidden="true" />
             <span class="min-w-0 flex-1 truncate font-medium" :title="resumableText">
               {{ resumableText }}
             </span>
@@ -1514,7 +1536,7 @@ defineExpose({
               :key="action.key"
               type="button"
               :data-test="action.test"
-              class="shrink-0 rounded-md border border-sky-300 bg-white px-2 py-0.5 text-xs hover:bg-sky-50"
+              class="shrink-0 rounded-control border border-accent-edge bg-white px-2 py-0.5 text-2xs hover:bg-accent-wash"
               @click="action.run()"
             >{{ action.label }}</button>
           </div>
@@ -1523,37 +1545,37 @@ defineExpose({
           <p
             v-if="showStatus && statusKind !== 'running'"
             role="status"
-            class="text-[11px] leading-tight text-slate-500"
+            class="text-2xs leading-tight text-ink-mute"
           >{{ store.status }}</p>
         </div>
 
         <!--
           材料面板：粘贴正文、上传文件、录音、来源列表与引用计数。
 
-          它**在 `intent-box` 之外**：面板里的说明会重复输入框提示里的"写一个主题"，
-          混在同一个分组里会让"这个框里有几句话在说同一件事"变成一件要数一数才知道的事。
-          默认收起，而且**生成开始 / 生成成功各收一次**——它是"准备材料"这一步，
-          不是每一轮都要看的东西（判据与两道让路闸都在 `materialOpen` 上）。
+          它**在 `intent-box` 之外**（外壳的 `trailing` 槽）：面板里的说明会重复输入框
+          提示里的"写一个主题"，混在同一个分组里会让"这个框里有几句话在说同一件事"
+          变成一件要数一数才知道的事。
 
           `max-h` + `overflow-y-auto`：这份列表是**无上限**的（最多 30 份，每份还可能
-          展开正文与引用明细）。不给高度上限时它一路往下长，把画布连同视口一起顶出去
-          ——面板本身成了整页最高的一层，用户连对话框的提交按钮都看不到了。
+          展开正文与引用明细）。不给高度上限时它一路往下长，把画布连同视口一起顶出去。
         -->
-        <div
-          v-show="materialOpen"
-          data-test="material-panel"
-          class="max-h-[min(60vh,520px)] overflow-y-auto overscroll-contain border-t border-slate-100 bg-slate-50/60 px-2.5 py-2"
-        >
-          <div class="mb-1 flex items-center justify-between">
-            <p class="text-[11px] font-medium text-slate-600">材料（可选）</p>
-            <button type="button" class="text-[11px] text-slate-500 hover:text-slate-900" @click="closeMaterial">收起</button>
+        <template #trailing>
+          <div
+            v-show="materialOpen"
+            data-test="material-panel"
+            class="max-h-[min(60vh,520px)] overflow-y-auto overscroll-contain border-t border-line px-2.5 py-2"
+          >
+            <div class="mb-1 flex items-center justify-between">
+              <p class="text-2xs font-medium text-ink-soft">材料（可选）</p>
+              <button type="button" class="text-2xs text-ink-mute hover:text-ink" @click="closeMaterial">收起</button>
+            </div>
+            <SourceInputs />
+            <!-- 回形针弹出的那个文件选择框。全页只有这一个 `input[type=file]` 的材料入口：
+                 再放一个（比如 import）会让"选文件"的定位二义。 -->
+            <input ref="fileInput" type="file" multiple class="hidden" aria-hidden="true" tabindex="-1" @change="onPickMaterials" />
           </div>
-          <SourceInputs />
-          <!-- 「+」弹出的那个文件选择框。全页只有这一个 `input[type=file]` 的材料入口：
-               再放一个（比如 import）会让"选文件"的定位二义。 -->
-          <input ref="fileInput" type="file" multiple class="hidden" aria-hidden="true" tabindex="-1" @change="onPickMaterials" />
-        </div>
-      </div>
+        </template>
+      </ComposerBox>
     </div>
   </div>
 </template>

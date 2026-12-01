@@ -104,7 +104,7 @@ describe('画布右上角的「改这张图」入口', () => {
     // 合并之后这个框不再对"没图"禁用：没图时它自己就是生成入口
     expect((input.element as HTMLTextAreaElement).disabled).toBe(false);
     expect(wrapper.get('[data-test="intent-box"]').text())
-      .toContain('写一个主题，或者点「+」添加材料');
+      .toContain('写一个主题，或者添加材料');
     // 空着点不动，也就不该发请求
     await wrapper.get(SUBMIT).trigger('click');
     await new Promise(resolve => setTimeout(resolve, 0));

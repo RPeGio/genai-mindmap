@@ -815,8 +815,8 @@ describe('主题空着时，界面要说清差什么才能点', () => {
     expect(hint.text()).not.toContain('不写就用材料标题');
     expect(hint.text()).toContain('没有标题');
     expect(hint.text()).toContain('写一句主题');
-    // 灰按钮时提示用警示色，否则 11px 的浅灰读起来像页脚说明。
-    expect(hint.classes()).toContain('text-amber-700');
+    // 灰按钮时提示用警示色，否则 12px 的浅灰读起来像页脚说明。
+    expect(hint.classes()).toContain('is-warn');
     // 悬停同样给原因，不再是重复一遍按钮名。
     expect(submit!.attributes('title')).toContain('写一句主题');
   });
@@ -833,7 +833,7 @@ describe('主题空着时，界面要说清差什么才能点', () => {
     const submit = wrapper.findAll('button')
       .find(button => (button.attributes('aria-label') || '') === '生成导图');
     expect(submit!.attributes('disabled')).toBeUndefined();
-    expect(wrapper.get('[data-test="intent-hint"]').classes()).not.toContain('text-amber-700');
+    expect(wrapper.get('[data-test="intent-hint"]').classes()).not.toContain('is-warn');
   });
 
   it('材料带可用文件名时确实可以不写主题（这一半照旧成立）', async () => {
@@ -921,7 +921,7 @@ describe('材料没解析完时，改图也不能提交', () => {
 });
 
 describe('语音模式', () => {
-  it('点 🎤 换成「按住说话」，⌨ 能切回键盘', async () => {
+  it('点语音按钮换成「按住说话」，键盘按钮能切回键盘输入', async () => {
     stubFetch();
     const wrapper = mountApp();
 
@@ -930,12 +930,16 @@ describe('语音模式', () => {
     expect(wrapper.find('[data-test="press-to-talk"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="press-to-talk"]').text()).toContain('按住说话');
     expect(wrapper.find('textarea#intent').exists()).toBe(false);
-    expect(wrapper.get('[data-test="voice-toggle"]').text()).toBe('⌨');
+    // 图标是品牌遮罩（`<i class="ico ico-mic">`）与一个字形，按钮**文本**不再是
+    // 唯一的判别面——断可访问名与按下态，那才是屏幕阅读器与用户都拿得到的信息。
+    expect(wrapper.get('[data-test="voice-toggle"]').attributes('aria-label')).toBe('切回键盘输入');
+    expect(wrapper.get('[data-test="voice-toggle"]').attributes('aria-pressed')).toBe('true');
 
     await wrapper.get('[data-test="voice-toggle"]').trigger('click');
     await wrapper.vm.$nextTick();
     expect(wrapper.find('textarea#intent').exists()).toBe(true);
-    expect(wrapper.get('[data-test="voice-toggle"]').text()).toBe('🎤');
+    expect(wrapper.get('[data-test="voice-toggle"]').attributes('aria-label')).toBe('语音输入');
+    expect(wrapper.get('[data-test="voice-toggle"]').attributes('aria-pressed')).toBe('false');
   });
 
   it('按住说话复用录音能力：松手之后那份 WAV 变成一份材料', async () => {

@@ -1216,7 +1216,7 @@ onBeforeUnmount(() => {
       v-if="store.nodeCount === 0 && !store.busy"
       class="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-slate-400"
     >
-      还没有导图：在下方对话框写一个主题，或点「+」添加材料。
+      还没有导图：在下方对话框写一个主题，或者点「添加材料」。
     </p>
     <p
       v-else-if="store.nodeCount === 0 && store.busy"
