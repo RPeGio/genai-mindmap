@@ -77,6 +77,12 @@ frontend/verify-fishbone.html
 frontend/verify-fishbone.ts
 frontend/verify-shots/
 
+# UI 重写期的截图与探针脚本：`shot.mjs` 这类 playwright 小工具、每个视口的
+# png、以及临时提交消息。产物是**一次性**的——它回答的是"这一版看起来对不对"，
+# 而答案已经进了 `frontend/src` 与提交消息里；几百张 png 进版本库只会让仓库变胖，
+# 且下一版就全过期。样板本身在 `docs/previews/`（那个要留，它是规格）。
+docs/_shots/
+
 # 旧的手工启动脚本，里面写死了真实的 API key（DeepSeek + 阿里 MaaS）。
 # 已被 `backend/scripts/start-dev.bat` 取代——后者不带密钥，只从 `backend/.env`
 # 读（而 `.env` 本身在更上面那两条规则里）。留着这条是因为那个文件可能还躺在
