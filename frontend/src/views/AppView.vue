@@ -6,7 +6,6 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { PanelLeft, Plus, Save, Settings, User } from '@lucide/vue';
 
 import MindMapCanvas from '../canvas/MindMapCanvas.vue';
-import type { Direction } from '../canvas/layout/tidy';
 import AgentPanel from '../components/AgentPanel.vue';
 import AliasResolver from '../components/AliasResolver.vue';
 import ChatDock from '../components/ChatDock.vue';
@@ -223,13 +222,6 @@ function loadSample(id: string) {
   const found = sampleMaps.find(item => item.id === id);
   if (found) store.preview(found.content, found.direction);
 }
-
-const directions: { value: Direction; label: string }[] = [
-  { value: 'right', label: '向右' },
-  { value: 'left', label: '向左' },
-  { value: 'down', label: '向下' },
-  { value: 'both', label: '双向' },
-];
 
 const selected = computed(() => store.selectedNode);
 const pathText = computed(() => store.breadcrumb.map(node => node.label.trim()).join(' / '));
@@ -1119,6 +1111,18 @@ function toggleSide(): void {
   sideOpen.value = !sideOpen.value;
 }
 
+/**
+ * 右抽屉是**覆盖式**的：它盖在画布上，右下角那排缩放正好在它底下。
+ *
+ * 所以抽屉开着时把 `--composer-shift` 设成抽屉宽度，缩放跟着往左让一格
+ * （`styles.css` 的 `.app-zoom { right: calc(12px + var(--composer-shift)) }`）。
+ * 写成变量而不是给缩放加一个 `if`：坞（`ChatDock`）用的是同一套让位口径，
+ * 将来再多一个右下角的东西不用各写一遍。
+ */
+const canvasShift = computed(() => (
+  sideOpen.value ? { '--composer-shift': 'calc(var(--side-panel-width) + var(--side-panel-gap))' } : {}
+));
+
 function closeSide(): void {
   sideOpen.value = false;
 }
@@ -1469,39 +1473,10 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
 
     <main class="relative flex min-h-0 flex-1">
 
-      <section class="relative min-w-0 flex-1">
-        <div class="absolute left-4 top-4 z-10 flex gap-1 rounded-md border border-slate-200 bg-white p-1 shadow-sm">
-          <button
-            v-for="item in directions"
-            :key="item.value"
-            type="button"
-            class="rounded px-2 py-1 text-xs"
-            :class="store.direction === item.value ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'"
-            @click="store.setDirection(item.value)"
-          >
-            {{ item.label }}
-          </button>
-          <span class="mx-1 w-px bg-slate-200" />
-          <button
-            type="button"
-            class="rounded px-2 py-1 text-xs text-slate-600 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent"
-            :disabled="!store.canUndo"
-            title="撤销（Ctrl+Z）"
-            @click="store.undo()"
-          >
-            撤销
-          </button>
-          <button
-            type="button"
-            class="rounded px-2 py-1 text-xs text-slate-600 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent"
-            :disabled="!store.canRedo"
-            title="重做（Ctrl+Shift+Z）"
-            @click="store.redo()"
-          >
-            重做
-          </button>
-        </div>
-        <MindMapCanvas />
+      <section class="relative min-w-0 flex-1" :style="canvasShift">
+        <!-- 画布工具（撤销/重做、视档、朝向、缩放）全在 `MindMapCanvas` 里：
+             它们改的都是画布自己的取景与结构，放在画布外面就得往回传事件。 -->
+        <MindMapCanvas @toggle-side="toggleSide" />
 
         <!--
           选中节点旁浮出的工具条（`[改][展开][删][色]`）。它读画布 DOM 定位，

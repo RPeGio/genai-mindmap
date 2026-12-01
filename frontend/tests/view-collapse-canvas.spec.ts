@@ -15,7 +15,7 @@ import { useMindMapStore, type MindNodeData } from '../src/stores/mindmap';
  *
  * 1. 每个被截断的节点上一枚常驻的「+N」（不是 hover 才出现——数量口径下截断点是一串
  *    具体的父节点，"哪儿被截了"只能靠它标出来）；
- * 2. 顶部那行「显示 40 / 136 个节点」（总量必须与画布上的数摆在一起）；
+ * 2. 左上那行「视野内 40 / 136」（总量必须与画布上的数摆在一起）；
  * 3. 两条出口：「全部展开」与「收起到上限」——展开之后必须能一次收回去。
  *
  * 三条缺一条，收起就退化成"替用户决定他看不到什么"——折叠退休时躲开的正是这个。
@@ -81,7 +81,7 @@ afterEach(() => {
  * 一条轻量渲染路径），不是再把超时往上加。
  */
 describe('画布上的收起提示', { timeout: 20_000 }, () => {
-  it('装 136 节点的真图：顶部说「显示 40 / 136 个节点」，并给一个全部展开的出口', async () => {
+  it('装 136 节点的真图：左上角说「视野内 40 / 136」，并给一个全部展开的出口', async () => {
     const wrapper = mountCanvas();
     const store = useMindMapStore();
     store.preview(tree136, 'right');
@@ -90,13 +90,13 @@ describe('画布上的收起提示', { timeout: 20_000 }, () => {
 
     const state = wrapper.get('[data-test="view-fold-state"]');
     // 两个数必须同时在场：只说 40，用户以为树就这么大；只说 136，用户找不到那 96 个
-    expect(state.text()).toContain('显示 40 / 136 个节点');
+    expect(state.text()).toContain('视野内 40 / 136');
     expect(wrapper.find('[data-test="view-expand-all"]').exists()).toBe(true);
     // 还没有手动展开/收起过，所以「收起到上限」不必出现（现在就在上限上）
     expect(wrapper.find('[data-test="view-fold-cap"]').exists()).toBe(false);
   });
 
-  it('点「全部展开」：这一屏就是整棵树，那行字改成"显示全部"并留一条回程路', async () => {
+  it('点「全部展开」：这一屏就是整棵树，那行字改成全部数并留一条回程路', async () => {
     const wrapper = mountCanvas();
     const store = useMindMapStore();
     store.preview(tree136, 'right');
@@ -109,9 +109,9 @@ describe('画布上的收起提示', { timeout: 20_000 }, () => {
     expect(store.hiddenNodeCount).toBe(0);
     expect(store.nodes.length).toBe(136);
     const state = wrapper.get('[data-test="view-fold-state"]');
-    expect(state.text()).toContain('显示全部 136 个节点');
+    expect(state.text()).toContain('视野内 136 / 136');
     // 全展开之后还能一次收回去：没有这条回程路，"点了全部展开"就是一次性的
-    expect(state.find('[data-test="view-fold-cap"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="view-fold-cap"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="view-expand-all"]').exists()).toBe(false);
   });
 
@@ -123,12 +123,12 @@ describe('画布上的收起提示', { timeout: 20_000 }, () => {
     await wrapper.get('[data-test="view-expand-all"]').trigger('click');
     await flushPromises();
 
-    await wrapper.get('[data-test="view-fold-state"]').get('[data-test="view-fold-cap"]').trigger('click');
+    await wrapper.get('[data-test="view-fold-cap"]').trigger('click');
     await flushPromises();
     await wrapper.vm.$nextTick();
 
     expect(store.nodes.length).toBe(40);
-    expect(wrapper.get('[data-test="view-fold-state"]').text()).toContain('显示 40 / 136 个节点');
+    expect(wrapper.get('[data-test="view-fold-state"]').text()).toContain('视野内 40 / 136');
   });
 
   it('每个被截断的节点都有一枚可点的「+N」，点了子节点就出现', async () => {

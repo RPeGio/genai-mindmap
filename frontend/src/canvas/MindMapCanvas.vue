@@ -15,6 +15,7 @@ import {
 } from './layout/drop-zone';
 import { insertIntentAt } from './layout/insert-zone';
 import { NODE_SIZE } from './layout/tidy';
+import type { Direction } from './layout/tidy';
 import {
   detachPendingLabel,
   dropPendingLabel,
@@ -52,6 +53,7 @@ const {
   onNodeClick, onNodeDoubleClick, onPaneClick, onMoveEnd, updateNodeInternals,
   onNodeDragStart, onNodeDrag, onNodeDragStop,
   screenToFlowCoordinate, findNode, updateNode,
+  zoomIn, zoomOut, zoomTo,
 } = useVueFlow();
 
 /**
@@ -477,6 +479,51 @@ const capHint = computed(() => (
     ? `只画前 ${store.visibleNodeLimit} 个节点（数据一个都不动）`
     : '把手动收起的那几支放回来（上限已关闭）'
 ));
+
+/**
+ * 右下角那三格缩放。
+ *
+ * 为什么不复用 `applyView`：那两档是"把整张图摆进这一屏"，会**同时**改 `x/y`；
+ * 而缩放三格是"就地放大一点"，锚点必须留在视口中心，否则连按两下 +，图会往
+ * 左上角爬。所以走 `@vue-flow` 自己的 `zoomIn/zoomOut`（它按视口中心缩放）。
+ *
+ * 百分比取 `viewport.zoom` 而不是自己记一个数：滚轮、双指、`fit-width` 都会改它，
+ * 自己记就会和画面上看到的对不上——那个数是**读数**，不是状态。
+ */
+const zoomPercent = computed(() => `${Math.round(viewport.value.zoom * 100)}%`);
+
+function zoomBy(direction: 'in' | 'out'): void {
+  void (direction === 'in' ? zoomIn({ duration: 120 }) : zoomOut({ duration: 120 }));
+}
+
+/**
+ * 点中间那个百分数回 100%。
+ *
+ * 回 100% 之后**不重排**：用户点它是"别缩放了，按原大小看"，位置该留在原处，
+ * 再 `applyView` 一次等于把他刚调好的取景又推翻。
+ */
+function zoomReset(): void {
+  void zoomTo(1, { duration: 160 });
+}
+
+/**
+ * 「详情」：右侧那一栏的开合归 `AppView` 管（抽屉里也有它的内容），所以只往上抛。
+ */
+const emit = defineEmits<{ (e: 'toggle-side'): void }>();
+
+/**
+ * 朝向四颗。**只有图标，没有文字**——它们改的是"这张图往哪边长"，四颗共用同一个
+ * 心智（把树往那边拧），写四个词反而占掉工具条的宽度、把前面几颗挤散。
+ *
+ * 图标用双人字（`chevrons-*`）而不是单箭头：单箭头在画布上已经表示"父子方向"，
+ * 同一个符号两种含义会读混。`both` 是双向，画两条人字各朝一边。
+ */
+const directions: { value: Direction; aria: string; title: string; icon: string }[] = [
+  { value: 'right', aria: '向右展开', title: '向右展开', icon: 'M13 17l5-5-5-5M6 17l5-5-5-5' },
+  { value: 'left', aria: '向左展开', title: '向左展开', icon: 'M11 17l-5-5 5-5M18 17l-5-5 5-5' },
+  { value: 'down', aria: '向下展开', title: '向下展开', icon: 'M17 11l-5 5-5-5M17 18l-5 5-5-5' },
+  { value: 'both', aria: '双向展开', title: '双向展开', icon: 'M8 8l-4 4 4 4M16 8l4 4-4 4' },
+];
 
 /**
  * 点了一处折叠点（节点本身，或它头上的 `+N`/`−`）：换一处看待它，并把这一屏重新摆好。
@@ -1226,93 +1273,152 @@ onBeforeUnmount(() => {
     </p>
 
     <!--
-      视图档位。两档必须同时在场：默认档的可读字号下限意味着**一屏看不全**，
-      出路只有一条——让用户知道"还能看全"，以及怎么回去。所以不是一个开关，
-      是两个互斥按钮（当前档位亮着），切回去时回到切换之前那一屏（见 `setView`）。
+      左上：画布工具。三组一颗一颗排开，顺序就是语义顺序——
+        · 撤销 / 重做：改这张图（所以横着排在最前，和编辑动作连着）
+        · 适应宽度 / 全图 / 详情：这一屏看多少（视口与栏位是同一类事）
+        · 朝向四颗：这张图往哪边长（**非树型整组不出现**，不是禁用灰按钮——
+          流程图的阶段主轴和鱼骨的主骨都是算出来的，没有"换个方向"这回事）
+
+      尺寸 28px 比顶栏的 32px 小一档，理由见 `styles.css` 那段分节注释。
     -->
-    <div
-      v-if="store.nodeCount > 0"
-      class="absolute right-3 top-3 z-20 flex flex-col items-end gap-1"
-    >
-      <div
-        class="flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white/95 p-0.5 text-[11px] shadow-sm"
-        role="group"
-        aria-label="视图范围"
-      >
+    <div v-if="store.content" class="app-tools">
+      <div class="app-toolbar" role="toolbar" aria-label="画布工具">
+        <button
+          type="button"
+          class="app-tool"
+          title="撤销（Ctrl+Z）"
+          aria-label="撤销"
+          :disabled="!store.canUndo"
+          @click="store.undo()"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5" /><path d="M4 9h10a6 6 0 0 1 0 12h-3" /></svg>
+        </button>
+        <button
+          type="button"
+          class="app-tool"
+          title="重做（Ctrl+Shift+Z）"
+          aria-label="重做"
+          :disabled="!store.canRedo"
+          @click="store.redo()"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m15 14 5-5-5-5" /><path d="M20 9H10a6 6 0 0 0 0 12h3" /></svg>
+        </button>
+
+        <span class="app-tool-sep" />
+
         <button
           type="button"
           data-test="view-mode-width"
-          class="rounded px-2 py-1"
-          :class="viewMode === 'fit-width' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'"
+          class="app-tool app-tool--label"
           :aria-pressed="viewMode === 'fit-width'"
           title="保证节点文字不小于 12 像素；装不下的部分拖动平移查看"
           @click="setView('fit-width')"
-        >适应宽度</button>
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4v16" /><path d="M21 4v16" /><path d="M6 12h12" /><path d="m8.5 9.5-2.5 2.5 2.5 2.5" /><path d="M15.5 9.5 18 12l-2.5 2.5" /></svg>
+          <span class="lbl">适应</span>
+        </button>
         <button
           type="button"
           data-test="view-mode-all"
-          class="rounded px-2 py-1"
-          :class="viewMode === 'fit-all' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'"
+          class="app-tool app-tool--label"
           :aria-pressed="viewMode === 'fit-all'"
           title="整张图塞进视口（节点多时字会很小）"
           @click="setView('fit-all')"
-        >全图</button>
-      </div>
-      <!--
-        **收起状态**：这一行是这个功能的诚实声明，不是可选装饰。
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8V5a2 2 0 0 1 2-2h3" /><path d="M16 3h3a2 2 0 0 1 2 2v3" /><path d="M21 16v3a2 2 0 0 1-2 2h-3" /><path d="M8 21H5a2 2 0 0 1-2-2v-3" /><rect x="9" y="9" width="6" height="6" rx="1" /></svg>
+          <span class="lbl">全图</span>
+        </button>
+        <button
+          type="button"
+          class="app-tool app-tool--label"
+          title="节点详情与本次改动"
+          @click="emit('toggle-side')"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M15 4v16" /></svg>
+          <span class="lbl">详情</span>
+        </button>
 
-        默认收起之后，画布上可能只有 40 个节点，而顶栏写着「136 个节点」。两个数都对，
-        但不在画布上说出"显示 40 / 136"，用户扫一眼就会以为树就这么大——那正是折叠退休
-        （`docs/FOLD-RETIRED.md` §1）要躲开的判断失误。所以这行**常驻**（有截断就显示），
-        并且带一个「全部展开」的出口：不是"可点开就行"，是"随时能看见总量 + 一键看全"。
-      -->
-      <div
-        v-if="store.hiddenNodeCount > 0"
-        data-test="view-fold-state"
-        class="flex items-center gap-1 rounded-lg border border-slate-200 bg-white/95 p-0.5 pl-2 text-[11px] shadow-sm"
-      >
-        <span class="text-slate-600">显示 {{ store.nodes.length }} / {{ store.nodeCount }} 个节点</span>
-        <button
-          type="button"
-          data-test="view-expand-all"
-          class="rounded px-2 py-1 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-          title="一个节点都不收起（重新载入这张图会回到上限以内）"
-          @click="setFolded(true)"
-        >全部展开</button>
-        <button
-          v-if="store.viewExpandAll || store.viewExpandedNodes.size || store.viewCollapsedNodes.size"
-          type="button"
-          data-test="view-fold-cap"
-          class="rounded px-2 py-1 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-          :title="capHint"
-          @click="setFolded(false)"
-        >收起到上限</button>
+        <template v-if="store.content && store.isTreeContent">
+          <span class="app-tool-sep" />
+          <button
+            v-for="item in directions"
+            :key="item.value"
+            type="button"
+            class="app-tool"
+            :aria-pressed="store.direction === item.value"
+            :aria-label="item.aria"
+            :title="item.title"
+            @click="store.setDirection(item.value)"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path :d="item.icon" /></svg>
+          </button>
+        </template>
       </div>
+
       <!--
-        全展开／全摊开之后那一档：这一行同样要说明"现在是全部"，并且留一条**一次到位**
-        的回程路。没有它，「全部展开」就是一次性的破坏（字小到看不清，还得一个个点回去）。
+        **视野行的口径是"视野内"，不是"显示"**：折叠之后画布上可能只有 40 个节点，
+        而顶栏写着「136 个节点」，两个数都对，但不在画布上说破，用户扫一眼就会以为
+        树就这么大——那正是折叠退休（`docs/FOLD-RETIRED.md` §1）要躲开的判断失误。
+        所以这行**常驻**（有截断就显示），并且带一个「全部展开」的出口：
+        不是"可点开就行"，是"随时能看见总量 + 一键看全"。
       -->
-      <div
-        v-else-if="store.nodeCount > 0 && (store.viewExpandAll || store.viewExpandedNodes.size)"
-        data-test="view-fold-state"
-        class="flex items-center gap-1 rounded-lg border border-slate-200 bg-white/95 p-0.5 pl-2 text-[11px] shadow-sm"
-      >
-        <span class="text-slate-600">显示全部 {{ store.nodeCount }} 个节点</span>
-        <button
-          type="button"
-          data-test="view-fold-cap"
-          class="rounded px-2 py-1 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-          :title="capHint"
-          @click="setFolded(false)"
-        >收起到上限</button>
+      <div v-if="store.nodeCount > 0" class="app-viewrow">
+        <template v-if="store.hiddenNodeCount > 0">
+          <span data-test="view-fold-state">视野内 <span class="num seen">{{ store.nodes.length }}</span> / <span class="num">{{ store.nodeCount }}</span></span>
+          <button
+            type="button"
+            data-test="view-expand-all"
+            class="act"
+            title="一个节点都不收起（重新载入这张图会回到上限以内）"
+            @click="setFolded(true)"
+          >全部展开</button>
+          <button
+            v-if="store.viewExpandAll || store.viewExpandedNodes.size || store.viewCollapsedNodes.size"
+            type="button"
+            data-test="view-fold-cap"
+            class="act"
+            :title="capHint"
+            @click="setFolded(false)"
+          >收起到上限</button>
+        </template>
+        <!-- 全展开／全摊开之后那一档：同样要说明"现在是全部"，并且留一条一次到位的回程路。
+             没有它，「全部展开」就是一次性的破坏（字小到看不清，还得一个个点回去）。 -->
+        <template v-else-if="store.nodeCount > 0 && (store.viewExpandAll || store.viewExpandedNodes.size)">
+          <span data-test="view-fold-state">视野内 <span class="num seen">{{ store.nodeCount }}</span> / <span class="num">{{ store.nodeCount }}</span></span>
+          <button
+            type="button"
+            data-test="view-fold-cap"
+            class="act"
+            :title="capHint"
+            @click="setFolded(false)"
+          >收起到上限</button>
+        </template>
+        <!-- 装不下时说一句去哪儿看、还剩多少。这一档的代价必须写出来，而不是让用户猜：
+             "只显示了一部分"告诉他发生了什么，"还有 N 个节点在视野外"告诉他代价有多大。
+             它与上面那行**不是二选一**：折叠到 40 个之后照样可能装不下。 -->
       </div>
-      <!-- 装不下时说一句去哪儿看、还剩多少。这一档的代价必须写出来，而不是让用户猜：
-           "只显示了一部分"告诉他发生了什么，"还有 N 个节点在视野外"告诉他代价有多大。 -->
-      <p
+      <div
         v-if="clipped && viewMode === 'fit-width'"
         data-test="view-clipped"
-        class="pointer-events-none rounded bg-white/80 px-1.5 py-0.5 text-[10px] text-slate-500 shadow-sm"
-      >只显示了一部分 · 拖动可平移<template v-if="offscreen > 0">（还有 {{ offscreen }} 个节点在视野外）</template></p>
+        class="app-viewrow app-viewrow--hint"
+      >只显示了一部分 · 拖动可平移<template v-if="offscreen > 0">（还有 {{ offscreen }} 个节点在视野外）</template></div>
+    </div>
+
+    <!--
+      右下缩放。放在右下而不是和工具条挤一起：撤销是"改这张图"，缩放是"看这张图的
+      哪一部分"，两件不同层级的事。右上角已有「自由摆放」，右中也让给了视档，
+      右下是画布上唯一没被占住的一角。
+
+      百分比取 `viewport.zoom`，自己记一个数会和滚轮 / 双指 / 适配对不上。
+    -->
+    <div v-if="store.nodeCount > 0" class="app-zoom" role="group" aria-label="缩放">
+      <button type="button" class="app-tool" title="缩小" aria-label="缩小" @click="zoomBy('out')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /></svg>
+      </button>
+      <button type="button" class="pct" aria-label="回到 100%" title="回到 100%" @click="zoomReset">{{ zoomPercent }}</button>
+      <button type="button" class="app-tool" title="放大" aria-label="放大" @click="zoomBy('in')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /><path d="M12 5v14" /></svg>
+      </button>
     </div>
   </div>
 </template>

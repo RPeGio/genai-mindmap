@@ -906,6 +906,229 @@ body {
 }
 
 /* ============================================================================
+ * 画布控件（`canvas/MindMapCanvas.vue`）
+ *
+ * 左上两块浮板：上面是九颗动作（撤销/重做 ｜ 适应宽度/全图/详情 ｜ 朝向四颗），
+ * 下面是视野说明行；右下是缩放三格。
+ *
+ * 为什么 28px 而不是顶栏那个 32px：左上角与顶栏只隔 12px，两块同高体量相当，
+ * 眼睛会读成"两条顶栏"。小一档才读成"画布上的工具"。
+ *
+ * 为什么中间两颗带文字：`适应宽度` 原来画的是 ↔，而 `双向展开` 也是 ↔，
+ * 隔一条分隔线并排，一颗改视图、一颗改结构，看着却是同一个东西。
+ *
+ * 为什么缩放不在左上：撤销是"改这张图"，缩放是"看这张图的哪一部分"，
+ * 两件不同层级的事不该挤同一块板；右下也是画布上唯一没被坞占住的一角。
+ * `right` 里带 `--composer-shift` 是因为右抽屉是覆盖式的，会整块盖住这一角。
+ *
+ * 朝向组放最右端，因为它是唯一会整组消失的（非树型图没有"展开方向"），
+ * 消失时前面几颗一个都不挪位。
+ *
+ * 来源是 `docs/previews/toolbar.css`，两份要一起改。
+ * ========================================================================= */
+
+.app-tools {
+  position: absolute;
+  left: 12px;
+  top: 12px;
+  z-index: var(--z-canvas-overlay);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: calc(100% - 24px);
+}
+
+.app-toolbar,
+.app-viewrow,
+.app-zoom {
+  display: flex;
+  align-items: center;
+  padding: 3px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: rgb(255 255 255 / 0.86);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--shadow-card);
+}
+
+.app-toolbar {
+  gap: 2px;
+}
+
+.app-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-ink-soft);
+  cursor: pointer;
+}
+
+.app-tool svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.75;
+}
+
+.app-tool:hover {
+  background: var(--color-hover);
+  color: var(--color-ink);
+}
+
+.app-tool:active {
+  background: var(--color-press);
+}
+
+/* 放在 hover 之后：不然灰掉的按钮一碰还是变色，像还活着。 */
+.app-tool:disabled {
+  background: transparent;
+  color: #94a3b8;
+  cursor: default;
+}
+
+.app-tool[aria-pressed='true'] {
+  background: var(--color-accent-wash);
+  color: var(--color-accent-deep);
+}
+
+.app-tool[aria-pressed='true']:disabled {
+  background: transparent;
+  color: #94a3b8;
+}
+
+.app-tool--label {
+  width: auto;
+  padding: 0 8px 0 6px;
+  gap: 5px;
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.app-tool--label .lbl {
+  color: var(--color-ink-soft);
+}
+
+.app-tool--label[aria-pressed='true'] .lbl,
+.app-tool--label:disabled .lbl {
+  color: inherit;
+}
+
+.app-tool-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: var(--color-line);
+}
+
+.app-viewrow {
+  gap: 6px;
+  padding: 5px 5px 5px 9px;
+  background: rgb(255 255 255 / 0.78);
+  font-size: var(--text-2xs);
+  color: var(--color-ink-mute);
+  cursor: default;
+  user-select: none;
+}
+
+.app-viewrow .num {
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink-soft);
+}
+
+.app-viewrow .seen {
+  font-weight: 600;
+}
+
+.app-viewrow .act {
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-accent-deep);
+  font-size: var(--text-2xs);
+  cursor: pointer;
+}
+
+.app-viewrow .act:hover {
+  background: var(--color-accent-wash);
+}
+
+.app-viewrow .dot {
+  color: var(--color-line-strong);
+}
+
+/* 装不下那一条：比视线本身再淡一档。它是**代价说明**，不是第二行状态。 */
+.app-viewrow--hint {
+  padding: 5px 9px;
+  color: var(--color-ink-mute);
+}
+
+.app-zoom {
+  position: absolute;
+  right: calc(12px + var(--composer-shift, 0px));
+  bottom: 12px;
+  z-index: var(--z-canvas-overlay);
+  gap: 1px;
+  transition: right 200ms ease;
+}
+
+.app-zoom .pct {
+  min-width: 46px;
+  height: 28px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-ink-soft);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.app-zoom .pct:hover {
+  background: var(--color-hover);
+  color: var(--color-ink);
+}
+
+@media (max-width: 900px) {
+  .app-tools {
+    left: 8px;
+    top: 8px;
+  }
+
+  .app-zoom {
+    right: calc(8px + var(--composer-shift, 0px));
+    bottom: 8px;
+  }
+}
+
+@media (max-width: 640px) {
+  .app-tool--label {
+    width: 28px;
+    padding: 0;
+  }
+
+  .app-tool--label .lbl,
+  .app-viewrow .dot {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-zoom {
+    transition: none;
+  }
+}
+
+/* ============================================================================
  * 欢迎页（`views/WelcomeView.vue`）
  *
  * 它只有四件东西，从下往上：三个示例主题、一张组合器卡片、一行副标题、一个大标题。
