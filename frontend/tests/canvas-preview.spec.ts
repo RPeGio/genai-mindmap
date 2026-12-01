@@ -344,7 +344,7 @@ describe('预览清空后画布回到空态', () => {
  *
  * ## 判 C：这里只需要画布，不需要整个应用壳
  *
- * 断言读的全在 `MindMapCanvas` 里：空态文案「还没有导图」是它模板里的
+ * 断言读的全在 `MindMapCanvas` 里：空态那块（`data-test="canvas-empty"`）是它模板里的
  * （`MindMapCanvas.vue` 那一句），`.vue-flow__node` 是它体内的 Vue Flow 渲出来的，
  * `done` 之后换树也发生在它体内。右侧面板在这条用例里只是名字上的反例——
  * 一个断言都没读它。
@@ -390,7 +390,7 @@ describe('画布 DOM', { timeout: 10_000 }, () => {
     const store = useMindMapStore();
 
     expect(store.nodes).toHaveLength(0);
-    expect(wrapper.text()).toContain('还没有导图');
+    expect(wrapper.get('[data-test="canvas-empty"]').text()).toContain('这张图还是空的');
 
     const stream = controllableReply();
     vi.stubGlobal('fetch', vi.fn(async () => stream.response));
@@ -401,13 +401,13 @@ describe('画布 DOM', { timeout: 10_000 }, () => {
 
     await vi.waitFor(() => expect(wrapper.findAll('.vue-flow__node')).toHaveLength(2));
     // 有节点之后占位文案必须让位，否则它会盖在刚长出来的树上
-    expect(wrapper.text()).not.toContain('还没有导图');
+    expect(wrapper.find('[data-test="canvas-empty"]').exists()).toBe(false);
 
     // 快照到达：预览继续撑住画布等 done，节点数不能掉到 0
     stream.push({ type: 'snapshot', seq: 8, content: content('快照根') });
     await vi.waitFor(() => expect(store.agentEvents.some(item => item.type === 'snapshot')).toBe(true));
     await vi.waitFor(() => expect(wrapper.findAll('.vue-flow__node')).toHaveLength(2));
-    expect(wrapper.text()).not.toContain('还没有导图');
+    expect(wrapper.find('[data-test="canvas-empty"]').exists()).toBe(false);
 
     stream.push({ type: 'done', seq: 9 });
     stream.finish();

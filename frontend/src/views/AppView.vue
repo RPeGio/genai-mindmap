@@ -58,6 +58,19 @@ function goAuth(): void {
   void router?.push({ name: 'auth' });
 }
 
+/**
+ * 顶栏的品牌块：回欢迎页。
+ *
+ * 只对**已登录**的用户有意义（游客本来就在欢迎页上，点它什么也不会发生，
+ * 但那也无害）；对已登录的人，这是"退出这张图、回到开始那一屏"的常规做法——
+ * 为这个专门造一颗按钮，等于在顶栏加第二次"新对话"。
+ *
+ * 与 `goAuth` 同一条 `router?.` 的理由：测试里挂 `AppView` 不装路由。
+ */
+function goHome(): void {
+  void router?.push({ name: 'welcome' });
+}
+
 async function signOut(): Promise<void> {
   identityOpen.value = false;
   await auth.signOut();
@@ -1350,6 +1363,32 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
     -->
     <header class="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-line bg-white px-3">
       <div class="flex min-w-0 flex-1 items-center gap-2">
+        <!--
+          品牌块：`logo-512.png` 缩到 22px + 纯文字字标，与欢迎页、登录页同一个东西。
+
+          用带深底的整张应用图标，不是抠出来的图形：源图里那张纸本身是白的，抠掉深底
+          贴到白顶栏上会整个消失，只剩一圈绿线。22px 是顶栏 48 / 控件 32 之间自成的
+          一层——20px 读不出图形里那两个形状，24px 会跟「新对话」的圆角打架。
+
+          字标在 1280 以下收起、标记留下：宽屏上它回答"我在哪"，窄屏上那 44px 该让给
+          图名——顶栏里图名是主语、字标是背景。
+        -->
+        <button
+          type="button"
+          class="mr-1 flex shrink-0 items-center gap-2 rounded-control text-sm font-semibold tracking-[-0.01em] text-ink hover:bg-hover"
+          title="回到首页"
+          @click="goHome"
+        >
+          <img
+            :src="'/brand/logo-512.png'"
+            alt=""
+            width="22"
+            height="22"
+            class="h-[22px] w-[22px] shrink-0"
+            aria-hidden="true"
+          >
+          <span class="hidden min-[1280px]:inline">思维导图</span>
+        </button>
         <button
           type="button"
           data-test="history-toggle"
@@ -1366,7 +1405,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
         <input
           id="title"
           :value="store.content?.title ?? ''"
-          :placeholder="store.content ? '' : '新对话'"
+          :placeholder="store.content ? '' : '未命名导图'"
           :disabled="!store.content"
           class="h-8 min-w-0 max-w-[420px] flex-1 truncate rounded-control border border-transparent bg-transparent px-2.5 text-center text-sm font-medium text-ink outline-none placeholder:text-left placeholder:text-ink-mute hover:bg-hover focus-visible:border-line-strong focus-visible:bg-white focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent-deep disabled:text-ink-mute"
           aria-label="导图标题"

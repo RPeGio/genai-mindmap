@@ -117,11 +117,15 @@ describe('三态文案与按钮', () => {
     expect(intentField(wrapper).placeholder).toBe('发消息或写一个主题…');
     expect(submitButton(wrapper).text()).toBe('生成导图');
     expect(wrapper.find('[data-test="edit-selection"]').exists()).toBe(false);
-    // 这个框在这一态的名字是「主题或要求」：合并之后它是唯一的主题入口
-    expect(wrapper.get(`${BOX} label`).text()).toBe('主题或要求');
-    // 只影响新建的两个选项跟着出现
+    // 输入框不再有自己的标题行：这一行原来写「主题或要求」，现在是 placeholder 与
+    // 提示行各自说一半，卡片里没有那个名词标签了（`docs/previews/02-composer.html`
+    // 的卡片里也只有输入框 / 提示行 / 胶囊三样）。所以这里反过来钉住它**不在**。
+    expect(wrapper.find(`${BOX} > div > label[for="intent"]`).exists()).toBe(false);
+    // 只影响新建的两个选项跟着出现——它们在浮层里，收起时仍挂在 DOM 上
     expect(wrapper.find('#thinking-model').exists()).toBe(true);
     expect(wrapper.find('#diagram-type').exists()).toBe(true);
+    // 但它们默认是收起的：可见的是那颗触发胶囊
+    expect(wrapper.get('[data-test="composer-options"]').attributes('aria-expanded')).toBe('false');
     // 同一个框里不重复两遍"写一个主题"：初始状态行让位给提示
     const shown = boxText(wrapper).split('写一个主题').length - 1;
     expect(shown).toBe(1);
@@ -135,7 +139,8 @@ describe('三态文案与按钮', () => {
     expect(intentField(wrapper).placeholder).toBe('说说你想怎么改');
     expect(submitButton(wrapper).text()).toBe('改这张图');
     expect(wrapper.find('[data-test="edit-selection"]').exists()).toBe(false);
-    expect(wrapper.get(`${BOX} label`).text()).toBe('怎么改');
+    // 编辑路径连那颗触发胶囊都没有：那两个值在这一条路上不生效。
+    expect(wrapper.find('[data-test="composer-options"]').exists()).toBe(false);
     // 编辑路径不生成骨架：这两个选项在这一态不生效，就不该摆出来
     expect(wrapper.find('#thinking-model').exists()).toBe(false);
     expect(wrapper.find('#diagram-type').exists()).toBe(false);

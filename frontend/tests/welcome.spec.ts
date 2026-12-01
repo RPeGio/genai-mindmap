@@ -129,11 +129,12 @@ beforeEach(() => {
 });
 
 describe('欢迎页', () => {
-  it('一屏四件东西：状态条、一个标题、一行副标题、三颗示例主题', async () => {
+  it('一屏四件东西：一个标题、一行副标题、组合器、三颗示例主题', async () => {
     stubBackend();
     const { wrapper, router } = await mountWelcome();
     wrappers.push(wrapper);
-    await vi.waitFor(() => expect(wrapper.find('[data-test="welcome-status"]').exists()).toBe(true));
+    // 身份在途时状态条**不渲染**（不留一个「正在确认身份…」的空壳）：这里只等标题出来。
+    await vi.waitFor(() => expect(wrapper.find('[data-test="welcome-title"]').exists()).toBe(true));
 
     expect(wrapper.findAll('[data-test="welcome-title"]')).toHaveLength(1);
     expect(wrapper.findAll('[data-test="welcome-suggestion"]')).toHaveLength(3);

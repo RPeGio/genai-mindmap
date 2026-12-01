@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
-import { Globe, ListChecks, Paperclip } from '@lucide/vue';
+import { Globe, ListChecks, Paperclip, SlidersHorizontal } from '@lucide/vue';
 
 import ComposerBox from './composer/ComposerBox.vue';
 import SourceInputs from './SourceInputs.vue';
@@ -258,7 +258,49 @@ const intentPlaceholder = computed(() => {
   return selectionCount.value === 1 ? '改选中的这个节点…' : `改选中的这 ${selectionCount.value} 个节点…`;
 });
 
-const intentLabel = computed(() => (intentState.value === 'create' ? '主题或要求' : '怎么改'));
+/**
+ * 「拆解方式与图型」那一层开没开。
+ *
+ * 它原来是一段常驻的 `<details>`，一张卡片里多占两三行，而它默认收起时那行摘要
+ * 既是标题又是开关，读起来像"这里还有一堆东西"。现在收成按钮行里的一颗胶囊，
+ * 点开才在卡片上方浮出一层——**它不改卡片高度**，因此不会把提交按钮顶走。
+ *
+ * 用 `v-show` 而不是 `v-if`：关着的时候那两个 `<select>` 仍在 DOM 里，只是
+ * `display: none`（浏览器把它整棵子树从可访问性树和无障碍 Tab 序列里摘掉，效果
+ * 与不渲染相同），但**上一轮的选择不会因为收起而丢**，`wrapper.get('#diagram-type')`
+ * 这类"按 id 取当前值"的读法也不用先点开。整块仍由 `intentState === 'create'`
+ * 决定在不在：编辑路径不消费这两个值，那边连 DOM 都不进。
+ */
+const optionsOpen = ref(false);
+
+/**
+ * 触发胶囊上显示的那几个字。
+ *
+ * 不写「选项」两个字的理由：一颗只说"这里有东西"的按钮，等于把发现成本留给用户；
+ * 而"通用 · 自动判断"直接答了"我现在按什么拆、画成什么"，点开是去改它。
+ * 两个 label 都来自 `stores/options.ts`（`thinkingLabel` / `diagramLabel`），
+ * 与浮层里那两个 `<select>` 读的是同一份，不会各说各的。
+ */
+const optionsChipLabel = computed(() => `${options.thinkingLabel} · ${options.diagramLabel}`);
+
+/** 收起那一层。提交、跑起来、切到编辑态都要收——它只是这一次的旋钮。 */
+function closeOptions(): void {
+  optionsOpen.value = false;
+}
+
+/** 点卡片外面 / 按 Esc 收起。按钮自己 toggle，所以这两个入口都不用在内部再判。 */
+function onDocumentPointerDown(event: PointerEvent): void {
+  if (!optionsOpen.value) return;
+  const target = event.target as HTMLElement | null;
+  if (target?.closest('[data-test="composer-options-panel"]') || target?.closest('[data-test="composer-options"]')) {
+    return;
+  }
+  closeOptions();
+}
+
+function onDocumentKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && optionsOpen.value) closeOptions();
+}
 
 const selectionLabel = computed(
   () => (selectionCount.value > 0 ? `已选 ${selectionCount.value} 个节点` : ''),
@@ -397,6 +439,9 @@ async function submitIntent() {
   // 那句"这段正文已放进材料"的提示随着这一轮发出去就过期了：材料进了请求体，
   // 再摆一个"放回输入框"只会把用户已提交的东西又抄回框里。
   pastedMaterial.value = null;
+  // 浮层只是这一次的旋钮：发出去之后它就与这次请求无关了。留着的话，下一轮
+  // 生成时它会盖在卡片上方——用户还没看清新卡片，先看到上次那两个下拉。
+  closeOptions();
   // 发出去的那一刻就把这句话记进时间线：对话框随后会收成进度条，"我说了什么"
   // 不能只活在输入框里（那个框马上要清空）。
   emit('submit', wanted);
@@ -1103,6 +1148,8 @@ async function onPickMaterials(event: Event): Promise<void> {
 onBeforeUnmount(() => {
   stopElapsed();
   clearDismiss();
+  document.removeEventListener('pointerdown', onDocumentPointerDown);
+  document.removeEventListener('keydown', onDocumentKeydown);
   window.removeEventListener('beforeunload', guardUnload);
 });
 
@@ -1120,7 +1167,13 @@ function guardUnload(event: BeforeUnloadEvent): void {
   event.returnValue = '';
 }
 
-onMounted(() => window.addEventListener('beforeunload', guardUnload));
+onMounted(() => {
+  window.addEventListener('beforeunload', guardUnload);
+  // 浮层的两个关闭入口。挂在 `document` 上而不是卡片上：点画布、点顶栏都该收起，
+  // 而卡片自己只有 `pointerdown` 会冒到 `document`（`capture: false` 就够）。
+  document.addEventListener('pointerdown', onDocumentPointerDown);
+  document.addEventListener('keydown', onDocumentKeydown);
+});
 
 defineExpose({
   openComposer, openMaterial, closeMaterial, focusInput: () => openComposer(), takeDraft,
@@ -1260,10 +1313,14 @@ defineExpose({
             摆在第一屏只是让人犹豫）。所以它们在欢迎页**整块不渲染**，不是视觉隐藏：
             `v-if` 让它们连 DOM 都不进，Tab 也就走不到。
           -->
-          <div v-if="!props.minimal" class="flex items-center justify-between gap-2">
-            <label for="intent" class="text-xs font-medium text-ink-soft">{{ intentLabel }}</label>
+          <!-- 选区徽标：原来挂在「主题或要求」那一行右侧。标题行删掉之后它单独一行
+               会占掉一整行高度，所以并到输入框上方右端，与输入框共享一行呼吸。
+
+               标题行本身删掉的理由：卡片里已经有 placeholder 说"写什么"、有提示行
+               说"会发生什么"，再加一行名词标签是把同一件事说第三遍；而它占的那一行
+               高度，在底对齐的坞里等于把提交按钮往上顶。 -->
+          <div v-if="selectionLabel" class="flex justify-end">
             <span
-              v-if="selectionLabel"
               data-test="edit-selection"
               class="shrink-0 rounded bg-accent-wash px-1 py-0.5 text-2xs text-accent-deep"
             >{{ selectionLabel }}</span>
@@ -1320,15 +1377,24 @@ defineExpose({
           <!--
             拆解方式与图型只在**新建**那一次生效：后端的编辑路径既不消费
             `thinking_model`，也不生成骨架。摆一个选了不起作用的控件比不摆更糟。
+
+            这一块原本是常驻的 `<details>`，占卡片里两三行。现在收成按钮行那颗
+            「选项」胶囊弹出的一层浮层：**浮层绝对定位在卡片上方**，不参与卡片的
+            高度计算，所以开合时提交按钮纹丝不动（底对齐的坞里，卡片每长一行就是把
+            按钮往上顶一行）。
+
+            `bottom: calc(100% + 6px)`：卡片本身是 `position: relative`，这层贴在
+            它的上沿外侧 6px，与卡片同宽。收起时 `v-show` 走 `display: none`——
+            `#thinking-model` / `#diagram-type` 仍在 DOM 里（读得到当前值），但不在
+            无障碍树、也 Tab 不到。
           -->
-          <details
+          <div
+            v-show="optionsOpen"
             v-if="intentState === 'create' && !props.minimal"
-            class="rounded-control border border-line bg-canvas/60 px-2 py-1"
+            data-test="composer-options-panel"
+            class="absolute bottom-[calc(100%+6px)] left-0 right-0 z-10 flex flex-col gap-2 rounded-card border border-line bg-white p-2.5 shadow-panel"
           >
-            <summary class="cursor-pointer text-2xs text-ink-mute">
-              拆解方式与图型<span v-if="options.prefilled.thinking || options.prefilled.diagram" class="text-accent-deep">（含偏好预填）</span>
-            </summary>
-            <div class="mt-1 flex flex-col gap-1">
+            <div class="flex flex-col gap-1">
               <div class="flex items-center gap-1.5 text-2xs text-ink-mute">
                 <label for="thinking-model" class="w-14 shrink-0">拆解方式</label>
                 <select
@@ -1386,7 +1452,10 @@ defineExpose({
                 </label>
               </div>
             </div>
-          </details>
+            <!-- 这一层里**不放 <button>**：`[data-test="intent-box"] button` 的文档顺序
+                 第一个必须还是提交按钮（`ComposerBox` 的契约）。收起靠三件事：再点一次
+                 触发胶囊、点卡片外、按 Esc。 -->
+          </div>
 
           <p
             v-if="!props.minimal"
@@ -1456,6 +1525,27 @@ defineExpose({
               >
                 <Paperclip :size="13" :stroke-width="1.9" aria-hidden="true" />
                 <span class="pill-lbl">{{ materialChipLabel }}</span>
+              </button>
+              <!--
+                拆解方式与图型的入口。原来这一整行是常驻的 `<details>`，现在收成一颗
+                胶囊：常态只显示当前选的是哪两样（如 `通用 · 自动判断`），点开才浮出
+                那一层。
+
+                触发胶囊用 `data-test="composer-options"`，浮层用 `composer-options-panel`：
+                点外收起要判"落在自己身上了吗"，两者都得认，所以两个名字都留着。
+              -->
+              <button
+                v-if="intentState === 'create'"
+                type="button"
+                data-test="composer-options"
+                class="composer-pill"
+                :aria-expanded="optionsOpen"
+                :disabled="runBlocked"
+                title="拆解方式与图型：这一次按什么方式拆、画成什么形状"
+                @click="optionsOpen = !optionsOpen"
+              >
+                <SlidersHorizontal :size="13" :stroke-width="1.9" aria-hidden="true" />
+                <span class="pill-lbl">{{ optionsChipLabel }}</span>
               </button>
               <!--
                 「检查与建议」：手动跑一次 `/optimization/suggest`（它内部就调 `check`，

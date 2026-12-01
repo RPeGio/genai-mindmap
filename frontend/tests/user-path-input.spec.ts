@@ -51,6 +51,10 @@ const ACTIONS: ActionPoint[] = [
 
   // 生成
   { name: '输入主题', where: '底部对话框', locator: { selector: '#intent' } },
+  // 「拆解方式与图型」收成胶囊 + 浮层之后，多了一个"先点开"的动作。它必须单独
+  // 列在这里：不列的话，下面两条 `#thinking-model` / `#diagram-type` 在收起状态下
+  // 被判成"入口被改没了"，而真正被改的是**它们前面多了一步**。
+  { name: '展开拆解方式与图型', where: '底部对话框（按钮行）', locator: { selector: '[data-test="composer-options"]' } },
   { name: '选拆解方式', where: '底部对话框（拆解方式与图型）', locator: { selector: '#thinking-model' } },
   { name: '选图型', where: '底部对话框（拆解方式与图型）', locator: { selector: '#diagram-type' } },
   { name: '发送', where: '底部对话框', locator: { labelPrefix: '生成导图' } },
@@ -245,6 +249,10 @@ describe('用户路径 · 生成', () => {
 
   it('选拆解方式 / 选图型：两个下拉都在，选了之后请求体带上', async () => {
     const { wrapper, api } = await mountPage();
+
+    // 这两个下拉现在收在「拆解方式与图型」那颗胶囊弹出的浮层里：先点开，它们才
+    // 从 `display: none` 里出来。这也是用户真要改它们时走的那一步。
+    await tap(wrapper, act('展开拆解方式与图型'));
 
     const thinking = entryOf(wrapper, act('选拆解方式'));
     const diagram = entryOf(wrapper, act('选图型'));

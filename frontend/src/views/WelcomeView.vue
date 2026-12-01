@@ -62,10 +62,16 @@ const topics = [
   { text: '对比 BM25 与向量检索', lead: false },
 ];
 
-/** 状态条：游客说"你能得到什么"，账号说"你是谁"。 */
+/**
+ * 状态条：游客说"你能得到什么"，账号说"你是谁"。
+ *
+ * 身份还没问到（`/me` 在途或失败）时返回 `null`，整条**不渲染**——见模板里那句
+ * "不留一个空壳"。第一屏中间挂一行「正在确认身份…」既不是信息、也不是入口，
+ * 它只是在告诉访客"这个站还在想自己是谁"。
+ */
 const status = computed(() => {
   if (auth.isSignedIn) return { text: `已登录 · ${auth.label}`, go: '', to: null };
-  if (auth.kind === 'anonymous') return { text: '正在确认身份…', go: '', to: null };
+  if (auth.kind === 'anonymous') return null;
   return { text: '免费体验', go: '登录后可用自己的模型', to: '/auth' };
 });
 
@@ -204,7 +210,7 @@ onMounted(() => {
         <!-- 状态条：游客说"你能得到什么"，账号说"你是谁"。它排在标题上面而不是下面——
              下面那条位置属于副标题，两条说明性文字挤在一起就成了"介绍产品"。 -->
         <a
-          v-if="status.to"
+          v-if="status && status.to"
           data-test="welcome-status"
           class="welcome-status welcome-fade"
           :href="status.to"
@@ -214,7 +220,7 @@ onMounted(() => {
           <span class="sep" aria-hidden="true" />
           <span class="go">{{ status.go }}</span>
         </a>
-        <span v-else data-test="welcome-status" class="welcome-status welcome-fade">
+        <span v-else-if="status" data-test="welcome-status" class="welcome-status welcome-fade">
           <span>{{ status.text }}</span>
         </span>
         <h1 data-test="welcome-title" class="welcome-title welcome-fade">把一个问题，长成一张图</h1>

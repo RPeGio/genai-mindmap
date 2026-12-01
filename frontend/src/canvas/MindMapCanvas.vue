@@ -1258,13 +1258,32 @@ onBeforeUnmount(() => {
 
     <!-- 空态用「画布上一个节点都没有」判断，而不是「content 为空」：生成中预览
          会长出节点，这时再压一条占位文字，正好盖住用户想看的生长过程。
-         文案要指出**输入框在哪**：这一版它固定在画布底部那一条对话框里。 -->
-    <p
+         三件东西，从上往下：一个图（空画布的抽象画，不是插画）、一句"这里还没有东西"、
+         一句"下一步做什么"。第一句是**陈述**，第二句才是指令——两句话都在做同一件事
+         （"这里空着"）就成了废话。 -->
+    <div
       v-if="store.nodeCount === 0 && !store.busy"
-      class="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-slate-400"
+      data-test="canvas-empty"
+      class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 px-6 text-center"
     >
-      还没有导图：在下方对话框写一个主题，或者点「添加材料」。
-    </p>
+      <svg
+        class="mb-3 text-line-strong"
+        width="44"
+        height="44"
+        viewBox="0 0 44 44"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.5"
+        aria-hidden="true"
+      >
+        <rect x="17" y="2.5" width="10" height="7" rx="2" />
+        <rect x="2.5" y="24" width="10" height="7" rx="2" />
+        <rect x="17" y="34.5" width="10" height="7" rx="2" />
+        <path d="M22 9.5v6M22 15.5h-9.5a2 2 0 0 0-2 2v6.5M22 15.5h9.5a2 2 0 0 1 2 2v6.5M22 21.5v13" stroke-linecap="round" />
+      </svg>
+      <p class="text-sm font-medium text-ink-soft">这张图还是空的</p>
+      <p class="text-xs text-ink-mute">在下方写下主题，或者上传材料</p>
+    </div>
     <p
       v-else-if="store.nodeCount === 0 && store.busy"
       class="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-slate-400"
