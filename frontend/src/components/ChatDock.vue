@@ -979,8 +979,14 @@ watch(
 );
 
 const running = computed(() => statusKind.value === 'running');
-/** 生成中：整块收成一条细进度。 */
-const compact = computed(() => running.value);
+/**
+ * 生成中：整块收成一条细进度。
+ *
+ * **欢迎页不收**（`props.minimal`）：那一屏的组合器正在往下走，600ms 里把它从一张
+ * 卡片换成一个细条，等于让人看着自己的输入框消失——而"无缝"要的正是"东西没变，
+ * 只是位置变了"。工作页收细条是对的（那里画布是主角），两处要的不一样。
+ */
+const compact = computed(() => running.value && !props.minimal);
 /**
  * 生成完淡出：**opacity 归零而不是 v-if**，DOM 留着——「继续说一句」要能把它原样
  * 叫回来，`v-if` 会把材料面板、输入框状态一起扔掉。
@@ -1511,12 +1517,20 @@ defineExpose({
             </button>
           </div>
 
-          <!-- 状态行：失败 / 部分完成 / 冲突 / 成功。运行中的那一版在上面的细进度条里。 -->
+          <!--
+            状态行：失败 / 部分完成 / 冲突 / 成功。运行中的那一版在上面的细进度条里。
+
+            **欢迎页不渲染它。** 它排在按钮行**之后**，而容器是底对齐的，所以它一出现
+            就把提交按钮往上顶——实测顶了 271.6px（卡片从 133 涨到 281）。方案 §5.2 的
+            原话是"提交按钮就是用户眼睛跟着的那个东西，它不动"；而这一屏的状态最多只活
+            600ms，之后就切到工作页，那边有完整的状态行与提示条。让一行只存在半秒的
+            文字把按钮顶上去，是把"无缝"换成了"看得见进度"——这两者里这一屏只要前者。
+          -->
           <div
-            v-if="statusKind"
+            v-if="statusKind && !props.minimal"
             data-test="run-status"
             aria-live="polite"
-            class="flex items-center gap-2 rounded-control border px-2 py-1.5 text-xs"
+            class="composer-note flex items-center gap-2 rounded-control border px-2 py-1.5 text-xs"
             :class="statusTone"
           >
             <span class="h-2 w-2 shrink-0 rounded-full" :class="statusDot" aria-hidden="true" />
@@ -1551,11 +1565,11 @@ defineExpose({
             所以不能被抢位。但它**不**参与淡出判定：那是实测之后放弃的。
           -->
           <div
-            v-if="resumable"
+            v-if="resumable && !props.minimal"
             data-test="resumable-notice"
             aria-label="上次的生成结果"
             aria-live="polite"
-            class="flex items-center gap-2 rounded-control border border-accent-edge bg-accent-wash px-2 py-1.5 text-xs text-accent-deep"
+            class="composer-note flex items-center gap-2 rounded-control border border-accent-edge bg-accent-wash px-2 py-1.5 text-xs text-accent-deep"
           >
             <span class="h-2 w-2 shrink-0 rounded-full bg-accent" aria-hidden="true" />
             <span class="min-w-0 flex-1 truncate font-medium" :title="resumableText">
@@ -1573,9 +1587,9 @@ defineExpose({
 
           <!-- `role="status"` 只该有一个来源：这一行。生成中不渲染（细进度条已经占位）。 -->
           <p
-            v-if="showStatus && statusKind !== 'running'"
+            v-if="showStatus && statusKind !== 'running' && !props.minimal"
             role="status"
-            class="text-2xs leading-tight text-ink-mute"
+            class="composer-note text-2xs leading-tight text-ink-mute"
           >{{ store.status }}</p>
         </div>
 

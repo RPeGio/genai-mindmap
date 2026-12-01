@@ -399,6 +399,42 @@ body {
    * 提交按钮会跟着内容一起滚到卡片外面。窄屏要滚动的是**胶囊**，所以胶囊另起
    * 一个 `.composer-switches` 自己去滚。 */
   overflow: visible;
+  /* **这一行永远是卡片里最后一个视觉行。** 状态行、可恢复条、`role=status` 在源码里
+   * 排在它后面（读起来是"先操作、后反馈"），但视觉上必须在它**上面**：容器是底对齐
+   * 的，谁在按钮行下面，谁一出现就把提交按钮往上顶。实测那一下把按钮顶了 271.6px
+   * （欢迎页提交后 600ms 里状态行出现，切到工作页时按钮已经不在原位了）。
+   * 提交按钮是用户眼睛跟着的那个东西，它不动——所以要顶就顶输入框，不顶按钮行。 */
+  order: 9;
+}
+
+/* 反馈类整行（状态 / 可恢复）排在按钮行上面，见 `.composer-actions` 的 `order: 9`。 */
+.composer-note {
+  order: 8;
+}
+
+/* —— 后出现的行淡入 ——
+ * 卡片是底对齐的，多一行就往上长一截（方案 §5.2 的"高度只能向上长"）。从欢迎页切到
+ * 工作页时，标签行、拆解方式、提示、开关组、状态行会**一次全部出现**，卡片顶边瞬间
+ * 跳 148px（1440×900 实测）。跳是几何上的必然，能改的只有"它是不是一下子跳出来"：
+ * 这一条让后出现的行自己淡进来，跳的那一瞬间眼睛在读的是输入框，不是顶边。
+ * 只给不透明度，不给位移——位移会让"正在长"变成"正在抖"。 */
+@keyframes composer-row-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.composer-note,
+.composer-hint,
+.composer-inline-hint {
+  animation: composer-row-in 180ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-note,
+  .composer-hint,
+  .composer-inline-hint {
+    animation-duration: 1ms;
+  }
 }
 
 /* 胶囊容器：宽屏按内容宽度、靠 `margin-right:auto` 把右侧组顶过去；
