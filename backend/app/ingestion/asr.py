@@ -35,6 +35,7 @@ import array
 import base64
 import io
 import logging
+import math
 import os
 import time
 import wave
@@ -61,6 +62,10 @@ REQUEST_TIMEOUT = 300.0
 # **本地路径不得复用这个并发度**：2C2G 上两个 363MB 的识别器抢同一颗物理核，
 # 内存与 CPU 双输，见 docs/ASR-2C2G-FEASIBILITY.md 第 6 节。
 MAX_WORKERS = 2
+
+#: 判定"两路是同一份内容"的相关系数下限。实测三类样本的间隔很宽（见
+#: `_nearly_identical` 的说明），取 0.9 落在 0.72 与 0.9935 之间。
+IDENTICAL_LANE_CORRELATION = 0.9
 
 #: 本地推理开关。默认**关**：线上 venv 里没有 sherpa-onnx，默认开会在导入期就炸。
 #: 与 `MINDMAP_PARENT_RETRIEVAL` 等现有开关同一套 truthy 语义。
@@ -242,21 +247,41 @@ def _recognize_lane(pieces: list[bytes], rate: int) -> dict:
     }
 
 
-def _nearly_identical(left: bytes, right: bytes, step: int = 97) -> bool:
-    """抽样比对两路是否几乎相同（单麦被浏览器 upmix 成立体声的情形）。"""
+def _lane_similarity(left: bytes, right: bytes, step: int = 97) -> float:
+    """两路波形抽样后的皮尔逊相关系数，1.0 表示同一份内容。"""
     a = array.array("h")
     b = array.array("h")
-    a.frombytes(left)
-    b.frombytes(right)
+    a.frombytes(left[: len(left) // 2 * 2])
+    b.frombytes(right[: len(right) // 2 * 2])
     count = min(len(a), len(b))
     if count == 0:
-        return True
-    diff = 0
-    scale = 0
-    for index in range(0, count, step):
-        diff += abs(a[index] - b[index])
-        scale += abs(a[index]) + 1
-    return scale > 0 and diff / scale < 0.01
+        return 1.0
+    xs = [a[index] for index in range(0, count, step)]
+    ys = [b[index] for index in range(0, count, step)]
+    if xs == ys:
+        return 1.0
+    mean_x = sum(xs) / len(xs)
+    mean_y = sum(ys) / len(ys)
+    cov = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys))
+    var_x = sum((x - mean_x) ** 2 for x in xs)
+    var_y = sum((y - mean_y) ** 2 for y in ys)
+    denom = math.sqrt(var_x * var_y)
+    return cov / denom if denom else 1.0
+
+
+def _nearly_identical(left: bytes, right: bytes, step: int = 97) -> bool:
+    """两路是不是同一份内容（单麦被浏览器 upmix 成立体声的情形）。
+
+    判据是相关系数，不是"差异占幅度多少"。旧写法 `|a-b| / |a| < 0.01` 在真实
+    素材上判错：AAC 给两路各注入独立的量化噪声，`|a-b|` 相对 `|a|` 立刻放大到
+    0.08–0.12，而两路内容其实出自同一条音轨（实测 corr 0.9935）。量纲换掉之后
+    三个类别的间隔很宽：
+
+        双单声道（AAC 双路各编码）  corr 0.9935
+        单麦双声道（左右确有差异）  corr 0.7203
+        交替 / 同时说话（内容不同） corr −0.002 / 0.003
+    """
+    return _lane_similarity(left, right, step) >= IDENTICAL_LANE_CORRELATION
 
 
 def _normalize(text: str) -> str:
@@ -334,6 +359,11 @@ def transcribe_audio(filename: str | None, raw: bytes) -> Source:
             lanes = [_split(left, rate)]
             lane_count = 1
         else:
+            # 这里**故意不比本地路多走一步包络判据**（`asr_local._envelope_similarity`）：
+            # 那条路的兜底是降混，两路信号都还在；这条路只能二选一，判"同一条时间线"
+            # 就意味着丢掉一路。单麦立体声因此在这条路上要多花一次调用，代价可算、
+            # 语义不会丢——`docs/ASR-STEREO-AB.md` 里"两路都有声但只有一路是主说话人"
+            # 那条未答问题，正是不敢在这里合并的理由。
             lanes = [_split(left, rate), _split(right, rate)]
             lane_count = 2
 

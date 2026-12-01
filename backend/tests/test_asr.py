@@ -13,6 +13,13 @@ from app.ingestion.service import NotSupportedSource, parse_bytes
 ENV = {"DASHSCOPE_API_KEY": "sk-test"}
 
 
+def array_h(values) -> bytes:
+    """Python 整数列表 → 16 bit 小端 PCM。"""
+    import array
+
+    return array.array("h", values).tobytes()
+
+
 def make_wav(seconds=1.0, rate=16000, channels=1, width=2):
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as handle:
@@ -215,6 +222,37 @@ class StereoTest(unittest.TestCase):
         different = array.array("h", same)
         different[0::2] = array.array("h", [900] * 1500)
         self.assertFalse(asr._nearly_identical(same.tobytes(), different.tobytes()))
+
+    def test_nearly_identical_survives_per_lane_encoding_noise(self):
+        """两路各带独立量化噪声时仍判"相同"。
+
+        真实素材上栽过：AAC 把同一条音轨分别编码进左右声道，`|a-b| / |a|` 被
+        量化噪声推到 0.10 上下（实测 0.085–0.116），旧判据阈值 0.01 于是把
+        双单声道判成"两路不同内容"，白跑一趟双车道、耗时翻倍而 CER 不变。
+        相关系数在同样的噪声下是 0.9935。
+        """
+        import random
+
+        rng = random.Random(7)
+        signal = [1000, -1800, 2200, -600, 0, 1400] * 500
+        left = [value + rng.randint(-200, 200) for value in signal]
+        right = [value + rng.randint(-200, 200) for value in signal]
+        self.assertLess(asr._lane_similarity(
+            array_h(left), array_h(right)), 1.0)   # 两路确实不是逐字节相同
+        self.assertTrue(asr._nearly_identical(array_h(left), array_h(right)))
+
+    def test_nearly_identical_rejects_single_mic_stereo(self):
+        """同一条麦克风但左右确有差异的素材，相关系数 0.72，不该判相同。
+
+        这类输入在本地路上会继续问重叠率，降混之后 CER 与双车道相同——但那是
+        另一层判据的事；这里只钉住"别把有差异的两路当成复制品"。
+        """
+        import random
+
+        rng = random.Random(11)
+        left = [value + rng.randint(-300, 300) for value in [900, -1200, 1500] * 800]
+        right = [value + rng.randint(-3000, 3000) for value in [900, -1200, 1500] * 800]
+        self.assertFalse(asr._nearly_identical(array_h(left), array_h(right)))
 
     def test_merge_identical_keeps_one(self):
         lane = {"text": "同一段话", "sentences": [], "usage": {}}
