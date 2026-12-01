@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import hashlib
+from pathlib import Path
 
 import pytest
 
@@ -92,6 +93,27 @@ def test_write_failure_is_reported_as_none_not_an_exception(monkeypatch):
 
     monkeypatch.setattr(media.tempfile, "mkstemp", boom)
     assert media.save_image(PNG, ".png") is None
+
+
+def test_a_read_only_media_dir_does_not_break_the_upload(monkeypatch, tmp_path):
+    """目录**建不起来**时也一样：`mkdir` 本身抛 EROFS，不能让它冒到调用方。
+
+    线上服务是 `ProtectSystem=strict` + `ReadWritePaths=/var/lib/genai-mindmap`，
+    rootfs 其余部分只读；`MINDMAP_MEDIA_DIR` 一旦留在代码缺省值
+    （`backend/data/media`）就会走到这里。这条用例用的是**上层目录不存在**的路径
+    ——`media_dir()` 的 `mkdir(parents=True)` 在只读卷上抛的正是这个 `OSError`。
+    """
+    dead = tmp_path / "nope" / "media"
+    monkeypatch.setenv(media.MEDIA_DIR_ENV, str(dead))
+    monkeypatch.setattr(Path, "mkdir", _refuse_mkdir)
+
+    assert media.save_image(PNG, ".png") is None
+    # 读侧同一件事：路由按 `None` 给 404，不该变成 500。
+    assert media.read_image(f"{hashlib.sha256(PNG).hexdigest()}.png") is None
+
+
+def _refuse_mkdir(self, *_args, **_kwargs):
+    raise OSError(30, "Read-only file system", str(self))
 
 
 def test_every_supported_suffix_has_a_media_type():

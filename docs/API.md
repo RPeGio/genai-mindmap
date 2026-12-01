@@ -62,12 +62,16 @@
 | `POST /api/ingestion/files` | multipart，字段名 `file` | `{"source": 来源}`，`source.text` 是解析出的正文 | 扩展名不在白名单 422；文档/图片超 10MB 或音频超 20MB 413；扫描件无文本层、音频无人声、图片视觉不可用、缺语音凭证 422 |
 | `GET /api/ingestion/formats` | 无 | `{"document":[…],"audio":[".wav"],"image":[".png",…],"maxUploadBytes":…,"maxAudioBytes":…,"maxImageBytes":…}` | — |
 | `GET /api/mindmaps` | 无 | 导图记录数组 | — |
-| `POST /api/mindmaps` | `{"content":导图,"events":[改动事件…],"truncated":0}`（后两个可省略） | 201，导图记录 | 结构无效 422；事件形状不对（字段名漂移、未知 kind/field、时间戳以外的多余键）422 |
+| `POST /api/mindmaps` | `{"content":导图,"events":[改动事件…],"truncated":0}`（后两个可省略） | 201，导图记录 | 游客 403 `guest_cannot_save`；结构无效 422；事件形状不对（字段名漂移、未知 kind/field、时间戳以外的多余键）422 |
 | `GET /api/mindmaps/{map_id}` | 无 | 导图记录 | 不存在 404 |
-| `PUT /api/mindmaps/{map_id}` | `{"version":1,"content":导图,"events":[…]}` | 更新后的记录，版本加 1 | 不存在 404；版本过期 409（此时**事件一条都不写**）；结构无效 422 |
+| `PUT /api/mindmaps/{map_id}` | `{"version":1,"content":导图,"events":[…]}` | 更新后的记录，版本加 1 | 游客 403 `guest_cannot_save`；不存在 404；版本过期 409（此时**事件一条都不写**）；结构无效 422 |
+| `DELETE /api/mindmaps/{map_id}` | 无 | 204（不写 body） | 游客 403 `guest_cannot_save`；不存在 404；没有 `manage` 档 403 `map_forbidden`（`write` 成员删不掉：写内容与毁掉整张图是两档） |
 | `GET /api/mindmaps/{map_id}/edits/summary` | 无 | 改动分布：`total` / `last_event_at` / `by_actor` / `by_kind` / `by_field` / `label_shrunk` / `removed_depth` / `removed_subtree`（见下） | 不存在 404（不返回全零报告——"这张图没人改过"是另一件事） |
 | `GET /api/mindmaps/edits/health` | 无 | 跨图死表探测器：`window_start` / `window_end` / `edited_maps` / `saved_maps` / `chain_suspect` / `detail` | — |
 | `GET /api/mindmaps/{map_id}/edits` | 查询参数 `limit`（1–500，默认 50） | 改动明细，新的在前：`id` / `map_id` / `run_id` / `actor` / `kind` / `node_id` / `field` / `before` / `after` / `depth` / `subtree_size` / `change_count` / `at` / `recorded_at` | 不存在 404 |
+| `GET /api/mindmaps/{map_id}/events` | 无 | **SSE 流**（`text/event-stream`，不结束）。帧：`data: {"map_id":…,"version":N,"kind":"hello" / "saved" / "deleted"}`，夹 `: ping` 心跳 | 不存在 404；这张图的订阅数超限（64）429 `live_too_many`；匿名 401（门禁） |
+
+**常驻通道（第 ⑤ 环）只说"有事发生"，不说"发生了什么"**：帧里只有一个版本号，客户端收到就 `GET` 一次最新内容。首帧是 `hello`（带订阅那一刻的版本），它就是断线恢复的全部机制——重连后拿它与自己手上那份比，落后就拉一次，所以不需要 `?since=`，也不需要 `Last-Event-ID`。`deleted` 帧的 `version` 恒为 `0`（图不存在，没有版本可言），服务端发完它就结束这条流。广播是**进程内**的，`--workers 1` 是前提（`backend/tests/test_live_channel.py` 有一条用例读部署文件断言它）。
 
 **改动日志（"用户最常改什么"）只记录、不总结。** 表是 `edit_events`（在 `repository.connect()` 里与其余表同一时刻建好）。写入口只有一个：`POST`/`PUT /api/mindmaps` 的 `events` 字段——**并进保存，不另开端点**，因为第一次保存前没有 `map_id`，一个 `POST /mindmaps/{id}/edits` 要么发不出去，要么必须 create 之后补发，那就会多出"内容存了、事件没存"的半截状态，而统计从此只看见部分改动。所以：内容与事件同一次请求、同一次成败；409 冲突时两者一起拒。
 
@@ -112,7 +116,7 @@
 | `PUT /api/settings/model` | `{"base_url?","api_key?","model?","deep_model?","reasoning_effort?","effort_options?","clear_api_key":false,"scope?":"user"\|"instance"}` | `ModelSettings` + `changed: bool` + `notice: str \| null`。`api_key` 传空或省略 = **不改**；要清必须 `clear_api_key: true`；`base_url`/`model`/`deep_model` 的空串 = 清掉覆盖、回落环境变量。`reasoning_effort`：省略 = 不改；空串 = 清掉（请求里不发这个键）；其余必须是**改完之后**的档位列表里的一个（400 `settings_effort_invalid`——"加一个新档位并选中它"要在同一次提交里把列表一起带上）。`effort_options`：**整表替换**用户自定义的档位列表（省略 = 不改；空数组 = 恢复内置默认五档；每项非空且 ≤16 字符、去重保序、最多 16 项，空白项丢弃 = "清空一格即删"）；当前选中的档位被从列表里删掉时整个 PUT 会被 400 拒掉——列表与档位都留在原值，界面上先换档位或同次提交一起带上新的。`scope: "instance"` 写的是**本站共享配置**那一行（游客免费额度用的就是它），只有部署方能写。`notice` 只在**地址真的变了**（规范化之后）且原来有地址时非空，是一句"上次测试的结论对新地址不成立"——只提醒不阻拦，因为"先填地址、等供应商开白名单"是合法用法。**改地址会让已存密钥变成 `unbound`**（绑定只认主机名，换路径/端口不算），要恢复得重新粘贴一次密钥 | `settings_incomplete` 400（缺必填）/ `settings_base_url_invalid` 400（不是 http(s) 或不是 OpenAI 兼容）/ `settings_clear_conflict` 400（同时给 `api_key` 与 `clear_api_key`）/ `settings_api_key_masked` 400（`api_key` 传的是响应里那个打码值 `…abcd`，不是密钥本身）/ `settings_effort_invalid` 400（`reasoning_effort` 不是目录认识的档位）/ `settings_forbidden` 403（非部署方提交 `scope:"instance"`） |
 | `POST /api/settings/model/test` | `{"base_url?","api_key?","model?"}`（空字段回落当前生效值） | 200 一律返回 `{"ok","message","model","status","latency_ms"}`——**单步**：发一个 `max_tokens=1` 的最小请求，验证地址、密钥、模型名三层都对（档位枚举**不从这里来**——曾经试过"垃圾值探枚举"，供应商的档位校验在模型名校验之前就拒了，且只对 Command Code 有效，已废弃；档位是用户自己在面板里管的那份列表）。**失败也是结论不是 5xx**，上游错误体里的密钥会被替换成 `…` 再截 200 字。**有限速**：按（登录账号 id 或游客 cookie id, 来源 IP）双维滑窗，默认每分钟 10 次（`MINDMAP_SETTINGS_TEST_LIMIT` 可调）——每点一次都是打到供应商的真请求，不限速的话一个脚本就能把测试通道烧成免费探测机 | `settings_test_rate_limited` 429 + `Retry-After`（超速，先歇再试）/ `settings_incomplete` 400（三项不齐）/ `settings_key_unbound` 400（地址换过了、库里那把密钥属于旧地址，要重贴；**不发请求**）/ `settings_api_key_masked` 400（`api_key` 传的是打码值，不发请求就拒）/ `settings_base_url_refused` 400（地址指向本机、内网、云元数据或保留地址，**一个字节都不发**；本机/内网要连得设 `MINDMAP_SETTINGS_ALLOW_PRIVATE=1`，**云元数据地址这个开关也打不开**） |
 | `GET /api/auth/me` | 无 | `{"user":{…}\|null,"guest_id":str\|null,"kind":"user"\|"guest"\|"anonymous"}`，**永远 200** | — |
-| `POST /api/auth/register` | `{"username","password"}` | 201 + `{"id","username","created_at"}`，**直接登录**（同时下发会话 cookie） | 账号名不合规 `auth_username_invalid` 400；密码不足 8 位 `auth_password_too_short` 400；超 200 位 `auth_password_too_long` 400；重名 `auth_username_taken` 409（**不区分大小写**） |
+| `POST /api/auth/register` | `{"username","password"}` | 201 + `{"id","username","created_at"}`，**直接登录**（同时下发会话 cookie）。**顺带把这个游客的 `user_prefs` 过继给新账号**（`UPDATE ... WHERE owner = 'guest:<id>'`，含 A/B/C 三类；只迁偏好，不迁密钥、`runs`、风格画像），迁移失败只记 warning、注册照常成功。**登录不迁**——那个账号在别处已经有偏好，搬过去会覆盖别人的设置。区分理由与时序见 `docs/PREFS-HANDOVER.md` | 账号名不合规 `auth_username_invalid` 400；密码不足 8 位 `auth_password_too_short` 400；超 200 位 `auth_password_too_long` 400；重名 `auth_username_taken` 409（**不区分大小写**） |
 | `POST /api/auth/login` | `{"username","password"}` | `{"id","username","created_at"}` + 会话 cookie | `auth_bad_credentials` 401——**不区分"没这个人"与"密码错"**，那是账号枚举信道；`auth_rate_limited` 429 + `Retry-After: <秒>`——同 IP 或同账号在 15 分钟窗口内已失败 20 次 |
 | `POST /api/auth/logout` | 无 | 204，**幂等**（本来就没登录也是 204）；撤销这一次会话并清 cookie | — |
 | `POST /api/auth/password` | `{"current_password","new_password"}` | 204，清 cookie。需要**已登录 + 旧密码**；改完撤销这个人的**全部**会话 | 未登录 `auth_required` 401；旧密码不对 `auth_bad_credentials` 401；新密码长度不合规同上 |
@@ -121,9 +125,16 @@
 
 401 的响应体和其他错误同一个形状，`code` 是 `auth_required`，`message` 会说"刷新页面即可（会自动分配一个游客身份，每天有 3 次免费生成），或者注册账号"，`detail.path` 带你请求的那个路径，并且**带 `X-Request-ID`**（沿用请求头里的那个，没有就新生成一个 8 位）。前端拿不到身份时不要假装成功：这一档在界面上的处理是"刷新页面"，不是"重试"——原样重发还是 401。
 
-**数据隔离：读共享，写限主。** 导图的 `owner` 是创建时的身份（`user:<id>` 或 `guest:<cookie id>`）：任何人都能读别人保存的图（团队协作要能看），但 `PUT` 只有创建者能改，别人拿到 403 `map_forbidden`（**不是 404**——他看得见这张图，假装不存在只会让他以为自己的图丢了）；正文会告诉他用「另存为」新建一份。门禁打开之前存下的老行 `owner` 是空串，语义是"无主"，**只有部署方（第一个注册的账号）能改**，其余人 403。游客创建的图归他那台浏览器，清了 cookie 就找不回来——这是"游客"这个词本身的含义，不是缺陷。
+**数据隔离：列表按成员判，单图读共享，写按成员判（读 / 写 / 管理三档）。** 导图的 `owner` 是创建时的身份（`user:<id>` 或 `guest:<cookie id>`）。三条口径分开说，因为它们的答案不同：
 
-`runs` 的可见性口径**刻意与导图不同**：只本人可见。导图是作品、读共享；`runs` 是过程记录（还没保存的树、模型的思考、失败原因），属于发起者。别人的 `run_id` 读 `GET /runs/{id}` 返 404（不是 403：`run_id` 是随机串，"存在但不属于你"本身就是不该给出的信息），`pending` 永远按 owner 过滤，`POST /runs/{id}/applied` 也只有本人能打——否则知道别人 `run_id` 的人能替他标掉这一位，那条记录再也不会出现在他的「上次的结果」里，一条安静的数据丢失。
+- **列表（`GET /api/mindmaps`）只列你「能读」的图**：创建者、任意档的被授权者（`read` / `write` / `manage`）、以及无主历史行上的部署方。别人建的图不会出现在你的「我的历史」里——2026-11 之前这一条是"列全部"，真库实测 29 张图 / 6 个 owner，一个游客打开抽屉能看到别人的 5 张 + 24 张无主的。
+- **单图读（`GET /api/mindmaps/{id}`）仍然共享**：拿到 id（链接、别人发给你）就能看。列表是**陈列**，寻址是"我知道这个 id"——疏开陈列不等于断开寻址，这是 **unlisted 而不是 private**。所以"把链接发给同事看一眼"照样成立，而"我的历史里冒出别人的图"不再发生。
+- **写按成员判**：`PUT` 的判据是"这张图上你有没有 `write` 档"——**创建者隐式 `manage`**，其他人要由创建者（或 `manage` 成员）显式授权（`POST /api/mindmaps/{id}/members`，按**用户名**加人）。没有权限的人拿到 403 `map_forbidden`（**不是 404**——单图读共享，他拿得到这张图，假装不存在只会让他以为自己的图丢了），正文给两条下一步：让有权的人把你加成「可写」，或者用「另存为」新建一份。删除整张图与管成员要 `manage`（`write` 删不掉——写内容与毁掉一张图是两档）。
+- **游客能读、不能写**：三个写方法（`POST` / `PUT` / `DELETE /api/mindmaps`）对 `kind == "guest"` 一律 403 `guest_cannot_save`，消息是「登录后才能保存到账号。」。他的图从 2026-12 起只存在浏览器里（前端 `save()` 走 `saveLocal()`），服务端不再收。读**一点没少**——列表（过滤后是空的）、单图、`edits` 两条、`members`、SSE 订阅照旧，否则打开一张老书签会拿到一个无法解释的 403，而他手里那个 id 是真的（单图读共享）。判据只有一处：`backend/app/mindmaps/router.py::_refuse_guest`，以 `dependencies=` 挂在三个写端点的装饰器上；成员表那两个写端点**不挂**——游客在那儿要的是 `map_forbidden`，那条文案的下一步是「找图主开权限」，与「去注册」不是同一件事。**它也不进门禁**：`auth/gate.py` 挡的是 `anonymous`，游客在它那里放行是对的，`runs` / `memory` / `prefs` 的游客写入仍然合法。2026-12 之前留下的 `guest:` 行由 `scripts/clean_guest_maps.py` 清（默认 dry-run，见 `EDIT-LOG.md` 四·六）。
+
+**无主的历史行**（`owner` 是空串，迁移前的数据）语义是"无主"而不是"公开"：**只有部署方（第一个注册的账号）能看见、能改、能删**，其他人列表里看不到、`PUT` 403。空串不是 `public`——把它当公共数据会让那批历史图出现在每个游客的历史里。游客创建的图归他那台浏览器，清了 cookie 就找不回来——这是"游客"这个词本身的含义，不是缺陷。**成员授权只发给登录用户**：游客身份是 cookie 里的 uuid，换浏览器就没了，授权给他只会留下一条永远匹配不上任何人的行。口径与判据的唯一实现见 `backend/app/mindmaps/repository.py::_access_verdict`；列表**逐张调它**而不是在 SQL 里再写一遍条件（`repository.list_visible_maps`），`tests/test_map_isolation.py` 的最后一条用例逐张对账"列表等于判据"。
+
+`runs` 的可见性口径**刻意与导图不同**：只本人可见。导图是作品、列表按成员而单图读共享；`runs` 是过程记录（还没保存的树、模型的思考、失败原因），属于发起者，从列表到单条到流入口一律按 owner 过滤。别人的 `run_id` 读 `GET /runs/{id}` 返 404（不是 403：`run_id` 是随机串，"存在但不属于你"本身就是不该给出的信息），`pending` 永远按 owner 过滤，`POST /runs/{id}/applied` 也只有本人能打——否则知道别人 `run_id` 的人能替他标掉这一位，那条记录再也不会出现在他的「上次的结果」里，一条安静的数据丢失。
 
 **流入口这条路也是按 owner 的**：`POST /agent/runs/stream` 带别人的 `run_id` 时，既不会重放他的树、也不会把他的行重开成自己的，统一 404 `run_not_found`。`runs.begin()` 的重开 `UPDATE` 带着 `AND owner = ?`——没有这个条件，任何一个知道别人 `run_id` 的人都能把那个 `failed` 行"接着跑"成自己的，`UPDATE ... SET owner = ?` 会把行改归他，原主人之后连 `GET /runs/{id}` 都是 404。审查时实测过这条（`tests/test_isolation.py` 里两条 stream 用例钉住它）。
 
@@ -131,11 +142,11 @@
 
 | 数据 | 谁读 | 谁写 | 说明 |
 | --- | --- | --- | --- |
-| `mindmaps`（保存的图） | 所有人 | 只有创建者 | 读共享写限主；别人 `PUT` 403 `map_forbidden` |
+| `mindmaps`（保存的图） | **列表只列能读的**；单图按 id 共享 | 创建者 + 被授权的 `write` / `manage` | 列表按成员判（`read` 档在列表上第一次有行为差异）；单图读不判归属（unlisted）；写按成员判（创建者隐式 `manage`），没档位的人 `PUT` 403 `map_forbidden`；删除与管成员要 `manage`；无主行只有部署方能看/改/删 |
 | `runs`（未保存的树 / 运行记录） | 只有本人 | 只有本人 | 别人 404（含 stream 入口，不只是 detail） |
 | `knowledge`（材料库） | 所有人 | 所有人 | **刻意共享**：单用户单库是部署假设，多账号 = 共用一个库（`docs/DEPLOY.md` 有原文） |
 | `memory_items`（推断出的记忆） | 只有本人 | 只有本人 | 存的是"关于这个人的推断"，跨账号读等于共享人格画像 |
-| `user_prefs` / `style_profile`（偏好与风格画像） | 只有本人 | 只有本人 | `note.*` 是唯一进 prompt 的自由文本——不能让别人往里写 |
+| `user_prefs` / `style_profile`（偏好与风格画像） | 只有本人 | 只有本人 | `note.*` 是唯一进 prompt 的自由文本——不能让别人往里写。**唯一的换主**是游客注册新账号时的过继（`guest:<id>` → `user:<新 id>`，只 `user_prefs`；登录不做，见 `docs/PREFS-HANDOVER.md`） |
 
 `memory_items`、`user_prefs`、`style_profile` 上**只有**"共享是有意的"那两张（导图读、材料库）之外的口径：其余按 owner 隔离。三者都是 PR#27 新加的列（老库迁移到 `owner = ''`，语义是"无主"，只有部署方能改），迁移在 `repository.connect()` 里两段式跑，幂等且可从半成品状态续上。
 

@@ -25,10 +25,25 @@
     python scripts/measure_multimodal_mix.py backend/data/maps.json
     python scripts/measure_multimodal_mix.py --json a.json --json b.json --human 10
     python scripts/measure_multimodal_mix.py --out report.md a.json
+    python scripts/measure_multimodal_mix.py --record --run-id 2026-11-30-1 a.json
+
+## 记账（`--record`）：为什么写台账的是这个脚本
+
+"配图 0 条"与"没跑过"长得一模一样，所以验收报告里必须能分开——那由
+`measure_acceptance.py multimodal` 判，它读一份**真跑台账**
+（`backend/data/acceptance/multimodal_runs.jsonl`）。
+
+台账由**这里**写，因为它是唯一算"配图条数"的地方。记账的人与读数的人分开，就会出现
+两套口径（这边算 `rows`，那边算 `len(image)`），而不一致的那天没人知道哪边对。
+手工登记也不做：手工登记靠记性，而这件事的整个教训就是"记性不算判据"。
+
+`--record` 是显式开关而不是默认行为：分析一份历史 JSON 不该自动记成"一次真跑"。
+不传它时脚本会在末尾**打印一句**（"本次没有登记进真跑台账"），不静默。
 
 输入是**一份或多份 `MindMapContent` / `FishboneContent` / `FlowContent` 的 JSON**
 （`app/export/service.to_json` 的产物，或 `/api/mindmaps/{id}` 应答里的 `content`）。
 脚本不连库、不调模型、不读网络：喂什么就量什么，同一个文件跑两次结果逐字节相同。
+`--record` 会**追加一行**到 `data/` 下的台账（那是唯一写盘的动作，且不在判据路径上）。
 
 退出码：结构判有违规时返回 1（可以当闸用），否则 0。
 """
@@ -39,6 +54,7 @@ import json
 import sys
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -245,6 +261,47 @@ def render(reports: list[DocumentReport], *, human: int = HUMAN_SAMPLE) -> str:
     return "\n".join(lines) + "\n"
 
 
+# ---------------------------------------------------------------- 真跑台账
+#
+# 台账的**读**在 `measure_acceptance.py multimodal`（它判三档：缺失 / 采样不足 /
+# 跑了但 0 条），**写**在这里（唯一算配图条数的地方）。字段名是这两处的契约。
+LEDGER = Path(__file__).resolve().parents[1] / "data" / "acceptance" / "multimodal_runs.jsonl"
+
+
+def record_run(reports: list[DocumentReport], *, run_id: str, intent: str,
+               ledger: Path | None = None, at: str = "", note: str = "") -> dict[str, Any]:
+    """把这一次分析登记成台账的一行。**只追加，不改历史。**
+
+    `run_id` 是这一行与"没跑过"的唯一区别：`measure_acceptance.py multimodal` 就是靠
+    它在不在，把"跑了但 0 条配图"（读数）与"没有台账"（缺失）分开。
+
+    `at` 缺省是**登记时刻**。回溯登记一批旧产物时要把真跑时刻传进来——否则台账会把
+    "什么时候登记的"与"什么时候跑的"混成同一个字段，而这两个时刻在回溯时相差几天，
+    读的人无从分辨。
+    """
+    materials = sorted({row.source_name for report in reports for row in report.rows
+                        if row.source_name})
+    row = {
+        "run_id": run_id,
+        "at": at or datetime.now().astimezone().isoformat(timespec="seconds"),
+        "intent": intent,
+        #: 配图条数：与报告里"配图"那一列同一个数（`len(report.rows)` 之和）。
+        "images": sum(len(report.rows) for report in reports),
+        "nodes": sum(report.nodes for report in reports),
+        "image_sources": sum(report.image_sources for report in reports),
+        "materials": materials,
+        "paths": [report.path for report in reports],
+        "violations": sum(len(report.violations) for report in reports),
+    }
+    if note:
+        row["note"] = note
+    target = ledger or LEDGER
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+    return row
+
+
 def _load(path: str) -> dict[str, Any]:
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     # `MapRecord` / `/api/mindmaps/{id}` 的外壳：`{id, version, content, …}`。
@@ -262,6 +319,14 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser.add_argument("--human", type=int, default=HUMAN_SAMPLE,
                         help=f"人评抽样条数（默认 {HUMAN_SAMPLE}）")
     parser.add_argument("--out", default="", help="把 markdown 写到这个文件；缺省打到 stdout")
+    parser.add_argument("--record", action="store_true",
+                        help="把这一次分析登记进真跑台账（data/acceptance/multimodal_runs.jsonl）")
+    parser.add_argument("--run-id", default="",
+                        help="台账里的运行号；缺省按输入文件名与时间生成")
+    parser.add_argument("--intent", default="create", help="台账里的意图（缺省 create）")
+    parser.add_argument("--at", default="", help="真跑时刻（回溯登记旧产物时传；缺省登记时刻）")
+    parser.add_argument("--note", default="", help="台账里的一句话备注（回溯登记要写清）")
+    parser.add_argument("--ledger", default="", help="台账路径（缺省 backend/data/acceptance/…）")
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     paths = [*args.paths, *args.extra]
@@ -276,6 +341,16 @@ def main(argv: Iterable[str] | None = None) -> int:
     else:
         sys.stdout.reconfigure(encoding="utf-8")
         print(text)
+    if args.record:
+        run_id = args.run_id or f"{Path(paths[0]).stem}-{datetime.now():%Y%m%d%H%M%S}"
+        row = record_run(reports, run_id=run_id, intent=args.intent,
+                         ledger=Path(args.ledger) if args.ledger else None,
+                         at=args.at, note=args.note)
+        print(f"已记进真跑台账：run_id={row['run_id']} 配图 {row['images']} 条 "
+              f"→ {LEDGER if not args.ledger else args.ledger}")
+    else:
+        # 不静默：不记账时也要说一声，否则"忘了记"与"没跑"在台账里长得一样。
+        print("（本次**没有**登记进真跑台账；要登记加 --record）")
     return 1 if any(report.violations for report in reports) else 0
 
 

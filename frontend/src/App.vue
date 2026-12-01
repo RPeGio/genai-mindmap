@@ -8,6 +8,9 @@ import AliasResolver from './components/AliasResolver.vue';
 import ChatDock from './components/ChatDock.vue';
 import EditLedger from './components/EditLedger.vue';
 import HistoryDrawer from './components/HistoryDrawer.vue';
+import MapMembers from './components/MapMembers.vue';
+import MapTranslate from './components/MapTranslate.vue';
+import MergeNotice from './components/MergeNotice.vue';
 import MessageFab from './components/MessageFab.vue';
 import NodeToolbar from './components/NodeToolbar.vue';
 import SettingsPanel from './components/SettingsPanel.vue';
@@ -984,6 +987,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', onBeforeUnload);
   // 计时器必须跟着组件走：它是**展示**用的，没有组件可展示时继续跑只是泄漏。
   if (noticeTimer) clearTimeout(noticeTimer);
+  // 常驻通道更要关：一条 SSE 是**服务端**的一根连接（`channel` 里每图最多 64 条），
+  // 页面卸载了还留着它，等于让"打开的标签页数"成为服务端的一笔账。
+  store.stopLive();
 });
 
 /** 标题用 change 提交（失焦或回车时），不在每次按键上都记一步撤销。 */
@@ -1112,6 +1118,19 @@ watch(() => prefs.error, message => {
 watch(() => store.refsTick, () => {
   sideOpen.value = true;
 });
+
+/**
+ * 常驻通道（协作五环的第 ⑤ 环）：**打开一张图就连上它的变更，换图就换一条**。
+ *
+ * 判据是"我改了，他不用刷新就能看到"。开关放在界面这一层而不是 store 的 `loadMap`
+ * 里，理由是那条路径被几十条用例直接调用：自动开一条流会让它们凭空多出一次 `fetch`，
+ * 而多出来的那一次会以"断言里的请求多了一条"的形式失败——一个与被测行为无关的红。
+ * 界面这一层最知道"现在开着哪张图"，所以由它决定。
+ *
+ * `mapId` 变成 `null`（新建 / 空画布 / 图被删）时 `startLive` 自己会走 `stopLive`，
+ * 所以这里不必再判空。
+ */
+watch(() => store.mapId, () => store.startLive());
 
 // ---- 新外壳的三件事：历史 / 新对话 / 消息流 ----------------------------------
 
@@ -1506,6 +1525,32 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             App 与组件里各写一遍。
           -->
           <EditLedger />
+
+          <!--
+            成员：**现在谁能读 / 写 / 管这张图**（协作五环的第 ② 环）。
+
+            排在账本之后：账本是"它怎么变成现在这样"（来路，往往几十行），成员是"接下来
+            谁能动它"。两者都自己判可见性与空态（没保存过、读不到各有话说），这里不给
+            `v-if`，理由与上面两块相同。
+
+            这一块是第 ② 环**全部的界面**：判据、端点、表都在后端，界面上只做"看名单 /
+            授权 / 收回"三件事。没有它，成员表只能靠手工 SQL 改——那正是"做了但用户看不
+            到"那一类。
+          -->
+          <MapMembers />
+
+          <!--
+            译文：**接口之后的最后一段**（`backend/app/translate/router.py` 三个端点）。
+
+            排在成员之后、节点详情之前：成员是"接下来谁能动它"（协作面），译文是
+            "这张图在另一种语言里长什么样"（阅读面）——后者是看一眼就走的事，不该顶在
+            节点详情（此刻正在编辑的那一处）前面。
+
+            **默认收起，收起时一个请求都不发**：抽屉里已经有三块自发请求的区块，再多
+            一块"一挂载就问后端"会让打开任何一张图都多一次往返，而译文对绝大多数会话
+            是零需求。展开 + 选语言才 GET（免费），点「翻译」才 POST（花钱，会调模型）。
+          -->
+          <MapTranslate />
 
           <template v-if="selected">
           <p class="text-xs text-slate-400">{{ pathText }}</p>
@@ -2294,6 +2339,19 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
         </ul>
       </div>
     </div>
+
+    <!--
+      自动合并的回执（协作五环第 ③ 环）。样式与文案都在 `components/MergeNotice.vue`：
+      它只依赖一份 `MergeReport`，不依赖画布，所以能被单独挂载断言。
+
+      `v-if` 在这里而不是组件内：`mergeNotice` 是"上一次保存发生过合并"这件事本身，
+      没有它就没有回执可画（组件的 props 是必填的）。
+    -->
+    <MergeNotice
+      v-if="store.mergeNotice"
+      :report="store.mergeNotice"
+      @dismiss="store.dismissMergeNotice()"
+    />
 
     <div
       v-if="store.conflict"

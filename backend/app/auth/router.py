@@ -110,6 +110,36 @@ def who_am_i(request: Request, response: Response) -> WhoAmI:
     return WhoAmI(guest_id=guest_id, kind="guest")
 
 
+def _inherit_guest_prefs(user: store.User) -> None:
+    """把当前浏览器（此刻仍是 `guest:<id>`）的偏好过继给刚注册的账号。
+
+    **调在 `create_user` 之后、`_set_session` 之前**。后者只往响应头里 append 一条
+    `Set-Cookie`、不动 `ContextVar`，所以在这一版实现里两步的先后看不出差别——但
+    顺序必须写对：它编码的是"迁移发生在身份还是游客的那一刻"，将来 `_set_session`
+    真去改当前身份时，这里不会悄悄退化成 no-op（那时 guest 行会永久留在原地）。
+
+    **登录路径不调它**，这是口径的另一半：那个账号在别处已经有偏好，搬过去就是把
+    别人的设置覆盖掉。判断"搬不搬"因此不需要看请求体，只看走的是哪个入口。
+
+    **失败只记 warning**：注册是入口，偏好是次要数据。在入口上因为次要数据失败而
+    拒绝，用户看到的是"注册不了"，而他没有任何办法绕过——偏好可以下次再设，
+    账号不能。
+    """
+    # 函数内 import：`app.prefs.service` 顶层要 `app.mindmaps.repository`，而
+    # `app.auth.store` 被 repository 反向依赖（也是函数内）。这个模块在 `app.main`
+    # 的 import 顺序里排在 prefs 之前，顶层 import 会把那条环提前踩响。
+    from app.prefs import service as prefs_service
+
+    try:
+        moved = prefs_service.migrate_guest_prefs(identity.current_identity(), user)
+    except Exception:  # noqa: BLE001 — 见 docstring 最后一段
+        logger.warning("游客偏好过继失败，注册照常成功：user_id=%s", user.id,
+                       exc_info=True)
+        return
+    if moved:
+        logger.info("注册时过继了 %d 条游客偏好：user_id=%s", moved, user.id)
+
+
 @router.post("/register", response_model=UserView, status_code=status.HTTP_201_CREATED)
 def register(body: Credentials, request: Request, response: Response) -> UserView:
     """注册并**直接登录**（返回 201 + 会话 cookie）。
@@ -119,6 +149,7 @@ def register(body: Credentials, request: Request, response: Response) -> UserVie
     亲手 hash 的），没有额外的信任问题。
     """
     user = store.create_user(body.username, body.password)
+    _inherit_guest_prefs(user)
     _set_session(response, request, user)
     logger.info("新账号注册：username=%s", user.username)
     return _view(user)

@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.mindmaps import edits, repository
-from conftest import guest_client
+from conftest import user_client
 
 PASSWORD = "password123"
 
@@ -71,7 +71,7 @@ def _exists(map_id: str) -> bool:
 
 def test_a_user_can_delete_a_map_they_created():
     """主路径：建、删、没了。204 且不带 body。"""
-    client = guest_client()
+    client = user_client()
     created = _create(client)
 
     response = client.delete(f"/api/mindmaps/{created['id']}")
@@ -84,7 +84,7 @@ def test_a_user_can_delete_a_map_they_created():
 
 def test_deleting_a_map_takes_its_edit_ledger_with_it():
     """账本一起删。留着它只会让 `health()` 的分母把删掉的图算进去。"""
-    client = guest_client()
+    client = user_client()
     created = _create(client)
     assert _count_events(created["id"]) == 1, "先证明账本里真的有东西"
 
@@ -99,7 +99,7 @@ def test_other_maps_and_their_ledgers_are_untouched():
     这一条防的是"DELETE 写成了不带 WHERE"那种最贵的错法：它会让整个导图库消失，
     而所有"删完之后还有东西"的断言都会在第一条上就通过。
     """
-    client = guest_client()
+    client = user_client()
     doomed = _create(client, "要删的")
     kept = _create(client, "留着的")
 
@@ -111,7 +111,7 @@ def test_other_maps_and_their_ledgers_are_untouched():
 
 def test_deleting_the_same_map_twice_is_404():
     """第二次是 404 而不是 204：重复删除不该被当成成功（界面会据此判断要不要从列表里拿掉）。"""
-    client = guest_client()
+    client = user_client()
     created = _create(client)
     assert client.delete(f"/api/mindmaps/{created['id']}").status_code == 204
     assert client.delete(f"/api/mindmaps/{created['id']}").status_code == 404
@@ -182,7 +182,7 @@ def test_deleting_a_map_leaves_the_health_probe_working():
     `health()` 是死表探测器（"昨日编辑过的图数 / 昨日保存的图数"）。账本一起删的
     可观测后果就在这里：账本里不能留下任何指向已删图的行。
     """
-    client = guest_client()
+    client = user_client()
     created = _create(client)
     edits.health()  # 删之前也不许炸
 

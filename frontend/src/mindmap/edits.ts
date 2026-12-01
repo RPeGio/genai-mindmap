@@ -523,6 +523,51 @@ export function setNodeVisual(
 }
 
 /**
+ * 把某个节点钉在它被摆到的那一格（契约 `Node.pos`）。返回新的根，原树不动。
+ *
+ * ## 为什么它与 `setNodeVisual` 分开
+ *
+ * 同一个理由（窄函数让"哪条路径能改什么"在签名上看得出来），外加一条它独有的：
+ * 写 `pos` 会影响**布局层**的产出——`canvas/layout/index.ts::withPinnedPositions`
+ * 会把这一格盖回自动布局的结果上。所以它必须只由"用户亲手拖动"这一条路径调用；
+ * 自动布局、生成、导入、修复都不许碰它，否则"算出来的坐标"会混进"人摆的坐标"，
+ * 而两者混了之后就再也分不出哪一格该跟着布局走。
+ *
+ * `null` 是**显式清除**（把这一格还给自动布局），与 `undefined` 不同。
+ *
+ * 坐标口径是**节点中心**，见 `layout/index.ts` 里那段说明：存左上角会要求布局层
+ * 知道每种图型的节点尺寸，而尺寸是渲染层的知识。
+ */
+export function setNodePosition(
+  root: MindNode,
+  id: string,
+  pos: { x: number; y: number } | null,
+): MindNode {
+  const next = pos ? { x: pos.x, y: pos.y } : null;
+  if (root.id === id) return { ...root, pos: next };
+  return {
+    ...root,
+    children: root.children.map(child => setNodePosition(child, id, next)),
+  };
+}
+
+/**
+ * 清掉整棵子树的坐标，把这几个节点还给自动布局。
+ *
+ * 递归到**后代**而不只是自己：把父节点还给布局、它的子树还钉在旧坐标上，画出来
+ * 是一根断掉的枝（父子各自落在一屏之外），比全手动更糟。这个取舍与拖动改结构时
+ * "子节点跟着走"是同一条——子树在画布上是一个整体。
+ */
+export function clearNodePositions(root: MindNode): MindNode {
+  const children = root.children.map(clearNodePositions);
+  if (root.pos == null) return { ...root, children };
+  // 解构而不是 `pos: undefined`：`JSON.stringify` 会把 `undefined` 的键**保留**成
+  // `null` 之外的形态差异，而"这个节点没有坐标"在传输层只有一个形态——键不存在。
+  const { pos: _dropped, ...rest } = root;
+  return { ...rest, children };
+}
+
+/**
  * 在 `parentId` 的第 `index` 个位置插一个子节点。返回新树与新节点，方便界面立刻
  * 选中它并进入编辑。
  *

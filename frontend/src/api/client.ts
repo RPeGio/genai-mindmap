@@ -18,10 +18,14 @@ import type {
   EditHealth,
   EditSummary,
   ImportResult,
+  LanguageGuess,
   LibraryDeletion,
   LibraryList,
   LibrarySource,
+  MapChange,
   MapRecord,
+  MapMembers,
+  MemberGrant,
   MindMapContent,
   DiagramContent,
   ModelSettings,
@@ -31,11 +35,15 @@ import type {
   RunSummary,
   SaveModelSettingsRequest,
   SaveModelSettingsResponse,
+  SaveReceipt,
   SavedPref,
   Source,
   SuggestResponse,
+  TargetLang,
   TestModelSettingsRequest,
   TestModelSettingsResponse,
+  TranslateReport,
+  TranslationView,
   WhoAmI,
 } from './types';
 import type { EditEvent } from '../mindmap/edit-log';
@@ -207,8 +215,12 @@ export function createMindMap(
 }
 
 /**
- * 覆盖保存已有导图。`version` 是"我打开时看到的版本"：
- * 服务端发现不是最新就返回 409，不会用旧内容盖掉别人的修改。
+ * 保存已有导图。`version` 是"我打开时看到的版本"。
+ *
+ * **`version` 过期不再等于失败**（协作五环第 ③ 环）：服务端拿你基于的那一版当 `base`
+ * 做三方合并，两处改动都留下，回执上的 `merge` 说明这次合了什么、丢了什么。只有
+ * "找不到你基于的那一版"（版本太老、快照已被清理）才回 409，那时界面上仍然是
+ * 覆盖 / 放弃 / 另存三选——**人肉合并是兜底，不是常态**。
  *
  * `events` 与内容同一次请求提交，理由见 `stores/mindmap.ts::save()`：
  * 第一次保存前没有 `map_id`，独立端点根本发不出去。
@@ -219,11 +231,55 @@ export function updateMindMap(
   version: number,
   events: readonly EditEvent[] = [],
   truncated = 0,
-): Promise<MapRecord> {
-  return request<MapRecord>(`/mindmaps/${encodeURIComponent(id)}`, {
+): Promise<SaveReceipt> {
+  return request<SaveReceipt>(`/mindmaps/${encodeURIComponent(id)}`, {
     method: 'PUT',
     body: JSON.stringify({ ...saveBody(content, events, truncated), version }),
   });
+}
+
+// ---- 成员（协作五环的第 ② 环："两个人能各改一次"）----
+
+/**
+ * 这张图上谁能读 / 写 / 管。
+ *
+ * 创建者是 `is_owner=true` 那一项（隐式 `manage`，不是成员表里的一行，所以他收不
+ * 回来、`created_at` 是 `null`）。**注意 `read` 一档当期不产生行为差异**：读本来
+ * 就是共享的，别拿"有没有 read 授权"去决定"能不能看见这张图"。
+ */
+export function listMindMapMembers(id: string): Promise<MapMembers> {
+  return request<MapMembers>(`/mindmaps/${encodeURIComponent(id)}/members`);
+}
+
+/**
+ * 把 `username` 加成成员，或改他的角色（upsert）。只有创建者与 `manage` 成员能调。
+ *
+ * 响应是**改完之后的整份成员表**，不是 `{granted: true}`：界面只有一块成员区，回来
+ * 就重画。给一个布尔值会让它紧接着再发一次 GET，而那次 GET 可能读到别人的改动，
+ * 于是界面显示的名单与你刚做的操作对不上。
+ *
+ * 三种拒绝要分别接：`member_unknown_user`（404，用户名打错了）、`member_is_owner`
+ * （400，创建者本来就是 manage）、`map_forbidden`（403，你不是 manage）。
+ */
+export function grantMindMapMember(id: string, body: MemberGrant): Promise<MapMembers> {
+  return request<MapMembers>(`/mindmaps/${encodeURIComponent(id)}/members`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+/**
+ * 收回一个人的授权，返回改完之后的成员表。
+ *
+ * 传的是 **owner 串**（`MapMember.owner_id`，形如 `user:<uuid>`），不是用户名：收回是
+ * 移除一个已经摆在名单里的身份，不需要再解析一次用户名——而那个解析在"这个人已经被
+ * 删号"时给不出答案。
+ */
+export function revokeMindMapMember(id: string, ownerId: string): Promise<MapMembers> {
+  return request<MapMembers>(
+    `/mindmaps/${encodeURIComponent(id)}/members/${encodeURIComponent(ownerId)}`,
+    { method: 'DELETE' },
+  );
 }
 
 // ---- 编辑日志（"用户最常改什么"）----
@@ -262,43 +318,21 @@ export function getEditHealth(): Promise<EditHealth> {
   return request<EditHealth>('/mindmaps/edits/health');
 }
 
-// ---- agent 流式运行 ----
+// ---- SSE：生成流与协作通道共用同一份帧读取 ----
 
 /**
- * 通用 SSE 读取：POST 一个 JSON，按帧回调。
+ * 读一条 SSE 响应，按帧回调。
  *
- * 不用 EventSource 是因为它只能发 GET，而输入文本可能很长。这里用 fetch 的
- * ReadableStream 自己切帧：SSE 的帧以空行分隔，每帧取第一条 `data: ` 行。
+ * **不用 `EventSource`**：它只能发 GET、**读不出 401 的响应体**（门禁会 401，那时它
+ * 只会静默重试，界面表现为"页面不更新"却没有一句提示），也无法复用这里的帧解析。
+ * 协作通道（第 ⑤ 环）与生成流因此走同一条路：`fetch` + `ReadableStream` 自己切帧。
  *
- * 单独抽出来是为了让帧解析只有一份：`[DONE]` 终止帧、分片边界、单帧解析失败
- * 跳过，这些细节各写一遍就会各自漂移，出现"同样的网络条件下只有一条流偶发丢帧"。
+ * 帧形状只有一种（`data: {JSON}\n\n`，以 `data: [DONE]` 收尾，SSE 注释行如
+ * `: ping` 直接忽略）。**一份解析**是刻意的：两条流各写一份就会各自漂移，而漂移的
+ * 表现是"同样的网络条件下只有一条流偶发丢帧"。
  */
-async function postSse<T>(
-  url: string,
-  body: unknown,
-  onEvent: (event: T) => void,
-  signal?: AbortSignal,
-): Promise<void> {
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      signal,
-      // 与 `request()` 同一个理由：会话 cookie 不带上，生成请求就是"未登录"的。
-      credentials: 'include',
-    });
-  } catch (error) {
-    if ((error as Error).name === 'AbortError') return;
-    throw new ApiError(0, 'network_error', '无法连接后端，请确认服务已启动。');
-  }
-
-  if (!response.ok || !response.body) {
-    const errorBody = (await response.json().catch(() => ({}))) as ErrorBody;
-    throw new ApiError(response.status, errorBody.code ?? `http_${response.status}`,
-      errorMessage(response.status, errorBody), errorBody.request_id);
-  }
+async function readSse<T>(response: Response, onEvent: (event: T) => void): Promise<void> {
+  if (!response.ok || !response.body) throw await toApiError(response);
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -331,11 +365,40 @@ async function postSse<T>(
     }
     if (buffer.trim()) flush(buffer);
   } catch (error) {
-    // 主动取消（点「取消」）不是错误；其余中断要让调用方知道流没走完，
-    // 否则界面会停在「正在生成」上，看起来像卡死。
+    // 主动取消不是错误；其余中断要让调用方知道流没走完，否则界面会停在
+    // 「正在生成」上，看起来像卡死。
     if ((error as Error).name === 'AbortError') return;
     throw new ApiError(0, 'stream_interrupted', '连接中断，请重试。');
   }
+}
+
+/**
+ * 通用 SSE 读取：POST 一个 JSON，按帧回调。
+ *
+ * 用 POST 是因为生成请求的输入文本可能很长（GET 的 URL 放不下）。
+ */
+async function postSse<T>(
+  url: string,
+  body: unknown,
+  onEvent: (event: T) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+      // 与 `request()` 同一个理由：会话 cookie 不带上，生成请求就是"未登录"的。
+      credentials: 'include',
+    });
+  } catch (error) {
+    if ((error as Error).name === 'AbortError') return;
+    throw new ApiError(0, 'network_error', '无法连接后端，请确认服务已启动。');
+  }
+
+  await readSse<T>(response, onEvent);
 }
 
 export function runAgentStream(
@@ -344,6 +407,40 @@ export function runAgentStream(
   signal?: AbortSignal,
 ): Promise<void> {
   return postSse<AgentEvent>(`${BASE}/agent/runs/stream`, body, onEvent, signal);
+}
+
+// ---- 常驻通道（协作五环的第 ⑤ 环）----
+
+/**
+ * 订阅一张图的变更，收到帧就回调。**这条连接不会自己结束**（除非图被删掉）。
+ *
+ * 调用方负责在换图 / 卸载时 `abort()`：`signal` 是唯一的收尾入口，所以这里不返回
+ * 任何"关闭"函数——两套收尾机制最终会有一套没人调。
+ *
+ * 首帧是 `hello`（带当前版本），它承担断线恢复：调用方拿它与自己手上那份比，落后就
+ * 拉一次。重连本身也由调用方做（`stores/mindmap.ts` 的 `startLive`），因为退避策略
+ * 需要知道"为什么断了"，而这里只能看到一次 `fetch` 失败。
+ */
+export async function streamMindMapChanges(
+  id: string,
+  onChange: (change: MapChange) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(`${BASE}/mindmaps/${encodeURIComponent(id)}/events`, {
+      method: 'GET',
+      // 显式声明：SSE 的 `Accept` 让"我要一条流"在服务端日志与代理里都可辨。
+      headers: { Accept: 'text/event-stream' },
+      credentials: 'include',
+      signal,
+    });
+  } catch (error) {
+    if ((error as Error).name === 'AbortError') return;
+    throw new ApiError(0, 'network_error', '无法连接后端，请确认服务已启动。');
+  }
+
+  await readSse<MapChange>(response, onChange);
 }
 
 // ---- 运行台账（run 的身份与草稿）----
@@ -982,4 +1079,65 @@ export async function importMindMap(
     throw new ApiError(response.status, 'empty_import', '后端没有返回解析结果，请重试。');
   }
   return body;
+}
+
+// ---- 多语言翻译（`backend/app/translate/router.py`）----
+//
+// 三个端点分两档权限：两条读（图存在即可，单图读是共享的）与一条写（要 `write`，
+// 拒绝是 403 `map_forbidden` 而不是 404——图你看得见，装它不存在只会让人以为自己的
+// 图丢了）。403 那句话已经写了下一步（"让创建者把你加成可写"），调用方直接显示，
+// 不要再拼一层"翻译失败"把可执行的下一步盖成一句废话。
+
+/**
+ * 逐节点的语言检测。**不花钱、不落库**：纯码点统计，一千个节点是毫秒级。
+ *
+ * 存在的理由是"翻译之前先看一眼"：纯汉字的短标题在中文与日文之间分不开，而用户在点
+ * 翻译之前，应该能先看到"这条被当成了什么语言"（判据见 `backend/app/translate/detect.py`）。
+ */
+export function getMapLanguages(mapId: string): Promise<LanguageGuess[]> {
+  return request<LanguageGuess[]>(`/mindmaps/${encodeURIComponent(mapId)}/languages`);
+}
+
+/**
+ * 这张图在某条语向下的译文全貌。
+ *
+ * `stale` 与 `missing` 是**读时算的**（`stale` 由 `source_hash` 与当前源文案比一次），
+ * 所以界面每次都取这一份、用完就丢：一旦前端自己推导或缓存，"改动源文案之后这条译文
+ * 该不该标过期"就有了第二个判据，两份判据迟早给出两个答案——而用户看到的是自己的
+ * 译文莫名其妙地不更新。
+ */
+export function getMapTranslations(
+  mapId: string,
+  lang: TargetLang,
+): Promise<TranslationView> {
+  return request<TranslationView>(
+    `/mindmaps/${encodeURIComponent(mapId)}/translations?lang=${encodeURIComponent(lang)}`,
+  );
+}
+
+/**
+ * 译一次（**花钱的那条**）。幂等：没过期的译文不会被重译，`force` 才重来一遍。
+ *
+ * `node_ids` 只给一条时就是「重译这一条」——后端实测读数「译 1 / 跳 79 / 一次调用」，
+ * 比"整图重译"便宜两个数量级，这也是界面上必须给单条入口的原因。
+ *
+ * 空数组与"不给"**不是一回事**：后端 `node_ids=None` 才是"这张图的全部节点"，而 `[]`
+ * 是一个选空了子集（后端会 considered=0，什么都不做）。所以空数组按"不给"处理，
+ * 少一种会让人困惑的中间状态。
+ */
+export function translateMap(
+  mapId: string,
+  body: { lang: TargetLang; node_ids?: readonly string[]; force?: boolean },
+): Promise<TranslateReport> {
+  const payload: { lang: TargetLang; node_ids?: string[]; force: boolean } = {
+    lang: body.lang,
+    // `force` 显式发布尔而不是省略：省略也能工作，但"这一次要不要连没过期的也重来"
+    // 是一件必须由调用方表态的事，写出来的 false 比一个缺字段更容易在请求体里读。
+    force: body.force === true,
+  };
+  if (body.node_ids && body.node_ids.length > 0) payload.node_ids = [...body.node_ids];
+  return request<TranslateReport>(`/mindmaps/${encodeURIComponent(mapId)}/translations`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }

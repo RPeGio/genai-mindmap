@@ -2,8 +2,8 @@ import type { Edge as FlowEdge, Node as FlowNode } from '@vue-flow/core';
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 
-import { ApiError, createMindMap, deleteMindMap, getMindMap, getRun, listMindMaps, listRuns, markRunSaved, runAgentStream, updateMindMap } from '../api/client';
-import type { AgentEvent, AgentRunRequest, DiagramContent, DiagramTypeChoice, EdgeKind, MapRecord, MindEdge, MindMapContent, MindNode, MindRelation, NodeColor, OpBatch, RunSummary, Source, SourceRef } from '../api/types';
+import { ApiError, createMindMap, deleteMindMap, getMapLanguages, getMapTranslations, getMindMap, getRun, listMindMaps, listRuns, markRunSaved, runAgentStream, streamMindMapChanges, translateMap, updateMindMap } from '../api/client';
+import type { AgentEvent, AgentRunRequest, DiagramContent, DiagramTypeChoice, EdgeKind, LanguageGuess, MapChange, MapRecord, MergeReport, MindEdge, MindMapContent, MindNode, MindRelation, NodeColor, NodeTranslation, OpBatch, RunSummary, SaveReceipt, Source, SourceRef, TargetLang, TranslateReport, TranslationView } from '../api/types';
 import { directionOf, withDirection } from '../mindmap/direction';
 import {
   detachMessage,
@@ -74,6 +74,7 @@ import {
   addEdge as addEdgeToContent,
   addSibling,
   charLength,
+  clearNodePositions,
   dropDanglingEdges,
   edgesOf,
   findNode,
@@ -83,6 +84,7 @@ import {
   removeNode,
   renameNode,
   setNodeNote,
+  setNodePosition,
   setNodeVisual,
   subtreeIds,
   validateDraft,
@@ -154,7 +156,7 @@ export const HISTORY_LIMIT = 50;/**
 export const HISTORY_BYTES_LIMIT = 10 * 1024 * 1024;
 
 /** 保存的结果分类：界面据此决定提示什么，而不是把所有失败都说成"保存失败"。 */
-export type SaveResult = 'saved' | 'conflict' | 'invalid' | 'empty' | 'busy' | 'failed';
+export type SaveResult = 'saved' | 'merged' | 'conflict' | 'invalid' | 'empty' | 'busy' | 'failed';
 
 /** 节点上显示的短标题：按码点截断，超出加省略号。
  *
@@ -958,6 +960,60 @@ function flatten(root: MindNode): FlatNode[] {
  */
 export const INITIAL_STATUS = '写一个主题后生成，节点会边生成边出现。';
 
+// ---- 常驻通道（协作五环的第 ⑤ 环）的**单例状态** ----
+//
+// ★ 为什么这些必须在 `defineStore` **外面**：一个页面只有一条通道，而 store 实例会被
+// 重新创建（换 pinia、HMR、测试里每个用例一个）。写在 setup 里就是**每个实例一份**，
+// 于是旧实例排下的退避定时器没有任何人能取消——它会在**下一段生命**里发一条
+// `/mindmaps/<旧图>/events`。
+//
+// 这不是推测：第一次写的时候它就写在 setup 里，CI 红在 `app.spec.ts` 那条"载入演示图
+// 不该发业务请求"——收到了上一段用例遗留的 `/api/mindmaps/m1/events`。诊断读数：定时器
+// 在 t=99ms 排出，而"新实例的 stopLive"清的是一个为 null 的另一份变量。
+// 现在 `docs/SCOPE.md` §3.1.8 与本文件顶部那条注释都记着这件事。
+const liveState = ref<'off' | 'connecting' | 'live'>('off');
+const liveSeen = ref(0);
+
+/** 当前订阅的是哪张图。`null` 表示没有连接。 */
+let liveMapId: string | null = null;
+let liveAbort: AbortController | null = null;
+let liveTimer: ReturnType<typeof setTimeout> | null = null;
+let liveAttempt = 0;
+let liveStopped = true;
+
+/** 重连退避的起点。第一次 1 秒，之后翻倍，封顶 15 秒。 */
+const LIVE_RETRY_BASE_MS = 1000;
+const LIVE_RETRY_MAX_MS = 15000;
+
+/**
+ * 退避时长（毫秒）。`attempt` 从 1 起：1s / 2s / 4s / 8s / 15s（封顶）。
+ *
+ * 导出成纯函数而不是内联在 `scheduleReconnect` 里：退避公式是**确定**的，能单测；
+ * 而"到点真的重连了"是时序，用用例去钉它只能钉出一个 flaky（这条也吃过了）。
+ *
+ * 封顶而不是无限翻倍：一条被打断的通道不值得在半小时后仍然每小时重试一次，而 15 秒
+ * 已经足够让"后端重启"这种最常见的中断自己恢复。
+ */
+export function liveRetryDelay(attempt: number): number {
+  return Math.min(LIVE_RETRY_BASE_MS * 2 ** Math.max(0, attempt - 1), LIVE_RETRY_MAX_MS);
+}
+
+/**
+ * 断开当前通道并清掉一切挂起状态。**幂等**，且刻意做成模块级函数（见上面那段注释）：
+ * 它要能被"下一个 store 实例"调用，才能清掉上一个实例留下的定时器与请求。
+ */
+function stopLiveChannel(): void {
+  liveStopped = true;
+  liveMapId = null;
+  if (liveTimer !== null) {
+    clearTimeout(liveTimer);
+    liveTimer = null;
+  }
+  liveAbort?.abort();
+  liveAbort = null;
+  liveState.value = 'off';
+}
+
 export const useMindMapStore = defineStore('mindmap', () => {
   // 只为了在收到 `sources` 帧时把来源 id 换成持久 id（见 runGeneration）。
   // 依赖方向是单向的：sources 不认识 mindmap，反过来才会。
@@ -1132,6 +1188,217 @@ export const useMindMapStore = defineStore('mindmap', () => {
   const version = ref(0);
   const savedAt = ref<string | null>(null);
   const dirty = ref(false);
+
+  // ---- 多语言翻译（一条**旁路**：译文不进 content）----
+  //
+  // 三条硬约束，全部来自后端设计（`backend/app/contracts/translate.py` 的模块
+  // docstring），这一段状态就是照着它摆的：
+  //
+  // ① **译文不进 `content`。** 后端把译文放在独立表而不是 `Node` 上，因为 `Node`
+  //    参与第 ③ 环的三方合并：译文一旦长在节点上，它就成了"可以合并的内容"，两个人
+  //    在两个语言上各改一次，后写者会把前一处整条覆盖。前端同理——`translations`
+  //    是一份 `content` 之外的 Map，节点对象上一个字段都不写。这条有**硬后果**而不是
+  //    洁癖：`snapshot()`（撤销栈）、`save()`（保存体）、`diffEdits`（改动账本）全都
+  //    直接序列化 `content`，译文混进去会同时污染这三处，而症状是"切一下语言，
+  //    撤销栈多一步、改动账本多一条、保存体大一圈"。
+  //
+  // ② **不缓存 stale。** 后端的 `stale` 是**读时算的**（拿 `source_hash` 与当前源文案
+  //    比一次），刻意不落库，理由正是"落库会多出'状态忘了改'这类没征兆的故障"。
+  //    所以这里只透传每次响应里的 `stale`：不推导、不持久化、不在保存时重算。
+  //    一旦前端自己算，这条性质就有了第二个判据——而两份判据的分歧表现为"我刚改完
+  //    原文，译文却说过期与否跟上次一样"。
+  //
+  // ③ **切换语言不触发重新布局。** 坐标是共享状态（协作第 ④ 环）：切换语言只换 label，
+  //    结构不变。代码里的实现就是"什么也不做"——`layout` / `nodes` / `flatNodes` 的
+  //    依赖里没有 `translations` / `translationLang`，所以 Vue 的 computed 缓存直接
+  //    命中，坐标一次都不重算（`tests/translate.spec.ts` 用引用相等钉着它）。
+  //
+  // 三个 ref 而不是一个对象：它们的**寿命不同**。`translationLang` 是"我现在在看哪条
+  // 语向"（切语言时换），`translations` 是那份快照（每次拉都整体替换），
+  // `translationView` 是回执上的四个数（界面只读不写）。合成一个对象会让"只换语言、
+  // 译文还没到"那一刻多出一种半截状态。
+  const translationLang = ref<TargetLang | null>(null);
+  const translations = ref<Map<string, NodeTranslation>>(new Map());
+  const translationView = ref<TranslationView | null>(null);
+  /** 逐节点语言检测（免费）。只在用户点「看一眼语言」时拉，不随页面自动发。 */
+  const languageGuesses = ref<LanguageGuess[]>([]);
+  /** 最近一次翻译的回执（读数：译了几条、跳了几条、调用几次）。 */
+  const translateReport = ref<TranslateReport | null>(null);
+  const translateBusy = ref(false);
+  /** 翻译那一路自己的错误。与 `status` 分开：它是旁路，不该盖掉画布的状态行。 */
+  const translateError = ref('');
+
+  /**
+   * 摘要的四个数**原样取自后端**，一个 `filter().length` 都不写。
+   *
+   * `stale` 要源文案指纹（前端不持有），`missing` 要"树里有而译文表里没有"的那一批
+   * （前端只拿到译文表这一半）。这两件事前端算不出来，硬算就是在造第二个判据。
+   */
+  const translationSummary = computed(() => {
+    const view = translationView.value;
+    if (!view) return null;
+    return {
+      total: view.total,
+      translated: view.translated,
+      stale: view.stale,
+      missing: view.missing,
+      glossaryTerms: view.glossary_terms,
+      langLabel: view.lang_label,
+      mapVersion: view.map_version,
+    };
+  });
+
+  /**
+   * 手上的译文快照**还对应哪一版源文案**。`null` = 对得上，可以直接用。
+   *
+   * 这是"不缓存 stale"那条约束的**第四条**，也是最容易漏的一条：前面三条说的是
+   * "别自己算"（不写进 content / 不推导 / 不动布局），这一条说的是"**别拿一份过了
+   * 时的快照当现状**"。`TranslationView.map_version` 就是为这件事存在的（契约原话：
+   * "这份译文是照着哪一版内容读出来的"）——不读它，用户改完标题之后，面板会继续拿
+   * 上一次 GET 算出来的 `stale: 0` 说话，而那既不是前端自己推导、也不是当前真相，
+   * 却同样把"读时算"这条性质给破了。
+   *
+   * 两种失效都要算：
+   *
+   *  - `map_version !== version`：别人保存过、或自己保存成功了（版本涨了）；
+   *  - `dirty`：本地改了还没保存。**这时重读也没用**——后端 GET 读的是库里的内容，
+   *    未保存的改动不在它的判据里，所以界面该说的是"保存之后再读一次"，而不是
+   *    假装刷新一下就能对齐。
+   */
+  const translationSnapshotLag = computed<{ mapVersion: number; currentVersion: number; unsaved: boolean } | null>(() => {
+    const view = translationView.value;
+    if (!view) return null;
+    if (!dirty.value && view.map_version === version.value) return null;
+    return {
+      mapVersion: view.map_version,
+      currentVersion: version.value,
+      unsaved: dirty.value,
+    };
+  });
+
+  /**
+   * 换图 / 新建时清空译文状态。
+   *
+   * 必须清：译文按 `map_id` 挂，上一张图的 80 条译文留在 Map 里，新图上按 node_id 大多
+   * 查不到（画不出来，看着像没事），但摘要会照旧显示"已译 80 条"——界面开始撒谎。
+   *
+   * **不发现请求、不碰 content、不动布局**：它只是把旁路状态归零。
+   */
+  function resetTranslation(): void {
+    translationLang.value = null;
+    translations.value = new Map();
+    translationView.value = null;
+    languageGuesses.value = [];
+    translateReport.value = null;
+    translateError.value = '';
+    translateBusy.value = false;
+  }
+
+  /**
+   * 拉一次译文快照。**「切换语言」的全部实现就是它**：只换译文状态。
+   *
+   * 它不改 `content`，也不碰任何布局输入（见上面 ③）。返回值只表示"这次拉到了没有"，
+   * 调用方据此决定要不要提示——失败已经把原因写进 `translateError`。
+   */
+  async function loadTranslations(lang: TargetLang): Promise<boolean> {
+    const id = mapId.value;
+    if (!id) {
+      translateError.value = '译文挂在已保存的导图上：先保存这张图，再切语言。';
+      return false;
+    }
+    const session = mapSession;
+    translateBusy.value = true;
+    translateError.value = '';
+    try {
+      const view = await getMapTranslations(id, lang);
+      // 等待期间用户可能切了图：这份快照属于上一张，装上去就是让摘要撒谎。
+      if (session !== mapSession) return false;
+      const next = new Map<string, NodeTranslation>();
+      for (const node of view.nodes ?? []) next.set(node.node_id, node);
+      // **整体替换**，不是按 id 合并：`stale` 是读时算的，缺席的那几条不是"没变"，
+      // 而是"这张图上已经没有了"。合并会让删掉的节点永远留在列表里。
+      translations.value = next;
+      translationView.value = view;
+      translationLang.value = view.lang;
+      status.value = `已切到${view.lang_label}：还有 ${view.missing} 条没译、${view.stale} 条原文已改。`;
+      return true;
+    } catch (error) {
+      translateError.value = error instanceof ApiError ? error.message : '读取译文失败。';
+      return false;
+    } finally {
+      if (session === mapSession) translateBusy.value = false;
+    }
+  }
+
+  /** 逐节点语言检测（`GET …/languages`）。免费、不落库，失败不打扰画布。 */
+  async function loadLanguages(): Promise<boolean> {
+    const id = mapId.value;
+    if (!id) {
+      translateError.value = '先保存这张图，再看逐节点的语言检测。';
+      return false;
+    }
+    const session = mapSession;
+    translateBusy.value = true;
+    translateError.value = '';
+    try {
+      const guesses = await getMapLanguages(id);
+      if (session !== mapSession) return false;
+      languageGuesses.value = Array.isArray(guesses) ? guesses : [];
+      return true;
+    } catch (error) {
+      translateError.value = error instanceof ApiError ? error.message : '读取语言检测失败。';
+      return false;
+    } finally {
+      if (session === mapSession) translateBusy.value = false;
+    }
+  }
+
+  /**
+   * 译一次。`nodeIds` 只给一条 = 「重译这一条」（后端实测：译 1 / 跳 79 / 一次调用）。
+   *
+   * 译完**立刻按同一语向重读一次快照**，而不是拿回执去改本地状态：回执说的是"这次做
+   * 了什么"（译了几条、跳了几条），快照说的是"现在是什么样"（还有几条 stale）——
+   * 后者是读时算的，只有后端答得出来。拿 `report.translated` 去减法推导，正好是
+   * ② 禁止的那件事。
+   */
+  async function translate(input: {
+    lang: TargetLang;
+    nodeIds?: readonly string[];
+    force?: boolean;
+  }): Promise<TranslateReport | null> {
+    const id = mapId.value;
+    if (!id) {
+      translateError.value = '先保存这张图，再翻译。';
+      return null;
+    }
+    const session = mapSession;
+    translateBusy.value = true;
+    translateError.value = '';
+    try {
+      const report = await translateMap(id, {
+        lang: input.lang,
+        ...(input.nodeIds ? { node_ids: input.nodeIds } : {}),
+        force: input.force === true,
+      });
+      if (session !== mapSession) return report;
+      translateReport.value = report;
+      // 单条重译时也一样重读：这一次可能刚好把最后一条 stale 清掉了，摘要要跟着变。
+      await loadTranslations(report.lang);
+      const scope = input.nodeIds && input.nodeIds.length === 1 ? '这一条' : '整张图';
+      status.value = report.translated > 0
+        ? `已译${scope}：译了 ${report.translated} 条、跳过 ${report.skipped} 条`
+          + `（${report.calls} 次模型调用）。`
+        : `这次没有可译的内容：${report.considered} 条里 ${report.skipped} 条已经是`
+          + `${report.lang_label}或还没过期。`;
+      return report;
+    } catch (error) {
+      // 403（没有写权限）那句话已经写了下一步，原样显示；其余兜一句人话。
+      translateError.value = error instanceof ApiError ? error.message : '翻译失败，请重试。';
+      return null;
+    } finally {
+      if (session === mapSession) translateBusy.value = false;
+    }
+  }
 
   /**
    * 撤销栈里的一步：快照原文 + **它自己的字节数**。
@@ -1857,8 +2124,22 @@ export const useMindMapStore = defineStore('mindmap', () => {
     return `${base}，记得保存。`;
   }
 
-  /** 保存撞上 409 时置位，由界面弹窗让用户选"重新加载 / 另存为新导图 / 取消"。 */
+  /**
+   * 保存撞上 409 时置位，由界面弹窗让用户选"重新加载 / 另存为新导图 / 取消"。
+   *
+   * **第 ③ 环之后它是兜底而不是常态**：版本过期现在会走服务端的三方合并（见
+   * `applyMerged`），只有"服务端找不到你基于的那一版"才回 409。这条三选一个字都没改
+   * ——它是自动合并拿不到共同的祖先时唯一诚实的选择。
+   */
   const conflict = ref<{ message: string } | null>(null);
+  /**
+   * 上一次保存被服务端**自动合并**时的回执（协作五环的第 ③ 环）。
+   *
+   * 为什么它不能只写进 `status`：那一行是"一句话"，而合并要说的是一件结构化的事——
+   * 哪几处没能两全、活下来的是谁的、没了的是谁的。压成一句人话（`MergeReport.note`）
+   * 之后，用户看不见"我改的字被抵掉了"这件事，而那正是这一环承诺过不许静默的东西。
+   */
+  const mergeNotice = ref<MergeReport | null>(null);
   /** 打开列表用的缓存。 */
   const maps = ref<MapRecord[]>([]);
   const listOpen = ref(false);
@@ -3133,6 +3414,122 @@ export const useMindMapStore = defineStore('mindmap', () => {
     status.value = '已修改样式，记得保存。';
   }
 
+  /**
+   * 自由摆放模式：**拖动落点是坐标，不是结构**。
+   *
+   * 这是这一环唯一的新增界面状态，也是"自动布局"与"用户亲手摆"在**手势**上的分界。
+   * 两条拖动此前只有一条语义（改父子关系，落点由布局给），那是 `docs/NODE-DRAG.md`
+   * §一的决定；而协作要求"我拖到左边，你看到左边"。两件事不能共用同一个手势——
+   * 同一个拖动作既改结构又改坐标，用户无法表达"我只是想把它摆这儿"。
+   *
+   * 所以分成两个模式，**默认仍是结构模式**（既有行为逐像素不变）：
+   *
+   *  - 结构模式：拖动换父子关系，坐标全由布局算，`pos` 一个都不写；
+   *  - 自由摆放：拖动写 `pos`，结构不动，落点就是手放的位置。
+   *
+   * ## 为什么 `pos` 才是"摆过"的标记，而不是这个 ref
+   *
+   * `freeLayoutMode` 是**界面态**（不落库、不共享）：它回答"我现在这把手势是哪种"。
+   * 而"这一格是不是人摆的"是**数据态**，答案只有一个——`Node.pos` 在不在。两者
+   * 不能互换：拿 ref 当判据，别人打开这张图时它永远是 `false`，坐标就只能当视图
+   * 私有物；拿 `pos` 当判据，谁打开都看得见同一格。
+   *
+   * 打开一张已经存着坐标的图（`layout === 'manual'`）时自动进来，所以"我拖过的那
+   * 两个节点，你打开就在那儿"这件事不需要任何人再点一次开关。
+   */
+  const freeLayoutMode = ref(false);
+
+  /**
+   * 这张图的数据里有没有"人摆过的格子"。
+   *
+   * 判据是 `layout === 'manual'` 而不是"遍历一遍找 `pos`"：两者在契约层是**等价**
+   * 的（`validate_tree` 两条硬拒——manual 必须至少一个坐标，非 manual 不许有坐标），
+   * 而 `layout` 是 O(1) 的那个。写入侧保持这个等价：`commitNodePosition` 把坐标与
+   * `manual` 在同一次 `applyContent` 里写，`setFreeLayout(false)` 把两者一起清掉。
+   */
+  const manualLayout = computed(() => {
+    const current = content.value;
+    return !!current && isTree(current) && current.layout === 'manual';
+  });
+
+  /**
+   * 画布该按哪种拖动解释：**摆位置** 还是 **改结构**。
+   *
+   * 两个来源取或，因为它们答的是不同的问题：`freeLayoutMode` 是"我刚点了那个开关"，
+   * `manualLayout` 是"这张图里有坐标"。任何一边成立都得按摆位置解释——否则打开一张
+   * 别人摆过的图时，拖动会去改结构、把那些坐标顶掉，而那正是协作要避免的事。
+   */
+  const freeLayout = computed(() => freeLayoutMode.value || manualLayout.value);
+
+  /**
+   * 当前这张图是不是树型。自由摆放只对它开放。
+   *
+   * 理由在几何里，不在权限里：流程图的一级结构是**阶段主轴**、鱼骨图的是**主骨**，
+   * 两条线都是算出来的（`layoutFlow` / `layoutFishbone`）。把节点挪走而线不跟着走，
+   * 画出来是断的——那比"不能摆"更糟。所以按钮在流程 / 鱼骨图上根本不出现。
+   */
+  const isTreeContent = computed(() => {
+    const current = content.value;
+    return !!current && isTree(current);
+  });
+
+  /**
+   * 切换自由摆放。**开启时不改 `content`**：契约要求 `layout === 'manual'` 的图
+   * 至少有一个坐标（`validate_tree`），而用户可能开了模式一个都没拖。所以 `layout`
+   * 的提升放在第一次真正落点的时候（`commitNodePosition`），而不是这里。
+   *
+   * 关闭时**清掉这张图所有坐标并回落 `tree`**：那是"我不要手工布局了"的完整含义，
+   * 半个状态（模式关了、坐标还在）会让下一次打开又回到手动，而用户以为自己关掉了。
+   */
+  function setFreeLayout(on: boolean) {
+    const current = content.value;
+    if (!current || !isTree(current)) return;
+    freeLayoutMode.value = on;
+    if (on) {
+      status.value = '自由摆放：拖动节点就是摆位置，不再改父子关系。';
+      return;
+    }
+    if (!manualLayout.value) {
+      status.value = '已回到自动布局。';
+      return;
+    }
+    const cleared = clearNodePositions(current.root);
+    if (!applyContent({ ...current, root: cleared, layout: 'tree' }, true)) return;
+    status.value = '已丢掉手工位置，整张图回到自动布局。';
+  }
+
+  /**
+   * 把某个节点落在这一格（自由摆放模式下松手调它）。
+   *
+   * `center` 是**节点中心**，与 `LayoutResult.positions` 同一口径——画布那边把
+   * Vue Flow 的左上角加半个尺寸换算过来（尺寸只有渲染层知道，见 `layout/index.ts`）。
+   *
+   * 第一次落点顺手把 `layout` 提到 `manual`：那是契约的准入门（"非 manual 不许带
+   * 坐标"），也是"这张图从此有一格是人摆的"这件事在数据里的唯一记号。这个提升与
+   * 坐标写入在**同一次** `applyContent` 里，所以不存在"坐标写了、layout 没跟"的
+   * 半截状态——那半截会让保存直接 422。
+   */
+  function commitNodePosition(id: string, center: { x: number; y: number }): boolean {
+    const current = content.value;
+    if (!current || !isTree(current)) return false;
+    const node = findIn(current, id);
+    if (!node) return false;
+
+    const before = node.pos;
+    // 亚像素差不算改动：缩放会让同一格在两处带上浮点尾数，而"松手了但没动"不该
+    // 记一步撤销（与 `settleDraggedNode` 的容忍度同一口径）。
+    if (before && Math.abs(before.x - center.x) < 0.5 && Math.abs(before.y - center.y) < 0.5) {
+      return false;
+    }
+
+    const patched = replaceContainer(current, id, root => setNodePosition(root, id, center));
+    if (!isTree(patched)) return false;
+    const raised = patched.layout === 'manual' ? patched : { ...patched, layout: 'manual' as const };
+    if (!applyContent(raised, true)) return false;
+    status.value = '已移动节点位置，记得保存。';
+    return true;
+  }
+
   function renameTitle(title: string) {
     if (!content.value) return;
     const next = title.trim();
@@ -3677,6 +4074,11 @@ export const useMindMapStore = defineStore('mindmap', () => {
     generatedChanges.value = null;
     generatedSummary.value = null;
     conflictDraft.value = null;
+    // 合并回执说的是"上一次保存怎么合的"，换了一张图它就没有对象了。
+    mergeNotice.value = null;
+    // 译文是**这张图**的旁路数据：上一张图那 80 条留在 Map 里，新图上按 node_id 大多
+    // 查不到（画不出来，看着像没事），而摘要会照旧说"已译 80 条"——界面开始撒谎。
+    resetTranslation();
     saving.value = false;
     titleDraft.value = null;
     content.value = slot(next);
@@ -3691,6 +4093,10 @@ export const useMindMapStore = defineStore('mindmap', () => {
     // 上一张图的锚点属于上一棵树，留着它下一次内容变化会按一个不存在的 id 去锚。
     viewAnchor.value = null;
     resetHistory();
+    // 换图时把手势模式归零：它是界面态，不是这张图的属性。紧接着 `freeLayout` 会按
+    // 新图自己的 `layout` 重新回答"要不要摆位置"（`manualLayout` 那一半），所以打开
+    // 一张别人摆过的图仍然直接进摆位置模式。
+    freeLayoutMode.value = false;
     status.value = `已打开导图，版本 ${record.version}。`;
   }
 
@@ -3703,6 +4109,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
     generatedChanges.value = null;
     generatedSummary.value = null;
     conflictDraft.value = null;
+    mergeNotice.value = null;
     saving.value = false;
     titleDraft.value = null;
     content.value = null;
@@ -3711,11 +4118,17 @@ export const useMindMapStore = defineStore('mindmap', () => {
     savedAt.value = null;
     mode.value = null;
     dirty.value = false;
+    // 空画布没有译文可言（同 `loadMap`）：留着旧摘要，顶栏那块会对着空画布说
+    // "已译 80 条"。
+    resetTranslation();
     setPrimary(null);
     editingId.value = null;
     // 画布空了，锚点也就没有意义（同 `loadMap`）。
     viewAnchor.value = null;
     resetHistory();
+    // 空画布没有"摆位置"可言：留在那个模式里，用户第一张图拖的第一个节点会变成
+    // 一个坐标而不是一条父子关系（同 `loadMap` 的理由，那里有完整说明）。
+    freeLayoutMode.value = false;
     status.value = '新建导图：输入主题生成，或直接在画布上手动编辑。';
   }
 
@@ -3726,6 +4139,53 @@ export const useMindMapStore = defineStore('mindmap', () => {
     dirty.value = false;
     mode.value = 'saved';
     status.value = `已保存，版本 ${record.version}。`;
+  }
+
+  /**
+   * 服务端**自动合并**了这一次保存（第 ③ 环）：把合并结果换到画布上，并把丢了什么说出来。
+   *
+   * ## 为什么必须换内容
+   *
+   * 合并的意义是"两处改动都在"，而用户手上那棵树只有自己那一处。不换的话，画布上
+   * 显示的仍是"我这一份"，下一次保存又会把对方的改动当成差异提交一次——那正是这一环
+   * 要消灭的那个循环（人肉三选之所以烦人，就是因为它每次都回来）。
+   *
+   * ## 为什么清撤销栈、换记账基线
+   *
+   * 撤销栈里每一步都是相对"我保存前那棵树"的逆操作，而现在是服务端合出来的**第三棵
+   * 树**，那些逆操作对不上（与 `reloadFromServer` 同一条理由）。`editBase` 更要换：
+   * 不换的话，下一次 diff 会拿旧基线比新内容，把**对方**的改动当成我改的记进账本，
+   * 而账本是这一环之外唯一能回答"谁改了什么"的东西。
+   *
+   * 不动 `mapSession`（与 `loadMap` 的区别）：这是**同一次保存**的结果，不是换图；
+   * 动了它，`save()` 的 `finally` 就不会清 `saving`，下一次保存永远返回 `busy`。
+   */
+  function applyMerged(record: SaveReceipt, changedDuringSave: boolean): void {
+    const merged = record.merge;
+    if (!merged) return;
+    content.value = slot(record.content);
+    mapId.value = record.id;
+    version.value = record.version;
+    savedAt.value = record.updated_at;
+    mode.value = 'saved';
+    setPrimary(null);
+    editingId.value = null;
+    past.value = [];
+    future.value = [];
+    pastBytes.value = 0;
+    editBase = { content: record.content, actor: 'user' };
+    mergeNotice.value = merged;
+    dirty.value = changedDuringSave;
+    // 保存途中又改的那几处**没有**包含进合并结果（合并用的是点保存那一刻的树）。
+    // 这是这一环唯一一处会丢东西的窗口，所以必须说出来，而不是让它静默消失。
+    status.value = changedDuringSave
+      ? `${merged.note} 保存途中你又改了几处，那几处没有包含进合并结果，请再保存一次。`
+      : merged.note;
+  }
+
+  /** 关掉合并回执。冲突明细已经落在这条回执里，读过了就收起来。 */
+  function dismissMergeNotice(): void {
+    mergeNotice.value = null;
   }
 
   /**
@@ -3769,7 +4229,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
     const batch = pendingEdits.value.slice(0, EDIT_EVENT_LIMIT);
     const truncated = pendingEdits.value.length - batch.length;
     try {
-      const record = mapId.value
+      const record: SaveReceipt = mapId.value
         ? await updateMindMap(mapId.value, payload, version.value, batch, truncated)
         : await createMindMap(payload, batch, truncated);
 
@@ -3792,15 +4252,21 @@ export const useMindMapStore = defineStore('mindmap', () => {
       // markSaved() 无条件把它清成 false，那样后改的内容会被误标成"已保存"，
       // 而请求体里发出去的只是点保存那一刻的树，刷新即丢。
       const changedDuringSave = content.value !== current;
-      markSaved(record);
+      // 服务端把对方的改动并进来了：画布要换成合并结果（三处改动都在的那一棵），
+      // 不能只是"标记已保存"——那会让界面显示一份服务端已经没有的树。
+      if (record.merge) {
+        applyMerged(record as SaveReceipt, changedDuringSave);
+      } else {
+        markSaved(record);
+      }
       // 内容与事件都落库了 → 这次生成的结果算"存下来了"，服务端那条台账到此为止
       // （下次进页面不再问"要不要捡回上次的结果"）。
       reportRunSaved();
-      if (changedDuringSave) {
+      if (changedDuringSave && !record.merge) {
         dirty.value = true;
         status.value = `已保存版本 ${record.version}，但保存期间又有修改，请再次保存。`;
       }
-      return 'saved';
+      return record.merge ? 'merged' : 'saved';
     } catch (error) {
       if (session !== mapSession) {
         return 'saved';
@@ -3845,6 +4311,146 @@ export const useMindMapStore = defineStore('mindmap', () => {
       conflict.value = null;
     } catch (error) {
       status.value = error instanceof ApiError ? error.message : '读取服务端版本失败。';
+    }
+  }
+
+  // ---- 常驻通道（协作五环的第 ⑤ 环）----
+  //
+  // 判据：**我改了，他不用刷新就能看到**。通道只送一个版本号，内容仍从那一条
+  // `GET /mindmaps/{id}` 走（理由见 `api/types.ts::MapChange`）。
+  //
+  // 收到帧之后**换不换画布**是这一节唯一的判断题，三条都不许松：
+  //  1. 本地有未保存改动（`dirty`）就**不换**。换掉等于替用户决定"你手上这几处不要
+  //     了"；对方那一版会在下一次保存时按第 ③ 环的路径并进来——那才是合并的入口，
+  //     而 ⑤ 不许越过 ③ 去动内容。
+  //  2. 正在生成 / 正在保存（`agentRunning` / `saving` / `busy`）也不换：那两条命令
+  //     正在改 `content` 与 `editBase`，中间插一次整体替换会让它们的 diff 基线错位。
+  //  3. 版本不大于本地就什么都不做：自己刚保存的那一帧会以同样的版本回到自己面前
+  //     （服务端不知道是谁保存的），照着它 refetch 只会白跑一次。
+  //
+  // 连接由 `App.vue` 在 mapId 变化时开关（`startLive` / `stopLive`），**不在
+  // `loadMap` 里自动开**：那样每一个既有用例都会凭空多出一条流，而"多了一条流"
+  // 会以"fetch 被多调了一次"的形式污染几十个断言。
+  //
+  // 机制状态（`liveMapId` / `liveTimer` / ...）在**模块级**，见 `defineStore` 之前
+  // 那一段：那是这条通道唯一一次"实例 vs 单例"的判断题，答案写在那边。
+
+  // 每个 store 实例代表"当前这一页"：上一个实例留下的通道与定时器在这里清掉。
+  // 少了这一句，被换掉的那一页会在这一页里复活一条 `/events`（CI 上红过，见上面）。
+  stopLiveChannel();
+
+  /** 开始订阅当前打开的图。已经在订阅同一张图时是**空操作**。 */
+  function startLive(): void {
+    const id = mapId.value;
+    if (!id) {
+      stopLive();
+      return;
+    }
+    if (!liveStopped && liveMapId === id) return;
+    stopLive();
+    liveStopped = false;
+    liveMapId = id;
+    liveAttempt = 0;
+    connectLive();
+  }
+
+  /** 断开订阅。换图、卸载、图被删之后都要调——收尾只有一个入口。 */
+  function stopLive(): void {
+    stopLiveChannel();
+  }
+
+  function connectLive(): void {
+    const id = liveMapId;
+    if (liveStopped || !id) return;
+    const controller = new AbortController();
+    liveAbort = controller;
+    liveState.value = 'connecting';
+    void streamMindMapChanges(id, change => {
+      void onLiveChange(change);
+    }, controller.signal)
+      .catch(() => { /* 失败也走重连：`streamMindMapChanges` 已经把原因折成 ApiError */ })
+      .finally(() => {
+        if (liveAbort === controller) liveAbort = null;
+        scheduleReconnect();
+      });
+  }
+
+  /**
+   * 断线之后排一次重连。
+   *
+   * 退避而不是立刻重连：后端重启、网络断开、或那张图被删，三种情况下"立刻重连"只会
+   * 变成一个忙等的循环，而它烧的是服务端的线程与日志——一条通道最不值得的那笔账。
+   *
+   * 三条前置判断都不能少：`liveStopped`（有人明确关了）、`liveMapId`（还有图可订）、
+   * 以及 `liveMapId === mapId.value`（**这个实例还看着同一张图**）。少了最后一条，
+   * 一个已经被换掉的页面会重新连回它那一张图。
+   */
+  function scheduleReconnect(): void {
+    if (liveStopped || !liveMapId || liveMapId !== mapId.value || liveTimer !== null) return;
+    liveAttempt += 1;
+    liveState.value = 'connecting';
+    liveTimer = setTimeout(() => {
+      liveTimer = null;
+      connectLive();
+    }, liveRetryDelay(liveAttempt));
+  }
+
+  /**
+   * 收到一帧。`hello` 也走这里——它带的是**当前**版本，所以断线期间错过的改动在
+   * 重连的第一帧就被补上（不需要 `?since=`，也不需要 `Last-Event-ID`）。
+   */
+  async function onLiveChange(change: MapChange): Promise<void> {
+    liveAttempt = 0;
+    if (change.map_id !== mapId.value) return;
+    if (change.kind === 'deleted') {
+      // 服务端会在这帧之后关掉这条流，所以这里先把状态收回去，避免 finally 里又排
+      // 一次注定失败的重连。
+      stopLive();
+      void loadMaps();
+      // `newMap()` 会把 status 写成"新建导图…"，所以这句必须在它**之后**——否则
+      // "图被删了"这条最该被看见的话会被下一行覆盖掉。
+      newMap();
+      status.value = '这张导图已被删除（有人在别处删掉了它）。';
+      return;
+    }
+    liveState.value = 'live';
+    if (change.version <= version.value) {
+      liveSeen.value = version.value;
+      return;
+    }
+    if (dirty.value || saving.value || busy.value || agentRunning.value) {
+      // 不换画布，但**必须说出来**：不说的话，用户在他下一次保存报出合并回执之前
+      // 完全不知道对方动过——而那条回执里可能出现他没想到的冲突。
+      status.value = `另一个人刚保存了这张图（版本 ${change.version}）。你手上有未保存的`
+        + '改动，保存时会自动合并。';
+      return;
+    }
+    await syncFromChannel();
+  }
+
+  /**
+   * 通道说"这张图变了"，于是拉一次最新内容换到画布上。
+   *
+   * **不带参数**：帧里的 `version` 只用来判"要不要拉"（调用方已经判过），拉回来之后
+   * 一切以 `GET` 那一份为准。把一个不用的数字传进来是"以后可能用得上"的典型借口，
+   * 而它会让下一个人以为这里做过"拉回来的版本够不够新"的校验——那件事本仓不需要做
+   * （版本单调，且没有缓存层）。
+   */
+  async function syncFromChannel(): Promise<void> {
+    const id = mapId.value;
+    if (!id) return;
+    const session = mapSession;
+    try {
+      const record = await getMindMap(id);
+      // 等待期间用户可能切到别的图：这份响应不能再盖上去（与 `reloadFromServer`
+      // 同一个理由，同一个判据）。
+      if (session !== mapSession || mapId.value !== id) return;
+      loadMap(record.content, record);
+      liveSeen.value = record.version;
+      // `loadMap` 会把 status 改成"已打开导图"——覆盖它，否则那次同步在界面上看不出来。
+      status.value = `已同步到最新版本 ${record.version}（另一个人在这之前保存过）。`;
+    } catch (error) {
+      status.value = error instanceof ApiError ? error.message : '同步最新内容失败。';
     }
   }
 
@@ -4308,6 +4914,8 @@ export const useMindMapStore = defineStore('mindmap', () => {
     // 清理 saving，这里必须自己复位，否则新图永远卡在"保存中"，点保存
     // 只会返回 busy。loadMap / newMap / generate 都是同一套处理。
     saving.value = false;
+    // 示例是另一棵（甚至不落库的）树，上一张图的译文与摘要在这里一并作废。
+    resetTranslation();
     content.value = slot(withDirection(next, dir));
     mode.value = 'demo';
     setPrimary(null);
@@ -4356,6 +4964,8 @@ export const useMindMapStore = defineStore('mindmap', () => {
     // 与 preview 同一条：上一张图在途的保存作废，saving 必须自己复位，否则新图
     // 永远卡在"保存中"。
     saving.value = false;
+    // 导入的是一棵新树（还没落库、没有 mapId），上一张图的译文与摘要到此为止。
+    resetTranslation();
     content.value = slot(next);
     mode.value = 'import';
     setPrimary(null);
@@ -5276,6 +5886,24 @@ export const useMindMapStore = defineStore('mindmap', () => {
     pendingEdits,
     saving,
     conflict,
+    // 第 ③ 环：上一次保存被服务端自动合并时的回执（冲突明细在它里面）
+    mergeNotice,
+    dismissMergeNotice,
+    // 多语言翻译：**旁路**状态（译文不进 `content`，见这段状态顶上的三条约束）。
+    // `translationSummary` 的四个数原样取自后端——`stale` 与 `missing` 前端算不出来，
+    // 也不许算。
+    translationLang,
+    translations,
+    translationSummary,
+    // 第四条：快照的**时点**。非空 = 这份 stale 读数对应的不是现在这一版内容。
+    translationSnapshotLag,
+    languageGuesses,
+    translateReport,
+    translateBusy,
+    translateError,
+    loadTranslations,
+    loadLanguages,
+    translate,
     maps,
     listOpen,
     listBusy,
@@ -5292,6 +5920,15 @@ export const useMindMapStore = defineStore('mindmap', () => {
     commitLabel,
     commitNote,
     setNodeVisualById,
+    // 坐标归属：`freeLayoutMode` 是界面态（这把手势是哪种），`manualLayout` 是数据态
+    // （这张图里有没有人摆过的格子）。`commitNodePosition` 是**唯一**写 `pos` 的入口，
+    // `setFreeLayout(false)` 把整张图还给自动布局。
+    freeLayoutMode,
+    manualLayout,
+    freeLayout,
+    isTreeContent,
+    setFreeLayout,
+    commitNodePosition,
     renameTitle,
     addChildTo,
     addSiblingTo,
@@ -5326,6 +5963,13 @@ export const useMindMapStore = defineStore('mindmap', () => {
     markSaved,
     save,
     reloadFromServer,
+    // 常驻通道（第 ⑤ 环）：`App.vue` 按当前打开的那张图开关它
+    liveState,
+    liveSeen,
+    startLive,
+    stopLive,
+    /** 退避公式（纯函数，确定可测；`startLive` 的实际时序由界面决定）。 */
+    liveRetryDelay,
     saveAsNew,
     dismissConflict,
     openList,

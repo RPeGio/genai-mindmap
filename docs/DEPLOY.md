@@ -363,6 +363,19 @@ sudo journalctl -u genai-mindmap -n 30 --no-pager
 
 `MINDMAP_LLM_MODE` 默认写的是 `model`；只想给人看界面、不烧额度时可以改 `demo`（PDF 视觉提取会退化成文本层）。
 
+**`MINDMAP_MEDIA_DIR` 别留在代码缺省值。** 它决定"节点配图引用的那份字节存在哪"，代码缺省是
+`$OPT_DIR/backend/data/media`，而单元里有 `ProtectSystem=strict` +
+`ReadWritePaths=/var/lib/genai-mindmap`——rootfs 其余部分只读，那里 `mkdir` 会抛 EROFS。
+`deploy/install.sh` 的首装模板与升级路径都会补上 `MINDMAP_MEDIA_DIR=/var/lib/genai-mindmap/media`，
+手工装的老机器自己确认一眼：
+
+```bash
+grep '^MINDMAP_MEDIA_DIR=' /etc/genai-mindmap/env   # 没有就补一行，然后 restart
+```
+
+不补不会让服务起不来，只会让**图片上传落盘失败**（代码侧会退化成"这张图没有可引用的副本"，
+`media_ref` 为空、上传本身仍成功，所以它坏得很安静——先在 env 里补上再排查别的）。
+
 ### 9.4 发布前端
 
 2C2G 上装 node 再打包要拉几百 MB 依赖，不如本机构建：
@@ -431,6 +444,17 @@ sudo systemctl start genai-mindmap
 
 三点必须知道：**① 备份用 `-Fc` 不用 `-Fp`（纯 SQL）**，因为恢复时 `pg_restore --clean --if-exists` 能一条命令覆盖现有库；纯 SQL 得自己 `drop database` 再重建，多一步就多一个出错的地方。**② `--clean` 会删表**，所以恢复前先按上面那条 `pg_dump` 现备一份——恢复错了还有回退。**③ 服务必须先停**：不停的话连接池持有连接，`pg_restore` 要么报错、要么恢复出"一半新一半旧"的库。日常备份 cron 由 `install.sh` 安装（`deploy/backup.sh`，产物在 `/var/backups/genai-mindmap`，保留 14 天）。
 
+**上面那条 `sudo -u postgres pg_dump` 是"我在终端里试一下"，cron 走的是另一条路，两者不能互相验证。** 2026-11-30 查出来：PG 迁移之后 cron 那份**连续三天零备份**，而每次手动敲都成功——因为手动时 PATH 是全的、身份是 `postgres`，而 cron 的 PATH 只有 `/sbin:/bin:/usr/sbin:/usr/bin`、身份是 `root`（peer 认证下 root 没有对应 role）。`deploy/backup.sh` 现在按绝对路径解析 `pg_dump`（PGDG 装在 `/usr/pgsql-16/bin`，`/usr/bin` 下只有 `pg_dump` 有 alternatives 链接、`pg_isready` 没有），并且在 DSN 不带 user 时降权到 `genai` 再导。判断"备份到底有没有在跑"的唯一办法是看产物和日志，不是看命令能不能敲通：
+
+```bash
+sudo ls -lt /var/backups/genai-mindmap/*.dump | head    # 应该能看到最近几天的
+sudo tail -n 5 /var/log/genai-mindmap/backup.log        # 每天 03:20 一行"已备份 PostgreSQL -> ..."
+# 真的验一份能不能恢复（不连生产库，只看目录项，安全）：
+sudo pg_restore -l /var/backups/genai-mindmap/mindmaps-<时间>.dump | head
+```
+
+日志里出现"找不到 pg_dump"或"认证失败"就是这条路断了，别等要恢复时才发现。目录下那些 `mindmaps-*.db.gz` 是 SQLite 时代的旧备份，`pg_restore` 读不了它们，也不会被 14 天保留策略清掉。
+
 **账号在页面里注册，不用命令行。** 打开站点 → 抽屉里的「账号」区 → 注册。**第一个注册的账号就是部署方**（见第 3 节第 5 条），他能改全站共享的模型配置。nginx 那层 Basic Auth 已弃用，`/etc/nginx/.htpasswd-mindmap` 会被重跑的 `install.sh` 删掉——它现在是一份没人消费的口令，留着只会让人以为门外还有一道锁。
 
 **注册是开放的。** 门禁只挡匿名，游客身份谁都能领（每天 3 次免费生成），注册也不需要邀请码。**不想让陌生人进来就在外层限**：安全组只放行自己的 IP、宿主机再架一层 Basic Auth/SSO、或者干脆先不暴露公网。这是"门禁"与"谁能进来"两件事的分工——应用负责前者。
@@ -440,9 +464,10 @@ sudo systemctl start genai-mindmap
 **但记忆与偏好是分开的**。上面那条"共用"是**材料库**的口径，别顺手外推：账号体系
 落地之后，`memory_items`（从会话里总结出的"关于这个人的推断"）、`user_prefs`（含
 `note.*` 这段唯一会进提示词的自由文本）、`style_profile`（从历史图里统计出的作图习惯）
-**都按身份隔离**，别人列不到、删不掉，也不会被拼进你的生成提示词。导图仍是读共享、
-写限主（协作要能看别人的图，改只能改自己的）。一张表在 `docs/API.md` 的「数据隔离」
-一节。
+**都按身份隔离**，别人列不到、删不掉，也不会被拼进你的生成提示词。导图是**列表按成员、
+单图读共享、写按成员**：任何有身份的账号只要拿到某张图的 id（链接）就能看，但「我的历史」
+只列他自己能读的那些（自己建的、被加进成员表的、以及无主历史行上的部署方）。那张的
+口径与"哪些列表不该隔离"一张表在 `docs/API.md` 的「数据隔离」一节。
 
 **后端不许被直连暴露**。`X-Real-IP` / `X-Forwarded-For` 是请求方自己写的头，免费额度
 按 IP 计数、登录限速按 IP 建桶，两者都只信任"我们自己那一跳写进来的地址"。两份 nginx

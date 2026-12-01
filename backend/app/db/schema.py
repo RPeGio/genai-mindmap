@@ -109,6 +109,50 @@ DDL: tuple[str, ...] = (
         updated_at TEXT NOT NULL,
         owner      TEXT NOT NULL DEFAULT ''
     )""",
+    # 成员表（协作五环的第 ② 环）：**显式授权**，创建者不在这里——他是隐式 `manage`，
+    # 判据在 `mindmaps/repository.py::_access_verdict` 里特判。为什么这么切，见
+    # `contracts/mindmaps.py` 的模块 docstring 最后一节：`mindmaps.owner` 是"谁的图"那
+    # 唯一一处真相，再往这里写一条创建者记录就等于同一件事两个来源。
+    #
+    # `owner_id` 存的是 **owner 串**（`user:<uuid>`），不是 `users.id`：与
+    # `mindmaps.owner` / `edit_events.owner` 同一口径，判据因此是一次等值比较。
+    #
+    # `CHECK (role IN ...)` 是第三份值域（另外两份是 `MEMBER_ROLES` 与 `MemberRole`）。
+    # SQL 里躲不开这一份，所以让它可对账：`tests/test_map_members.py` 的
+    # `test_the_three_role_sources_agree` 从这条 DDL 的文本里把三个值抠出来，与
+    # `contracts.mindmaps.MEMBER_ROLES` 逐字比。不加 CHECK 的后果是"写错一个角色词"
+    # 会落成一行**永远不匹配任何档位**的授权——它看起来是条正常记录，而那个人什么
+    # 权限都没有。
+    """CREATE TABLE IF NOT EXISTS map_members (
+        map_id     TEXT NOT NULL,
+        owner_id   TEXT NOT NULL,
+        role       TEXT NOT NULL CHECK (role IN ('read', 'write', 'manage')),
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (map_id, owner_id)
+    )""",
+    # 版本快照（协作五环的第 ③ 环）：**三方合并要的那个共同祖先**。
+    #
+    # 为什么必须有它：合并只需要一条判据——"这一处是谁改的"。而"我改的还是他改的"
+    # 这个问法在两棵树上没有答案（同一个字段两个值，谁先谁后、谁覆盖谁，读不出来），
+    # 必须有 `base` 才有判据。`base` 只能由服务端存：客户端说自己基于哪一版是自证，
+    # 而伪造/发错的后果是"把对方真实的改动静默抹掉"——这一环最不能出的错。
+    #
+    # 为什么是"每次保存都存一份旧内容"而不是"存 op 批次"：`edit_events` 里的 `before`
+    # / `after` 是**摘要**（`detail` 只存 `"1800字"`），拼不回那棵树；而存 op 批次要求
+    # 前端把每一次界面动作都变成 op，那是把 `agent/ops.py` 的语言推广到全部编辑路径，
+    # 属于另一次改动。存快照只花一次 JSON 落库，且三种图型一致（鱼骨与流程虽然不合并，
+    # 快照照样能存——将来它们要合并时不必再改表）。
+    #
+    # 保留条数由 `mindmaps/repository.py::KEEP_VERSIONS` 控制（超出按 version 升序删）。删掉的
+    # 老快照会让"基于很旧版本"的那一次保存退化成 409 人肉三选——那是兜底，不是丢失。
+    """CREATE TABLE IF NOT EXISTS mindmap_versions (
+        map_id   TEXT NOT NULL,
+        version  INTEGER NOT NULL,
+        content  TEXT NOT NULL,
+        saved_at TEXT NOT NULL,
+        owner    TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (map_id, version)
+    )""",
     """CREATE TABLE IF NOT EXISTS runs (
         run_id        TEXT PRIMARY KEY,
         status        TEXT NOT NULL,
@@ -164,6 +208,50 @@ DDL: tuple[str, ...] = (
         recorded_at  TEXT NOT NULL
     )""",
     "CREATE INDEX IF NOT EXISTS idx_edit_events_map ON edit_events(map_id, at)",
+    # 译文（`docs/SCOPE.md` §3.2 的「双语存储」）。**粒度是每节点每语言一行**，
+    # 不是"一个语言一份 JSON"：后者任何一处 stale 都要整份重写，而前者只写变化的
+    # 那几行。判据与取舍见 `app/contracts/translate.py` 的模块 docstring。
+    #
+    # `source_hash` 是**译那一刻源文案的指纹**，也是防漂移的全部机制：读的时候拿它
+    # 与当前的 `label`/`detail` 比一次，对不上就是 stale。**stale 不落库**——落库就
+    # 会多出"状态忘了改"这类没有征兆的故障，而算出来的值在源文案改回去时会自动
+    # 重新对上（它确实又对应上了）。
+    #
+    # 没有外键指向 `mindmaps`：删图时由 `repository.delete_map` 在它自己的事务里
+    # 一起删（与 `edit_events` / `map_members` / `mindmap_versions` 同一条路）。
+    # 用外键 `ON DELETE CASCADE` 看着更省事，但那张图的存在性判据只有一处
+    # （`repository._holder`），让数据库再判一次就是在两处维护同一件事。
+    """CREATE TABLE IF NOT EXISTS node_translations (
+        map_id      TEXT NOT NULL,
+        node_id     TEXT NOT NULL,
+        lang        TEXT NOT NULL,
+        label       TEXT NOT NULL,
+        detail      TEXT,
+        source_hash TEXT NOT NULL,
+        source_lang TEXT NOT NULL DEFAULT '',
+        confidence  double precision NOT NULL DEFAULT 0,
+        created_at  TEXT NOT NULL,
+        updated_at  TEXT NOT NULL,
+        PRIMARY KEY (map_id, node_id, lang)
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_node_translations_map ON node_translations(map_id, lang)",
+    # 术语表：同一张图里同一个概念必须译成同一个词，否则分支名会分裂成好几套
+    # （`docs/SCOPE.md` §3.2 那条判词的原文）。作用域是**每图每语向**：
+    # `(map_id, lang, source_term)` 是主键，"一种语言里一个源词只有一个译法"因此
+    # 在结构上成立，不靠应用层判重。
+    #
+    # 不做 owner 级的全局术语表：那会引入"同一张图里全局与图内两条规则冲突谁赢"的
+    # 裁决，而本轮 SCOPE 要的是"整张图里一致"。
+    """CREATE TABLE IF NOT EXISTS translation_glossary (
+        map_id      TEXT NOT NULL,
+        lang        TEXT NOT NULL,
+        source_term TEXT NOT NULL,
+        target_term TEXT NOT NULL,
+        note        TEXT,
+        created_at  TEXT NOT NULL,
+        updated_at  TEXT NOT NULL,
+        PRIMARY KEY (map_id, lang, source_term)
+    )""",
     # ---------------------------------------------------------------- 身份
     # `username` 的大小写无关判据：SQLite 用 `COLLATE NOCASE` 建列，PG 没有这个
     # collation 修饰符。改成"列存原样 + 表达式唯一索引"，查询侧写
@@ -385,6 +473,10 @@ TABLES_IN_CLEAR_ORDER: tuple[str, ...] = (
     "memory_sessions",
     "style_profile",
     "profile_vectors",
+    "node_translations",
+    "translation_glossary",
+    "mindmap_versions",
+    "map_members",
     "edit_events",
     "runs",
     "mindmaps",
@@ -407,6 +499,11 @@ SEQUENCES: tuple[str, ...] = ("edit_events_id_seq", "library_chunks_id_seq")
 #: 什么都不做，所以"老库升上来"永远长不出新列——PG 迁移那一版建出来的库就是这种
 #: 老库，而它正是 PR#33 合进来时要面对的形状。DDL 管新库、这张表管老库，
 #: 两处必须同时写；`ADD COLUMN IF NOT EXISTS` 让新库上是空操作，重复执行也安全。
+#:
+#: **它只管"列"，不管"表"**：新加的表（`map_members` 就是第一张）老库靠 DDL 里那条
+#: `CREATE TABLE IF NOT EXISTS` 自己就建出来了——`IF NOT EXISTS` 对"表不存在"是**建**，
+#: 只对"表存在"才是空操作。所以加表**不要**往这里加一行（加了它也不起作用，因为这张
+#: 字典被 `ensure_columns()` 消费，那是一串 `ALTER TABLE`，对不存在的表直接报错）。
 INCREMENTAL_COLUMNS: dict[str, dict[str, str]] = {
     "model_settings": {
         "reasoning_effort": "TEXT NOT NULL DEFAULT ''",
@@ -454,6 +551,11 @@ def clear_all(conn: Conn | None = None) -> None:
     ## 为什么是 `DELETE FROM` 而不是 `TRUNCATE`
 
     在当前这 17 张表上实测（全部含 commit，中位数）：
+
+    **那 17 张是测的那天的表数**：译文那两张（`node_translations` /
+    `translation_glossary`）是之后加的，它们的清场代价没有重测——`DELETE` 是空表上的
+    元组扫描，代价与"表里有没有行"几乎无关，加两张空表量级不变。把 17.4 改成"现在
+    是 19 张"而不重测，等于把一次没做过的测量写成结论。
 
     | 做法 | p50 |
     |---|---|

@@ -60,6 +60,8 @@ cd frontend && npm run dev
 - **只有改到 case 标注过的章节，才要同步 `backend/scripts/eval_cases_manual.py` 的 `MANUAL_SOURCE_HASHES`。** `docs/AGENT_PLAN.md`、`docs/RAG-DECISIONS.md`、`docs/PLAN.md`、`docs/ARCHITECTURE.md` 四份是评估语料，但指纹只覆盖 `sections` / `targets` 标注到的那几章（`evaluate_retrieval.annotated_hashes`）：改到标注章节 → 28 条手工标注失效，装载当场报错不静默跳过；改别的小节、往末尾追加变更记录 → 指纹不变，不该报错，也不该顺手把指纹改成新的。
 - **引用校验只保证"逐字出自那个来源"，不保证"那个来源支持这个论断"。** 写提示词或诊断文案时不要暗示它有语义校验。
 - **降级要留下"降过级"的痕迹。** 无 key 退纯 BM25、检索空就留空、向量批失败——每一项单看都对，合起来就是"坏了和本来就没有长得一样"。
+- **"确认前提"这一步要算进任务，不能当成一句"等条件"的旁注。** 2026-11-30 同一形状撞了两次：多模态那一项**功能全做完了**，而"模型会不会真配图"零观测，文档写的原因"本机没有可用 LLM key"——而 `MINDMAP_LLM_API_KEY` 就躺在 `run-backend.bat` 里，端点实测真能看图；同一周 `DASHSCOPE_API_KEY` 被写成"后端进程环境里没有这个变量"，而它自己引用的 `env-dump.txt` 里就写着它。两次都不是"缺条件"，是"**没人去让系统回答有没有这个条件**"。所以：写"未测 / 等 X 再测"之前，先做一次确认前提（`grep API_KEY run-backend.bat`、`scripts/probe_asr_credential.py` 这种"问请求、不问环境"的核查），并把这一步算进任务的工时。
+- **"未测"与"缺失"是两件事，报告只能写后者。** "未测"把后果交给读者（你自己判断能不能接受）；"缺失"把后果写在报告本身（这份报告不完整，不能用）。所以"配图 0 条"这种格子必须能与"没跑过"分开——分开不了的 0 一律报缺失。两道机器判据钉着这两条：`check_doc_claims.py --gate` 的 E 族（文档说缺某个变量而它在 env 来源里有值 → 红）、`measure_acceptance.py multimodal`（没有真跑台账时"配图 0 条"报 MISSING 并以 2 退出，跑了但一次没配才是 0 并以 1 退出）。设计见 `docs/DOC-CLAIMS.md` §十二 与 `docs/MULTIMODAL-MIX.md` §八。
 
 ## Commit Message
 

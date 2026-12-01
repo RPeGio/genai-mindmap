@@ -257,7 +257,7 @@ docker compose up -d --build
   红了先判是"文档漏了"还是"产品坏了"，见 [COLD-START.md](COLD-START.md)。
 - **"这版能不能发布"**：`node docs/acceptance-scripts/journey.spec.mjs --repeat=1`，
   真浏览器、真后端、真模型。判据与它答不了什么，见 [JOURNEY-SPEC.md](JOURNEY-SPEC.md)。
-- **"改的这个函数有没有回归"**：`cd backend && pytest`，以及 CI 里那十七道静态闸
+- **"改的这个函数有没有回归"**：`cd backend && pytest`，以及 CI 里那十九道静态闸
   （清单与它们各自判什么，见 [SCRIPT-HYGIENE.md](SCRIPT-HYGIENE.md) 与
   [DOC-CLAIMS.md](DOC-CLAIMS.md)）。
 - **"我有没有不小心把密钥提交上去"**：`cd backend && python scripts/check_no_secrets.py
