@@ -53,6 +53,19 @@ import {
   type NodeShape,
 } from '../mindmap/shape';
 import { sourceInputError } from '../sources/input';
+import {
+  deleteLocalMap,
+  getLocalMap,
+  listLocalMaps,
+  LocalQuotaError,
+  localUsage,
+  newLocalId,
+  putLocalMap,
+  titleOf,
+  type LocalMapMeta,
+  type LocalMapRecord,
+} from '../storage/local-maps';
+import { useAuthStore } from './auth';
 import { useSourcesStore } from './sources';
 import { childSide, layoutTidy, NODE_SIZE, type ChildSide, type Direction } from '../canvas/layout/tidy';
 import { diagramTypeOf, layoutDiagram, type DiagramLayout } from '../canvas/layout';
@@ -1018,6 +1031,13 @@ export const useMindMapStore = defineStore('mindmap', () => {
   // 只为了在收到 `sources` 帧时把来源 id 换成持久 id（见 runGeneration）。
   // 依赖方向是单向的：sources 不认识 mindmap，反过来才会。
   const sourcesStore = useSourcesStore();
+  /**
+   * 身份。**只读 `kind`**，用来决定「保存」落到本机还是服务端。
+   *
+   * 不在这里判断"该不该拦"——门禁在后端，游客也有 3 次免费生成。
+   * 这个 store 只回答一件事：这张图属于谁。
+   */
+  const auth = useAuthStore();
   /**
    * 画布上那份内容。
    *
@@ -2140,8 +2160,28 @@ export const useMindMapStore = defineStore('mindmap', () => {
    * 之后，用户看不见"我改的字被抵掉了"这件事，而那正是这一环承诺过不许静默的东西。
    */
   const mergeNotice = ref<MergeReport | null>(null);
-  /** 打开列表用的缓存。 */
+  /** 打开列表用的缓存。账号那边是服务端列表，游客那边是本机列表。 */
   const maps = ref<MapRecord[]>([]);
+  /**
+   * 本机的那些图（游客唯一能"保存"的地方）。
+   *
+   * **单独一个 ref，不与 `maps` 混在一起**：两者的 `id` 命名空间不同（本机是
+   * `local-…`，服务端是 uuid），合并成一个数组之后每个消费者都要重新判别一次，
+   * 而"这个 id 能直接 GET 吗"这个问题的答案在两边相反。
+   */
+  const localMaps = ref<LocalMapMeta[]>([]);
+  const localUsed = ref(0);
+  const localBudget = ref(0);
+  /**
+   * 抽屉里「账号」那一段要不要渲染。
+   *
+   * **`!== 'guest'`，不是 `=== 'user'`。** 三个档位里 `anonymous` 是"还不知道"，
+   * 而"还不知道"与"确定是游客"是两件事：前者把服务端那一段藏起来，等于对一个
+   * 可能真有账号的人说"你没有账号"；后者才是真的没有。这与 `save()` 的分流
+   * （`guest` 才写本机）用的是同一条分界线，两处必须同向——否则会出现"存到服务端
+   * 了、列表里却看不见"。
+   */
+  const isAccount = computed(() => auth.kind !== 'guest');
   const listOpen = ref(false);
   const listBusy = ref(false);
   /**
@@ -4215,6 +4255,17 @@ export const useMindMapStore = defineStore('mindmap', () => {
     }
     if (saving.value) return 'busy';
 
+    // 游客的图存到这台设备上。分流点放在这里而不是 `save()` 开头：
+    // 上面三条（生成中 / 没内容 / 校验不过）与"存到哪儿"无关，游客也该被它们拦住。
+    //
+    // **判据是 `=== 'guest'`，不是 `!== 'user'`。** 差的那一档是 `anonymous`
+    // ——"还没问过 / 问不到"。那时把人当成游客写进本机，等于替一个不知道是谁的人
+    // 决定"你的图只在这台机器上"；换台机器再打开，图就没了，而他从没被告知过。
+    // 反过来按服务端那条路走：真没身份会拿到 401，界面说的是"刷新页面重新认一次"，
+    // 那至少是一条**可以接着走**的路。`main.ts` 在挂载前必调 `probe()`，所以线上
+    // 走到 `anonymous` 只剩"后端连不上"——那时两条路都存不进去，文案也一样。
+    if (auth.kind === 'guest') return saveLocal(payload as DiagramContent);
+
     saving.value = true;
     status.value = '正在保存…';
     const session = mapSession;
@@ -4497,7 +4548,131 @@ export const useMindMapStore = defineStore('mindmap', () => {
    * 界面，抽屉就被压在下面点不到了）。两件事拆开：抽屉用这个，`打开…` 与老入口用
    * `openList()`。
    */
+  /**
+   * 读本机那一段：**只读索引，不反序列化任何一张图**。
+   *
+   * 抽屉每次打开都会调它，而游客可能攒了十几张图。逐张 `getItem` + `JSON.parse`
+   * 是十几 MB 的临时字符串，只为在列表里显示几行标题——不值。
+   *
+   * 存储层不可用（隐私模式、禁用）时静默返回空：这不是错误，是"这台机器没有
+   * 本机保存"这件事本身。写的时候才会报给用户（`putLocalMap` 抛）。
+   */
+  function refreshLocalMaps(): void {
+    try {
+      localMaps.value = listLocalMaps();
+      const usage = localUsage();
+      localUsed.value = usage.used;
+      localBudget.value = usage.budget;
+    } catch {
+      localMaps.value = [];
+      localUsed.value = 0;
+      localBudget.value = 0;
+    }
+  }
+
+  /**
+   * 游客的「保存」：写到这台设备上。
+   *
+   * ## 与服务端那条路的四处不同（每一处都写在这里，因为下一个读代码的人会问）
+   *
+   * 1. **没有 409**。本机的版本只有自己改，冲突那条路（`conflict`）对它恒为空。
+   *    这不是漏做——游客数据只有一份，没有第二个写者。
+   * 2. **没有网络失败**。`LocalQuotaError` 是唯一的失败档，它说的是"空间满了"，
+   *    不是"重试一下"。所以状态文案不能借用 `save()` 里那套网络口吻。
+   * 3. **`version` 是本机自增的**，从 1 开始。服务端那边由后端发版号。
+   * 4. **`reportRunSaved()` 照调**。它清的是"上次生成的结果还没存"那条台账，
+   *    那本台账在浏览器里，与存到哪儿无关。不调的话，游客存完再刷新还会被问
+   *    "要不要捡回上次的结果"——而那张图明明已经在抽屉里了。
+   *
+   * `mapId` 以 `local-` 开头时走更新，否则新建。判别用前缀而不是"在不在
+   * `localMaps` 里"：索引可能被用户手动清掉，那时仍然应该覆盖同一个 key，
+   * 而不是在同一次会话里长出两张同名的图。
+   */
+  function saveLocal(current: DiagramContent): SaveResult {
+    const payload = withDirection(current, direction.value) as DiagramContent;
+    const id = mapId.value && mapId.value.startsWith('local-') ? mapId.value : newLocalId();
+    const existing = mapId.value === id ? version.value : 0;
+    const record: LocalMapRecord = {
+      id,
+      title: titleOf(payload),
+      version: existing + 1,
+      updated_at: new Date().toISOString(),
+      units: 0,
+      content: payload,
+    };
+    saving.value = true;
+    status.value = '正在保存到本机…';
+    try {
+      putLocalMap(record);
+    } catch (error) {
+      saving.value = false;
+      if (error instanceof LocalQuotaError) {
+        // 说清"要腾多少"而不是"保存失败"：用户手上只有一个能动的旋钮——
+        // 删掉一张旧的。那句数字就是让他知道要删几张。
+        status.value = `本机空间不够了：这张图要 ${Math.ceil(error.need / 1000)} 千字符，`
+          + `已用 ${Math.ceil(error.used / 1000)} / ${Math.ceil(error.budget / 1000)} 千。`
+          + '删掉几张旧图再存。';
+        return 'failed';
+      }
+      status.value = '本机保存失败：浏览器不允许写本地存储。';
+      return 'failed';
+    }
+    saving.value = false;
+    mapId.value = id;
+    version.value = record.version;
+    savedAt.value = record.updated_at;
+    dirty.value = false;
+    mode.value = 'saved';
+    refreshLocalMaps();
+    reportRunSaved();
+    status.value = `已保存到本机，版本 ${record.version}。`;
+    return 'saved';
+  }
+
+  /**
+   * 打开一张本机的图。
+   *
+   * **读不到就是读不到**：索引里有、正文没了（用户手动清过 `localStorage`），
+   * 这时把那条索引摘掉并说一句话，而不是留一行点了没反应的条目。
+   */
+  async function openLocalMap(id: string): Promise<void> {
+    const record = getLocalMap(id);
+    if (!record) {
+      deleteLocalMap(id);
+      refreshLocalMaps();
+      status.value = '这张图在本机上已经找不到了（可能被清理过），已从列表里移除。';
+      return;
+    }
+    loadMap(record.content, { id: record.id, version: record.version, updated_at: record.updated_at });
+    listOpen.value = false;
+    status.value = `已打开「${record.title}」（本机，版本 ${record.version}）。`;
+  }
+
+  function deleteLocal(id: string): boolean {
+    const title = localMaps.value.find(item => item.id === id)?.title ?? '';
+    deleteLocalMap(id);
+    refreshLocalMaps();
+    const wasOpen = mapId.value === id;
+    if (wasOpen) newMap();
+    status.value = `已从这台设备上删除${title ? `「${title}」` : '这张图'}。`
+      + (wasOpen ? '画布已清空。' : '');
+    return true;
+  }
+
   async function loadMaps(): Promise<void> {
+    // 本机那一段与网络无关，先读：即使服务端那一半失败（游客本来就会 401），
+    // 抽屉里也该立刻有本机那几张图。
+    refreshLocalMaps();
+    // 游客没有服务端列表：`GET /mindmaps` 对一个只领了游客 cookie 的会话是空的，
+    // 而它还是会让抽屉闪一下"正在读取…"。干脆不发。
+    //
+    // 判据与 `save()` 那条一致地**只认 `guest`**：`anonymous` 是"还没问出来"，
+    // 那时不发请求等于替一个可能真有账号的人把列表清空。
+    if (auth.kind === 'guest') {
+      maps.value = [];
+      listBusy.value = false;
+      return;
+    }
     listBusy.value = true;
     try {
       maps.value = await listMindMaps();
@@ -4542,6 +4717,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
    * 返回值只给界面判断"要不要关掉确认态"：`true` = 真删了。
    */
   async function deleteMap(id: string): Promise<boolean> {
+    if (id.startsWith('local-')) return deleteLocal(id);
     if (deleting.value) return false;
     const title = maps.value.find(item => item.id === id)?.content?.title ?? '';
     deleting.value = id;
@@ -4563,6 +4739,9 @@ export const useMindMapStore = defineStore('mindmap', () => {
   }
 
   async function openMap(id: string) {
+    // `local-` 前缀的 id 是本机那一段的。判前缀而不是判 `kind`：同一份列表里两段
+    // 并排，点哪一段就得按哪一段的规矩办（账号态下也能点开本机草稿）。
+    if (id.startsWith('local-')) return openLocalMap(id);
     const session = mapSession;
     listBusy.value = true;
     try {
@@ -5977,6 +6156,14 @@ export const useMindMapStore = defineStore('mindmap', () => {
     loadMaps,
     closeList,
     openMap,
+    // 本机（游客）那一段。`maps` 是服务端的，`localMaps` 是本机的——两段并排，
+    // 各自的 id 命名空间不同（本机带 `local-` 前缀），`openMap` / `deleteMap`
+    // 按前缀分流，所以调用方不用关心。
+    localMaps,
+    localUsed,
+    localBudget,
+    isAccount,
+    refreshLocalMaps,
     // 删除一张已保存的导图（不可恢复，界面负责二次确认）
     deleteMap,
     deleting,

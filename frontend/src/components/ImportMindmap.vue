@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 
+import { FileUp } from '@lucide/vue';
+
 import { ApiError, importMindMap } from '../api/client';
 import type { ImportWarning } from '../api/types';
 import { kindOf, shapeLabel } from '../mindmap/shape';
@@ -32,6 +34,19 @@ import { useMindMapStore } from '../stores/mindmap';
 const props = defineProps<{
   /** 有未保存修改时确认是否丢弃。由 App 注入（与「新建」「打开」共用一套）。 */
   confirmDiscard: (action: string) => boolean;
+  /**
+   * 触发按钮的外观类。
+   *
+   * 抽屉脚部与顶栏对这颗按钮的期待不同：脚部那四颗是 26px 高的窄按钮（导入… /
+   * 导出… / 知识库 / 偏好），而它独占一行时是整宽块状按钮。把类开放出来，渲染
+   * 结构（文件框 teleport、结果面板定位）仍然只有一份——两处各写一遍的话，
+   * "导入失败要列告警"这条规则迟早只有一处有。
+   */
+  triggerClass?: string;
+  /** 按钮文案。脚部要写「导入…」（后面还有话），独占一行时写「导入」。 */
+  label?: string;
+  /** 是否在文案前画一颗上传图标。脚部四颗里只有导入/导出带图标，用来一眼分出来。 */
+  showIcon?: boolean;
 }>();
 
 const store = useMindMapStore();
@@ -131,12 +146,14 @@ function dismiss(): void {
     <button
       type="button"
       data-test="import-button"
-      class="rounded-md border border-slate-300 px-3 py-1.5 text-xs text-slate-700 disabled:opacity-40"
+      class="disabled:opacity-40"
+      :class="props.triggerClass ?? 'rounded-md border border-slate-300 px-3 py-1.5 text-xs text-slate-700'"
       :disabled="busy"
       title="导入已有的思维导图（JSON / Markdown / OPML / XMind / FreeMind / PlantUML）"
       @click="pick"
     >
-      {{ busy ? '读取…' : '导入' }}
+      <FileUp v-if="props.showIcon" :size="13" :stroke-width="1.75" aria-hidden="true" />
+      {{ busy ? '读取…' : (props.label ?? '导入') }}
     </button>
     <!--
       文件选择框。**teleport 到 body**，不留在组件子树里。
