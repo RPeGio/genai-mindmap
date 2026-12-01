@@ -150,6 +150,20 @@ describe('欢迎页', () => {
     expect(router.currentRoute.value.name).toBe('welcome');
   });
 
+  it('身份还没确认时顶栏仍有登录入口，点了能到 /auth', async () => {
+    stubBackend();
+    const { wrapper, router } = await mountWelcome();
+    wrappers.push(wrapper);
+    // `/me` 没回来（后端没起时它永远不回来）——`kind` 停在 `anonymous`。
+    // 这一屏是全站唯一的首屏，如果这一态没有登录入口，有账号的人就进不去。
+    expect(useAuthStore().kind).toBe('anonymous');
+
+    const entry = wrapper.get('[data-test="welcome-identity"]');
+    expect(entry.text()).toBe('登录');
+    await entry.trigger('click');
+    await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/auth'));
+  });
+
   it('游客状态条指向 /auth；点它切到登录页', async () => {
     stubBackend();
     const { wrapper, router } = await mountWelcome();

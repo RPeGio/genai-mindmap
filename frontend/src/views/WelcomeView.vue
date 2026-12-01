@@ -188,10 +188,10 @@ onMounted(() => {
         @click="toggleIdentity"
       >{{ auth.label }}</button>
       <button
-        v-else-if="auth.kind === 'guest'"
+        v-else
         type="button"
         data-test="welcome-identity"
-        data-kind="guest"
+        :data-kind="auth.kind === 'guest' ? 'guest' : 'unknown'"
         class="flex h-8 items-center gap-1.5 rounded-control border border-line-strong bg-white px-2.5 text-xs text-ink-soft hover:bg-hover"
         @click="router.push('/auth')"
       >登录</button>
@@ -202,7 +202,12 @@ onMounted(() => {
         class="flex h-8 items-center rounded-control px-2.5 text-xs text-ink-soft hover:bg-hover"
         @click="signOut"
       >退出登录</button>
-      <!-- 未识别（`/me` 还没回来或失败）：**不渲染**，不留一个"正在确认身份"的空壳。 -->
+      <!-- 未识别（`/me` 还没回来或失败）：仍然给「登录」。
+           早先这里什么都不渲染，理由是"不留一个正在确认身份的空壳"——可那个空壳
+           并不是零信息：它挡住的是**已经有账号的人**，而这正是唯一想点登录的人。
+           后端没起时 `/me` 永远回不来，于是游客态和"身份未知"在页面上长得一样，
+           又一个登录入口都没有。渲染成首屏可用的登录键，代价只是身份确认的那几十
+           毫秒里多显示一颗按钮。 -->
     </header>
 
     <main class="welcome-main">
