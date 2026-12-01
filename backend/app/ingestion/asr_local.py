@@ -430,7 +430,7 @@ def _overlap_ratio(left: bytes, right: bytes) -> float:
     省一半时间**，那就没有理由走双车道。
 
     `(a+b)/2` 在单路有声时会把音量减半、骗过 VAD 的幅度门限——这是纯降混真的会
-    丢内容的情形，所以降混那一支要配 `_peak_normalize`。
+    丢内容的情形，所以降混那一支要配一次峰值归一化（`_downmix` 里那一段）。
     """
     import numpy as np
 
