@@ -343,6 +343,41 @@
   font-weight: 600;
 }
 
+/* —— 假连线 ——
+ * 骨架页只要有"节点之间有边"这一层视觉，不需要真几何。但**线必须画在正确的位置上**，
+ * 否则它会比没有线更误导：节点用百分比定位，线若用一条拉伸 SVG 就对不上——
+ * `preserveAspectRatio="none"` 会把 viewBox 单位横向压扁，而节点的 51px 半宽是 CSS px，
+ * 两者一旦按不同比例缩放，线的端点就会从节点边缘飘出去。
+ *
+ * 所以这里用**纯 CSS 盒子**画：横段是 `height: 1.5px` 的 div，竖段是 `width: 1.5px`
+ * 的 div，长度一律用 `calc(<百分比> ± <px>)` 表达。百分比跟节点走（同一个容器的同一套
+ * 百分比），px 跟节点半宽走，两种单位在同一个 calc 里相加，不需要任何拉伸。
+ *
+ * 形态取「总线」而不是一条直连：真实画布是 `getSmoothStepPath` 的阶梯线，六条直连会在
+ * 根节点左右各叠成一把扇子，看着比真画布乱。总线把根的两侧各收成一条竖脊，
+ * 与真实布局里"一个分支簇"的读法一致。
+ *
+ * 颜色 `#cbd5e1` 取 `MindEdge.vue:68` 的 `INNER_STROKE`（阶内边）；不用 `#94a3b8`：
+ * 样本是一条根连六片的树，没有"阶段"之分，阶内那档更接近真实密度。
+ * 不画箭头：真实画布每条边一个独立 `<marker>`（`MindEdge.vue:87` 写明 id 必须每条唯一），
+ * 样本里六个同色三角既不准也没信息量。 */
+.app-mock-edge-h,
+.app-mock-edge-v {
+  position: absolute;
+  background: #cbd5e1;
+  pointer-events: none;
+}
+
+.app-mock-edge-h {
+  height: 1.5px;
+  transform: translateY(-0.75px);
+}
+
+.app-mock-edge-v {
+  width: 1.5px;
+  transform: translateX(-0.75px);
+}
+
 /* 抽屉边缘：只画一条虚线，说明"坞让位是让到哪儿"。 */
 .app-drawer-edge {
   position: absolute;

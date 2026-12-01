@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>预览 07 · 右抽屉（节点详情 / 本次改动）</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="frame.css">
+<link rel="stylesheet" href="brand-icons.css">
+<link rel="stylesheet" href="topbar.css">
+<link rel="stylesheet" href="composer.css">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="drawer.css">
+</head>
+<body>
+
+<div class="frame">
+
+  <div class="frame-head">
+    <span class="ver">07 · 右抽屉</span>
+    <span class="sep">节点详情：路径 / 标题 / 正文 / 来源 + 三块折叠</span>
+    <span class="ask">待定：360 宽够不够 · 三块折叠默认是否全收 · 正文要不要给「复制」</span>
+  </div>
+
+  <!-- ================================================================
+       主形态：选中了一个节点。右上工具条里那颗「详情」是开的。
+       抽屉盖在画布右侧，坞自动左移让位（--composer-shift）。
+       ================================================================ -->
+  <div class="stage">
+    <div class="screen">
+      <div class="app-shell">
+
+        <header class="topbar">
+          <a class="brand" href="#">
+            <img class="brand-mark" src="../../frontend/public/brand/logo-512.png" alt="">
+            <span class="brand-name">思维导图</span>
+          </a>
+          <div class="title-field">
+            <input class="title-input" type="text" value="RAG 是怎么工作的" placeholder="未命名导图" aria-label="图名">
+          </div>
+          <div class="actions">
+            <span class="unsaved">未保存</span>
+            <button class="text-btn" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/></svg>
+              <span class="lbl">保存</span>
+            </button>
+            <button class="primary-btn" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+              <span class="lbl">新对话</span>
+            </button>
+            <button class="icon-btn" type="button" aria-label="设置">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+            <span class="divider" aria-hidden="true"></span>
+            <button class="identity" type="button" data-kind="user" aria-label="chen">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              <span class="name">chen</span>
+            </button>
+          </div>
+        </header>
+
+        <main class="app-main" style="--composer-shift: 360px;">
+          <section class="app-canvas" aria-label="导图画布"></section>
+
+          <!-- ================= 右抽屉 ================= -->
+          <aside class="drawer drawer--right" aria-label="节点详情与本次改动">
+
+            <div class="drawer-head">
+              <h2 class="drawer-title">节点详情</h2>
+              <button class="drawer-close" type="button" title="关闭（Esc）" aria-label="关闭详情">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+              </button>
+            </div>
+
+            <div class="drawer-body">
+
+              <p class="node-path">RAG 是怎么工作的 <span aria-hidden="true">›</span> <b>召回</b> <span aria-hidden="true">›</span> <b>BM25</b></p>
+              <h3 class="node-title">BM25 为什么在短查询上比向量稳</h3>
+              <p class="node-detail">BM25 靠词频与逆文档频率打分，短查询里每个词都带着明确意图，词面命中就是强信号；向量检索把整句压成一个点，短句能提供的信息少，邻近的点往往是"话题相近"而不是"答案就在这一段"。<br><br>所以短查询上先过 BM25，再用向量补召回长尾——两边都取前 k，用 RRF 融合名次而不是分数。<sup>[1][2]</sup></p>
+
+              <div class="refs">
+                <p class="refs-title">来源 <span class="count">· 3 条</span></p>
+                <div class="ref-item">
+                  <span class="ref-no">1</span>
+                  <div class="ref-body">
+                    <span class="ref-src">BM25 与向量检索的差异 · 第 2 节</span>
+                    <p class="ref-quote">词频饱和与长度归一化让 BM25 对短文档更宽容，而短查询几乎总能命中标题与首句。</p>
+                  </div>
+                </div>
+                <div class="ref-item">
+                  <span class="ref-no">2</span>
+                  <div class="ref-body">
+                    <span class="ref-src">混合检索实践笔记 · 第 4 段</span>
+                    <p class="ref-quote">RRF 只看名次不看分数，因此不需要把两路的分数量纲对齐，这一点在工程上省掉了很多调参。</p>
+                  </div>
+                </div>
+                <div class="ref-item">
+                  <span class="ref-no">3</span>
+                  <div class="ref-body">
+                    <span class="ref-src">检索评测记录 · 2026-11-18</span>
+                    <p class="ref-quote">21 条短查询上 BM25 命中 17，向量命中 12，融合后 19。</p>
+                  </div>
+                </div>
+              </div>
+
+              <details class="fold">
+                <summary>本次生成明细</summary>
+                <div class="fold-body">
+                  <p>12:04:11 读入材料 3 份，切块 148，入库 148。</p>
+                  <p>12:04:19 骨架：1 个根 + 6 个一级分支。</p>
+                  <p>12:04:44 逐支检索：召回 36 → 重排 12 → 采用 9。</p>
+                  <p>12:05:02 正文写完，节点 47，引用 21 处。</p>
+                </div>
+              </details>
+
+              <details class="fold" open>
+                <summary>检查与建议</summary>
+                <div class="fold-body">
+                  <div class="diag" data-tone="warn">
+                    <span class="bar" aria-hidden="true"></span>
+                    <p>「分块」这一支只有 2 个节点
+                      <span class="why">同层的其它分支都有 5–7 个。太短的一支在图上读起来像没展开。</span>
+                    </p>
+                  </div>
+                  <div class="diag" data-tone="ok">
+                    <span class="bar" aria-hidden="true"></span>
+                    <p>21 处引用全部能找到原文
+                      <span class="why">逐字比对通过；这不代表每条引用都支持它所在的论断。</span>
+                    </p>
+                  </div>
+                  <div class="diag" data-tone="warn">
+                    <span class="bar" aria-hidden="true"></span>
+                    <p>有两个节点标题重名
+                      <span class="why">「召回」在根下与「融合」下各出现一次。重名不报错，但在折叠视图里会分不清。</span>
+                    </p>
+                  </div>
+                </div>
+              </details>
+
+              <details class="fold">
+                <summary>改动记录</summary>
+                <div class="fold-body">
+                  <p>12:07 手工改了「BM25 为什么在短查询上比向量稳」的标题。</p>
+                  <p>12:09 删掉了「倒排索引」这一支（3 个节点）。</p>
+                </div>
+              </details>
+
+            </div>
+
+            <div class="drawer-foot" style="display:flex; gap:6px;">
+              <button class="more-btn" type="button" style="flex:1;">复制正文</button>
+              <button class="more-btn" type="button" style="flex:1;">定位到画布</button>
+            </div>
+
+          </aside>
+
+          <div class="app-dock">
+            <div class="composer">
+              <textarea class="composer-input" rows="1" aria-label="主题占位" placeholder="再补充一句，或者直接开始生成…"></textarea>
+              <div data-test="intent-box" class="composer-actions">
+                <button class="composer-submit" type="button" disabled aria-label="生成导图"><i class="ico ico-submit" aria-hidden="true"></i></button>
+                <button class="composer-icon attach" type="button" aria-label="添加材料">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                </button>
+                <button class="composer-icon voice" type="button" aria-label="语音输入">
+                  <i class="ico ico-mic" aria-hidden="true"></i>
+                </button>
+              </div>
+            </div>
+          </div>
+
+        </main>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================================
+       状态陈列：只抽抽屉本体。
+       ================================================================ -->
+  <div class="rack">
+
+    <div class="rack-row" style="align-items:start;">
+      <div class="rack-label">没选节点<br>抽屉照样能开</div>
+      <div class="rack-body">
+        <div class="app-sample" style="height:340px;">
+          <div class="app-canvas"></div>
+          <aside class="drawer drawer--right" style="position:absolute;">
+            <div class="drawer-head">
+              <h2 class="drawer-title">节点详情</h2>
+              <button class="drawer-close" type="button" aria-label="关闭详情">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+              </button>
+            </div>
+            <div class="drawer-body" style="display:flex;">
+              <p class="drawer-empty">在画布上点一个节点。<br>这里会显示它的正文与来源。</p>
+            </div>
+            <details class="fold" open>
+              <summary>本次生成明细</summary>
+              <div class="fold-body">
+                <p>12:04:11 读入材料 3 份，切块 148，入库 148。</p>
+                <p>12:05:02 正文写完，节点 47，引用 21 处。</p>
+              </div>
+            </details>
+          </aside>
+        </div>
+      </div>
+    </div>
+
+    <div class="rack-row" style="align-items:start;">
+      <div class="rack-label">长正文<br>滚动区里读 300 字</div>
+      <div class="rack-body">
+        <div class="app-sample" style="height:420px;">
+          <div class="app-canvas"></div>
+          <aside class="drawer drawer--right" style="position:absolute;">
+            <div class="drawer-head">
+              <h2 class="drawer-title">节点详情</h2>
+              <button class="drawer-close" type="button" aria-label="关闭详情">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+              </button>
+            </div>
+            <div class="drawer-body">
+              <p class="node-path">RAG 是怎么工作的 <span aria-hidden="true">›</span> <b>融合</b></p>
+              <h3 class="node-title">RRF 为什么只看名次</h3>
+              <p class="node-detail">两路召回的分数不在一个量纲上：BM25 是和式的词频分，向量是余弦相似度。直接把分加起来就等于让分数量级大的那一路说了算，而哪个量级更大取决于语料长度与分词方式，换个库就变了。</p>
+              <p class="node-detail">RRF 把每一路的结果换成名次，用 1/(k + rank) 累加。k 取 60 是一个经验值：它压平了头部名次的差距，让第 1 名与第 3 名的贡献不至于差三倍，也让两路都能把自己"有把握的几条"顶上来。</p>
+              <p class="node-detail">代价是丢掉了分数里的置信信息——一路以 0.98 命中、另一路以 0.31 命中，在 RRF 眼里都是"第 1 名"。这个损失在短查询上可以接受，在长文档问答里就不一定了，所以一路有 rerank 时，rerank 的分值要保留，不要也换成名次。</p>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </div>
+
+    <div class="rack-row" style="align-items:start;">
+      <div class="rack-label">三块折叠<br>全收起来只占三行</div>
+      <div class="rack-body">
+        <div class="app-sample" style="height:300px;">
+          <div class="app-canvas"></div>
+          <aside class="drawer drawer--right" style="position:absolute;">
+            <div class="drawer-head">
+              <h2 class="drawer-title">节点详情</h2>
+              <button class="drawer-close" type="button" aria-label="关闭详情">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+              </button>
+            </div>
+            <div class="drawer-body">
+              <p class="node-path">RAG 是怎么工作的 <span aria-hidden="true">›</span> <b>召回</b></p>
+              <h3 class="node-title">为什么先检索再生成</h3>
+              <p class="node-detail">模型不知道你的材料里写了什么。检索把相关的几段找出来塞进上下文，生成才有依据。</p>
+              <details class="fold">
+                <summary>本次生成明细</summary>
+              </details>
+              <details class="fold">
+                <summary>检查与建议</summary>
+              </details>
+              <details class="fold">
+                <summary>改动记录</summary>
+              </details>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <div class="note">
+    <p><b>右抽屉是覆盖式的，不挤压画布。</b>它 `absolute` 挂在 `main` 上，所以开合时画布宽度
+      一个像素都没变，也不会触发一次自动 fitView——那正是现状最烦人的地方：点开个详情，
+      图整个重排一遍。代价是它盖住右边一块画布，于是<b>坞按 <code>--composer-shift</code> 左移让位</b>
+      （主形态那一格就是 360 让位后的样子）。</p>
+
+    <p><b>不设 `role="dialog"` / `aria-modal`。</b>它不是模态：画布仍然可点、可拖、可以继续选节点，
+      选完这里的详情跟着变。这是"覆盖而不是推挤"的真正好处，也是它与左抽屉（历史）/知识库抽屉的
+      区别——那两个是"看图之外的另一件事"，这个是"我正在看的那一处"。</p>
+
+    <p><b>正文 15px / 行高 1.7，比周围全都大一档。</b>这一块是整个应用唯一的长阅读区，
+      别处都是 12–13px 的界面字。用界面字号去排 300 字正文，读完眼睛是酸的；而正文恰恰是
+      用户跑来右抽屉的唯一理由。同理正文<b>只读</b>——要改内容就重新生成，不给一个"改正文"
+      的入口，否则"图上的正文"就有了两个真相。</p>
+
+    <p><b>三块折叠默认全收（检查与建议除外）。</b>明细是"刚才那 25 秒发生了什么"的日志，
+      账本是"这张图有史以来改过什么"的来路，两者都可能几十行，没人每次打开抽屉都要看。
+      但检查与建议默认<b>展开</b>：它是结论，而结论常常在生成之后很久才被点开一次，
+      收起来就等于没做。三块加起来收起时只占三行 30px，这是它们能同时待在一个抽屉里的原因。</p>
+
+    <p><b>诊断一条一行，用左侧 2px 色条分状态，不画卡片。</b>诊断常有五六条，五六个描边框叠在
+      一起会读成一个对话框，而它们其实是一份清单。每条下面那行 <code>.why</code> 说的是
+      <b>后果</b>——「太短的一支在图上读起来像没展开」——不是解释规则怎么算出来的。</p>
+
+    <p><b>引用那条必须留着这句：</b>「逐字比对通过；这不代表每条引用都支持它所在的论断。」
+      引用校验只保证"这句话逐字出自那个来源"，不保证那个来源支持这个论断。界面上一旦写成
+      「已核对」，用户会读成"结论已被验证"——那是本仓库明令不许暗示的事。</p>
+
+    <p><b>脚上两颗：复制正文 / 定位到画布。</b>复制是"我要拿走这段"（离开这个应用），
+      定位是"我要看它在图的哪儿"（回到画布）。两个都是"看完这一处之后"的动作，
+      所以放脚上常驻，不随正文滚。</p>
+
+    <p><b>宽度 360。</b>比左抽屉宽 40，因为这边是阅读区（一行 15px 的中文约 22 字），
+      左边是列表（一行 12px 约 18 字）。wide 断点（≥1280）按 PLAN 应给 400，
+      这一页只做了 360。</p>
+
+    <p><b>尺寸：</b>宽 360 / 头 44 / 路径行 12px、内边距 12 16 0 / 标题 14px 600、行高 1.4、
+      内边距 4 16 10 / 正文 13px、行高 1.7、内边距 0 16 16 / 来源 内边距 12 16 16、编号 18×18、
+      圆角 4 / 折叠条 高 30、内边距 8 16、三角 4×7 / 正文 12px、行高 1.6 / 脚 10 16 12、按钮高 26。</p>
+  </div>
+
+</div>
+
+</body>
+</html>

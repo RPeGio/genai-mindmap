@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>预览 06 · 左抽屉（历史两段）</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="frame.css">
+<link rel="stylesheet" href="brand-icons.css">
+<link rel="stylesheet" href="topbar.css">
+<link rel="stylesheet" href="composer.css">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="drawer.css">
+</head>
+<body>
+
+<div class="frame">
+
+  <div class="frame-head">
+    <span class="ver">06 · 左抽屉</span>
+    <span class="sep">历史：「本机」「账号」两段 + 空间 + 更多操作</span>
+    <span class="ask">待定：320 宽够不够 · 账号段是否要有删除 · 「更多操作」留几项</span>
+  </div>
+
+  <!-- ================================================================
+       主形态：账号态。两段都在——本机 3 张、账号 12 张。
+       抽屉盖在画布上，顶栏不被盖住（按钮要一直点得到）。
+       ================================================================ -->
+  <div class="stage">
+    <div class="screen">
+      <div class="app-shell">
+
+        <header class="topbar">
+          <a class="brand" href="#">
+            <img class="brand-mark" src="../../frontend/public/brand/logo-512.png" alt="">
+            <span class="brand-name">思维导图</span>
+          </a>
+          <div class="title-field">
+            <input class="title-input" type="text" value="RAG 是怎么工作的" placeholder="未命名导图" aria-label="图名">
+          </div>
+          <div class="actions">
+            <span class="unsaved">未保存</span>
+            <button class="text-btn" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/></svg>
+              <span class="lbl">保存</span>
+            </button>
+            <button class="primary-btn" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+              <span class="lbl">新对话</span>
+            </button>
+            <button class="icon-btn" type="button" aria-label="设置">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+            <span class="divider" aria-hidden="true"></span>
+            <button class="identity" type="button" data-kind="user" aria-label="chen">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              <span class="name">chen</span>
+            </button>
+          </div>
+        </header>
+
+        <main class="app-main">
+          <section class="app-canvas" aria-label="导图画布">
+            <div class="app-empty">
+              <svg class="glyph" viewBox="0 0 44 44" aria-hidden="true"><rect x="3" y="17" width="12" height="10" rx="2.5"/><rect x="29" y="5" width="12" height="10" rx="2.5"/><rect x="29" y="29" width="12" height="10" rx="2.5"/><path d="M15 22h6v-12h8M21 22v12h8"/></svg>
+              <p class="line">这张图还是空的</p>
+            </div>
+          </section>
+
+          <!-- ================= 左抽屉 ================= -->
+          <aside class="drawer drawer--left" aria-label="历史导图">
+
+            <div class="drawer-head">
+              <h2 class="drawer-title">历史导图</h2>
+              <button class="drawer-close" type="button" title="关闭（Esc）" aria-label="关闭历史">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+              </button>
+            </div>
+
+            <div class="drawer-body">
+
+              <!-- 段一：本机 -->
+              <div class="seg">
+                <p class="seg-head">本机 <span class="count">· 共 3 张</span></p>
+                <ul class="map-list">
+                  <li>
+                    <div class="map-item"><button class="map-open" type="button"><span class="name">搬家前一周要处理哪些事</span>
+                        <span class="meta">2 分钟前</span></button><button class="del" type="button" aria-label="删除「搬家前一周要处理哪些事」"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/></svg></button></div>
+                  </li>
+                  <li>
+                    <div class="map-item" aria-current="true"><button class="map-open" type="button"><span class="name">RAG 是怎么工作的</span>
+                        <span class="meta">刚才 · 未保存的改动</span></button><button class="del" type="button" aria-label="删除「RAG 是怎么工作的」"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/></svg></button></div>
+                  </li>
+                  <li>
+                    <div class="map-item"><button class="map-open" type="button"><span class="name">把一学期的复习拆成周计划</span>
+                        <span class="meta">昨天</span></button><button class="del" type="button" aria-label="删除「把一学期的复习拆成周计划」"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/></svg></button></div>
+                  </li>
+                </ul>
+              </div>
+
+              <!-- 段二：账号（游客态整段不渲染） -->
+              <div class="seg">
+                <p class="seg-head">账号 <span class="count">· 共 12 张</span></p>
+                <ul class="map-list">
+                  <li>
+                    <div class="map-item"><button class="map-open" type="button"><span class="name">对比 BM25 与向量检索</span>
+                        <span class="meta">3 天前</span></button><button class="del" type="button" aria-label="删除「对比 BM25 与向量检索」"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/></svg></button></div>
+                  </li>
+                  <li>
+                    <div class="map-item"><button class="map-open" type="button"><span class="name">这个项目的部署链路</span>
+                        <span class="meta">上周</span></button><button class="del" type="button" aria-label="删除「这个项目的部署链路」"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/></svg></button></div>
+                  </li>
+                  <li>
+                    <div class="map-item"><button class="map-open" type="button"><span class="name">一次访谈要问哪些问题</span>
+                        <span class="meta">11 月 12 日</span></button><button class="del" type="button" aria-label="删除「一次访谈要问哪些问题」"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/></svg></button></div>
+                  </li>
+                </ul>
+              </div>
+
+            </div>
+
+            <div class="drawer-foot">
+              <div class="usage">
+                <span>本机空间</span>
+                <span class="num">1.2 MB / 3.5 M</span>
+                <button class="manage" type="button">管理</button>
+              </div>
+              <div class="usage-bar" role="img" aria-label="本机空间已用 34%"><span style="width:34%;"></span></div>
+
+              <div class="more-row">
+                <button class="more-btn" type="button">导入…</button>
+                <button class="more-btn" type="button">导出…</button>
+                <button class="more-btn" type="button">知识库</button>
+                <button class="more-btn" type="button">偏好</button>
+              </div>
+            </div>
+
+          </aside>
+
+          <div class="app-dock">
+            <div class="composer">
+              <textarea class="composer-input" rows="1" aria-label="主题占位" placeholder="再补充一句，或者直接开始生成…"></textarea>
+              <div data-test="intent-box" class="composer-actions">
+                <button class="composer-submit" type="button" disabled aria-label="生成导图"><i class="ico ico-submit" aria-hidden="true"></i></button>
+                <button class="composer-icon attach" type="button" aria-label="添加材料">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                </button>
+                <button class="composer-icon voice" type="button" aria-label="语音输入">
+                  <i class="ico ico-mic" aria-hidden="true"></i>
+                </button>
+              </div>
+            </div>
+          </div>
+
+        </main>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================================
+       状态陈列：只抽抽屉本体，画布换成一根竖条。量的是抽屉内部的密度，
+       所以不把整个工作页再摆一遍——那会让每格都缩到读不出字。
+       ================================================================ -->
+  <div class="rack">
+
+    <div class="rack-row" style="align-items:start;">
+      <div class="rack-label">游客态<br>只有「本机」一段</div>
+      <div class="rack-body">
+        <div class="app-sample" style="height:430px;">
+          <aside class="drawer drawer--left" style="position:absolute;">
+            <div class="drawer-head">
+              <h2 class="drawer-title">历史导图</h2>
+              <button class="drawer-close" type="button" aria-label="关闭历史">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+              </button>
+            </div>
+            <div class="drawer-body">
+              <div class="seg">
+                <p class="seg-head">本机 <span class="count">· 共 1 张</span></p>
+                <ul class="map-list">
+                  <li>
+                    <div class="map-item" aria-current="true"><button class="map-open" type="button"><span class="name">RAG 是怎么工作的</span>
+                        <span class="meta">刚才</span></button><button class="del" type="button" aria-label="删除"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/></svg></button></div>
+                  </li>
+                </ul>
+              </div>
+            </div>
+            <div class="drawer-foot">
+              <div class="usage">
+                <span>本机空间</span>
+                <span class="num">68 KB / 3.5 M</span>
+                <button class="manage" type="button">管理</button>
+              </div>
+              <div class="usage-bar" role="img" aria-label="本机空间已用 2%"><span style="width:2%;"></span></div>
+              <div class="more-row">
+                <button class="more-btn" type="button">导入…</button>
+                <button class="more-btn" type="button">导出…</button>
+                <button class="more-btn" type="button">知识库</button>
+                <button class="more-btn" type="button">偏好</button>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </div>
+
+    <div class="rack-row" style="align-items:start;">
+      <div class="rack-label">空态<br>还没有存过任何一张</div>
+      <div class="rack-body">
+        <div class="app-sample" style="height:330px;">
+          <aside class="drawer drawer--left" style="position:absolute;">
+            <div class="drawer-head">
+              <h2 class="drawer-title">历史导图</h2>
+              <button class="drawer-close" type="button" aria-label="关闭历史">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+              </button>
+            </div>
+            <div class="drawer-body">
+              <div class="seg">
+                <p class="seg-head">本机 <span class="count">· 共 0 张</span></p>
+                <p class="seg-empty">生成之后点顶栏的「保存」，这张图就会出现在这里。</p>
+              </div>
+            </div>
+            <div class="drawer-foot">
+              <div class="usage">
+                <span>本机空间</span>
+                <span class="num">0 KB / 3.5 M</span>
+                <button class="manage" type="button">管理</button>
+              </div>
+              <div class="usage-bar" role="img" aria-label="本机空间已用 0%"><span style="width:0;"></span></div>
+              <div class="more-row">
+                <button class="more-btn" type="button">导入…</button>
+                <button class="more-btn" type="button">导出…</button>
+                <button class="more-btn" type="button">知识库</button>
+                <button class="more-btn" type="button">偏好</button>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </div>
+
+    <div class="rack-row" style="align-items:start;">
+      <div class="rack-label">删除确认<br>换行不弹窗</div>
+      <div class="rack-body">
+        <div class="app-sample" style="height:300px;">
+          <aside class="drawer drawer--left" style="position:absolute;">
+            <div class="drawer-head">
+              <h2 class="drawer-title">历史导图</h2>
+              <button class="drawer-close" type="button" aria-label="关闭历史">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+              </button>
+            </div>
+            <div class="drawer-body">
+              <div class="seg">
+                <p class="seg-head">本机 <span class="count">· 共 2 张</span></p>
+                <ul class="map-list">
+                  <li>
+                    <div class="map-item"><button class="map-open" type="button"><span class="name">搬家前一周要处理哪些事</span>
+                        <span class="meta">2 分钟前</span></button></div>
+                    <div class="map-confirm">
+                      <p>这张图会从这台设备上删除。</p>
+                      <button type="button">取消</button>
+                      <button class="is-danger" type="button">删除</button>
+                    </div>
+                  </li>
+                  <li>
+                    <div class="map-item" aria-current="true"><button class="map-open" type="button"><span class="name">RAG 是怎么工作的</span>
+                        <span class="meta">刚才</span></button></div>
+                  </li>
+                </ul>
+              </div>
+            </div>
+            <div class="drawer-foot">
+              <div class="usage is-warn">
+                <span>本机空间</span>
+                <span class="num">3.4 M / 3.5 M</span>
+                <button class="manage" type="button">管理</button>
+              </div>
+              <div class="usage-bar" role="img" aria-label="本机空间已用 97%"><span style="width:97%;"></span></div>
+              <div class="more-row">
+                <button class="more-btn" type="button">导入…</button>
+                <button class="more-btn" type="button">导出…</button>
+                <button class="more-btn" type="button">知识库</button>
+                <button class="more-btn" type="button">偏好</button>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <div class="note">
+    <p><b>两段是这一页的全部理由。</b>游客只有「本机」一段；账号态两段都在，本机那段的条目
+      是<b>这台设备上的草稿</b>，账号那段是服务端存的。两段的条目长得一模一样（标题 + 相对时间），
+      所以段标题必须<b>吸附</b>在顶部——滚到第 40 张时还能知道自己手里这张落在哪边。
+      没有这个分段，"本地保存"就只是一句无法验证的话。</p>
+
+    <p><b>游客态不渲染「账号」段，而不是渲染成空段。</b>空段加一句「登录后可见」就是在解释系统
+      怎么运作；而用户此刻要做的是打开一张图，不是了解账户模型。同理，账号态里本机段为空时，
+      写的是「生成之后点顶栏的「保存」」——说<b>动作</b>，不说机制。</p>
+
+    <p><b>删除不给弹窗。</b>它只影响一行，弹窗却要遮住整个应用来解释。做法是把那一行原地换成
+      一条说明条 + 两个按钮，说明文字写后果：<b>「这张图会从这台设备上删除。」</b>
+      本机段没有回收站，所以这句必须出现；账号段则会写「账号里也删掉，不可恢复」。
+      删除按钮默认<b>只在 hover / 键盘聚焦时出现</b>——一屏十几行、行行末尾一个删除图标，
+      读起来像一张待办清单。`focus-visible` 那条不能省，只认 hover 等于键盘用户没有这个功能。</p>
+
+    <p><b>空间条为什么要有。</b>预算 3.5M code unit，用户看「1.2 MB」没有尺度感，看一根走到 34%
+      的条才有。超过 90% 整块转 warn 色（第三格实测了 97% 的样子）——此时"保存失败"是可以预见的，
+      而事后弹一句「空间不足」已经晚了。<code>data-test="local-usage"</code> 挂在这一行上。</p>
+
+    <p><b>「更多操作」只留四项：</b>导入 / 导出 / 知识库 / 偏好。<b>保存与新对话不在抽屉里</b>——
+      它们已经进了顶栏常驻（D13）。现状把这两件事埋在这一抽屉「操作」区里，1440×900 首屏根本
+      看不到；提到顶栏是这次重写里最便宜的一处 IA 修复。同理，偏好原来在顶栏右侧、
+      现在收进这里：它是<b>低频设置</b>，与"我此刻在图上的位置"无关。</p>
+
+    <p><b>宽度只给 320。</b>它压着画布，越宽越像一个分割视图；320 刚好放下一行 18 个中文字符的
+      标题（12px 下），再长的标题走省略号，hover 有 <code>title</code>。这一条可以商量——
+      如果你觉得长标题被截得太狠，360 是下一个可以考虑的数（右抽屉就是 360）。</p>
+
+    <p><b>窄屏（≤899）宽度变成 100%。</b>320 的抽屉压在 390 的屏幕上，剩下 70px 是一条
+      什么也干不了的缝——那反而是最坏的一种"还能看见画布"。整宽之后它就是<b>一页</b>，
+      关掉才回画布，语义与"打开一页历史"一致。这一条与右抽屉不同（右抽屉窄屏也整宽，
+      理由相同），但两者都不做"半开"。</p>
+
+    <p><b>尺寸：</b>宽 320 / 头 44、内边距 0 8 0 16、关闭 28×28 / 段标题 12px、上下内边距 10 6 /
+      条目高 36（6px 上下 + 两行 12+12）、圆角 6、条目间距 0 / 删除图标 24×24、图标 14 /
+      脚 10 16 12、空间行 12、进度条高 4 / 更多操作按钮高 26、内边距 0 8、字号 12。</p>
+  </div>
+
+</div>
+
+</body>
+</html>
