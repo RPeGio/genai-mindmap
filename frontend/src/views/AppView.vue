@@ -2101,12 +2101,17 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
 
       **贴着顶栏下沿，不贴底部**：组合器的落点是"视口底部 16px、水平居中"，
       提示条放底部会正压在输入框与它的按钮上——那正是这一版最不能挡的一块。
-      顶上那条此时是空的（图名在左、动作在右），横向放得下。
+
+      横向位置分两档。宽屏（≥900）居中：顶栏下那条横带是空的，画布工具条在
+      左上角只有 36px 高，碰不到居中的这条。窄屏不能这样——390 宽时工具条从
+      x=8 铺到 x=332，居中的提示条会整块压在它上面，实测遮住九颗里的七颗
+      （含「适应宽度」与四颗展开）；靠右也还剩五颗。所以窄屏改成**落在工具行
+      下方**：让开那一条，代价只是一条空画布上的提示条位置低 90px。
     -->
     <div
       v-if="notice"
       data-test="notice"
-      class="fixed left-1/2 top-[calc(var(--topbar-h)+8px)] z-(--z-toast) flex max-w-[90vw] -translate-x-1/2 items-center gap-3 rounded-control px-4 py-2 text-sm shadow-panel"
+      class="fixed left-1/2 top-[calc(var(--topbar-h)+8px)] z-(--z-toast) flex max-w-[90vw] -translate-x-1/2 items-center gap-3 rounded-control px-4 py-2 text-sm shadow-panel max-[899px]:top-[calc(var(--topbar-h)+92px)]"
       :class="notice.kind === 'error' ? 'bg-[var(--color-danger)] text-white' : 'bg-[var(--color-ink)] text-white'"
       :role="notice.kind === 'error' ? 'alert' : 'status'"
       aria-live="polite"
