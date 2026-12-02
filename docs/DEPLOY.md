@@ -3,7 +3,7 @@
 > **这份文档是给"要部署到服务器的人"写的**，它按依赖清单组织，不按步骤组织。
 > 如果你只是**想在本地把它跑起来看一眼**，别读这一份——读
 > [QUICKSTART.md](QUICKSTART.md)：五步、每步都有一句可执行的判据，其中第 4 步是
-> 一条命令（`backend\scripts\start-dev.bat`）就把"找 Python、找 `psql`、建库、拷
+> 一条命令（`backend\scripts\start-dev.bat`）就把"找 Python、探库建库、拷
 > `.env`、起后端与前端"全做完（**表由后端启动时自己建**，见 QUICKSTART §常见误解：
 > 表不用你建）。**不设任何密钥也能走到"浏览器里有一张图"**（demo 模式）。
 >
