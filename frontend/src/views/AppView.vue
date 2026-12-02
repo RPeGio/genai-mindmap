@@ -1360,8 +1360,21 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
       版本号 / 来历徽章）一件没少，全搬进了 `HistoryDrawer`——每一件都还能找到，只是
       不再天天占着一条横边。顶栏的高度因此从 ~44px 降到 48px 以内，画布多出一整条宽。
     -->
-    <header class="flex h-12 shrink-0 items-center gap-3 border-b border-line bg-white px-3">
-      <div class="flex shrink-0 items-center gap-2">
+    <!--
+      顶栏三段：左（品牌 + 历史）、中（图名）、右（保存 / 新对话 / 设置 / 身份）。
+
+      **必须是 `grid-cols-[1fr_auto_1fr]`，不能是 `flex` + 中间 `flex-1`。** 中间
+      `flex-1` 居中的是"左段与右段之间剩下的那一段"，而不是整条顶栏——左段 129px、
+      右段 272px 时，中间段的中心在 729px，而顶栏的中心是 800px，图名看起来明显偏左
+      （2400 宽时偏 71px，越宽越不好看）。两个等宽 `1fr` 夹住 `auto` 的中间列，
+      中间列的中心就恒等于顶栏的中心，与左右两段各自多宽无关。
+
+      中间列写成 `minmax(0, 420px)` 而不是 `auto`：`auto` 会按内容收缩，输入框的
+      `w-full` 于是量到 213px（一个空输入框的固有宽度），图名可点区域跟着缩水。
+      420 是输入框原本的 `max-w`，列宽钉住它，"图名能写多宽"这件事就不随内容漂移。
+    -->
+    <header class="grid h-12 shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,420px)_minmax(0,1fr)] items-center gap-3 border-b border-line bg-white px-3">
+      <div class="flex min-w-0 items-center gap-2">
         <!--
           品牌块：`logo-512.png` 缩到 22px + 纯文字字标，与欢迎页、登录页同一个东西。
 
@@ -1413,7 +1426,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
         输入框自身仍然满宽 + `text-align` 切居中/左靠（`:placeholder-shown` 时左靠）：
         宽度不随字变，打字时光标底下的位置才不动。
       -->
-      <div class="flex min-w-0 flex-1 justify-center">
+      <div class="flex min-w-0 justify-center">
         <input
           id="title"
           :value="store.content?.title ?? ''"
@@ -1435,7 +1448,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
 
         每颗都带 `title`：图标按钮不带标签时，悬停提示是它唯一的解释。
       -->
-      <div class="flex shrink-0 items-center gap-0.5">
+      <div class="flex items-center justify-end gap-0.5">
         <span
           v-if="store.dirty && store.content"
           class="mr-1.5 hidden text-2xs text-warn min-[1280px]:inline"

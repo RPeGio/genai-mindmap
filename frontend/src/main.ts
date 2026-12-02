@@ -11,7 +11,20 @@ import { useAuthStore } from './stores/auth';
 import { useMindMapStore } from './stores/mindmap';
 
 const pinia = createPinia();
-const app = createApp(App).use(pinia).use(router);
+/**
+ * **`router` 不在这里 `use`。** 它晚一步、在 `probe()` 之后挂。
+ *
+ * `app.use(router)` 会**当场**触发一次 `push(当前地址)`（vue-router 的 `install`
+ * 里就是这么写的：`if (isBrowser && !started && currentRoute.value ===
+ * START_LOCATION_NORMALIZED) push(routerHistory.location)`）。那一次 `push` 会解析
+ * `/` 这条记录，而它的 `redirect` 是同步函数、只能读当时的 `auth.kind`——那一刻
+ * `probe()` 还没回来，`kind` 是 `anonymous`，于是**已登录的人打开根地址也落进
+ * `/welcome`**。等 `probe()` 回来再去 `router.isReady()` 已经晚了：导航早跑完了。
+ *
+ * 这正是下面第 2 段注释里写的那个坑——注释早就在，代码没兑现。晚一步 `use` 才是
+ * 兑现：`install` 时 `probe()` 已经 `await` 过，`auth.kind` 是服务端给的答案。
+ */
+const app = createApp(App).use(pinia);
 
 /**
  * 顺序是三段，**前两段都不能和后一段换位**。
@@ -20,9 +33,9 @@ const app = createApp(App).use(pinia).use(router);
  *    只有 `GET /api/auth/me` 会发。先 mount 的话，挂载时立刻发出的那批请求（偏好、
  *    知识库、可恢复的运行）会赶在 cookie 之前到达后端，一起 401——现象是"页面一打开
  *    就报错，刷新一下又好了"，因为第二次进来 cookie 已经在了。
- * 2. 再等路由就绪（`router.isReady()`）。`/` 的 `beforeEnter` 要读 `auth.kind` 才决定
- *    去 `/welcome` 还是 `/app`；如果路由先跑，那一次分流读到的是还没 probe 完的
- *    `anonymous`，所有人都会被送去欢迎页。
+ * 2. 再装路由并等它就绪（`app.use(router)` → `router.isReady()`）。`/` 的 `redirect`
+ *    要读 `auth.kind` 才决定去 `/welcome` 还是 `/app`；如果路由先装，那一次分流读到
+ *    的是还没 probe 完的 `anonymous`，**所有人都会被送去欢迎页**（登录过的也一样）。
  * 3. 最后挂载。
  *
  * 代价是首屏等一个请求。那个请求不发模型调用、只读一行会话（没会话时连库都不读），
@@ -34,7 +47,10 @@ const app = createApp(App).use(pinia).use(router);
  */
 void useAuthStore(pinia)
   .probe()
-  .then(() => router.isReady())
+  .then(() => {
+    app.use(router);
+    return router.isReady();
+  })
   .then(() => {
     app.mount('#app');
 
