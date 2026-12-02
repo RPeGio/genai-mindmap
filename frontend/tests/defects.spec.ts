@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REAL_TREES } from './fixtures/real-trees';
 import type { MapRecord, MindMapContent } from '../src/api/types';
 import HistoryDrawer from '../src/components/HistoryDrawer.vue';
-import SourceInputs from '../src/components/SourceInputs.vue';
+import MaterialPanel from '../src/components/MaterialPanel.vue';
 import { useMindMapStore } from '../src/stores/mindmap';
 import { useSourcesStore } from '../src/stores/sources';
 
@@ -129,7 +129,7 @@ describe('缺陷二：移除与删除并排', () => {
     const pinia = createPinia();
     setActivePinia(pinia);
     const sources = useSourcesStore();
-    const wrapper = mount(SourceInputs, { global: { plugins: [pinia] } });
+    const wrapper = mount(MaterialPanel, { global: { plugins: [pinia] } });
 
     sources.addText('一份传错的正文');
     const key = sources.items[0].key;
@@ -155,7 +155,7 @@ describe('缺陷二：移除与删除并排', () => {
     setActivePinia(pinia);
     stubFetch(() => jsonResponse({ code: 'source_cited', message: '还被 1 张导图引用' }, 409));
     const sources = useSourcesStore();
-    const wrapper = mount(SourceInputs, { global: { plugins: [pinia] } });
+    const wrapper = mount(MaterialPanel, { global: { plugins: [pinia] } });
     sources.addText('被引用的正文');
     const key = sources.items[0].key;
     sources.remap({ [key]: 'lib-1' });

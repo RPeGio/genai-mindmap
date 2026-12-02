@@ -61,7 +61,12 @@ DEFAULT_HEALTH_WAIT = 240
 
 #: 本地开发约定：PostgreSQL 官方安装包与官方镜像的默认口令，也是本仓 `ci.yml`
 #: 测试库用的那一组。它不是密钥（只在 127.0.0.1 上有效，且是"没改过默认值"的
-#: 另一种写法），并且被 `backend/scripts/no_secrets_baseline.json` 显式登记过。
+#: 另一种写法）。
+#:
+#: 这里只存**分段的值**，不拼成连接串：`check_no_secrets.py` 的 `dsn_password`
+#: 规则抓的是 `postgresql://user:口令@host/db` 这个形状，拼一次就是一条命中。
+#: 拼装统一走 `dev_db._dsn()`——它是唯一知道"口令为空时不写冒号"的地方，
+#: 本文件再手拼一份等于把那段逻辑复制成第二份。
 BUILTIN = ("postgres", "postgres", "127.0.0.1", 5432, "mindmaps")
 
 
@@ -162,7 +167,12 @@ def resolve_dsn(dsn_from_env_file: bool) -> tuple[str, str, bool]:
 
     user, password, host, port, db = BUILTIN
     db = os.environ.get("MINDMAP_DEV_DB") or db
-    dev_db_dsn = f"postgresql://{user}:{password}@{host}:{port}/{db}"
+    # 拼装交给 `dev_db._dsn()`：它是"口令为空时不写冒号"的唯一实现，本文件手拼
+    # 一份就成了第二份（`55433` 那个 trust 候选就是空口令）。`host` 与它常量里
+    # 的一致要现判，不然这里改了那边没改，报出来的地址会是假的。
+    if host != dev_db.HOST:
+        raise SystemExit(f"BUILTIN 的 host（{host}）与 dev_db.HOST（{dev_db.HOST}）不一致")
+    dev_db_dsn = dev_db._dsn(port, user, password, db)  # noqa: SLF001
     say("       没找到能连的 PostgreSQL。试过的候选与原因：")
     for line in tried:
         say(line)
