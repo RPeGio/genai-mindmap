@@ -19,6 +19,7 @@ import NodeToolbar from '../components/NodeToolbar.vue';
 import SettingsPanel from '../components/SettingsPanel.vue';
 import SourceContextDrawer from '../components/SourceContextDrawer.vue';
 import StructureCheck from '../components/StructureCheck.vue';
+import ToastStack, { type ToastItem } from '../components/ToastStack.vue';
 import { SOURCE_LABELS } from '../sources/input';
 import { ApiError, clearAliases as clearAllAliasesRequest, deleteAlias as deleteAliasRequest, deleteLibrarySource, exportFilename, exportLabel, exportMindMap, getHealth, listAliases, listLibrary, readLibrarySource, type ExportFormat } from '../api/client';
 import type { AliasEntry, LibraryEntry, LibrarySource } from '../api/types';
@@ -58,18 +59,14 @@ function goAuth(): void {
   void router?.push({ name: 'auth' });
 }
 
-/**
- * 顶栏的品牌块：回欢迎页。
+/*
+ * 顶栏的品牌块**不是**入口。
  *
- * 只对**已登录**的用户有意义（游客本来就在欢迎页上，点它什么也不会发生，
- * 但那也无害）；对已登录的人，这是"退出这张图、回到开始那一屏"的常规做法——
- * 为这个专门造一颗按钮，等于在顶栏加第二次"新对话"。
- *
- * 与 `goAuth` 同一条 `router?.` 的理由：测试里挂 `AppView` 不装路由。
+ * 它曾经点一下就回欢迎页。撤掉的理由是它把"我点错了"变贵了：回到欢迎页等于
+ * 丢掉当前这张图的视图状态（视口、选中的节点、抽屉开合），而用户点它的动机
+ * 多半只是"看看左上角是什么"。真要走开，顶栏已经有「新对话」，抽屉里还有
+ * 一列历史——两个都是显式的、说清后果的入口。
  */
-function goHome(): void {
-  void router?.push({ name: 'welcome' });
-}
 
 async function signOut(): Promise<void> {
   identityOpen.value = false;
@@ -180,22 +177,41 @@ const noCiteNote = computed(() =>
 const copied = ref('');
 
 /**
- * 屏幕底部的短暂提示。
+ * 左下角的堆叠式短暂提示（展示在 `components/ToastStack.vue` 里）。
  *
  * 导出的结果原来只写进左侧来源面板的 `store.status` 小字里，位置在折叠区下方，
  * 失败时看上去就是"点了没反应"（用户实测：控制台 422，界面无提示）。成功和失败
- * 都要能一眼看到，所以单独开一条浮层，四秒后自动消失。
+ * 都要能一眼看到，所以单独开一条提示，几秒后自动消失。
  *
  * `action` 是给"刚清掉的东西"用的撤销入口（「新对话」清材料那一句）：只写"已清空
  * 3 份材料"而不给回去的路，等于让用户确认一次损失再目送它消失。带动作的提示停
  * 8 秒——比纯通知久，因为他可能正在读那句"清掉了什么"。
+ *
+ * ## 为什么是数组 + 每条约一个计时器
+ *
+ * 同时发生两件事是常态（导出一份图、紧接着偏好写失败）：单值那个 `notice` 会让后
+ * 一条直接盖掉前一条，用户刚看清的那句就没了。改成数组后每条排一列，各自按自己的
+ * 时长走。`noticeId` 只增不减——`id` 既是 `v-for` 的 key（删中间一条时其余的不重挂，
+ * 动画与 DOM 身份才稳），也是回来看"这一条是不是已经被撤掉了"的凭据。
+ *
+ * ## 计时逻辑一字未改
+ *
+ * 错误 6 秒 / 成功 3 秒 / 带撤销 8 秒。换了展示位置不该顺手改行为：这三档是"这句话
+ * 要多长时间读完"量出来的，与它出现在哪个角无关。
  */
-const notice = ref<{
-  kind: 'ok' | 'error';
-  text: string;
-  action?: { label: string; run: () => void };
-} | null>(null);
-let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+const notices = ref<ToastItem[]>([]);
+let noticeId = 0;
+const noticeTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+/** 从列表里摘掉一条，并取消它那个还没到点的计时器。 */
+function dismissNotice(id: number): void {
+  const timer = noticeTimers.get(id);
+  if (timer) {
+    clearTimeout(timer);
+    noticeTimers.delete(id);
+  }
+  notices.value = notices.value.filter(item => item.id !== id);
+}
 
 /** 后端自报的版本号（线上是 tag，本机是 dev）；拉不到就是空串。 */
 const appVersion = ref('');
@@ -217,13 +233,23 @@ function flash(
   text: string,
   action?: { label: string; run: () => void },
 ): void {
-  if (noticeTimer) clearTimeout(noticeTimer);
-  notice.value = { kind, text, action };
+  const id = ++noticeId;
+  notices.value = [...notices.value, { id, kind, text, action }];
+  // 三档时长与改版前逐字一致（见上面那段注释）：换位置不改"这句话要读多久"。
   const ms = action ? 8000 : kind === 'error' ? 6000 : 3000;
-  noticeTimer = setTimeout(() => {
-    notice.value = null;
-    noticeTimer = null;
-  }, ms);
+  noticeTimers.set(id, setTimeout(() => dismissNotice(id), ms));
+}
+
+/**
+ * 撤销按钮：先把动作跑掉，再撤下这条提示。
+ *
+ * 顺序不能反：`run()` 里是"把材料与草稿放回去"，它跑完这条提示说的"已清空"才真的
+ * 成了过去式。先撤提示再跑动作，一旦 `run()` 抛错，用户看到的是一句已经消失的承诺。
+ */
+function runNoticeAction(id: number): void {
+  const item = notices.value.find(entry => entry.id === id);
+  dismissNotice(id);
+  item?.action?.run();
 }
 
 // 开发期示例：只在 dev 服务器下按需加载，生产构建里这段会被整体去掉。
@@ -1051,7 +1077,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown);
   window.removeEventListener('beforeunload', onBeforeUnload);
   // 计时器必须跟着组件走：它是**展示**用的，没有组件可展示时继续跑只是泄漏。
-  if (noticeTimer) clearTimeout(noticeTimer);
+  // 现在是每条约一个，整张表一起清——漏掉一个就是一条永不触发却还占着闭包的定时器。
+  noticeTimers.forEach(timer => clearTimeout(timer));
+  noticeTimers.clear();
   // 常驻通道更要关：一条 SSE 是**服务端**的一根连接（`channel` 里每图最多 64 条），
   // 页面卸载了还留着它，等于让"打开的标签页数"成为服务端的一笔账。
   store.stopLive();
@@ -1417,12 +1445,11 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
 
           字标在 1280 以下收起、标记留下：宽屏上它回答"我在哪"，窄屏上那 44px 该让给
           图名——顶栏里图名是主语、字标是背景。
+
+          它是静态的：不是按钮、没有 hover、不可聚焦。理由见 `goHome` 原位那段注释。
         -->
-        <button
-          type="button"
-          class="mr-1 flex shrink-0 items-center gap-2 rounded-control text-sm font-semibold tracking-[-0.01em] text-ink hover:bg-hover"
-          title="回到首页"
-          @click="goHome"
+        <span
+          class="mr-1 flex shrink-0 items-center gap-2 text-sm font-semibold tracking-[-0.01em] text-ink"
         >
           <img
             :src="'/brand/logo-512.png'"
@@ -1433,7 +1460,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             aria-hidden="true"
           >
           <span class="hidden min-[1280px]:inline">思维导图</span>
-        </button>
+        </span>
         <button
           type="button"
           data-test="history-toggle"
@@ -2164,34 +2191,15 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
     <SettingsPanel v-if="settingsOpen" @close="settingsOpen = false" />
 
     <!--
-      导出等一次性操作的结果浮层；错误停 6 秒，成功 3 秒，带撤销的那条 8 秒。
+      一次性操作的结果：左下角一列，新的在最下面、旧的被顶上去（见 `ToastStack.vue`）。
+      错误停 6 秒，成功 3 秒，带撤销的那条 8 秒——三档时长与原来一致，只是换了位置。
 
-      **贴着顶栏下沿，不贴底部**：组合器的落点是"视口底部 16px、水平居中"，
-      提示条放底部会正压在输入框与它的按钮上——那正是这一版最不能挡的一块。
-
-      横向位置分两档。宽屏（≥900）居中：顶栏下那条横带是空的，画布工具条在
-      左上角只有 36px 高，碰不到居中的这条。窄屏不能这样——390 宽时工具条从
-      x=8 铺到 x=332，居中的提示条会整块压在它上面，实测遮住九颗里的七颗
-      （含「适应宽度」与四颗展开）；靠右也还剩五颗。所以窄屏改成**落在工具行
-      下方**：让开那一条，代价只是一条空画布上的提示条位置低 90px。
+      **为什么不再贴顶栏、也不再需要窄屏那条补丁**：提示条原来水平居中放在顶栏下沿，
+      390 宽时画布工具条从 x=8 铺到 x=332，居中的提示条会压在它上面（实测遮住九颗里
+      的七颗），于是曾给它加过"窄屏落在工具行下方 92px"的补丁。左下角是空的：工具条
+      在顶部、组合器在底部居中，这一角谁都不占。
     -->
-    <div
-      v-if="notice"
-      data-test="notice"
-      class="fixed left-1/2 top-[calc(var(--topbar-h)+8px)] z-(--z-toast) flex max-w-[90vw] -translate-x-1/2 items-center gap-3 rounded-control px-4 py-2 text-sm shadow-panel max-[899px]:top-[calc(var(--topbar-h)+92px)]"
-      :class="notice.kind === 'error' ? 'bg-[var(--color-danger)] text-white' : 'bg-[var(--color-ink)] text-white'"
-      :role="notice.kind === 'error' ? 'alert' : 'status'"
-      aria-live="polite"
-    >
-      <span class="min-w-0">{{ notice.text }}</span>
-      <button
-        v-if="notice.action"
-        type="button"
-        data-test="notice-action"
-        class="shrink-0 rounded border border-white/40 px-2 py-0.5 text-xs hover:bg-white/10"
-        @click="notice.action?.run(); notice = null"
-      >{{ notice.action.label }}</button>
-    </div>
+    <ToastStack :items="notices" @action="runNoticeAction" />
 
     <!--
       引用原文抽屉：点引用 → 看那句 → 看上下文（定位到 `start/end` 并高亮）。
