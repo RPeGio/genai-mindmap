@@ -176,8 +176,8 @@ def load_augment(path: str) -> list[dict]:
     ## 这批样本能判什么、不能判什么（★ 读这一节比读代码重要）
 
     **能判**：LoRA（rank 8 / 0.141% 可训）的**容量**装得下多少条"删修饰"的规律。
-    40 条全部是我按真样本的四种删法手写的（`augment_type`：`subdomain` 删界定框架 /
-    `define` 删来源标注 / `enumerate` 枚举收敛 / `lengthen` 加括号限定），句式干净、
+    40 条全部是我按真样本的四种删法手写的（`augment_type` 字段：subdomain 删界定框架 /
+    define 删来源标注 / enumerate 枚举收敛 / lengthen 加括号限定），句式干净、
     无歧义、无真实数据里的错别字与半截句。
 
     **不能判**：真实数据上"会不会变聪明"。这批样本是**上界探针**——它把"学得到"

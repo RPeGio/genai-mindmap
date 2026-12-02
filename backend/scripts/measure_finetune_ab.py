@@ -449,7 +449,7 @@ def main(argv: list[str] | None = None) -> int:
         return report(out_root, pathlib.Path(args.adapters).parent / "runs")
 
     retain_ids = [int(part) for part in args.retain_events.replace(" ", "").split(",") if part]
-    fewshot_ids = [int(part) for part in args.fewshot_events.replace(" ", "").split(",") if part]
+    demo_events = [int(part) for part in args.fewshot_events.replace(" ", "").split(",") if part]
 
     groups = (["identity", "rule", "base", "fewshot", "lora-clean", "lora-all"]
               if args.group == "all" else [g.strip() for g in args.group.split(",") if g.strip()])
@@ -492,9 +492,9 @@ def main(argv: list[str] | None = None) -> int:
             """
             if group not in example_cache:
                 if group == "fewshot4":
-                    if not fewshot_ids:
+                    if not demo_events:
                         raise SystemExit("fewshot4 需要 --fewshot-events 指定样本")
-                    rows = load_samples(args.data, samples="all", only_events=fewshot_ids)
+                    rows = load_samples(args.data, samples="all", only_events=demo_events)
                 else:
                     rows = load_samples(args.data, samples="clean")
                 example_cache[group] = [_prompt_of(record) for record in rows]
