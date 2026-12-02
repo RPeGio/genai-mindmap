@@ -7,6 +7,7 @@ import type { LibraryEntry, LibraryList, LibrarySource, MindMapContent } from '.
 import { useMindMapStore } from '../src/stores/mindmap';
 import { useSourcesStore } from '../src/stores/sources';
 import { isPrefsRequest, prefsReply } from './helpers/prefs-stub';
+import { isSettingsRequest, settingsReply } from './helpers/settings-stub';
 
 // jsdom 里没有 ResizeObserver，真正的 Vue Flow 画布跑不起来；
 // 界面测试只关心输入区与详情面板，画布替换成占位元素。
@@ -56,7 +57,9 @@ function mountApp() {
 function apiCalls(fetchMock: ReturnType<typeof vi.fn>) {
   return fetchMock.mock.calls.filter(([url]) => {
     const u = String(url);
-    return !u.endsWith('/health') && !isPrefsRequest(u);
+    // `/settings/model` 也在这里排掉：挂载时「深度思考」那颗按钮要读一次思考档位，
+    // 那是背景 GET，不是"载入一张预置导图"该发出去的业务请求。
+    return !u.endsWith('/health') && !isPrefsRequest(u) && !isSettingsRequest(u);
   });
 }
 
@@ -97,7 +100,7 @@ function buttonByText(wrapper: VueWrapper, text: string) {
 function agentUrls(mock: ReturnType<typeof vi.fn>): string[] {
   return mock.mock.calls
     .map(call => String(call[0]))
-    .filter(url => !isPrefsRequest(url) && !url.endsWith('/health'));
+    .filter(url => !isPrefsRequest(url) && !isSettingsRequest(url) && !url.endsWith('/health'));
 }
 
 afterEach(() => {
@@ -109,9 +112,12 @@ afterEach(() => {
 
 describe('App', () => {
   it('空输入时按钮是禁用的，并说明「要写一个主题」', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (isPrefsRequest(url)) return prefsReply(url);
+      // 挂载时「深度思考」那颗按钮要读设置里的思考档位：同样是背景 GET，不接住
+      // 它就会掉进下面那个"一律当生成流"的兜底分支。
+      if (isSettingsRequest(url)) return settingsReply(url, init);
       return streamReply([]);
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -203,9 +209,12 @@ describe('App', () => {
   });
 
   it('开发期示例走地址栏 ?sample=，不经过后端就能装载导图', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (isPrefsRequest(url)) return prefsReply(url);
+      // 挂载时「深度思考」那颗按钮要读设置里的思考档位：同样是背景 GET，不接住
+      // 它就会掉进下面那个"一律当生成流"的兜底分支。
+      if (isSettingsRequest(url)) return settingsReply(url, init);
       return streamReply([]);
     });
     vi.stubGlobal('fetch', fetchMock);

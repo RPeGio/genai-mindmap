@@ -10,6 +10,7 @@ import { useSourcesStore } from '../src/stores/sources';
 import { textSource } from '../src/sources/input';
 import { isPrefsRequest, prefsReply } from './helpers/prefs-stub';
 import { isOptimizationRequest, optimizationReply } from './helpers/optimization-stub';
+import { isSettingsRequest, modelSettings, settingsReply } from './helpers/settings-stub';
 
 /**
  * 底部对话框的状态机、语音态、材料缩略图与悬浮球。
@@ -45,9 +46,11 @@ function streamReply(frames: unknown[]): Response {
 }
 
 function stubFetch(stream: unknown[] = []) {
-  const mock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+  const mock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (isPrefsRequest(url)) return prefsReply(url);
+    // 挂载即拉：对话框上那颗「深度思考」要读设置里的档位。
+    if (isSettingsRequest(url)) return settingsReply(url, init);
     // 生成落地后自动跑的只读结构检查：背景请求，不进"最后一条请求"的断言。
     if (isOptimizationRequest(url)) return optimizationReply();
     if (url.endsWith('/health')) return { ok: true, status: 200, json: async () => ({ version: 'test' }) } as unknown as Response;
@@ -175,9 +178,10 @@ describe('底部对话框的状态机', () => {
         close = () => controller.close();
       },
     });
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (isPrefsRequest(url)) return prefsReply(url);
+      if (isSettingsRequest(url)) return settingsReply(url, init);
       if (isOptimizationRequest(url)) return optimizationReply();
       if (url.endsWith('/health')) {
         return { ok: true, status: 200, json: async () => ({ version: 'test' }) } as unknown as Response;
@@ -222,7 +226,13 @@ describe('底部对话框的状态机', () => {
     await wrapper.vm.$nextTick();
 
     expect(wrapper.find('[data-test="run-status"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="run-status-thinking"]').exists()).toBe(false);
+    // 这一行现在是**常驻元素 + `v-show`**（`composer-think` 的抽出动画要有起止两端，
+    // 挂载即终态的话那 280ms 过渡一帧都不会播）。所以判据从"节点在不在"变成
+    // "看不看得见"：`v-show` 收起时给的是 `display:none`，既不可见、也不占位。
+    const think = wrapper.get('[data-test="run-status-thinking"]');
+    expect(think.text()).toBe('');
+    expect(think.element.closest('.composer-think')?.getAttribute('style') ?? '')
+      .toContain('display: none');
   });
 
   it('思考帧真的从流里进 store：拼在尾部、只留最后一截，且不占事件列表', async () => {
@@ -239,9 +249,10 @@ describe('底部对话框的状态机', () => {
         close = () => controller.close();
       },
     });
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (isPrefsRequest(url)) return prefsReply(url);
+      if (isSettingsRequest(url)) return settingsReply(url, init);
       if (isOptimizationRequest(url)) return optimizationReply();
       if (url.endsWith('/health')) {
         return { ok: true, status: 200, json: async () => ({ version: 'test' }) } as unknown as Response;
@@ -545,6 +556,9 @@ describe('底部对话框的状态机', () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (isPrefsRequest(url)) return prefsReply(url);
+      // 挂载时那颗「深度思考」要读设置里的档位——两条请求都与被测动作无关，
+      // 不进 `calls`（`calls` 只记生成请求）。
+      if (isSettingsRequest(url)) return settingsReply(url, init);
       // 画布内容一变，前端就自动跑一次只读结构检查（`ChatDock` 那条 watch）：
       // 这一条用例里内容会变两回（先 `preview` 载入检查点、再收 `done` 帧），
       // 于是多出两条背景请求。它们与"点了这个入口发出什么"无关，不进 `calls`。
@@ -1187,10 +1201,15 @@ describe('悬浮球与消息时间线', () => {
 });
 
 describe('thinking 全链路：请求体与折叠展示', () => {
-  it('勾「深度思考」→ 请求体带 deep_thinking:true，回复里的 reasoning 折进消息流', async () => {
+  it('打开「深度思考」（= 设置里的档位非 off）→ 请求体带 deep_thinking:true，回复里的 reasoning 折进消息流', async () => {
+    // 「深度思考」现在读的是模型设置里的「思考强度」，所以挂载时会拉一次
+    // `/settings/model`；点击时会把档位写回去（PUT）。两条都得接住，否则它们会掉进
+    // 下面那个"最后一条请求就是生成流"的分支，把断言里的请求体换成设置请求体。
+    let settings = modelSettings({ reasoning_effort: 'low' });
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (isPrefsRequest(url)) return prefsReply(url);
+      if (isSettingsRequest(url)) return settingsReply(url, init, settings);
       if (url.endsWith('/health')) return { ok: true, status: 200, json: async () => ({ version: 'test' }) } as unknown as Response;
       const body = JSON.parse(String(init?.body ?? '{}'));
       expect(body.deep_thinking).toBe(true);
@@ -1202,7 +1221,8 @@ describe('thinking 全链路：请求体与折叠展示', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const wrapper = mountApp();
-    await wrapper.get('[data-test="deep-thinking"]').trigger('click');
+    await flushPromises();
+    // 默认就是开（档位 `low`），按钮不该先被点一下才亮。
     expect(wrapper.get('[data-test="deep-thinking"]').attributes('aria-pressed')).toBe('true');
 
     await wrapper.get('textarea#intent').setValue('机器学习');
@@ -1221,18 +1241,33 @@ describe('thinking 全链路：请求体与折叠展示', () => {
     expect(panel.text()).toContain('先看材料');
   });
 
-  it('不勾时不发这个字段（与加开关之前逐字节相同）', async () => {
+  it('关掉「深度思考」→ 档位写成 off，请求体带 deep_thinking:false', async () => {
+    let settings = modelSettings({ reasoning_effort: 'low' });
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (isPrefsRequest(url)) return prefsReply(url);
+      if (isSettingsRequest(url)) {
+        const reply = settingsReply(url, init, settings);
+        if ((init?.method ?? 'GET').toUpperCase() === 'PUT') {
+          settings = modelSettings({ reasoning_effort: 'off' });
+        }
+        return reply;
+      }
       if (url.endsWith('/health')) return { ok: true, status: 200, json: async () => ({ version: 'test' }) } as unknown as Response;
       const body = JSON.parse(String(init?.body ?? '{}'));
-      expect('deep_thinking' in body).toBe(false);
+      // **字段总是发**：省略时后端读作 false（关），与界面显示的"关"一致，
+      // 但"开"那一档就发不出去了——所以两个取值都要明说。
+      expect(body.deep_thinking).toBe(false);
       return streamReply([{ type: 'done', seq: 2, content: TREE, mode: 'model' }]);
     });
     vi.stubGlobal('fetch', fetchMock);
 
     const wrapper = mountApp();
+    await flushPromises();
+    await wrapper.get('[data-test="deep-thinking"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[data-test="deep-thinking"]').attributes('aria-pressed')).toBe('false');
+
     await wrapper.get('textarea#intent').setValue('机器学习');
     await wrapper.get(SUBMIT).trigger('click');
     await flushPromises();

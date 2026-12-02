@@ -233,17 +233,25 @@ describe('有材料时它不生效', () => {
     expect('prefs_applied' in backend.runs[0].body).toBe(false);
   });
 
-  it('有图（edit）时同样点得动，旁边说明这次不走联网检索', async () => {
+  it('有图（edit）时同样点得动，但旁边一个字都不解释', async () => {
     stubBackend();
     const wrapper = mountApp();
     useMindMapStore().preview(content('原图'), 'right');
     await wrapper.vm.$nextTick();
 
     // 「智能搜索」这一格留在按钮行里，但 edit 这条路根本不生成、也不发检索请求：
-    // 开关仍可点（它是全局偏好），"这一轮用不上"由旁边那行说清楚。
+    // 开关仍可点（它是全局偏好）。
     const toggle = wrapper.get(TOGGLE);
     expect(toggle.attributes('disabled')).toBeUndefined();
-    expect(wrapper.get(HINT).text()).toContain('不走联网检索');
+
+    // 这一轮为什么用不上，**不说**。原来这里写的是「这次是改图，不走联网检索」——
+    // 一句解释"你没做什么"，而用户在改图，本来就不会想到联网检索。过度解释是这一轮
+    // 专门清理的东西，所以断言的是一行都没有，而不是换了一句什么。
+    expect(wrapper.find(HINT).exists()).toBe(false);
+    // tooltip 也不许挂着那句解释：`title` 现在是开关自己的意思，与意图无关。
+    // `TOGGLE` 选的是里面那个 `input`，`title` 挂在包它的 `label` 上。
+    const label = wrapper.get(TOGGLE).element.closest('label');
+    expect(label?.getAttribute('title') ?? '').not.toContain('联网检索');
   });
 });
 

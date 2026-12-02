@@ -8,6 +8,7 @@ import { textSource } from '../src/sources/input';
 import { useMindMapStore } from '../src/stores/mindmap';
 import { useSourcesStore } from '../src/stores/sources';
 import { isPrefsRequest, prefsReply } from './helpers/prefs-stub';
+import { isSettingsRequest, settingsReply } from './helpers/settings-stub';
 import { isOptimizationRequest, optimizationReply } from './helpers/optimization-stub';
 
 /**
@@ -47,6 +48,8 @@ function stubFetch(reply: () => Response) {
     const url = String(input);
     // 偏好是挂载时的背景请求，不属于"点这个按钮发出了什么"，不进 calls。
     if (isPrefsRequest(url)) return prefsReply(url);
+    // 同理：「深度思考」挂载时要读设置里的思考档位。
+    if (isSettingsRequest(url)) return settingsReply(url, init);
     // 落地之后自动跑一次只读结构检查（`ChatDock` 那条 watch）：同上，不进 calls。
     if (isOptimizationRequest(url)) return optimizationReply();
     if (url.endsWith('/health')) {

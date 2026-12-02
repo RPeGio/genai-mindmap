@@ -10,6 +10,7 @@ import { INITIAL_STATUS, useMindMapStore } from '../stores/mindmap';
 import { useChatStore } from '../stores/chat';
 import { useGenerationOptions, DIAGRAM_TYPE_OPTIONS, THINKING_MODEL_OPTIONS } from '../stores/options';
 import { usePrefsStore, DIAGRAM_PREF_KEY, EXTERNAL_SEARCH_PREF_KEY, THINKING_PREF_KEY } from '../stores/prefs';
+import { useSettingsStore } from '../stores/settings';
 import { useSourcesStore } from '../stores/sources';
 import { useStructureStore } from '../stores/structure';
 import type { DiagramTypeChoice, SourceKind } from '../api/types';
@@ -40,6 +41,7 @@ const options = useGenerationOptions();
 const prefs = usePrefsStore();
 const chat = useChatStore();
 const structure = useStructureStore();
+const settingsStore = useSettingsStore();
 
 const emit = defineEmits<{ detail: []; submit: [goal: string] }>();
 
@@ -190,10 +192,17 @@ type SearchState = {
 };
 
 const externalSearchState = computed<SearchState>(() => {
-  // edit / expand 这条路不生成骨架、也不发检索请求：得说清为什么这一轮用不上，
-  // 否则用户会以为"勾了没反应"是坏了。每句都压到一行说得完。
   if (intentState.value !== 'create') {
-    return { kind: 'edit', line: '这次是改图，不走联网检索' };
+    // 改图这条路**一个字都不说**。
+    //
+    // 原来这里写的是「这次是改图，不走联网检索」——一句解释"你没做什么"。磁盘上传、
+    // 格式支持、外链失效、分辨率上限，这类"你不问我也会讲"的说明在整个面板里有
+    // 二十来处，用户的原话是"过度解释"。而这一句是其中最没信息量的：一个人在改图，
+    // 他不会去想联网检索这件事，除非有人先提起。
+    //
+    // 但字段不能省：`line` 是 `string`，调用方又把它拼进提交行的提示里，缺一句就
+    // 会拼出一个 `undefined`。给空串，两处渲染各自让空串消失。
+    return { kind: 'edit', line: '' };
   }
   if (materialLongEnough.value) {
     // 这一态排在开关之前：材料够长时开关本来就不起作用，说"已关闭"会让人
@@ -336,9 +345,15 @@ const intentHint = computed(() => {
       // 「会不会联网」与勾选框旁那句读的是**同一份判据**（`externalSearchState`）。
       // 这里曾自己写了一句"没传材料，会先去外部搜资料"，开关关掉之后它还在说会搜，
       // 与旁边那行正好相反；两份文案各自演化过一次就足够了。
-      return sources.items.length
-        ? `会带上这里附的材料一起生成。${externalSearchHint.value}`
-        : externalSearchHint.value;
+      //
+      // `externalSearchHint` 现在可能是空串（材料够长 / 改图那几档不再解释），拼之前
+      // 得自己判断：拼成 `会带上这里附的材料一起生成。` 是完整的，`会带上这里附的材料
+      // 一起生成。undefined` 与后跟一个悬空句号都不是。
+      const tail = externalSearchHint.value;
+      if (sources.items.length) {
+        return tail ? `会带上这里附的材料一起生成。${tail}` : '会带上这里附的材料一起生成。';
+      }
+      return tail || '直接开写。';
     }
     if (materialTopicChoice.value.topic) {
       return `没写主题：用材料标题「${materialTopicChoice.value.topic}」当中心主题。`;
@@ -381,13 +396,51 @@ const intentHintWarn = computed(() => !!materialProblem.value || (!canSubmit.val
 const showStatus = computed(() => store.status !== INITIAL_STATUS);
 
 /**
- * 「深度思考」：**这一次**走不走推理模型。
+ * 「深度思考」：**就是**模型设置里那个「思考强度」。
  *
- * 刻意不做成偏好：用户会在"随便出一张"和"这段逻辑要拆准"之间来回切，写进库里就把
- * 一次性的选择变成了永久状态。所以它只是组件里的一个开关，跟着这一次请求发出去
- * （`deep_thinking`），用完不复位——同一轮里连点两次生成时，第二句通常还是同一类任务。
+ * 早先它是组件里的一个 `ref(false)`：一次性的选择，用完不复位。问题不在"一次性"，
+ * 而在它**和设置面板各说各的**——同一个概念（这次想不想让它多想）在两处各存一份，
+ * 于是面板里把强度调到「关闭」，按钮还是亮的；按钮点亮，面板还写着「沿用服务商默认」。
+ * 用户看到的是"这两个开关互不相干"，而它们本该是同一个旋钮的两个面。
+ *
+ * 现在只留一个来源：`settings.reasoning_effort`。
+ *
+ *   - `off`            → 关
+ *   - 其它档位 / 未设置 → 开（**默认开**，与"档位默认 low"是同一句话）
+ *
+ * 「未设置」也算开：那表示没人在面板里表过态，默认该是它有用的那一档。反过来把
+ * 空值读成"关"，等于把"没表态"偷偷当成"关掉了"——用户从没关过，按钮却是灰的。
  */
-const deepThinking = ref(false);
+const effortWord = computed(() => (settingsStore.settings?.reasoning_effort ?? '').trim());
+const deepThinking = computed(() => effortWord.value !== 'off');
+
+/**
+ * 点一下要写进去的档位。
+ *
+ * 开启写 `low` 而不是"保持原档位"：按钮只回答"开不开"，具体多深由面板那个下拉决定。
+ * 若当前是 `medium` 而被关掉过，再开时回到 `low` 是**可以预期**的默认值；保持或记住
+ * 上一次的档位需要再存一个地方，而那正是这次要消掉的东西。
+ *
+ * 档位表可能被部署方改成不含 `low` 的自定义列表，那时写 `low` 会被后端 400
+ * （`settings_effort_invalid`）。所以取"列表里第一个不是 off 的档位"兜底。
+ */
+const deepOnWord = computed(() => {
+  const words = settingsStore.settings?.reasoning_effort_options ?? [];
+  const open = words.filter(word => word && word !== 'off');
+  return open.includes('low') ? 'low' : (open[0] ?? 'low');
+});
+
+/**
+ * 切换。写库而不是只改本地：下一次打开页面、另一个标签页、以及生成请求，
+ * 读的都是同一处。失败时 `settings` 不变，按钮就停在原处——不谎报"已切换"。
+ */
+async function toggleDeepThinking(): Promise<void> {
+  if (runBlocked.value) return;
+  await settingsStore.save({
+    clear_api_key: false,
+    reasoning_effort: deepThinking.value ? 'off' : deepOnWord.value,
+  });
+}
 
 /**
  * 材料没有"面板"，只有一条缩略图行 + 回形针。**这里是那条行的全部入口。**
@@ -1103,6 +1156,11 @@ onMounted(() => {
   // 而卡片自己只有 `pointerdown` 会冒到 `document`（`capture: false` 就够）。
   document.addEventListener('pointerdown', onDocumentPointerDown);
   document.addEventListener('keydown', onDocumentKeydown);
+  // 「深度思考」那颗按钮读的是模型设置里的档位，所以这里必须拉一次——不拉的话，
+  // 刷新页面后按钮显示的是"开"（空档位的默认），而用户在面板里设的 `off` 要等到
+  // 他打开面板才生效。同一个旋钮在刷新前后显示两个状态，是比多一次请求更糟的事。
+  // 用 `loaded` 守住：欢迎页与工作页各挂一个 `ChatDock`，不该拉两次。
+  if (!settingsStore.loaded && !settingsStore.loading) void settingsStore.load();
 });
 
 defineExpose({
@@ -1158,10 +1216,25 @@ defineExpose({
         <template #leading>
           <div v-if="running">
             <i class="composer-progress" aria-hidden="true"></i>
-            <!-- 思考标签只在真有思考尾巴时出现：老后端不认识的帧不会来，硬摆一个空的
-                 「思考中」反而像是卡住了。它抽在卡片上沿、绝对定位，所以出现/消失都不
-                 推挤按钮行。 -->
-            <div v-if="store.thinkingTail" class="composer-think is-open" aria-hidden="true">
+            <!--
+              思考标签：从卡片上沿**顶出来**，收起时压回卡片背后。
+
+              它必须常驻（`v-show` 而不是 `v-if`）。原来写的是 `v-if="store.thinkingTail"`
+              且类里写死 `is-open`——挂载那一刻就是终态，`transform` 从 `translateY(100%+2px)`
+              到 `0` 的那段过渡**一次都没播过**，所以样板里"抽出来"的动效在真页面上
+              根本不存在。常驻之后 `is-open` 由"有没有思考尾巴"驱动，CSS 那 280ms 才
+              有起点和终点可走。
+
+              为什么不留一个空壳：它不是空的——`aria-hidden` 下没有可读内容，`pointer-events`
+              为 none，绝对定位不参与布局，而 `v-show` 收起时是 `display:none`，连重排都
+              不产生。真正需要避免的是"老后端不认这个帧时空着一行"，那由 `is-open` 之外
+              的可见性负责：`v-show` 的判据仍然是 `!!store.thinkingTail`。
+            -->
+            <div
+              v-show="!!store.thinkingTail"
+              :class="['composer-think', { 'is-open': !!store.thinkingTail }]"
+              aria-hidden="true"
+            >
               <div class="panel">
                 <span class="kind">思考中</span>
                 <span class="txt" data-test="run-status-thinking">{{ store.thinkingTail }}</span>
@@ -1421,31 +1494,35 @@ defineExpose({
             </button>
             <!-- 欢迎页只留"上传 + 提交"：开关组整块不渲染（理由见上面 `minimal` 那段）。 -->
             <div v-if="!props.minimal" class="composer-switches">
-              <!-- 「深度思考」：这一次的开关（不是设置）。 -->
+              <!-- 「深度思考」：**就是**设置面板里那个「思考强度」（见上面 `deepThinking`）。 -->
               <button
                 type="button"
                 data-test="deep-thinking"
                 class="composer-pill"
                 :aria-pressed="deepThinking"
                 :disabled="runBlocked"
-                title="走推理模型：想得更细，也慢一些"
-                @click="deepThinking = !deepThinking"
+                title="与模型设置里的「思考强度」是同一处：关＝off，开＝low"
+                @click="toggleDeepThinking()"
               >
                 <i class="ico ico-reasoning" aria-hidden="true"></i>
                 <span class="pill-lbl">深度思考</span>
               </button>
               <!--
                 「智能搜索」：这颗开关写的是**偏好**，不是这一次生不生效。所以它只有
-                "正在跑"和"偏好正在存"两种情形下不可点；改图、带材料这些"这一轮用不上"
-                的说法交给旁边那行提示，不拿它把开关锁死。
+                "正在跑"和"偏好正在存"两种情形下不可点。
 
                 早先 `:disabled` 绑了 `externalSearchApplies`，于是带材料或改图时这颗
                 胶囊是死的——用户点它没反应、绿框也不出现，读起来就是"智能搜索无法启用"。
+
+                `title` 不再挂 `externalSearchHint`：那一档常常是空串（改图、材料够长），
+                而 `title=""` 在浏览器里等于"这一颗没有 tooltip"，鼠标悬上去什么也没有，
+                看起来像半坏。开关自己的意思一直都成立，就用这一句；"这一次生不生效"
+                由旁边那行在需要时补。
               -->
               <label
                 class="composer-pill"
                 :aria-pressed="prefs.externalSearchEnabled"
-                :title="externalSearchHint"
+                title="没有附材料时，先去网上搜一轮资料"
               >
                 <input
                   type="checkbox"
@@ -1509,7 +1586,13 @@ defineExpose({
                 <span class="pill-lbl">{{ structure.busy ? '检查中…' : structureAlert > 0 ? `检查与建议 · ${structureAlert}` : '检查与建议' }}</span>
               </button>
             </div>
-            <p v-if="!props.minimal" class="composer-inline-hint" data-test="external-search-hint">
+            <!-- `v-if` 在空串上：那几档「不必解释」的路径给的是空串，留一个空 `<p>`
+                 会让按钮行下方一直占着一行字高，也留一个空的数据测点。 -->
+            <p
+              v-if="!props.minimal && externalSearchHint"
+              class="composer-inline-hint"
+              data-test="external-search-hint"
+            >
               {{ externalSearchHint }}
             </p>
             <button
