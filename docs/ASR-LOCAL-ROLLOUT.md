@@ -301,3 +301,77 @@ def transcribe_audio(filename, raw):
   基线时红、不 skip。区分力也验过：改掉模型名 / 切片上限 / 合并策略，用例分别转红。
 - 5% 这个阈值的现实校准（见 §8.2 的边界）。`_nearly_identical` 的判据在真实
   语料上修过一次（见 `docs/ASR-STEREO-AB.md`），5% 那层没动。
+
+---
+
+## 10. 上线前验收撞到的两个真缺陷（2026-12-02）
+
+发 v0.9.2 之前拿真实 WAV 跑了一次本地推理，两条路径都撞了。**第二个缺陷把第一个
+缺陷的症状藏了起来**，所以先记第二个。
+
+### 10.1 子进程 `ready` 之后崩了，死因被 stderr 尾巴吞掉
+
+`AsrSession._tail()` 里那句 `if drained.is_set(): continue` 原本是想表达"`ready`
+之后不再往队列里堆（否则长会话下队列无限长）"，实际写成的是**连
+`self._stderr_tail` 也不记了**。于是子进程在 `ready` 之后崩溃时，父进程手上只有
+`starting` / `ready` 两行，报出来的是：
+
+```
+本地 ASR 子进程提前退出（退出码 1）：{"event": "starting", ...}
+{"event": "ready", "load_seconds": 3.18}
+```
+
+界面上看到的就是"子进程提前退出"，第一反应是模型坏了。而真实的死因（见 10.2）是
+**下一行 stderr**，正好落在被丢弃的那段里。
+
+修法：队列与尾巴分开——尾巴固定 20 行、`ready` 之后照记；队列仍然只在 `ready`
+之前堆。另外给退出码配一句前置提示（`_exit_hint`）：`1` 说"加载之后崩了，
+常见原因是内存上限或 BLAS 线程数"、`3` 指向 `MINDMAP_ASR_MIN_FREE_MB`、`4` 指向
+`fetch-asr-models.sh` 与 `install.sh --with-local-asr`。**提示是前置的一句话，
+原始尾巴原样保留**——换成"友好文案替代原话"就又回到查不出问题的状态。
+
+### 10.2 `RLIMIT_AS` 1200 MB 装不下 OpenBLAS 按核数开的线程池
+
+上面那句被吞掉的 stderr 是：
+
+```
+OpenBLAS error: Memory allocation still failed after 10 retries, giving up.
+```
+
+根因：`asr_worker.ADDRESS_SPACE_LIMIT = 1200 MB`（这个上限本身是对的，实测峰值
+393.6 MB、1 小时压测 1.2 GB）通过 `setrlimit(RLIMIT_AS)` 生效，而 onnxruntime 里
+的 OpenBLAS 默认按 `nproc` 开线程池——**每多一个线程就多一份地址空间预留**。
+24 核开发机上，预留总量超过 1200 MB，于是分配失败、子进程退出码 1。
+2C2G 的线上只有 2 核，本来踩不到；但**"只有大机器上才会炸"不是可以留着的缺陷**
+——任何一次换机器、加核、在 CI 的 4 核 runner 上跑，都会再撞一次。
+
+实测对照（同一份 4.36 s 的 WAV、同一个模型）：
+
+| 配置 | 结果 |
+|---|---|
+| 默认（OpenBLAS 按 24 核开线程） | `ready` 之后 `OpenBLAS error: ... giving up.`，退出码 1，**零输出** |
+| `OPENBLAS_NUM_THREADS=1` 等五个变量钉成 1 | 转写成功，**1.2 s** |
+
+修法：`asr_local.BLAS_THREADS = 1` + `_child_env()`（父进程环境副本 + 五个线程变量
+钉成 1），`Popen(env=_child_env())`，`--threads` 也取同一个常量，两者同源。
+
+**为什么不是"为了稳而牺牲速度"**：`--threads 1` 本来就给了引擎，识别本身单线程；
+这层管的是 BLAS 给矩阵乘开的池，语音识别用不到它。钉成 1 之后 4.36 s 音频
+1.2 s 转完（RTF 0.28），与之前的实测一致。
+
+**为什么 `env=` 传的是父进程副本而不是最小集合**：子进程要 `PATH`、
+`LD_LIBRARY_PATH`、`HF_ENDPOINT` 这些父进程已经从 systemd 拿到的值；
+换成 `{"OPENBLAS_NUM_THREADS": "1"}` 会让 sherpa-onnx 的动态库加载挂在一个
+和线程数毫无关系的地方。
+
+### 10.3 验收结论
+
+修完之后，Linux（WSL，与生产同发行版内核）上端到端跑通：
+
+- `GET /api/health` → `{"status":"ok","version":"dev","asr_local":"ready"}`
+- `POST /api/ingestion/files`（54.4 s 的 8 句 WAV）→ **200，4.76 s**
+- 返回的 `Source`：`kind=audio`、`status=parsed`、`duration_seconds=54.4`、
+  **9 句** `sentences`（`begin_ms` 从 546 到 52880）、`text` 187 字、
+  `content_hash` 64 位（生产路径 `parse_bytes` 出口盖的）
+- 进程环境里**没有** `DASHSCOPE_API_KEY`——本地路径确实不依赖云端密钥
+- 五条新用例在旧代码上 **5/5 全红**（变异测试），全量后端 4081 passed

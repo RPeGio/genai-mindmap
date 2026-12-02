@@ -62,6 +62,32 @@ READY_TIMEOUT = 60.0
 BASE_TIMEOUT = 60.0
 PER_AUDIO_SECOND = 0.5
 
+#: 子进程里 BLAS / OpenMP 的线程数。**不能让它自己按核数取**：sherpa-onnx 的
+#: onnxruntime 带 OpenBLAS，后者按 `nproc` 开线程池，而子进程被 `RLIMIT_AS`
+#: 卡在 1200 MB（`asr_worker.ADDRESS_SPACE_LIMIT`）。24 核开发机上实测：
+#: 默认线程数下 `OpenBLAS error: Memory allocation still failed after 10 retries,
+#: giving up.` → 子进程 `ready` 之后立刻退出码 1，父进程只报"Broken pipe"或
+#: "提前退出"，**看起来像模型坏了**。钉成 1 之后同一请求 1.2 s 转完。
+#:
+#: 1 不是"为了稳而牺牲速度"：`--threads 1` 本来就给了引擎，识别本身是单线程；
+#: 这里管的是 BLAS 给矩阵乘开的那一层，语音识别用不到它。
+BLAS_THREADS = 1
+#: 影响 BLAS / OpenMP 线程池的环境变量。连同 `BLAS_THREADS` 一起写进子进程。
+_THREAD_ENVS = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS",
+                "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")
+
+
+def _child_env() -> dict[str, str]:
+    """子进程的环境：父进程的副本 + 钉死的 BLAS 线程数。
+
+    继承而不是替换（`env=` 传整份），因为子进程要 `PATH`/`LD_LIBRARY_PATH`/
+    `HF_ENDPOINT` 这些父进程已经从 systemd 拿到的值。
+    """
+    env = dict(os.environ)
+    for name in _THREAD_ENVS:
+        env[name] = str(BLAS_THREADS)
+    return env
+
 #: 判"两路在同时说话"的门限。以 10 ms 为一帧，两路**都**超过 `_SPEECH_ABS` 的帧
 #: 占"至少一路有声"的帧的比例超过它，就判重叠。
 #:
@@ -192,6 +218,20 @@ def status() -> str:
     return "missing_dependency" if _missing_reason() else "ready"
 
 
+def _exit_hint(code: int | None) -> str:
+    """退出码翻成人话。**接在原始 stderr 尾巴前面**，不改动尾巴。
+
+    2026-12-02 实测的真事：`ready` 之后 OpenBLAS 分配失败 → 退出码 1，尾巴里
+    只有 `starting`/`ready` 两行，界面上看到的是"子进程提前退出（退出码 1）"，
+    第一反应是"模型坏了"。有这一行提示才知道该去查 BLAS 线程数 / 内存上限。
+    """
+    return {
+        1: "（子进程在加载之后崩了，常见原因是内存上限或 BLAS 线程数；看下面的原话）",
+        3: "（子进程因内存不足主动退出，可调大 MINDMAP_ASR_MIN_FREE_MB 或换更小的模型）",
+        4: "（缺模型或缺 sherpa-onnx，先跑 deploy/fetch-asr-models.sh 与 install.sh --with-local-asr）",
+    }.get(code or 0, "")
+
+
 def _mem_available_mb() -> float | None:
     try:
         with open("/proc/meminfo", encoding="utf-8") as fh:
@@ -245,7 +285,7 @@ class AsrSession:
             sys.executable, "-m", "app.ingestion.asr_worker",
             "--model-dir", model_dir(),
             "--vad-model", vad_model_path(),
-            "--threads", "1",
+            "--threads", str(BLAS_THREADS),
             "--idle-seconds", str(idle_seconds()),
             "--min-free-mb", str(min_free_mb()),
         ]
@@ -262,6 +302,7 @@ class AsrSession:
             bufsize=1,          # 行缓冲：协议是"一行一问一行一答"
             cwd=os.path.dirname(os.path.dirname(os.path.dirname(
                 os.path.abspath(__file__)))),  # backend/，容器里 app 包的父目录
+            env=_child_env(),
         )
         deadline = time.monotonic() + READY_TIMEOUT
         self._stderr_tail = []
@@ -277,14 +318,20 @@ class AsrSession:
         lines: queue.Queue[str | None] = queue.Queue()
         # `ready` 之后读线程仍然要活着、继续把 stderr 读走：管道写满子进程会阻塞在
         # 日志输出上。只是不再往队列里堆（否则长会话下队列无限长）。
+        #
+        # **但尾巴要一直记**：`_stderr_tail` 是子进程崩溃时唯一能说明"为什么"的
+        # 东西。2026-12-02 实测，`ready` 之后 OpenBLAS 报的
+        # `Memory allocation still failed` 落在被丢弃的那段里，父进程只报
+        # "提前退出（退出码 1）"+ 两行 ready 之前的日志，看起来像模型坏了。
+        # 队列与尾巴是两件事：队列怕长（只在 ready 之前堆），尾巴固定 20 行。
         drained = threading.Event()
 
         def _tail() -> None:
             try:
                 for raw in iter(stderr.readline, ""):
+                    self._stderr_tail = (self._stderr_tail + [raw])[-20:]
                     if drained.is_set():
                         continue
-                    self._stderr_tail = (self._stderr_tail + [raw])[-20:]
                     lines.put(raw)
             except (OSError, ValueError):
                 pass
@@ -298,7 +345,7 @@ class AsrSession:
             tail = "".join(self._stderr_tail[-5:]).strip()
             if code == 4:
                 raise AsrError("本地语音转写不可用：" + (tail or "缺少模型或 sherpa-onnx"))
-            raise AsrError(f"本地 ASR 子进程启动失败（退出码 {code}）：{tail}")
+            raise AsrError(f"本地 ASR 子进程启动失败（退出码 {code}）：{_exit_hint(code)}{tail}")
 
         while time.monotonic() < deadline:
             try:
@@ -428,7 +475,7 @@ class AsrSession:
             code = proc.poll()
             tail = "".join(self._stderr_tail[-5:]).strip()
             self._kill()
-            raise AsrError(f"本地 ASR 子进程提前退出（退出码 {code}）：{tail}")
+            raise AsrError(f"本地 ASR 子进程提前退出（退出码 {code}）：{_exit_hint(code)}{tail}")
         try:
             reply = json.loads(line)
         except json.JSONDecodeError as exc:

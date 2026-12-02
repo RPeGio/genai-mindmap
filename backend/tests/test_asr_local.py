@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import array
+import os
 import random
 import struct
 import threading
@@ -663,3 +664,151 @@ def test_model_dir_env_is_honoured(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_vad_env_overrides_the_derived_path(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MINDMAP_ASR_VAD_MODEL", "/custom/vad.onnx")
     assert asr_local.vad_model_path() == "/custom/vad.onnx"
+
+
+# ------------------------------------------------------- 2b 子进程的环境与死因
+
+
+def test_blas_threads_are_pinned_in_the_child_environment() -> None:
+    """子进程必须拿到钉死的 BLAS 线程数，不能让它按核数开。
+
+    2026-12-02 实测：24 核开发机上默认线程数 + `RLIMIT_AS 1200 MB` → onnxruntime
+    里的 OpenBLAS 报 `Memory allocation still failed after 10 retries, giving up.`
+    子进程 `ready` 之后立刻退出码 1，父进程只看到"提前退出"，第一反应是模型坏了。
+    钉成 1 之后同一个请求 1.2 s 转完。
+    """
+    saved = {name: os.environ.get(name) for name in asr_local._THREAD_ENVS}
+    try:
+        env = asr_local._child_env()
+        for name in asr_local._THREAD_ENVS:
+            assert env[name] == str(asr_local.BLAS_THREADS), f"{name} 没有被钉住"
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+def test_child_env_inherits_instead_of_replacing() -> None:
+    """`env=` 传的是整份环境，所以父进程拿到的路径必须在里面。
+
+    换成 `env={"OPENBLAS_NUM_THREADS": "1"}` 这种最小集合，子进程就找不到
+    `PATH` 与 `LD_LIBRARY_PATH`，sherpa-onnx 的动态库加载会挂在一个和线程数
+    毫无关系的地方。
+    """
+    monkeypatch_key = "MINDMAP_TEST_INHERIT_MARKER"
+    os.environ[monkeypatch_key] = "keep-me"
+    try:
+        assert asr_local._child_env().get(monkeypatch_key) == "keep-me"
+        assert "PATH" in asr_local._child_env()
+    finally:
+        os.environ.pop(monkeypatch_key, None)
+
+
+def test_the_threads_argument_matches_the_pinned_count() -> None:
+    """`--threads` 与 BLAS 线程数必须同源，否则改一个漏一个。"""
+    import inspect
+
+    source = inspect.getsource(asr_local.AsrSession._spawn)
+    assert '"--threads", str(BLAS_THREADS)' in source
+
+
+class _StagedStderr:
+    """前几行立刻给，之后一直阻塞到 `release()`——用来把"ready 之后"钉成确定顺序。
+
+    `io.StringIO` 太快：读线程可能在 `drained.set()` 之前就把最后一行也读完了，
+    于是"ready 之后还记不记尾巴"这件事测不出来（旧代码上照样绿）。这里让第三行
+    必须等主线程看到 ready 之后才放出来。
+    """
+
+    def __init__(self, early: list[str], late: str):
+        self._early = list(early)
+        self._late = late
+        self._release = threading.Event()
+
+    def release(self) -> None:
+        self._release.set()
+
+    def readline(self) -> str:
+        if self._early:
+            return self._early.pop(0)
+        if not self._release.wait(timeout=5):
+            return ""
+        if self._late:
+            line, self._late = self._late, ""
+            return line
+        return ""
+
+    def close(self) -> None:  # `_kill()` 会关三个流
+        pass
+
+
+def test_the_stderr_tail_keeps_growing_after_ready() -> None:
+    """`ready` 之后 stderr 仍要进尾巴。
+
+    旧实现把"不再往队列堆"写成了"整段丢弃"，于是子进程在 `ready` 之后崩溃时，
+    父进程手上只有 `starting`/`ready` 两行——真正的死因（实测是 OpenBLAS 那行）
+    被吞掉，报出来的是"退出码 1"，看不出为什么。
+    """
+    import json as _json
+
+    session = asr_local.AsrSession()
+    saved_missing = asr_local._missing_reason
+    saved_popen = asr_local.subprocess.Popen
+    asr_local._missing_reason = lambda: None
+    dead = "OpenBLAS error: Memory allocation still failed after 10 retries, giving up.\n"
+
+    proc = FakeProc()
+    staged = _StagedStderr(
+        [_json.dumps({"event": "starting"}) + "\n",
+         _json.dumps({"event": "ready", "load_seconds": 3.5}) + "\n"],
+        dead)
+    proc.stderr = staged
+
+    asr_local.subprocess.Popen = lambda *_a, **_kw: proc  # type: ignore[assignment]
+    try:
+        session._proc = session._spawn()   # ready 已到，这一路算成功
+        staged.release()                   # 现在才吐出那行死因
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if any("OpenBLAS" in line for line in session._stderr_tail):
+                break
+            time.sleep(0.01)
+        assert any("OpenBLAS" in line for line in session._stderr_tail), \
+            f"ready 之后的 stderr 没进尾巴：{session._stderr_tail}"
+
+        # 子进程死了之后报错要把这行原话带出来。**`poll()` 第一次必须仍报"活着"**：
+        # `_request` 开头拿它判要不要重新 `_spawn()`，而 `_spawn` 一进来就
+        # `self._stderr_tail = []`——一上来就报死，测到的会是"重启清尾巴"，
+        # 不是"死因没被记下来"。所以让它在真正的读取分支里才报退出码。
+        import io
+
+        calls = {"n": 0}
+        real_poll = proc.poll
+
+        def poll_after_the_first_probe():
+            calls["n"] += 1
+            return None if calls["n"] == 1 else 1
+
+        proc.poll = poll_after_the_first_probe  # type: ignore[method-assign]
+        proc.stdout = io.StringIO("")
+        try:
+            with pytest.raises(AsrError) as caught:
+                session._request({"id": "x", "pcm_b64": ""}, timeout=2)
+        finally:
+            proc.poll = real_poll  # type: ignore[method-assign]
+        assert "OpenBLAS" in str(caught.value), str(caught.value)
+        assert "内存" in str(caught.value), str(caught.value)
+    finally:
+        asr_local.subprocess.Popen = saved_popen  # type: ignore[assignment]
+        asr_local._missing_reason = saved_missing
+
+
+def test_exit_hint_does_not_swallow_the_tail() -> None:
+    """提示是**前置**的一句话，原始尾巴要原样留着。"""
+    assert "内存" in asr_local._exit_hint(1)
+    assert "MINDMAP_ASR_MIN_FREE_MB" in asr_local._exit_hint(3)
+    assert "fetch-asr-models" in asr_local._exit_hint(4)
+    assert asr_local._exit_hint(0) == ""
+    assert asr_local._exit_hint(None) == ""
