@@ -514,9 +514,18 @@ def _parse_unstamped(kind: SourceKind, filename: str | None, raw: bytes) -> Sour
                       status="parsed")
 
     if kind is SourceKind.audio:
-        try:
-            return transcribe_audio(filename, raw)
-        except AsrError as exc:
-            raise NotSupportedSource(str(exc)) from exc
+        # **与 Docling 共用同一把锁**：本地 ASR 常驻时占 363 MB、转写时吃满半个核
+        # （2C2G 实测 RTF 0.116，被占核时 0.308）。既然两者都吃的是这台机器仅有的
+        # 内存与 CPU，让它们排队比让它们并行更划算——并行不会更快，只会把两个大
+        # 峰值叠成一个必然 OOM 的峰值（详细数字见 `docs/ASR-2C2G-FEASIBILITY.md`）。
+        #
+        # 云端路径其实不需要这把锁（那边只是等 HTTP 响应，本地不吃内存），但开关
+        # 是运行期读的，锁放在分岔之外一处更不容易漏——关着时多等的只是别的解析
+        # 请求，本来就该排队。
+        with _parse_lock:
+            try:
+                return transcribe_audio(filename, raw)
+            except AsrError as exc:
+                raise NotSupportedSource(str(exc)) from exc
 
     raise NotSupportedSource(f"未知来源类型：{kind}")

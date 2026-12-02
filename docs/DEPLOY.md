@@ -54,7 +54,13 @@ MINDMAP_SOFFICE_CMD="C:\Program Files\LibreOffice\program\soffice.exe"   # Windo
 | `MINDMAP_LLM_MODEL` | — | 模型名，由服务商决定。当前线上用 `z-ai/glm-5.3-flash`（经 `https://api.commandcode.ai/provider/v1`），先前用 `deepseek-flash`。**可被设置面板覆盖** |
 | `MINDMAP_PG_DSN` | 一条完整连接串，缺省 `postgresql:///mindmaps?host=/var/run/postgresql`（走本机 Unix socket） | PostgreSQL 连接串，**原 `MINDMAP_DB_PATH`（SQLite 文件路径）已废除**。不拆成 `MINDMAP_PG_HOST/PORT/DB/USER/PASSWORD` 五个变量：拆开就要处理"配了三个漏了两个"的半配置，而 psycopg 的 DSN 本来就能表达全部组合。改名不只是换个地址：cookie 签名密钥从这条串派生，所以升级后所有既有会话失效一次——这是预期行为，不是 bug，写进发布说明 |
 | `MINDMAP_SOFFICE_CMD` | 自动探测 | 可选，LibreOffice 可执行文件路径 |
-| `DASHSCOPE_API_KEY` | — | 语音转写用。阿里云百炼控制台创建，`sk-` 开头 |
+| `DASHSCOPE_API_KEY` | — | 云端语音转写用。阿里云百炼控制台创建，`sk-` 开头。**本地模式不需要它** |
+| `MINDMAP_ASR_LOCAL` | `0`（关，走云端） | 改成本机转写（SenseVoice + Silero VAD）。见第 6 节 |
+| `MINDMAP_ASR_MODEL_DIR` | `/var/lib/genai-mindmap/asr-models/sense-voice` | 识别器目录，需含 `model.int8.onnx` + `tokens.txt`。`fetch-asr-models.sh` 装到这个名字**固定**的子目录里（换模型只换目录里的文件，路径不变） |
+| `MINDMAP_ASR_VAD_MODEL` | `/var/lib/genai-mindmap/asr-models/silero_vad.onnx`（**模型根目录**下，不在 `sense-voice/` 里） | 切句用的 VAD 模型 |
+| `MINDMAP_ASR_LANGUAGE` | `auto` | 识别语言。模型是 zh/en/ja/ko/yue 五语种，`auto` 自动判；只收中文时钉 `zh` 略快，钉死会让英文/日文段落按中文解码 |
+| `MINDMAP_ASR_IDLE_SECONDS` | `120` | 子进程空闲多久后退出、把 390 MB 还回去。`0` = 永不退出 |
+| `MINDMAP_ASR_MIN_FREE_MB` | `512` | 可用内存低于此值就拒绝转写（子进程里另有一道看门狗） |
 | `MINDMAP_NLI_ENABLED` | 空（关） | 引用核验的第三层（语义蕴含打分）。需同时配 `MINDMAP_NLI_MODEL_DIR` |
 | `MINDMAP_NLI_MODEL_DIR` | — | 含 `model.onnx` / `tokenizer.json` / `config.json` 的目录 |
 | `MINDMAP_NLI_MIN_FREE_MB` | `300` | 可用内存低于此值就不加载模型（仅 Linux 可检测） |
@@ -126,9 +132,14 @@ MINDMAP_SOFFICE_CMD="C:\Program Files\LibreOffice\program\soffice.exe"   # Windo
 
 ## 6. 语音输入（F07）
 
-走阿里云百炼的 **Qwen-Audio-ASR**（`qwen-audio-3.1-asr-flash`），不在部署机上跑本地模型。
+默认走阿里云百炼的 **Qwen-Audio-ASR**（`qwen-audio-3.1-asr-flash`）；设置
+`MINDMAP_ASR_LOCAL=1` 后改在本机跑 **SenseVoice + Silero VAD**，不再出网。
 
-**为什么选这个接口**：一次同步调用同时返回文本、句级时间戳和词级时间戳。之前用过 ISI 的「一句话识别」，只有整段文本、没有句子边界，节点无法指回「这句话在录音的第几秒」。同批音频实测：
+**为什么默认是云端**：本地路径在 2C2G 上峰值 390 MB，还要和 Docling 抢同一把解析锁。
+这不是"能不能跑"的问题（实测能，见 `ASR-2C2G-FEASIBILITY.md`），而是"这台机器上
+值不值得长期占一份内存"——所以开关默认关，由运维看着 `/api/health` 决定。
+
+**云端的理由**：一次同步调用同时返回文本、句级时间戳和词级时间戳。之前用过 ISI 的「一句话识别」，只有整段文本、没有句子边界，节点无法指回「这句话在录音的第几秒」。同批音频实测：
 
 | | 一句话识别 | Qwen-Audio-ASR |
 |---|---|---|
@@ -137,16 +148,36 @@ MINDMAP_SOFFICE_CMD="C:\Program Files\LibreOffice\program\soffice.exe"   # Windo
 | 单次时长上限 | 60 秒 | **300 秒** |
 | 句子/词时间戳 | 无 | **有** |
 
-**不用本地模型的理由**：`sherpa-onnx` 的 paraformer-zh-small（78 MB）在 2C2G 上常驻 143 MB、短音频 RTF 0.013，但吃不下长输入——33.8 秒整段 CER 86.4%，60 秒直接返回空串并抛 onnxruntime Reshape 错误，只能处理 10 秒以内的片段。
+**当年不用本地模型的理由，现在只对 paraformer 成立**：`sherpa-onnx` 的
+paraformer-zh-small（78 MB）在 2C2G 上常驻 143 MB、短音频 RTF 0.013，但吃不下长输入
+——33.8 秒整段 CER 86.4%，60 秒直接返回空串并抛 onnxruntime Reshape 错误，只能处理
+10 秒以内的片段。换成 SenseVoice + Silero VAD 之后这条路是通的：1 小时音频 CER 0、
+RTF 0.116（`docs/ASR-2C2G-FEASIBILITY.md`）。**所以"项目没本地 ASR"不等于"本地 ASR
+不行"，是那一代模型不行。**
 
 ### 开通与凭证
 
-1. 打开[百炼控制台](https://modelstudio.console.aliyun.com) → 创建 **API Key**（`sk-` 开头）
-2. 填进环境变量 `DASHSCOPE_API_KEY`
+**云端**：打开[百炼控制台](https://modelstudio.console.aliyun.com) → 创建 **API Key**（`sk-` 开头），填进环境变量 `DASHSCOPE_API_KEY`。只需要这一个变量，缺了语音上传返回 422 并指明变量名。不需要 AccessKey，也不需要 Appkey——这套接口用 Bearer Token 鉴权。老域名 `dashscope.aliyuncs.com` 可直接用，不必迁到带 Workspace ID 的新域名。
 
-只需要这一个变量，缺了语音上传返回 422 并指明变量名。不需要 AccessKey，也不需要 Appkey——这套接口用 Bearer Token 鉴权。
+**本地**（三步，模型是数据不是依赖，所以分两处）：
 
-老域名 `dashscope.aliyuncs.com` 可直接用，不必迁到带 Workspace ID 的新域名。
+```bash
+sudo bash deploy/install.sh --with-local-asr   # 或单独：sudo bash deploy/setup-python.sh --with-local-asr
+sudo bash deploy/fetch-asr-models.sh           # 228 MB + 0.6 MB，带 md5 校验
+# 然后把 /etc/genai-mindmap/env 里的 MINDMAP_ASR_LOCAL 改成 1，重启，验 /api/health
+```
+
+`--with-local-asr` **只装依赖和模型，不会顺手打开开关**。
+
+开没开、开成没有，看 `/api/health` 的 `asr_local`：
+
+| 值 | 含义 |
+|---|---|
+| `off` | 开关关，走云端 |
+| `ready` | 开关开，依赖与模型都在 |
+| `missing_dependency` | 开关开着但缺东西。**这一档存在的全部理由**：`setup-python.sh` 在换 Python 版本时会 `rm -rf` 重建 venv 只装 `requirements.txt`，sherpa-onnx 就静默没了；没有这个字段时那件事只能翻日志，而界面上"开了开关还是走云端"和"转写失败"长得一样 |
+
+换 Python 版本后重装一次即可：`sudo bash deploy/setup-python.sh --with-local-asr`。
 
 ### 时长边界（实测）
 
@@ -164,11 +195,16 @@ MINDMAP_SOFFICE_CMD="C:\Program Files\LibreOffice\program\soffice.exe"   # Windo
 
 ### 成本
 
-按 token 计费，北京地域原价输入 0.113 / 输出 0.382 美元每百万 token。实测 60 秒音频约 0.00091 元，8.5 秒约 0.00014 元。双声道且两路内容不同时会识别两路，成本翻倍；两路完全相同时后端只识别一路，不翻倍。
+**云端**：按 token 计费，北京地域原价输入 0.113 / 输出 0.382 美元每百万 token。实测 60 秒音频约 0.00091 元，8.5 秒约 0.00014 元。双声道且两路内容不同时会识别两路，成本翻倍；两路完全相同时后端只识别一路，不翻倍。
+
+**本地**：不花钱，换成占用这台机器的 CPU。RTF 0.116 意味着 10 分钟录音要跑约 70 秒的 CPU；
+同时说话的双声道会跑两趟。那段时间里 Docling 解析排在同一把锁后面（见第 5 节的内存账）。
 
 ### 隐私
 
-录音会上传到阿里云做转写。教育场景若涉及学生发言，需要在上传前取得同意，并确认数据留存策略。
+**云端**：录音会上传到阿里云做转写。教育场景若涉及学生发言，需要在上传前取得同意，并确认数据留存策略。
+
+**本地**：录音不出机器。这是 `MINDMAP_ASR_LOCAL` 除了省钱之外的第二个理由——涉未成年人的课堂录音在很多学校是"能本地就别上云"的。
 
 ## 7. 引用核验（可选，默认关闭）
 
@@ -210,7 +246,7 @@ quantize_dynamic('model.onnx', 'model.int8.onnx', weight_type=QuantType.QInt8)
 
 导出后 `model.int8.onnx` 98.3 MB，配合 `tokenizer.json` 和 `config.json` 放进 `MINDMAP_NLI_MODEL_DIR`。注意 **`id2label` 顺序各模型不同**（mobilebert 是 `0=ENTAILMENT`，Erlangshen 是 `0=CONTRADICTION`），代码从 `config.json` 读，写死会整体错位。
 
-2C2G 上的账：后端基线约 350 MB + NLI 140 MB ≈ 490 MB，语音转写峰值 250 MB 与之不同时发生，2 GB 内存够用。**这一笔里没有 PostgreSQL**：它迁出进程之后是独立进程，空闲 45 MB、池预热 67 MB、8 线程写压测 168 MB（第 5 节有实测三档），所以要按"490 + 67 ≈ 560 MB"这类常态来留余量，而不是继续按 490 MB 算。
+2C2G 上的账：后端基线约 350 MB + NLI 140 MB ≈ 490 MB，语音转写与之不同时发生，2 GB 内存够用。**语音转写那一笔分两档**：云端路径峰值约 250 MB（WAV 解码 + 切片 + httpx 缓冲），本地路径峰值 **390 MB**（模型 330 MB + 解完的音频，1 小时流式实测 `ru_maxrss` 393.6 MB）——本地那档还与 Docling 共用同一把 `_parse_lock`，所以两者互斥而不是叠加。**这一笔里没有 PostgreSQL**：它迁出进程之后是独立进程，空闲 45 MB、池预热 67 MB、8 线程写压测 168 MB（第 5 节有实测三档），所以要按"490 + 67 ≈ 560 MB"这类常态来留余量，而不是继续按 490 MB 算。
 
 ## 8. 启动
 
