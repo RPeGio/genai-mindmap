@@ -34,8 +34,6 @@ const props = defineProps<{
   modeTone: string;
   nodeCount: number;
   sideOpen: boolean;
-  /** 开发期的布局示例（生产构建传空数组）。 */
-  samples: { id: string; label: string }[];
 }>();
 
 const emit = defineEmits<{
@@ -49,7 +47,6 @@ const emit = defineEmits<{
   importDone: [count: number];
   export: [format: ExportFormat];
   updateExport: [format: ExportFormat | ''],
-  loadSample: [id: string];
   toggleSide: [];
   togglePrefs: [];
   prefsOpen: [value: boolean];
@@ -402,22 +399,7 @@ function onExportChange(event: Event): void {
       </div>
 
       <!--
-        布局示例：五张预置图，点开直接换画布。只有开发版有（生产构建传空数组）。
-        它们**不是**用户动作，所以不给小标题、不给独立分段——留一个"布局示例"标签
-        就等于在抽屉里写一句只有开发者看得懂的说明。压成一行无边框小字，接在状态
-        之后：找得到，但不抢注意力。
-      -->
-      <div v-if="props.samples.length" class="more-row drawer-samples">
-        <button
-          v-for="item in props.samples"
-          :key="item.id"
-          type="button"
-          class="more-link"
-          @click="emit('loadSample', item.id)"
-        >{{ item.label }}</button>
-      </div>
-
-      <!-- 账号：收成一折。low 频率的动作常驻展开时，一屏 320 宽里那行"登录后导图
+        账号：收成一折。low 频率的动作常驻展开时，一屏 320 宽里那行"登录后导图
            保存到自己名下"会和历史上两段抢注意力，而用户此刻要做的是打开一张图。
 
            标签要留着。上面那段虽然也叫「账号」，但那是**列表分段**（"我存了哪几张"），

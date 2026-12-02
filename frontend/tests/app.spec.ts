@@ -102,6 +102,9 @@ function agentUrls(mock: ReturnType<typeof vi.fn>): string[] {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  // `?sample=` 那条用例会改地址栏；jsdom 的 location 在整个文件里是共享的，
+  // 不还原就会让后面的用例挂载时就装进一张示例图。
+  history.replaceState({}, '', '/');
 });
 
 describe('App', () => {
@@ -199,20 +202,21 @@ describe('App', () => {
       expect(wrapper.get('[role="status"]').text()).toContain('模型返回超时'));
   });
 
-  it('开发期示例按钮不经过后端就能装载导图', async () => {
+  it('开发期示例走地址栏 ?sample=，不经过后端就能装载导图', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (isPrefsRequest(url)) return prefsReply(url);
       return streamReply([]);
     });
     vi.stubGlobal('fetch', fetchMock);
+    history.replaceState({}, '', '/?sample=single');
     const wrapper = mountApp();
-
-    await vi.waitFor(() => expect(buttonByText(wrapper, '单节点')).toBeTruthy());
-    await buttonByText(wrapper, '单节点').trigger('click');
+    // 示例模块是动态 import 进来的，要多等一拍才落到画布。
+    await vi.waitFor(() => expect(useMindMapStore().content).not.toBeNull());
 
     // 示例装载走的是本地 `dev/samples`，一条生成/保存请求都不该有。
-    expect(agentUrls(fetchMock)).toEqual([]);    expect(wrapper.text()).toContain('1 个节点');
+    expect(agentUrls(fetchMock)).toEqual([]);
+    expect(wrapper.text()).toContain('1 个节点');
     expect(wrapper.text()).toContain('演示模式');
   });
 
@@ -229,9 +233,9 @@ describe('App', () => {
     }) as unknown as Response);
     vi.stubGlobal('fetch', fetchMock);
     const wrapper = mountApp();
-
-    await vi.waitFor(() => expect(buttonByText(wrapper, '单节点')).toBeTruthy());
-    await buttonByText(wrapper, '单节点').trigger('click');
+    // 画布上先有一张图（内容从哪里来与本条无关，直接注入，不依赖开发期的示例入口）。
+    useMindMapStore().preview({ title: '单节点', root: { id: 's', label: '单节点', children: [] } }, 'right');
+    await wrapper.vm.$nextTick();
     await buttonByText(wrapper, '保存').trigger('click');
 
     await vi.waitFor(() =>
@@ -252,9 +256,8 @@ describe('App', () => {
       }),
     })) as unknown as typeof fetch);
     const wrapper = mountApp();
-
-    await vi.waitFor(() => expect(buttonByText(wrapper, '单节点')).toBeTruthy());
-    await buttonByText(wrapper, '单节点').trigger('click');
+    useMindMapStore().preview({ title: '单节点', root: { id: 's', label: '单节点', children: [] } }, 'right');
+    await wrapper.vm.$nextTick();
 
     const titleInput = wrapper.get('#title');
     (titleInput.element as HTMLInputElement).focus();
@@ -669,12 +672,14 @@ describe('版本徽章', () => {
     expect(wrapper.text()).not.toContain('vv0.4.7');
   });
 
-  it('本机 dev 版原样显示 dev', async () => {
+  it('dev 版不显示徽章：那是开发机的内部标识，用户看到只会以为坏了', async () => {
     stubHealth({ status: 'ok', version: 'dev' });
     const wrapper = mountApp();
     await flushPromises();
 
-    expect(wrapper.text()).toContain('dev');
+    // 顶栏里出现 `dev` 只可能是徽章，正文不会有这个词。
+    expect(wrapper.find('header').text()).not.toContain('dev');
+    expect(wrapper.text()).not.toContain('· dev');
   });
 
   it('后端连不上时不显示徽章，也不额外报错', async () => {

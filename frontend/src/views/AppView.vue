@@ -200,11 +200,15 @@ let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 /** 后端自报的版本号（线上是 tag，本机是 dev）；拉不到就是空串。 */
 const appVersion = ref('');
 
-/** 标题旁那个小徽章：tag 自带 `v` 前缀，别显示成 `vv0.4.7`；dev 就写 dev。 */
+/**
+ * 版本号：tag 自带 `v` 前缀，别显示成 `vv0.4.7`。
+ *
+ * `dev` 不进界面——它是开发机的内部标识，用户看到那三个字母只会以为哪里坏了。
+ * 线上那个 tag 是要显示的：用户报问题时"我这是 v0.4.7"才有用。
+ */
 const versionLabel = computed(() => {
   const raw = appVersion.value.trim();
-  if (!raw) return '';
-  if (raw === 'dev') return 'dev';
+  if (!raw || raw === 'dev') return '';
   return /^v/i.test(raw) ? raw : `v${raw}`;
 });
 
@@ -222,24 +226,19 @@ function flash(
   }, ms);
 }
 
-// 开发期示例选择器：只在 dev 服务器下加载，生产构建里这段会被整体去掉。
-const samples = ref<{ id: string; label: string }[]>([]);
+// 开发期示例：只在 dev 服务器下按需加载，生产构建里这段会被整体去掉。
+// 入口只有地址栏的 `?sample=<id>` —— 抽屉里那排按钮已经撤掉，它属于开发期残留，
+// 用户读到「单节点 / 向右 / 向左」只会以为这是某个自己要用的功能。
 let sampleMaps: SampleMap[] = [];
 
 if (import.meta.env.DEV) {
   void import('../dev/samples').then(mod => {
     sampleMaps = mod.SAMPLE_MAPS;
-    samples.value = mod.SAMPLE_MAPS.map(({ id, label }) => ({ id, label }));
     // 方便复现与截图：地址栏加 ?sample=down 就直接装那个示例。
     const wanted = new URLSearchParams(window.location.search).get('sample');
     const initial = sampleMaps.find(item => item.id === wanted);
     if (initial) store.preview(initial.content, initial.direction);
   });
-}
-
-function loadSample(id: string) {
-  const found = sampleMaps.find(item => item.id === id);
-  if (found) store.preview(found.content, found.direction);
 }
 
 const selected = computed(() => store.selectedNode);
@@ -1608,7 +1607,6 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
         :mode-tone="modeTone"
         :node-count="store.nodeCount"
         :side-open="sideOpen"
-        :samples="samples"
         @close="historyOpen = false"
         @save="saveNow"
         @new-map="newMap"
@@ -1618,7 +1616,6 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
         @library="openLibrary"
         @export="onExportFromDrawer"
         @update-export="value => exportChoice = value"
-        @load-sample="loadSample"
         @toggle-side="toggleSide"
         @prefs-open="value => prefsOpen = value"
       />

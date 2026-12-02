@@ -1,4 +1,4 @@
-﻿import { flushPromises, mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -68,7 +68,6 @@ function mountDrawer() {
       modeTone: '',
       nodeCount: 0,
       sideOpen: false,
-      samples: [],
     },
     // 三个子组件各自会发请求；这一块只关心历史列表那一截。
     global: {

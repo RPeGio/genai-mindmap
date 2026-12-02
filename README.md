@@ -241,7 +241,7 @@ frontend/src/
   api/                 fetch 封装 + ApiError、types.ts（手写镜像）、schema.d.ts（生成，勿手改）、contract-check.ts
   components/          AgentPanel / HistoryDrawer / EditLedger / AliasResolver / SourceInputs / RecordButton …
   sources/ audio/      输入侧常量与校验、浏览器录音（16kHz WAV）
-  demo/ dev/           生产也带的三张预置导图、仅 `npm run dev` 加载的布局示例
+  demo/ dev/           生产也带的三张预置导图、仅 `npm run dev` 加载的布局示例（`?sample=` 进）
   tests/               前端用例（规模现跑：`npm test`）
 ```
 
