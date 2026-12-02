@@ -75,8 +75,16 @@ BACKEND = pathlib.Path(__file__).resolve().parents[1]
 TREES = BACKEND / "data" / "acc_trees"
 ACC_SAMPLES = BACKEND / "scripts" / "acc_samples.json"
 DEFAULT_DATA = BACKEND / "data" / "training" / "preferences.jsonl"
-DEFAULT_ADAPTERS = BACKEND / "data" / "finetune" / "adapters"
-DEFAULT_OUT = BACKEND / "data" / "finetune" / "ab"
+#: 微调产物（权重 / adapter / 读数）都在**仓库根的 `data/finetune/`**，不在
+#: `backend/data/` 下。两个默认值必须同源：`--model` 早就是 `BACKEND.parent`，
+#: 而 adapter 那一行原先是 `BACKEND`——于是默认跑法去找
+#: `backend/data/finetune/adapters/lora-clean/adapter.pt`，那里什么都没有，
+#: 脚本会**静默跳过每个 lora 组**并输出一张只有基线的表。这条不是风格问题：
+#: 跳过时打印的是 `跳过 lora-clean：… 不存在`，混在一屏 `Loading weights` 里，
+#: 看起来像"这组没训过"，而不像"路径配错了"。（2026-12-01 修）
+FINETUNE_ROOT = BACKEND.parent / "data" / "finetune"
+DEFAULT_ADAPTERS = FINETUNE_ROOT / "adapters"
+DEFAULT_OUT = FINETUNE_ROOT / "ab"
 
 #: 与 `scripts/train_preference_lora.py::SYSTEM_PROMPT` **逐字相同**。两份必须一样，
 #: 否则"训的是这个任务、量的是另一个任务"。`tests/test_training_finetune.py` 钉这一条。
@@ -145,6 +153,7 @@ def score(pairs: list[dict], musts: dict[str, list[str]]) -> dict:
     novel = []
     must_hit = must_total = 0
     noisy = empty = over16 = 0
+    paren_before = paren_after = 0
     for row in pairs:
         after = row["after"]
         if not after.strip():
@@ -157,6 +166,14 @@ def score(pairs: list[dict], musts: dict[str, list[str]]) -> dict:
             over16 += 1
         if _NOISE.search(after):
             noisy += 1
+        # ★ `paren` 是"过拟合到最新一条"的定向读法：第 4 条偏好样本（`event_id` 1128）
+        # 教的动作是**加括号**（`后端可调用 agent 循环 → …（ensure_finish_re 校验）`），
+        # 方向与前三条相反。若某一步训完括号率跳起来，那就是模型学了"最新那条"，
+        # 而不是学了"删修饰"。这是本实验里唯一一个字面可查的定向信号。
+        if "（" in row["before"] or "(" in row["before"]:
+            paren_before += 1
+        if "（" in after or "(" in after:
+            paren_after += 1
         for word in musts.get(row["sample"], []):
             if word in row["before"]:
                 must_total += 1
@@ -172,10 +189,45 @@ def score(pairs: list[dict], musts: dict[str, list[str]]) -> dict:
         "must_total": must_total,
         "noise_rate": round(noisy / len(pairs), 4),
         "empty_rate": round(empty / len(pairs), 4),
+        "paren_rate_before": round(paren_before / len(pairs), 4),
+        "paren_rate_after": round(paren_after / len(pairs), 4),
         "over16_rate_before": round(sum(1 for n in before_chars
                                         if n > GENERATED_LABEL_MAX_CHARS) / len(pairs), 4),
         "over16_rate_after": round(over16 / len(pairs), 4),
     }
+
+
+#: 按 label 长度分桶。**为什么不按"改动类型"分桶**：本轮实测过一遍，训练样本那三种
+#: 删法在 1133 个 held-out label 上的字面覆盖率是 **11 条（0.97%）**——`以…`开头 2 条、
+#: 含`、`9 条、含`是…的`0 条。按字面类型分桶会得到三个空桶，那条曲线画不出来。
+#: 改按长度分，理由是模型学到的规律直接作用在长度上（§9 的读数：它学到的是"删掉
+#: 约一半"，而"删一半"的后果随原文变长而加剧），而且它覆盖 100% 的 label。
+LEN_BUCKETS = (("short", 0, 6), ("mid", 7, 12), ("long", 13, 10 ** 6))
+
+
+def label_bucket(label: str) -> str:
+    size = len(label)
+    for name, low, high in LEN_BUCKETS:
+        if low <= size <= high:
+            return name
+    return "long"
+
+
+def score_by_bucket(pairs: list[dict], musts: dict[str, list[str]],
+                    key) -> dict[str, dict]:
+    """按 `key(before)` 分组再算一遍 `score`。**每组都报桶里的 n**：桶太小的时候
+
+    读数不是"差"，是"测不出来"——把 n=2 的桶和 n=600 的桶并排放在一张表里而不标 n，
+    是这类实验最常见的假读数来源。
+    """
+    buckets: dict[str, list[dict]] = {}
+    for row in pairs:
+        buckets.setdefault(key(row["before"]), []).append(row)
+    return {name: score(rows, musts) for name, rows in sorted(buckets.items())}
+
+
+def paren_bucket(label: str) -> str:
+    return "paren" if ("（" in label or "(" in label) else "plain"
 
 
 #: 统计量用的 z 与 `app/memory/training.py::Z_95` 同一个数。不 import 那个模块：
@@ -290,6 +342,87 @@ def _inject(torch, model, adapter_path: pathlib.Path, rank: int, alpha: float) -
           f"rank {rank} / alpha {alpha}）", flush=True)
 
 
+def retain_probe(torch, tokenizer, model, device, rows: list[dict], *,
+                 batch: int, max_new_tokens: int) -> list[dict]:
+    """让当前 adapter **复述训练样本**：这是"灾难性遗忘"的直接读数。
+
+    ## 为什么不用"只靠第 1 条能覆盖的那部分 held-out"
+
+    那是这一问最自然的判法，而它在本仓库的数据上**不可执行**：实测 1133 个 held-out
+    label 里落在训练样本那三种删法字面形式内的只有 **11 条（0.97%）**——`以…`开头 2 条、
+    含`、`9 条、含`是…的`0 条。拿 2 条 label 去判"第 1 条样本学到的东西还在不在"，
+    分辨率是 50pp/条，读不出任何东西。
+
+    所以判法换成 rehearse：**第 n 步训完后，模型还能不能吐出第 1..n-1 条的目标**。
+    这是标准遗忘测法，而且它不依赖评测集的覆盖——它直接问"参数里那件事还在不在"。
+    `kept` = 输出等于目标，`prefix` = 输出包含目标的前 4 个字（近似"还记得开头"）。
+    两个都给，因为 4 条样本的答案是"还能背出来"与"已经背不出了"之间的区别，
+    中间态用一个数会看不出方向。
+    """
+    prompts = []
+    from train_preference_lora import _prompt_of
+    for record in rows:
+        user, _ = _prompt_of(record)
+        prompts.append(_chat(torch, tokenizer, [{"role": "system", "content": SYSTEM_PROMPT},
+                                                {"role": "user", "content": user}]))
+    outs = _generate(torch, tokenizer, model, device, prompts, batch, max_new_tokens)
+    readings: list[dict] = []
+    for record, output in zip(rows, outs):
+        target = record.get("chosen") or ""
+        readings.append({
+            "event_id": record.get("event_id"),
+            "target": target,
+            "output": output,
+            "exact": output.strip() == target.strip(),
+            "prefix": bool(target[:4]) and target[:4] in output,
+            "len_ratio": round(len(output) / max(1, len(target)), 3),
+        })
+    return readings
+
+
+def report(out_dir: pathlib.Path, runners: pathlib.Path) -> int:
+    """把 `*.json` 里的读数排成曲线表。**不重跑模型**，只读已落盘的读数。
+
+    为什么要有这个模式：这一轮要判的是"逐条加样本，指标怎么走"，而每一步都是一次
+    独立的进程、独立的 adapter。没有一张按顺序排的表，那些 json 就是一堆散读数，
+    "曲线"只能靠人肉抄——抄错一个数，结论就反过来。
+    顺序按**文件名自然序**（`inc1…inc4` / `cum1…cum4`），不按 mtime：mtime 会随重跑变。
+    """
+    files = sorted(p for p in out_dir.glob("*.json")
+                   if p.stem != "paired" and not p.stem.endswith(".retain"))
+    if not files:
+        raise SystemExit(f"{out_dir} 下没有读数 json")
+    meta_cache: dict[str, dict] = {}
+    print("组             样本 更新  压缩率   must保留  新二字组  括号率  超16   字长")
+    print("-" * 84)
+    for path in files:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        row = payload.get("score") or {}
+        log_path = runners / path.stem.replace("lora-", "") / "train_log.json"
+        meta = {}
+        if log_path.exists():
+            meta = json.loads(log_path.read_text(encoding="utf-8"))
+            meta_cache[path.stem] = meta
+        must = row.get("must_kept")
+        novel = row.get("novel_bigram")
+        print(f"{path.stem:<14} {str(meta.get('samples', '-')):>5} "
+              f"{str(meta.get('updates', '-')):>5} "
+              f"{(row.get('compression') or float('nan')):>7.3f} "
+              f"{(must if must is not None else float('nan')):>9.3f} "
+              f"{(novel if novel is not None else float('nan')):>9.3f} "
+              f"{(row.get('paren_rate_after') or 0.0):>7.3f} "
+              f"{(row.get('over16_rate_after') or 0.0):>6.3f} "
+              f"{(row.get('mean_chars_after') or float('nan')):>6.2f}")
+        buckets = payload.get("by_len") or {}
+        if buckets:
+            pieces = " ".join(
+                f"{name}:{data.get('must_kept') if data.get('must_kept') is not None else 'na'}"
+                f"(n={data.get('labels')})"
+                for name, data in buckets.items())
+            print(f"{'':<14} 长度桶 must保留  {pieces}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="偏好数据的五种用法对照读数")
     parser.add_argument("--model", default=str(BACKEND.parent / "data" / "finetune"
@@ -302,7 +435,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--limit", type=int, default=0, help="只取前 N 个 label（抽样）")
     parser.add_argument("--batch", type=int, default=24)
     parser.add_argument("--max-new-tokens", type=int, default=16)
+    parser.add_argument("--retain-events", default="",
+                        help="逗号分隔的 event_id：对每个 lora 组额外跑一次"
+                             "「复述训练样本」（灾难性遗忘的直接读数）")
+    parser.add_argument("--fewshot-events", default="",
+                        help="fewshot4 组用哪几条样本当示例（逗号分隔 event_id）")
+    parser.add_argument("--report", action="store_true",
+                        help="只读已落盘的 json 打印曲线表，不加载模型")
     args = parser.parse_args(argv)
+
+    out_root = pathlib.Path(args.out)
+    if args.report:
+        return report(out_root, pathlib.Path(args.adapters).parent / "runs")
+
+    retain_ids = [int(part) for part in args.retain_events.replace(" ", "").split(",") if part]
+    fewshot_ids = [int(part) for part in args.fewshot_events.replace(" ", "").split(",") if part]
 
     groups = (["identity", "rule", "base", "fewshot", "lora-clean", "lora-all"]
               if args.group == "all" else [g.strip() for g in args.group.split(",") if g.strip()])
@@ -323,15 +470,35 @@ def main(argv: list[str] | None = None) -> int:
     print(f"评测单元：{len(items)} 个 label（{len({i['sample'] for i in items})} 棵树）")
 
     need_model = any(group not in ("identity", "rule") for group in groups)
+    retain_rows: list[dict] = []
+    if retain_ids and need_model:
+        from train_preference_lora import load_samples
+        retain_rows = load_samples(args.data, samples="all", only_events=retain_ids)
     spicy = {}  # 组名 -> 输出列表
+    retain_of: dict[str, list[dict]] = {}
     if need_model:
         torch, tokenizer, model, device = _load_model(args)
         print(f"基座 {args.model}（{device}）", flush=True)
-        examples: list[tuple[str, str]] = []
-        if "fewshot" in groups:
-            from train_preference_lora import _prompt_of, load_samples
-            for record in load_samples(args.data, samples="clean"):
-                examples.append(_prompt_of(record))
+        from train_preference_lora import _prompt_of, load_samples
+
+        example_cache: dict[str, list[tuple[str, str]]] = {}
+
+        def examples_for(group: str) -> list[tuple[str, str]]:
+            """`fewshot` = `clean` 那 3 条（历史口径）；`fewshot4` = `--fewshot-events` 那几条。
+
+            ★ 为什么需要 `fewshot4`：这一轮要判的是"4 条样本的三种用法"，而历史口径的
+            `fewshot` 只塞了 3 条。少了第 4 条（方向与前三相反的那条），"少样本提示"
+            与"微调"就不是同一批信息，两列的差里混了样本数。`fewshot4` 补上这一列。
+            """
+            if group not in example_cache:
+                if group == "fewshot4":
+                    if not fewshot_ids:
+                        raise SystemExit("fewshot4 需要 --fewshot-events 指定样本")
+                    rows = load_samples(args.data, samples="all", only_events=fewshot_ids)
+                else:
+                    rows = load_samples(args.data, samples="clean")
+                example_cache[group] = [_prompt_of(record) for record in rows]
+            return example_cache[group]
         for group in groups:
             if group == "rule":
                 continue
@@ -357,8 +524,8 @@ def main(argv: list[str] | None = None) -> int:
             for item in items:
                 user = USER_PROMPT.format(**{k: item[k] for k in
                                              ("map_title", "parent", "siblings", "label")})
-                if group == "fewshot":
-                    messages = _fewshot_messages(examples, user)
+                if group.startswith("fewshot"):
+                    messages = _fewshot_messages(examples_for(group), user)
                 else:
                     messages = [{"role": "system", "content": SYSTEM_PROMPT},
                                 {"role": "user", "content": user}]
@@ -366,6 +533,13 @@ def main(argv: list[str] | None = None) -> int:
             spicy[group] = _generate(torch, tokenizer, model, device, prompts,
                                      args.batch, args.max_new_tokens)
             print(f"  {group}: {len(spicy[group])} 条输出", flush=True)
+            if retain_rows:
+                # 复述探针必须在**同一个已加载的 adapter** 上跑：换一次模型就换了变量。
+                retain_of[group] = retain_probe(torch, tokenizer, model, device, retain_rows,
+                                                batch=args.batch,
+                                                max_new_tokens=args.max_new_tokens)
+                kept = sum(1 for row in retain_of[group] if row["exact"])
+                print(f"  {group}: 复述命中 {kept}/{len(retain_rows)}", flush=True)
 
     results: dict[str, dict] = {}
     pairs_of: dict[str, list[dict]] = {}
@@ -386,15 +560,23 @@ def main(argv: list[str] | None = None) -> int:
         results[group] = score(pairs, musts)
         (out_dir / f"{group}.json").write_text(
             json.dumps({"group": group, "limit": args.limit,
-                        "pairs": pairs, "score": results[group]},
+                        "pairs": pairs, "score": results[group],
+                        "by_len": score_by_bucket(pairs, musts, label_bucket),
+                        "by_paren": score_by_bucket(pairs, musts, paren_bucket)},
                        ensure_ascii=False, indent=2), encoding="utf-8")
 
-    print("\n组            单元  压缩率  新二字组  must保留  噪声  空  超16(前→后)")
+    for group, readings in retain_of.items():
+        (out_dir / f"{group}.retain.json").write_text(
+            json.dumps({"group": group, "readings": readings},
+                       ensure_ascii=False, indent=2), encoding="utf-8")
+
+    print("\n组            单元  压缩率  新二字组  must保留  噪声  空  括号(前→后)  超16(前→后)")
     for group, row in results.items():
         print(f"{group:<13} {row['labels']:>5} {row['compression']:>7.3f} "
               f"{(row['novel_bigram'] if row['novel_bigram'] is not None else float('nan')):>9.3f} "
               f"{(row['must_kept'] if row['must_kept'] is not None else float('nan')):>8.3f} "
               f"{row['noise_rate']:>6.3f} {row['empty_rate']:>4.3f} "
+              f"{row['paren_rate_before']:.3f}→{row['paren_rate_after']:.3f} "
               f"{row['over16_rate_before']:.3f}→{row['over16_rate_after']:.3f}")
 
     if "identity" in pairs_of and len(pairs_of) > 1:
@@ -410,13 +592,13 @@ def main(argv: list[str] | None = None) -> int:
                     continue
                 print(f"{group:<13} {metric:<14} {delta['mean']:>8.3f} "
                       f"{delta['sd']:>6.3f} {delta['min_delta']:>10.3f}")
-        report = out_dir / "paired.json"
-        report.write_text(json.dumps({
+        paired_path = out_dir / "paired.json"
+        paired_path.write_text(json.dumps({
             group: {metric: paired_delta(trees_of[group], trees_of["identity"], metric)
                     for metric in ("compression", "must_kept", "novel_bigram")}
             for group in pairs_of if group != "identity"},
             ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"\n树级配对差已存 {report}")
+        print(f"\n树级配对差已存 {paired_path}")
     return 0
 
 

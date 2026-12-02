@@ -56,7 +56,22 @@ python scripts/train_preference_lora.py --data data/training/preferences.jsonl \
 
 # 连噪声一起训（5 条），作为对照
 python scripts/train_preference_lora.py --samples all --out data/finetune/adapters/all
+
+# ★ 真增量：每一步从**上一个 adapter 继续**，只喂新到的那一条（3 轮/步）
+python scripts/train_preference_lora.py --only-events 1 --epochs 3 --out .../inc1
+python scripts/train_preference_lora.py --only-events 2 --epochs 3 \
+    --init-adapter .../inc1/adapter.pt --out .../inc2
+# 累积重训（对照组 B）：每步都从基座重来，但喂"前 N 条"
+python scripts/train_preference_lora.py --only-events 1,2,3 --epochs 3 --out .../cum3
+# 容量曲线：4 条种子扩到 40 条（手写扩增，只判容量，见 enlarge 的说明）
+python scripts/train_preference_lora.py --only-events 1,2,3,1128 --augment 40 \
+    --epochs 3 --out .../cap40
 ```
+
+`--init-adapter` 与 `--only-events` 是"一步步来"那一问的两个必要件：前者让第 N 步的
+起点是**上一个 adapter**（否则每一步都在重训），后者让第 N 步只喂**新到的那一条**
+（否则"样本总量在涨"与"增量学习"就混成了一个变量）。判据与读数见
+`docs/FINETUNE-VERDICT.md` §9。
 
 权重与 adapter 都落在 `data/` 下，`gitignore` 的 `data/` 已经盖住——**模型文件不进
 版本库**是本仓库的硬约束（2.9GB 的 safetensors 进一次就再也清不掉）。
@@ -64,9 +79,12 @@ python scripts/train_preference_lora.py --samples all --out data/finetune/adapte
 ## 两档样本：`clean` 与 `all`
 
 `--samples clean` 走 `NOISE_SHAPED` 这条判据（见 `app/memory/training.py`），只留
-"有语义的改动"；`--samples all` 全留。真库上这是 **3 比 5**——差的 2 条是验收脚本
-留下的痕迹（`新节点 → 验收改动-15-21-34`）。训完在 `measure_finetune_ab.py` 上量
-"多喂 2 条噪声会不会让输出变差"，比在文档里断言"合成数据危险"要有用。
+"有语义的改动"；`--samples all` 全留。真库上（2026-12-01 实测）这是 **3 比 6**——
+多出的 3 条都是 `event_before` 来源：1128 是"加括号"（方向与前三相反），1130/1131
+是同一处往返改了一次又改回来。★ 上一轮文档记的"5 条"是当时的快照，台账又长了；
+凡是要固定样本序列的实验都必须用 `--only-events` 钉住 `event_id`，不能用"前 N 条"。
+训完在 `measure_finetune_ab.py` 上量"多喂 3 条反向样本会不会让输出变差"，比在文档里
+断言"合成数据危险"要有用。
 """
 from __future__ import annotations
 
@@ -98,7 +116,8 @@ SYSTEM_PROMPT = (
 USER_PROMPT = "图标题：{map_title}\n父节点：{parent}\n同级：{siblings}\n原标题：{label}"
 
 
-def load_samples(path: str, *, samples: str) -> list[dict]:
+def load_samples(path: str, *, samples: str, only_events: list | None = None,
+                 also_from: list[str] | None = None) -> list[dict]:
     """读 JSONL。两档的分界不是"我觉得哪条干净"，而是管道自己已经记下的两件事：
 
       - `clean`：**只留 `rejected_source == "run_candidate"`** 的那几条。理由不是
@@ -110,9 +129,64 @@ def load_samples(path: str, *, samples: str) -> list[dict]:
     两档**都**先过 `training.is_noise_change`：占位符/标记形的改动不是"另一个方向的
     偏好"，它压根不是一次编辑（`新节点 → 验收改动-15-21-34`）。把它放在任何一档里
     都只会让对照实验多一个说不清来源的变量。
+
+    `only_events` 是增量训练用的选择器：真库的 JSONL 会随使用漂（这一轮从 4 条漂到
+    6 条），而"第 3 步训的到底是哪条"必须是常量。所以实验一律用 `event_id` 钉住序列，
+    而不是"前 N 条"——后者会在下一次导出后静默换掉样本。
     """
     from app.memory import training
 
+    rows: list[dict] = []
+    paths = [path] + list(also_from or [])
+    seen_ids: set = set()
+    for source in paths:
+        with open(source, encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                record = json.loads(line)
+                if record.get("event_id") in seen_ids:
+                    raise SystemExit(f"event_id 重复：{record.get('event_id')}（{source}）")
+                seen_ids.add(record.get("event_id"))
+                if training.is_noise_change(record.get("rejected", ""), record.get("chosen", "")):
+                    continue
+                if samples == "clean" and record.get("rejected_source") != "run_candidate":
+                    continue
+                rows.append(record)
+    if only_events is not None:
+        # 顺序**照调用方给的序**，不照库里排：增量训练的第 3 步是"第 3 条到达的样本"，
+        # 这个顺序是实验设计的一部分（见 docs/FINETUNE-VERDICT.md §9），不能被文件序改掉。
+        wanted = list(dict.fromkeys(only_events))
+        by_id = {record.get("event_id"): record for record in rows}
+        missing = [event for event in wanted if event not in by_id]
+        if missing:
+            raise SystemExit(
+                f"指定的 event_id 不在 {paths} 里：{missing}；"
+                f"当前可选 {sorted(k for k in by_id if k is not None)}")
+        rows = [by_id[event] for event in wanted]
+    if not rows:
+        raise SystemExit(f"没有样本：{paths}（--samples {samples}）")
+    return rows
+
+
+def load_augment(path: str) -> list[dict]:
+    """读容量实验用的**手写扩增样本**（`scripts/finetune_augment_samples.jsonl`）。
+
+    ## 这批样本能判什么、不能判什么（★ 读这一节比读代码重要）
+
+    **能判**：LoRA（rank 8 / 0.141% 可训）的**容量**装得下多少条"删修饰"的规律。
+    40 条全部是我按真样本的四种删法手写的（`augment_type`：`subdomain` 删界定框架 /
+    `define` 删来源标注 / `enumerate` 枚举收敛 / `lengthen` 加括号限定），句式干净、
+    无歧义、无真实数据里的错别字与半截句。
+
+    **不能判**：真实数据上"会不会变聪明"。这批样本是**上界探针**——它把"学得到"
+    这一维单独拎出来，代价是它抹掉了真实分布里最难的那一维（同一种删法在不同句式上
+    的长尾）。所以扩增曲线**只能**读成"容量到没到顶"，读成"样本多了就会变好"就是假读数。
+
+    `lengthen` 那一类**方向与前三种相反**（变长而不是变短），它在容量实验里另有用途：
+    它让"40 条"不是 40 条同向样本，否则曲线会被单一方向主导。
+    """
     rows: list[dict] = []
     with open(path, encoding="utf-8") as handle:
         for line in handle:
@@ -120,14 +194,75 @@ def load_samples(path: str, *, samples: str) -> list[dict]:
             if not line:
                 continue
             record = json.loads(line)
-            if training.is_noise_change(record.get("rejected", ""), record.get("chosen", "")):
-                continue
-            if samples == "clean" and record.get("rejected_source") != "run_candidate":
-                continue
+            missing = [k for k in ("event_id", "rejected", "chosen") if not record.get(k)]
+            if missing:
+                raise SystemExit(f"扩增样本缺字段 {missing}：{line[:80]}")
             rows.append(record)
     if not rows:
-        raise SystemExit(f"没有样本：{path}（--samples {samples}）")
+        raise SystemExit(f"扩增样本是空的：{path}")
     return rows
+
+
+def enlarge(seeds: list[dict], augment_path: str, target: int) -> list[dict]:
+    """把 `seeds` 扩到 `target` 条：**按改动类型轮询**取，不按文件序。
+
+    为什么轮询：顺序取会让"8 条"那一档全是 `subdomain`（文件前 10 条就是 A 类），
+    于是曲线的第一段量的是"同一类规律又多学了几遍"，而第二段量的是"换了一类规律"——
+    两个变量混在一条曲线上，拐点解释不了。轮询让每一档的类型分布尽量平。
+    """
+    if target <= len(seeds):
+        return list(seeds)[:target]
+    pool = load_augment(augment_path)
+    buckets: dict[str, list[dict]] = {}
+    for record in pool:
+        buckets.setdefault(record.get("augment_type") or "other", []).append(record)
+    order = sorted(buckets)
+    picked: list[dict] = []
+    cursor = 0
+    while len(seeds) + len(picked) < target:
+        progressed = False
+        for name in order:
+            queue = buckets[name]
+            if cursor < len(queue):
+                picked.append(queue[cursor])
+                progressed = True
+                if len(seeds) + len(picked) >= target:
+                    break
+        if not progressed:
+            raise SystemExit(f"扩增样本只有 {len(pool)} 条，凑不到 {target} 条")
+        cursor += 1
+    return list(seeds) + picked
+
+
+def _resume_adapter(torch, model, path: str, *, rank: int, alpha: float) -> dict:
+    """把一份已训好的 adapter 装回一个刚注入过 LoRA 的模型——这是"真增量"的那一步。
+
+    ## 为什么"从上一个 adapter 继续"和"重训前 N 条"不是同一件事
+
+    重训前 N 条（累积重训）每一步的起点都是**基座**，第 N 步学到的只是"前 N 条样本
+    的一批梯度"，它和"一次性训 N 条"共用同一个解，区别只在优化路径——那是**更慢**，
+    不是另一种学习。从上一个 adapter 继续则不同：第 N 步的起点是"已经为前 N-1 条
+    付出过参数的模型"，新样本要与旧样本**争夺同一批 217 万个参数**。争夺的结果可能是
+    共存（真学到了规律），也可能是覆盖（灾难性遗忘）。**"一步步来"这个提法值得测的
+    只有后者**，所以本函数是这套实验的核心，而不是一个方便选项。
+
+    `strict=False` + 逐键核对，与 `measure_finetune_ab.py::_inject` 同一个理由：
+    adapter 里有任何一个张量在模型里找不到同名层，加载会**静默只装一半**，而那时
+    loss 照样会降（降的是剩下那一半），读数就变成了"训了一个半残的 adapter"。
+    """
+    payload = torch.load(path, map_location="cpu", weights_only=False)
+    saved_rank = payload.get("rank")
+    if saved_rank != rank:
+        raise SystemExit(f"续训的 adapter 是 rank {saved_rank}，本次 --rank {rank}："
+                         f"形状对不上，接不上去")
+    present = set(model.state_dict())
+    unknown = [name for name in payload["state"] if name not in present]
+    if unknown:
+        raise SystemExit(f"adapter 里有 {len(unknown)} 个张量在模型里找不到同名层："
+                         f"{unknown[:3]}")
+    model.load_state_dict(payload["state"], strict=False)
+    return {"path": str(path), "rank": saved_rank,
+            "alpha": payload.get("alpha"), "tensors": len(payload["state"])}
 
 
 def _prompt_of(record: dict) -> tuple[str, str]:
@@ -259,7 +394,11 @@ def train(args) -> dict:
     torch.manual_seed(args.seed)
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    rows = load_samples(args.data, samples=args.samples)
+    rows = load_samples(args.data, samples=args.samples, only_events=args.only_events,
+                        also_from=args.also_from)
+    seeds = len(rows)
+    if args.augment:
+        rows = enlarge(rows, args.augment_from, args.augment)
     tokenizer = AutoTokenizer.from_pretrained(args.model, trust_remote_code=False)
     model = _load_causal(torch, args.model).to(device)
     model.config.use_cache = False
@@ -273,6 +412,15 @@ def train(args) -> dict:
     trainable = [p for p in model.parameters() if p.requires_grad]
     parameters = sum(p.numel() for p in trainable)
     total = sum(p.numel() for p in model.parameters())
+    resumed = None
+    if args.init_adapter:
+        # 续训必须在注入之后、建 optimizer 之前：optimizer 要接住的是"这批可训参数"，
+        # 装进旧值不会换掉那些参数对象（load_state_dict 是 copy_ 原地写），所以顺序
+        # 只影响"第一步的梯度从哪算起"，而那是本实验的主要变量。
+        resumed = _resume_adapter(torch, model, args.init_adapter,
+                                  rank=args.rank, alpha=args.alpha)
+        print(f"  续训起点 {pathlib.Path(args.init_adapter).parent.name}"
+              f"（{resumed['tensors']} 个张量，rank {resumed['rank']}）", flush=True)
     optimizer = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=0.0)
 
     examples = [_encode(torch, tokenizer, *_prompt_of(row), args.max_len) for row in rows]
@@ -312,7 +460,15 @@ def train(args) -> dict:
         "model": args.model,
         "samples_mode": args.samples,
         "samples": len(rows),
+        "seed_samples": seeds,
         "sample_event_ids": [row.get("event_id") for row in rows],
+        "only_events": args.only_events,
+        "augment": args.augment,
+        "init_adapter": resumed,
+        #: 参数更新次数 = epochs × 样本数。**这是"训练强度"的可比读数**：
+        #: 4 条 × 3 轮 与 12 条 × 1 轮 是同一个 12，但学到的不是同一件事。
+        #: 增量曲线与一次性曲线的对照必须在这一列上对齐，否则"终点谁高"里混了强度差。
+        "updates": args.epochs * len(rows),
         "rank": args.rank,
         "alpha": args.alpha,
         "epochs": args.epochs,
@@ -333,6 +489,26 @@ def train(args) -> dict:
     return log
 
 
+def _event_ids(text: str | None) -> list | None:
+    """`"1,2,3,1128"` → `[1, 2, 3, 1128]`；非数字 id（`aug-B01`）原样保留。
+
+    扩增样本用 `aug-B01` 这种字符串 id，是为了让"这一轮训的是手写样本"在日志里
+    一眼可辨——把它们编成整数会让 `train_log.json` 的 `sample_event_ids` 与真库
+    撞号，事后分不清哪一步喂的是真数据。
+    """
+    if text is None or not text.strip():
+        return None
+    out: list = []
+    for part in text.replace(" ", "").split(","):
+        if not part:
+            continue
+        try:
+            out.append(int(part))
+        except ValueError:
+            out.append(part)
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="在偏好样本上真训一版 LoRA（手写旁路）")
     parser.add_argument("--data", default="data/training/preferences.jsonl",
@@ -343,6 +519,17 @@ def main(argv: list[str] | None = None) -> int:
                         help="adapter 输出目录")
     parser.add_argument("--samples", choices=("clean", "all"), default="clean",
                         help="clean=丢掉占位符/标记形改动；all=全留（对照组）")
+    parser.add_argument("--only-events", default=None, type=_event_ids,
+                        help="逗号分隔的 event_id 白名单，顺序即训练顺序（增量实验用）")
+    parser.add_argument("--init-adapter", default=None,
+                        help="从这份 adapter.pt **继续**训（真增量）；不给则从基座的零初始化起步")
+    parser.add_argument("--augment", type=int, default=0,
+                        help="把选中样本扩到 N 条（容量实验，样本来自 --augment-from）")
+    parser.add_argument("--augment-from",
+                        default=str(pathlib.Path(__file__).with_name("finetune_augment_samples.jsonl")),
+                        help="手写扩增样本 JSONL（只判容量，不判真实分布，见 enlarge 的说明）")
+    parser.add_argument("--also-from", default=None, action="append",
+                        help="附加样本文件（可重复）；让 --only-events 能选中手写扩增样本")
     parser.add_argument("--epochs", type=int, default=30)
     parser.add_argument("--lr", type=float, default=2e-3)
     parser.add_argument("--rank", type=int, default=8)
@@ -358,8 +545,11 @@ def main(argv: list[str] | None = None) -> int:
     target = pathlib.Path(args.log_json)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(log, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"\n样本 {log['samples']} 条（{log['samples_mode']}）  "
-          f"LoRA 层 {log['layers_replaced']}  trainable "
+    origin = ("零初始化（基座）" if not log["init_adapter"]
+              else f"续训自 {pathlib.Path(log['init_adapter']['path']).parent.name}")
+    print(f"\n样本 {log['samples']} 条（{log['samples_mode']}，种子 {log['seed_samples']}）"
+          f"  起点 {origin}  更新 {log['updates']} 次")
+    print(f"LoRA 层 {log['layers_replaced']}  trainable "
           f"{log['trainable_params']:,} / {log['total_params']:,}")
     print(f"loss {log['first_loss']} → {log['last_loss']}（{log['epochs']} epochs，"
           f"{log['seconds']}s，{log['gpu']}）")
