@@ -1773,3 +1773,48 @@ export type TranslationView = components['schemas']['TranslationView'];
  * 合成一个数会让"为什么这次一条都没动"读不出来。
  */
 export type TranslateReport = components['schemas']['TranslateReport'];
+
+/**
+ * 流式翻译的一帧（`POST /mindmaps/{id}/translations/stream`）。
+ *
+ * 四档 `type`：`start`（这张图多大、这一轮要译多少）/ `batch`（刚落库的那几条 +
+ * 累计数）/ `done`（回执 + 读时算的 `stale`、`missing`）/ `error`（流内致命错误）。
+ *
+ * **`done` 帧为什么要带 `stale` / `missing`**：那两个数是后端读时算的，前端算不出来。
+ * 逐条推送的过程中前端只知道自己收到了几条——"还有几条过期、几条没译"只有流结束时
+ * 按库读一次全貌才答得出来。前端若自己拿"我收到的条数"去减，就是把"读时算"这条性质
+ * 重新实现了一遍。
+ *
+ * 手写而不引用生成类型：这条端点的响应是 SSE，`openapi.json` 里只有一个空的
+ * `text/event-stream`，没有 schema 可引（与 `MapChange` / `AgentEvent` 同一条）。
+ * 唯一的真相在 `backend/app/contracts/translate.py::TranslateFrame`——改那边要同步改这里，
+ * `backend/tests/test_translate_stream.py::test_frames_match_the_contract` 钉着后端那一半。
+ */
+export interface TranslateFrame {
+  seq: number;
+  type: 'start' | 'batch' | 'done' | 'error';
+  map_id: string;
+  lang: TargetLang;
+  lang_label: string;
+  /** 这张图的节点总数。 */
+  total: number;
+  /** **这一轮**选中要译多少条。进度条的分母是它，不是 `total`。 */
+  considered: number;
+  skipped: number;
+  /** 这一轮已经译完并落库的条数（累计）。 */
+  done: number;
+  /** 只在 `done` 帧：读时算的过期条数。 */
+  stale: number;
+  /** 只在 `done` 帧：读时算的缺失条数。 */
+  missing: number;
+  /** `batch` 帧带的那几条（刚落库的译文）。 */
+  items: Array<{ node_id: string; label: string; detail: string | null }>;
+  /** `done` 帧带的回执。 */
+  report?: TranslateReport | null;
+  /** 累计折半重试次数。 */
+  retries: number;
+  /** `error` 帧的原因。 */
+  message: string;
+}
+
+

@@ -2,8 +2,9 @@ import type { Edge as FlowEdge, Node as FlowNode } from '@vue-flow/core';
 import { defineStore } from 'pinia';
 import { computed, ref, watch } from 'vue';
 
-import { ApiError, createMindMap, deleteMindMap, getMapLanguages, getMapTranslations, getMindMap, getRun, listMapConflicts, listMindMaps, listRuns, markRunSaved, runAgentStream, streamMindMapChanges, translateMap, updateMindMap } from '../api/client';
+import { ApiError, createMindMap, deleteMindMap, getMapLanguages, getMapTranslations, getMindMap, getRun, listMapConflicts, listMindMaps, listRuns, markRunSaved, runAgentStream, streamMindMapChanges, translateMapStream, updateMindMap } from '../api/client';
 import type { AgentEvent, AgentRunRequest, DiagramContent, DiagramTypeChoice, EdgeKind, LanguageGuess, MapChange, MapRecord, MergeConflictNotice, MergeReport, MindEdge, MindMapContent, MindNode, MindRelation, NodeColor, NodeTranslation, OpBatch, RunSummary, SaveReceipt, Source, SourceRef, TargetLang, TranslateReport, TranslationView } from '../api/types';
+import { showTranslatedLabels } from '../canvas/node-translation';
 import { directionOf, withDirection } from '../mindmap/direction';
 import {
   detachMessage,
@@ -1233,13 +1234,40 @@ export const useMindMapStore = defineStore('mindmap', () => {
   const translationLang = ref<TargetLang | null>(null);
   const translations = ref<Map<string, NodeTranslation>>(new Map());
   const translationView = ref<TranslationView | null>(null);
-  /** 逐节点语言检测（免费）。只在用户点「看一眼语言」时拉，不随页面自动发。 */
+  /** 逐节点语言检测（免费）。**现在没有界面入口**：它是排查用的诊断端点（见下）。 */
   const languageGuesses = ref<LanguageGuess[]>([]);
   /** 最近一次翻译的回执（读数：译了几条、跳了几条、调用几次）。 */
   const translateReport = ref<TranslateReport | null>(null);
   const translateBusy = ref(false);
   /** 翻译那一路自己的错误。与 `status` 分开：它是旁路，不该盖掉画布的状态行。 */
   const translateError = ref('');
+
+  /**
+   * 流式翻译的进度。`streaming` = 这条 SSE 还开着；`done / considered` 是**这一轮**
+   * 的进度（分母不是 `total`：一张已经译完的图再点一次翻译，`considered` 是 0）。
+   *
+   * 为什么进度是一个独立 ref 而不是从 `translations.size` 推：`translations` 里还留着
+   * 上一轮的译文（不清空，见 `translateStreaming`），所以它的 `size` 不是"这一轮译了
+   * 几条"。两个数说的是两件事。
+   */
+  const translationStreaming = ref(false);
+  const translationProgress = ref({ done: 0, considered: 0, retries: 0 });
+
+  /** 这一轮流式翻译的取消把手。换图 / 再点一次 / 卸载时 `abort()` 它。 */
+  let translateAbort: AbortController | null = null;
+
+  /**
+   * 上一次**手动选过的语向**，只用来当浮层的默认值。**不落库**（刷新即回英语）。
+   *
+   * 为什么要与 `translationLang` 分开：那个是"眼前这份译文快照是哪一语的"，换图会
+   * 被 `resetTranslation` 清掉；而"上次选的"要跨图留着（用户连着看三张中文图，三次都
+   * 想译成英语，不该每次重新选）。两个数说的不是同一件事，所以不是一个字段。
+   */
+  const translationLangChoice = ref<TargetLang>('en');
+
+  function setTranslationLangChoice(next: TargetLang): void {
+    translationLangChoice.value = next;
+  }
 
   /**
    * 摘要的四个数**原样取自后端**，一个 `filter().length` 都不写。
@@ -1298,6 +1326,12 @@ export const useMindMapStore = defineStore('mindmap', () => {
    * **不发现请求、不碰 content、不动布局**：它只是把旁路状态归零。
    */
   function resetTranslation(): void {
+    // 换图时先把在途的流掐掉：它属于上一张图，写进来的译文按 node_id 在新图上查不到
+    // （画不出来、看着像没事），但进度条会照旧说"译了 30 条"。
+    translateAbort?.abort();
+    translateAbort = null;
+    translationStreaming.value = false;
+    translationProgress.value = { done: 0, considered: 0, retries: 0 };
     translationLang.value = null;
     translations.value = new Map();
     translationView.value = null;
@@ -1313,7 +1347,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
    * 它不改 `content`，也不碰任何布局输入（见上面 ③）。返回值只表示"这次拉到了没有"，
    * 调用方据此决定要不要提示——失败已经把原因写进 `translateError`。
    */
-  async function loadTranslations(lang: TargetLang): Promise<boolean> {
+  async function loadTranslations(lang: TargetLang, options: { quiet?: boolean } = {}): Promise<boolean> {
     const id = mapId.value;
     if (!id) {
       translateError.value = '译文挂在已保存的导图上：先保存这张图，再切语言。';
@@ -1333,7 +1367,11 @@ export const useMindMapStore = defineStore('mindmap', () => {
       translations.value = next;
       translationView.value = view;
       translationLang.value = view.lang;
-      status.value = `已切到${view.lang_label}：还有 ${view.missing} 条没译、${view.stale} 条原文已改。`;
+      // `quiet`：保存成功 / 收到别人的 `saved` 帧之后的重读不该抢状态行——那条行刚写
+      // 上"已保存版本 N"，被"已切到英语：还有 0 条没译"盖掉就等于没说过保存成功。
+      if (!options.quiet) {
+        status.value = `已切到${view.lang_label}：还有 ${view.missing} 条没译、${view.stale} 条原文已改。`;
+      }
       return true;
     } catch (error) {
       translateError.value = error instanceof ApiError ? error.message : '读取译文失败。';
@@ -1343,7 +1381,14 @@ export const useMindMapStore = defineStore('mindmap', () => {
     }
   }
 
-  /** 逐节点语言检测（`GET …/languages`）。免费、不落库，失败不打扰画布。 */
+  /**
+   * 逐节点语言检测（`GET …/languages`）。免费、不落库，失败不打扰画布。
+   *
+   * **界面上没有入口了**（上一版是面板底部第三个按钮）。判据：它回答的是"这一条被
+   * 当成了什么语言"，而这句话在译文画出来之后自己就说了——检测错的失效形态（把中文
+   * 当日文）表现为"译文一看就不对"，那时用户要看的是重译，不是逐条的语言判定。
+   * 端点与这个函数留着是因为排查"为什么这条译成了日文"要一条命令就能看到逐条判定。
+   */
   async function loadLanguages(): Promise<boolean> {
     const id = mapId.value;
     if (!id) {
@@ -1367,16 +1412,25 @@ export const useMindMapStore = defineStore('mindmap', () => {
   }
 
   /**
-   * 译一次。`nodeIds` 只给一条 = 「重译这一条」（后端实测：译 1 / 跳 79 / 一次调用）。
+   * 译一次（**流式**）：每收到一帧 `batch` 就把那几条 patch 进译文表，画布逐条变英文。
    *
-   * 译完**立刻按同一语向重读一次快照**，而不是拿回执去改本地状态：回执说的是"这次做
-   * 了什么"（译了几条、跳了几条），快照说的是"现在是什么样"（还有几条 stale）——
-   * 后者是读时算的，只有后端答得出来。拿 `report.translated` 去减法推导，正好是
-   * ② 禁止的那件事。
+   * ## 为什么不再走"等 40 秒再一次性换画布"
+   *
+   * 一次性返回的等待是**没有性质**的等待：36–60 秒里用户不知道在干什么，中途想走。
+   * 逐条呈现改变的就是这一点——他看着图在变，愿意等。代价见 `stream_map` 的
+   * docstring：中途失败时画布上是"一半英文一半中文"，而这**保留**（已落库的是真译文，
+   * 抹掉它等于把用户已经看见的东西再撤一次）。
+   *
+   * ## 三条不变量
+   *
+   * 1. **不整树替换**：patch 只动 `translations` 这张旁路表（新 Map → 引用变），
+   *    `content` / `layout` / `nodes` 一个都不碰，所以坐标一次都不重算。
+   * 2. **不清空已有译文**：补 40 条的场景里，已经译好的 81 条不该先变回中文再变回来。
+   * 3. **画布显示译文自动打开**（`showTranslatedLabels`）：用户点「翻译」的意图就是
+   *    "我要看译文"。它仍然可以关掉——那是"我只想数条数"的那一档，不是拒绝。
    */
-  async function translate(input: {
+  async function translateStreaming(input: {
     lang: TargetLang;
-    nodeIds?: readonly string[];
     force?: boolean;
   }): Promise<TranslateReport | null> {
     const id = mapId.value;
@@ -1385,32 +1439,90 @@ export const useMindMapStore = defineStore('mindmap', () => {
       return null;
     }
     const session = mapSession;
+    // 上一次还没跑完就再点一次：掐掉旧的。两条流同时 patch 同一张表会让进度条
+    // 倒着走，而"倒着走"在界面上看起来像坏了。
+    translateAbort?.abort();
+    const abort = new AbortController();
+    translateAbort = abort;
     translateBusy.value = true;
+    translationStreaming.value = true;
     translateError.value = '';
+    translationProgress.value = { done: 0, considered: 0, retries: 0 };
+    // 语向先定下来：逐条 patch 进来的译文要有一个 lang 才画得出角标（`EN`）。
+    translationLang.value = input.lang;
+    showTranslatedLabels.value = true;
+    let report: TranslateReport | null = null;
     try {
-      const report = await translateMap(id, {
-        lang: input.lang,
-        ...(input.nodeIds ? { node_ids: input.nodeIds } : {}),
-        force: input.force === true,
-      });
+      await translateMapStream(id, { lang: input.lang, force: input.force === true }, frame => {
+        if (session !== mapSession) return;
+        if (frame.type === 'start') {
+          translationProgress.value = {
+            done: 0, considered: frame.considered, retries: frame.retries,
+          };
+          translateBusy.value = true;
+        } else if (frame.type === 'batch') {
+          patchTranslations(frame.items ?? []);
+          translationProgress.value = {
+            done: frame.done, considered: frame.considered, retries: frame.retries,
+          };
+        } else if (frame.type === 'done') {
+          report = frame.report ?? null;
+          translateReport.value = report;
+          translationProgress.value = {
+            done: frame.done, considered: frame.considered, retries: frame.retries,
+          };
+          status.value = frame.done > 0
+            ? `已译 ${frame.done} 条（${frame.lang_label}）`
+              + `${frame.retries ? `，撞过 ${frame.retries} 次上限、批次已自动缩小` : ''}。`
+              + `还有 ${frame.missing} 条没译、${frame.stale} 条原文已改。`
+            : `这次没有可译的内容：${frame.considered} 条里 ${frame.skipped} 条已经是`
+              + `${frame.lang_label}或还没过期。`;
+        } else if (frame.type === 'error') {
+          translateError.value = frame.message || '翻译中断。';
+        }
+      }, abort.signal);
       if (session !== mapSession) return report;
-      translateReport.value = report;
-      // 单条重译时也一样重读：这一次可能刚好把最后一条 stale 清掉了，摘要要跟着变。
-      await loadTranslations(report.lang);
-      const scope = input.nodeIds && input.nodeIds.length === 1 ? '这一条' : '整张图';
-      status.value = report.translated > 0
-        ? `已译${scope}：译了 ${report.translated} 条、跳过 ${report.skipped} 条`
-          + `（${report.calls} 次模型调用）。`
-        : `这次没有可译的内容：${report.considered} 条里 ${report.skipped} 条已经是`
-          + `${report.lang_label}或还没过期。`;
+      // 流里那些行没有 `source_hash`（那是后端读时算的旁路指纹），所以收尾按同一语向
+      // **重读一次**：既把指纹与 `stale` 换成服务端真相，也让摘要的四个数是后端给的。
+      await loadTranslations(input.lang, { quiet: true });
       return report;
     } catch (error) {
-      // 403（没有写权限）那句话已经写了下一步，原样显示；其余兜一句人话。
+      if ((error as Error).name === 'AbortError') return report;
       translateError.value = error instanceof ApiError ? error.message : '翻译失败，请重试。';
       return null;
     } finally {
-      if (session === mapSession) translateBusy.value = false;
+      if (session === mapSession) {
+        translateBusy.value = false;
+        translationStreaming.value = false;
+        if (translateAbort === abort) translateAbort = null;
+      }
     }
+  }
+
+  /**
+   * 把一帧里的那几条塞进译文表。**造一份新 Map 而不是原地 set**：`MindNode` 与面板
+   * 都按 `translations` 的引用判断"要不要重算"，原地改会让所有读者错过这一帧。
+   *
+   * `source_hash` 留空串是**如实**的：流里的条目只带刚写进库的三条字段（见
+   * `contracts/translate.py::TranslateItem`），指纹要等收尾那次重读。空串在这里不会
+   * 被当成"对不上"——`nodeLabelView` 只看 `stale`，而刚落库的条目必然是 fresh。
+   */
+  function patchTranslations(items: readonly { node_id: string; label: string; detail: string | null }[]): void {
+    if (!items.length) return;
+    const next = new Map(translations.value);
+    for (const item of items) {
+      next.set(item.node_id, {
+        node_id: item.node_id,
+        label: item.label,
+        detail: item.detail,
+        source_hash: '',
+        stale: false,
+        source_lang: '',
+        confidence: 0,
+        updated_at: '',
+      });
+    }
+    translations.value = next;
   }
 
   /**
@@ -4398,6 +4510,11 @@ export const useMindMapStore = defineStore('mindmap', () => {
         dirty.value = true;
         status.value = `已保存版本 ${record.version}，但保存期间又有修改，请再次保存。`;
       }
+      // 「重新读一次」不再是一个按钮：`stale` 是读时算的，而**唯一会让它变的动作**
+      // 就是"源文案变了"——那件事刚刚发生在这一次保存里。存成功就顺手重读一次
+      // （免费 GET），于是面板上的"原文已改 N 条"在你改完标题之后自己就跟上了。
+      // `quiet`：不许抢掉刚写上去的"已保存版本 N"。
+      if (translationLang.value) void loadTranslations(translationLang.value, { quiet: true });
       return record.merge ? 'merged' : 'saved';
     } catch (error) {
       if (session !== mapSession) {
@@ -4634,6 +4751,11 @@ export const useMindMapStore = defineStore('mindmap', () => {
       pendingLiveVersion.value = 0;
       // `loadMap` 会把 status 改成"已打开导图"——覆盖它，否则那次同步在界面上看不出来。
       status.value = `已同步到最新版本 ${record.version}（另一个人在这之前保存过）。`;
+      // 同步进来的改动可能改了源文案，于是 stale 变了。重读一次（免费）——与保存成功
+      // 那条同一个理由，也是"重新读一次"这个按钮被删掉的另一半理由。
+      if (translationLang.value) {
+        void loadTranslations(translationLang.value, { quiet: true });
+      }
     } catch (error) {
       status.value = error instanceof ApiError ? error.message : '同步最新内容失败。';
     }
@@ -6087,9 +6209,14 @@ export const useMindMapStore = defineStore('mindmap', () => {
     translateReport,
     translateBusy,
     translateError,
+    // 流式翻译：`streaming` 是"这条 SSE 还开着"，`progress` 是这一轮的 `done/considered`
+    translationStreaming,
+    translationProgress,
+    translationLangChoice,
+    setTranslationLangChoice,
     loadTranslations,
     loadLanguages,
-    translate,
+    translateStreaming,
     maps,
     listOpen,
     listBusy,

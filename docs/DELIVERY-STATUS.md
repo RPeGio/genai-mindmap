@@ -67,9 +67,9 @@ SCOPE §3.1.8 记的区间是 9–25 µs / 10–23 ms，同一条链路、同一
 
 ### 2.2 多语言翻译（`SCOPE §3.2`）
 
-做到什么：`node_translations` 独立成表（不进 `content`，所以不参与三方合并）；`stale` 读时算、不落库（源文案改回去会自动复活）；语言检测零依赖、判文字系统不判语言、**结果不进提示词**；术语表塞提示词 + 译后子串查漏；前端三端点 + `MapTranslate.vue` + stale 可单条重译。
+做到什么：`node_translations` 独立成表（不进 `content`，所以不参与三方合并）；`stale` 读时算、不落库（源文案改回去会自动复活）；语言检测零依赖、判文字系统不判语言、**结果不进提示词**；术语表塞提示词 + 译后子串查漏。**这一轮把它改成能用的一件东西**：五条端点（新增 `POST …/translations/stream`，SSE 逐批推帧）、分批**按字数**切（`BATCH_MAX_CHARS=2000`）且撞输出上限时**折半重来**（40→20→10→5→1，一条一批还失败才算真失败）、入口独立成画布工具带里的一个「翻译」浮层（右抽屉里那块已删）、界面上**只剩一个按钮**（全部重译/重新读一次/看一眼语言/重译这一条各自被自动化或去掉，判据见 `docs/TRANSLATE-CANVAS.md` §4）、以及**逐条呈现**（每落库一批就 patch 画布，坐标不动）。
 
-边界在哪：只覆盖节点的 `label` 与 `detail` 两个文本槽（`detail` > 400 字只译标题）；不覆盖协作消息、导出文件、PDF 正文；带图 PDF 里的图进不了配图链（那是 ⑤ 的事）。
+边界在哪：只覆盖节点的 `label` 与 `detail` 两个文本槽（`detail` > 400 字只译标题）；不覆盖协作消息、导出文件、PDF 正文；带图 PDF 里的图进不了配图链（那是 ⑤ 的事）。术语表仍无界面入口（它要的是一个列表编辑器，不属于"翻译"这个动作）。
 
 复算：
 
@@ -78,13 +78,17 @@ cd backend
 python scripts/measure_translate.py            # 缺省挑译文最多的那张图
 python scripts/measure_translate.py --list     # 有哪些 (图, 语言) 有译文
 MINDMAP_TEST_DSN=… python -m pytest tests/test_translate_api.py tests/test_translate_store.py \
-    tests/test_translate_detect.py tests/test_translate_service.py -q
+    tests/test_translate_detect.py tests/test_translate_service.py tests/test_translate_stream.py -q
 ```
 
-实测（这条脚本是这一轮补的，见 `backend/scripts/measure_translate.py`）：图 `b29909c5…` / 语言 `en`，
-**节点 80 / 已译 80 / stale 0 / missing 0 / 术语表 2 条 / 标识符被改写 0 个 / 术语漏用 0 条**，
-语言检测 `zh 79 / en 1`（低置信 3 条）。样例里 `ensure_finish_re → ensure_finish_re` 原样不动。
-用例：**51 passed / 4.62 s**。
+实测（**2026-12-02 现跑**，那条 121 节点的图 `5d96a812-ec96-48f7-a789-152cbd537f25`）：
+补之前 **节点 121 / 已译 81 / missing 40**（旧实现按条数切 40 条一批 = 5055 字，输出撞
+`max_tokens` 被硬切、整批作废；再点一次还是 81，因为 todo 只剩那 40 条、切出来还是同一批）；
+补之后 **节点 121 / 已译 121 / stale 0 / missing 0 / 标识符被改写 0 个 / 术语漏用 0 条**，
+三批各 17 / 13 / 10 条，27.7 秒，**折半一次都没触发**。
+用例：**67 passed**（`test_translate_api.py` 9 / `test_translate_detect.py` 13 /
+`test_translate_service.py` 28 / `test_translate_store.py` 9 / `test_translate_stream.py` 8）。
+
 
 ### 2.3 模型微调（`SCOPE §3.3`）
 

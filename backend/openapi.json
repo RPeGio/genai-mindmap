@@ -2546,6 +2546,58 @@
         }
       }
     },
+    "/api/mindmaps/{map_id}/translations/stream": {
+      "post": {
+        "tags": [
+          "多语言翻译"
+        ],
+        "summary": "Translate Map Stream",
+        "description": "译一次，**边译边推**：每落库一批推一帧 `{seq, type:\"batch\", items:[…], done, total}`。\n\n    ## 为什么权限在开流之前判\n\n    SSE 一旦开始，HTTP 状态码就固定是 200 了——403 写在流里只会变成一帧前端要自己\n    解析的\"失败\"，而任何一段不解析它的客户端都会把\"没有权限\"显示成\"正在翻译\"。\n    所以 `_require(write=True)` 必须在 `StreamingResponse` 之前抛（与 `runs/stream`\n    对 422 / 429 的处理同一条理由）。\n\n    ## 帧格式\n\n    `data: {json}\n\n`，`type` ∈ `start` / `batch` / `done` / `error`，字段见\n    `contracts/translate.py::TranslateFrame`。前端用 `api/client.ts` 的 `postSse`\n    读它——与生成流、协作通道同一份切帧实现（不写第二份：两份帧解析器的漂移会\n    表现为\"同样的网络条件下只有一条流偶发丢帧\"）。",
+        "operationId": "translate_map_stream_api_mindmaps__map_id__translations_stream_post",
+        "parameters": [
+          {
+            "name": "map_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Map Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TranslateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              },
+              "text/event-stream": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/mindmaps/{map_id}/glossary": {
       "get": {
         "tags": [
@@ -8035,6 +8087,11 @@
           "calls": {
             "type": "integer",
             "title": "Calls",
+            "default": 0
+          },
+          "retries": {
+            "type": "integer",
+            "title": "Retries",
             "default": 0
           }
         },

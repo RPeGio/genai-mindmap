@@ -1296,6 +1296,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/mindmaps/{map_id}/translations/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Translate Map Stream
+         * @description 译一次，**边译边推**：每落库一批推一帧 `{seq, type:"batch", items:[…], done, total}`。
+         *
+         *         ## 为什么权限在开流之前判
+         *
+         *         SSE 一旦开始，HTTP 状态码就固定是 200 了——403 写在流里只会变成一帧前端要自己
+         *         解析的"失败"，而任何一段不解析它的客户端都会把"没有权限"显示成"正在翻译"。
+         *         所以 `_require(write=True)` 必须在 `StreamingResponse` 之前抛（与 `runs/stream`
+         *         对 422 / 429 的处理同一条理由）。
+         *
+         *         ## 帧格式
+         *
+         *         `data: {json}
+         *
+         *     `，`type` ∈ `start` / `batch` / `done` / `error`，字段见
+         *         `contracts/translate.py::TranslateFrame`。前端用 `api/client.ts` 的 `postSse`
+         *         读它——与生成流、协作通道同一份切帧实现（不写第二份：两份帧解析器的漂移会
+         *         表现为"同样的网络条件下只有一条流偶发丢帧"）。
+         */
+        post: operations["translate_map_stream_api_mindmaps__map_id__translations_stream_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/mindmaps/{map_id}/glossary": {
         parameters: {
             query?: never;
@@ -3870,6 +3906,11 @@ export interface components {
              * @default 0
              */
             calls: number;
+            /**
+             * Retries
+             * @default 0
+             */
+            retries: number;
         };
         /**
          * TranslateRequest
@@ -5937,6 +5978,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TranslateReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    translate_map_stream_api_mindmaps__map_id__translations_stream_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                map_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TranslateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                    "text/event-stream": unknown;
                 };
             };
             /** @description Validation Error */

@@ -43,7 +43,7 @@ import type {
   TargetLang,
   TestModelSettingsRequest,
   TestModelSettingsResponse,
-  TranslateReport,
+  TranslateFrame,
   TranslationView,
   WhoAmI,
 } from './types';
@@ -1100,28 +1100,45 @@ export function getMapTranslations(
 }
 
 /**
- * 译一次（**花钱的那条**）。幂等：没过期的译文不会被重译，`force` 才重来一遍。
+ * 译一次，**边译边回调**：每落库一批就来一帧 `batch`，画布可以一条条变。
  *
- * `node_ids` 只给一条时就是「重译这一条」——后端实测读数「译 1 / 跳 79 / 一次调用」，
- * 比"整图重译"便宜两个数量级，这也是界面上必须给单条入口的原因。
+ * ## 为什么界面上只有这一条写路径
  *
- * 空数组与"不给"**不是一回事**：后端 `node_ids=None` 才是"这张图的全部节点"，而 `[]`
- * 是一个选空了子集（后端会 considered=0，什么都不做）。所以空数组按"不给"处理，
- * 少一种会让人困惑的中间状态。
+ * 后端有两条同源出口：`POST …/translations`（一个请求 = 一份完整回执，跑批/脚本用）
+ * 与 `POST …/translations/stream`（逐批推帧）。**界面前端只接后者**：一次性那条要
+ * 等 36–60 秒，而这 40 秒里用户不知道发生了什么。同步那条因此没有 client 函数——
+ * 一个"存在但谁也不调"的导出函数，正是 `scripts/find_unwired.mjs` 要报的形状；
+ * 留一条语义更弱的旁路只会让人以为它还有别的用。
+ *
+ * ## 为什么是 SSE（`postSse`）而不是轮询
+ *
+ * 要的粒度是**每一条**。轮询最便宜（零后端改动），但它给的粒度是轮询间隔：一张 121
+ * 节点的图，按字数切出来的批是 10–17 条，轮询只会看到"0 → 17 → 30 → 40"三次跳变，
+ * 每跳一次还要重读整张译文表。而这条流的帧解析器仓库里已经有了（生成流与协作通道
+ * 共用 `readSse`），多一条流不新增任何解析代码。
+ *
+ * ## 为什么不选 WebSocket
+ *
+ * 协作那条通道只推版本号，为翻译单开一条 WebSocket 要造第二套鉴权、重连与帧格式——
+ * 换来的表达力在这里一条都用不上（不需要双向、不需要二进制）。
+ *
+ * `signal` 是唯一的收尾入口：换图 / 重新点翻译 / 卸载时调用方 `abort()` 它。
  */
-export function translateMap(
+export function translateMapStream(
   mapId: string,
   body: { lang: TargetLang; node_ids?: readonly string[]; force?: boolean },
-): Promise<TranslateReport> {
+  onFrame: (frame: TranslateFrame) => void,
+  signal?: AbortSignal,
+): Promise<void> {
   const payload: { lang: TargetLang; node_ids?: string[]; force: boolean } = {
     lang: body.lang,
-    // `force` 显式发布尔而不是省略：省略也能工作，但"这一次要不要连没过期的也重来"
-    // 是一件必须由调用方表态的事，写出来的 false 比一个缺字段更容易在请求体里读。
     force: body.force === true,
   };
   if (body.node_ids && body.node_ids.length > 0) payload.node_ids = [...body.node_ids];
-  return request<TranslateReport>(`/mindmaps/${encodeURIComponent(mapId)}/translations`, {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
+  return postSse<TranslateFrame>(
+    `${BASE}/mindmaps/${encodeURIComponent(mapId)}/translations/stream`,
+    payload,
+    onFrame,
+    signal,
+  );
 }
