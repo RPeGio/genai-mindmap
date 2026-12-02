@@ -14,7 +14,8 @@ import { usePrefsStore, DIAGRAM_PREF_KEY, EXTERNAL_SEARCH_PREF_KEY, THINKING_PRE
 import { useSourcesStore } from '../stores/sources';
 import { useStructureStore } from '../stores/structure';
 import type { DiagramTypeChoice, SourceKind } from '../api/types';
-import { agentDetailVisible, diagnosticCount, diagnosticsHint } from '../mindmap/run-status';
+import { agentDetailVisible, diagnosticCount, diagnosticsHint, SILENT_HINT_SECONDS } from '../mindmap/run-status';
+import { runStepLine } from '../mindmap/run-step';
 import { structureHint } from '../mindmap/diagnostics';
 
 /**
@@ -55,15 +56,6 @@ const emit = defineEmits<{ detail: []; submit: [goal: string] }>();
  * 所以这里只换外层的定位类，里面一个字节不变。
  */
 const props = defineProps<{ inline?: boolean; minimal?: boolean }>();
-
-/**
- * 静默多久之后把阶段文案换成「模型正在思考」。
- *
- * 后端只在静默达到 10 秒才发心跳，所以 `waitedMs >= 10` 基本等价于"已经静默 10 秒"。
- * 阈值再写一遍是为了前端自己也站得住：万一别处的实现改成更密的保活帧，这里不会
- * 1 秒就把阶段文案顶掉。
- */
-const SILENT_HINT_SECONDS = 10;
 
 /** 生成成功之后停多久再淡出。2 秒够看清"已落到画布"，又不至于一直挡着画布底部。 */
 const FADE_DELAY_MS = 2000;
@@ -754,6 +746,9 @@ const userStageText = computed(() =>
   DEV_STAGE_DETAIL.test(store.stageText) ? '' : store.stageText,
 );
 
+/** 卡片上沿那条步骤行此刻显示什么（规则在 `mindmap/run-step.ts`）。 */
+const stepLine = computed(() => runStepLine(store.runStep, store.thinkingTail, store.waitedMs));
+
 /**
  * 已经跑了多少秒。**只用于状态行**，不写进 store：它是纯展示计时器，放进 store
  * 会让每一下心跳都触发一轮与数据无关的重算。
@@ -1159,13 +1154,17 @@ defineExpose({
         <template #leading>
           <div v-if="running">
             <i class="composer-progress" aria-hidden="true"></i>
-            <!-- 思考标签只在真有思考尾巴时出现：老后端不认识的帧不会来，硬摆一个空的
-                 「思考中」反而像是卡住了。它抽在卡片上沿、绝对定位，所以出现/消失都不
-                 推挤按钮行。 -->
-            <div v-if="store.thinkingTail" class="composer-think is-open" aria-hidden="true">
+            <!-- 步骤行整轮运行期间都在：写的是此刻在做哪一步（思考、哪个工具、哪个阶段）。
+                 模型不出 reasoning 时它照样有内容，因为步骤名来自工具帧与阶段帧。 -->
+            <div
+              v-if="stepLine"
+              class="composer-think is-open"
+              :data-kind="stepLine.tone"
+              aria-hidden="true"
+            >
               <div class="panel">
-                <span class="kind">思考中</span>
-                <span class="txt" data-test="run-status-thinking">{{ store.thinkingTail }}</span>
+                <span class="kind" data-test="run-status-step">{{ stepLine.label }}</span>
+                <span class="txt" data-test="run-status-thinking">{{ stepLine.text }}</span>
                 <i class="caret"></i>
               </div>
             </div>

@@ -93,3 +93,13 @@ export function diagnosticCount(warnings: readonly { kind: string }[]): number {
 export function diagnosticsHint(count: number): string {
   return count > 0 ? `有 ${count} 条诊断` : '';
 }
+
+/**
+ * 静默多久之后算"在等"：提示行把阶段文案换成「模型正在思考」，步骤行在文字后面
+ * 追加"已等 N 秒"。
+ *
+ * 后端只在静默达到 10 秒才发心跳，所以 `waitedMs >= 10` 基本等价于"已经静默 10 秒"。
+ * 阈值再写一遍是为了前端自己也站得住：万一别处的实现改成更密的保活帧，这里不会
+ * 1 秒就把阶段文案顶掉。
+ */
+export const SILENT_HINT_SECONDS = 10;
