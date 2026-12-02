@@ -1289,8 +1289,9 @@ export interface paths {
          *     sherpa-onnx**。用户看到的是"开了开关，语音还是走云端"或"转写失败"，
          *     两种情况在界面上长得一样。
          *
-         *     取值只有三个：`off`（开关关）/ `ready`（开关开且依赖与模型都在）/
-         *     `missing_dependency`（开关开但缺东西，日志里带具体缺什么）。
+         *     返回**契约模型**而不是裸 dict：`backend/openapi.json` 是前后端唯一形状来源，
+         *     裸 dict 在这里的 schema 是 `{}`，`gen:api` 生成不出类型，前端只能手写一份
+         *     镜像——后端改字段名时两边都不会红。
          */
         get: operations["health_api_health_get"];
         put?: never;
@@ -1502,6 +1503,16 @@ export interface components {
             /** Items */
             items: components["schemas"]["AliasCandidate"][];
         };
+        /**
+         * AsrLocalState
+         * @description 本地语音转写的三态。
+         *
+         *     只有三种取值是**有意的**：`off` 与 `missing_dependency` 必须能分开——前者是
+         *     "没开"，后者是"开了但装坏了"，修法完全不同（改环境变量 vs 重装依赖/下模型）。
+         *     把两者并成一个 `not_ready` 会让"装了没生效"重新变成只能翻日志的事。
+         * @enum {string}
+         */
+        AsrLocalState: "off" | "ready" | "missing_dependency";
         /**
          * AudioSentence
          * @description 音频里的一句话，以及它在**原始录音**中的位置。
@@ -2238,6 +2249,21 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** Health */
+        Health: {
+            /**
+             * Status
+             * @description 进程存活即 `ok`；不探测数据库与外部服务
+             */
+            status: string;
+            /**
+             * Version
+             * @description 后端版本号，来自 `app.version`
+             */
+            version: string;
+            /** @description 本地 ASR：`off` 开关关 / `ready` 依赖与模型都在 / `missing_dependency` 开关开但缺东西（日志里带具体缺什么） */
+            asr_local: components["schemas"]["AsrLocalState"];
         };
         /** ImportResponse */
         ImportResponse: {
@@ -5861,7 +5887,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["Health"];
                 };
             };
         };

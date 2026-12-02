@@ -56,8 +56,9 @@ MINDMAP_SOFFICE_CMD="C:\Program Files\LibreOffice\program\soffice.exe"   # Windo
 | `MINDMAP_SOFFICE_CMD` | 自动探测 | 可选，LibreOffice 可执行文件路径 |
 | `DASHSCOPE_API_KEY` | — | 云端语音转写用。阿里云百炼控制台创建，`sk-` 开头。**本地模式不需要它** |
 | `MINDMAP_ASR_LOCAL` | `0`（关，走云端） | 改成本机转写（SenseVoice + Silero VAD）。见第 6 节 |
-| `MINDMAP_ASR_MODEL_DIR` | `/var/lib/genai-mindmap/asr-models/sense-voice` | 模型目录，需含 `model.int8.onnx` + `tokens.txt` |
-| `MINDMAP_ASR_VAD_MODEL` | 模型目录同级的 `silero_vad.onnx` | 切句用的 VAD 模型 |
+| `MINDMAP_ASR_MODEL_DIR` | `/var/lib/genai-mindmap/asr-models/sense-voice` | 识别器目录，需含 `model.int8.onnx` + `tokens.txt`。`fetch-asr-models.sh` 装到这个名字**固定**的子目录里（换模型只换目录里的文件，路径不变） |
+| `MINDMAP_ASR_VAD_MODEL` | `/var/lib/genai-mindmap/asr-models/silero_vad.onnx`（**模型根目录**下，不在 `sense-voice/` 里） | 切句用的 VAD 模型 |
+| `MINDMAP_ASR_LANGUAGE` | `auto` | 识别语言。模型是 zh/en/ja/ko/yue 五语种，`auto` 自动判；只收中文时钉 `zh` 略快，钉死会让英文/日文段落按中文解码 |
 | `MINDMAP_ASR_IDLE_SECONDS` | `120` | 子进程空闲多久后退出、把 390 MB 还回去。`0` = 永不退出 |
 | `MINDMAP_ASR_MIN_FREE_MB` | `512` | 可用内存低于此值就拒绝转写（子进程里另有一道看门狗） |
 | `MINDMAP_NLI_ENABLED` | 空（关） | 引用核验的第三层（语义蕴含打分）。需同时配 `MINDMAP_NLI_MODEL_DIR` |

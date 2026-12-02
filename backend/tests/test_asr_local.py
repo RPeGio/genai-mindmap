@@ -13,6 +13,8 @@ from __future__ import annotations
 import array
 import random
 import struct
+import threading
+import time
 
 import pytest
 
@@ -21,6 +23,7 @@ from app.ingestion.asr import AsrError, transcribe_audio
 from app.ingestion.asr_local import (
     ENVELOPE_CORRELATION,
     OVERLAP_RATIO,
+    _SPEECH_ABS,
     _downmix,
     _envelope_similarity,
     _overlap_ratio,
@@ -214,13 +217,38 @@ def test_overlap_threshold_is_the_measured_gap() -> None:
 
 
 def test_downmix_keeps_the_peak_of_the_loud_lane() -> None:
-    """降混必须把幅度拉回来，否则一半音量会骗过 VAD（A/B 实测只识别出 2/9 句）。"""
+    """降混必须把幅度拉回来，否则一半音量会骗过 VAD（A/B 实测只识别出 2/9 句）。
+
+    断言的是"**不衰减**"而不是"拉到某个绝对高度"：`(a+b)/2` 把 12000 压成 6000，
+    归一化该把它补回 12000 上下。上一版这里写的是 `> 20000`，那是把"峰值归一化
+    无上限"这个 bug 固化成了规范——它连 ±5 的底噪都会拉到 30000，于是 VAD 把整段
+    噪声当成人声。
+    """
     left = tone(100, amplitude=12000)
     right = silence(100)
     mixed = _downmix(left, right)
     values = array.array("h")
     values.frombytes(mixed)
-    assert max(abs(v) for v in values) > 20000
+    peak = max(abs(v) for v in values)
+    # 补回原幅度，且不许超过输入峰值太多（`_DOWNMIX_MAX_GAIN = 2` 只补那一半）。
+    assert 11000 < peak <= 24000
+
+
+def test_downmix_does_not_amplify_silence_into_speech() -> None:
+    """底噪不许被峰值归一化放大到 VAD 的语音门限之上。
+
+    实测过的失控形态：两路各 `randn*5`（峰值 ~20）→ 归一化放大 1500 倍 → 峰值
+    30000，`_SPEECH_ABS=50` 的判据下整段都是"有人在说话"，转写结果是一堆幻觉。
+    """
+    import numpy as np
+
+    rng = np.random.default_rng(0)
+    noise = (rng.standard_normal(16000) * 5).astype("<i2").tobytes()
+    values = np.frombuffer(_downmix(noise, noise), dtype="<i2")
+    peak = int(np.abs(values).max())
+    assert peak < _SPEECH_ABS, f"底噪被放大到 {peak}，VAD 会把它当人声"
+    # 噪声两路近似无关，重叠率必须是 0——这一条同时钉住 `_SPEECH_ABS` 与增益上限。
+    assert _overlap_ratio(_downmix(noise, noise), _downmix(noise, noise)) == 0.0
 
 
 def test_downmix_clips_instead_of_wrapping() -> None:
@@ -418,3 +446,220 @@ def test_merge_uses_the_cloud_implementation() -> None:
     )
     assert "左边" in merged["text"] and "右边" in merged["text"]
     assert len(merged["sentences"]) == 2
+
+
+# --------------------------------------------------- AsrSession 的生命周期
+#
+# 这一族用例在 PR#36 里一条都没有，而它盖的正是"只在线上才出现"的那几条路径：
+# 子进程起不来、回复错位、回收线程撞上正在跑的请求。三条都读过代码，但没有任何
+# 东西在改动时变红——所以这里用一个**假的子进程**把它们钉住，不依赖 sherpa-onnx。
+
+
+class FakeProc:
+    """`subprocess.Popen` 的最小替身：stdin 收行、stdout 回行、stderr 报事件。
+
+    `block_stderr=True` 时 stderr 的 `readline` 在 `release()` 之前一直阻塞——用来复现
+    "子进程在加载模型、一句话都不吐"那条路径。不这样做的话 `StringIO` 读完就 EOF，
+    测出来的是"子进程退出了"，不是"子进程还活着但没就绪"。
+    """
+
+    def __init__(self, *, stderr_lines=(), replies=(), exit_code=None, block_stderr=False):
+        import io
+
+        self.stdin = io.StringIO()
+        self.stdout = io.StringIO("\n".join(replies) + ("\n" if replies else ""))
+        self._code = exit_code
+        self._block = block_stderr
+        self._release = threading.Event()
+        self.stderr = _BlockingStderr(
+            "\n".join(stderr_lines) + "\n" if stderr_lines else "", self) if block_stderr else io.StringIO(
+            "\n".join(stderr_lines) + "\n")
+
+    def release(self):
+        self._release.set()
+
+    def poll(self):
+        return self._code
+
+    def kill(self):
+        self._code = -9
+
+    def terminate(self):
+        self._code = -15
+
+    def wait(self, timeout=None):
+        return self._code
+
+
+class _BlockingStderr:
+    """只在 `release()` 之后才 EOF 的 stderr：模拟"进程活着、只是不说话"。"""
+
+    def __init__(self, payload: str, owner: FakeProc):
+        import io
+
+        self._inner = io.StringIO(payload)
+        self._owner = owner
+
+    def readline(self):
+        line = self._inner.readline()
+        if line:
+            return line
+        while not self._owner._release.is_set() and self._owner._code is None:
+            time.sleep(0.01)
+        return ""
+
+
+def test_request_rejects_a_misaddressed_reply() -> None:
+    """回复的 id 对不上就报错，不许把别人的结果当成自己的。
+
+    父进程与子进程的行是 1:1 的；`id` 错位说明有一条迟到的回复混了进来（上一次
+    超时的残留、或协议被改过）。那种情况下把它当本次结果返回，是**静默的错误
+    数据**——比直接报错难查得多。
+    """
+    import json as _json
+
+    session = asr_local.AsrSession()
+    session._proc = FakeProc(replies=[_json.dumps({"id": "other", "ok": True, "text": "错"})])
+    with pytest.raises(AsrError, match="回复错位"):
+        session._request({"id": "want", "pcm_b64": ""}, timeout=2)
+
+
+def test_request_accepts_the_matching_reply() -> None:
+    import json as _json
+
+    session = asr_local.AsrSession()
+    session._proc = FakeProc(replies=[_json.dumps({"id": "want", "ok": True, "text": "对"})])
+    reply = session._request({"id": "want", "pcm_b64": ""}, timeout=2)
+    assert reply["text"] == "对"
+
+
+def test_request_reads_the_captured_process_not_the_attribute() -> None:
+    """读线程必须读**捕获的局部 `proc`**。
+
+    超时之后 `_kill()` 会把 `self._proc` 置空、并关掉它的 stdout；旧实现里读线程
+    读的是 `self._proc.stdout`，于是下一个请求刚 spawn 出来的新进程的 stdout 会被
+    这条迟到线程抢走——两个请求的结果互相串。
+    """
+    import json as _json
+
+    session = asr_local.AsrSession()
+    stale = FakeProc(replies=[_json.dumps({"id": "want", "ok": True, "text": "旧"})])
+    session._proc = stale
+    session._request({"id": "want", "pcm_b64": ""}, timeout=2)
+    # 换一个进程：如果上面那条线程读的是属性，它会来抢这个新进程的首行。
+    session._proc = FakeProc(replies=[_json.dumps({"id": "want", "ok": True, "text": "新"})])
+    assert session._request({"id": "want", "pcm_b64": ""}, timeout=2)["text"] == "新"
+
+
+def test_spawn_times_out_when_child_never_reports_ready() -> None:
+    """子进程一直不报 `ready` 时必须按 `READY_TIMEOUT` 放弃，不许永远阻塞。
+
+    旧实现 `proc.stderr.readline()` 是阻塞读、`deadline` 只在两行之间判：子进程在
+    加载模型时不吐日志，父进程就永久卡在第一次上传语音上。这里用只有一个 `starting`
+    事件的假子进程复现，把 `READY_TIMEOUT` 压到 0.5 s。
+    """
+    import json as _json
+
+    session = asr_local.AsrSession()
+    saved_timeout = asr_local.READY_TIMEOUT
+    saved_missing = asr_local._missing_reason
+
+    def spawning(*_a, **_kw):
+        return FakeProc(stderr_lines=[_json.dumps({"event": "starting"})],
+                        exit_code=None, block_stderr=True)
+
+    asr_local.READY_TIMEOUT = 0.5
+    asr_local._missing_reason = lambda: None
+    # `_spawn` 内部会真的 Popen；把它换掉，直接塞这个假进程。
+    saved_popen = asr_local.subprocess.Popen
+    asr_local.subprocess.Popen = spawning  # type: ignore[assignment]
+    try:
+        with pytest.raises(AsrError, match="没有就绪"):
+            session._spawn()
+    finally:
+        asr_local.READY_TIMEOUT = saved_timeout
+        asr_local._missing_reason = saved_missing
+        asr_local.subprocess.Popen = saved_popen  # type: ignore[assignment]
+
+
+def test_spawn_reports_missing_model_as_missing_not_as_failure() -> None:
+    """退出码 4 要说"缺依赖"，不能报成"启动失败"——两者的修法完全不同。"""
+    import json as _json
+
+    session = asr_local.AsrSession()
+    saved_missing = asr_local._missing_reason
+    saved_popen = asr_local.subprocess.Popen
+    asr_local._missing_reason = lambda: None  # 让它走到子进程那一步
+
+    def spawning(*_a, **_kw):
+        return FakeProc(stderr_lines=[_json.dumps({"event": "starting"})], exit_code=4)
+
+    asr_local.subprocess.Popen = spawning  # type: ignore[assignment]
+    try:
+        with pytest.raises(AsrError, match="本地语音转写不可用"):
+            session._spawn()
+    finally:
+        asr_local.subprocess.Popen = saved_popen  # type: ignore[assignment]
+        asr_local._missing_reason = saved_missing
+
+
+def test_reap_refuses_to_kill_a_busy_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`_busy` 为真时不许回收。
+
+    后台回收线程刚读到"空闲 121 s"、真正的请求就开始转写，接着 `_kill()` 掐掉正在
+    跑的 `_request`——用户看到随机超时，且只在回收窗口撞上时出现。
+    """
+    session = asr_local.AsrSession()
+    session._proc = FakeProc()
+    session._last_used = 0.0            # 早该回收了
+    session._busy = True                # 但有一个请求在跑
+    session.reap_if_idle()
+    assert session._proc is not None, "正在转写的会话被回收了"
+
+
+def test_reap_kills_an_idle_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MINDMAP_ASR_IDLE_SECONDS", "1")
+    session = asr_local.AsrSession()
+    session._proc = FakeProc()
+    session._last_used = time.monotonic() - 10
+    session.reap_if_idle()
+    assert session._proc is None
+
+
+def test_reap_is_skipped_when_idle_is_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`MINDMAP_ASR_IDLE_SECONDS=0` = 永不退出（文档里那条"不推荐但支持"）。"""
+    monkeypatch.setenv("MINDMAP_ASR_IDLE_SECONDS", "0")
+    session = asr_local.AsrSession()
+    session._proc = FakeProc()
+    session._last_used = time.monotonic() - 10_000
+    session.reap_if_idle()
+    assert session._proc is not None
+
+
+def test_status_is_off_when_the_switch_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MINDMAP_ASR_LOCAL", "0")
+    assert asr.local_enabled() is False
+    assert asr_local.status() == "off"
+
+
+def test_status_reports_missing_without_touching_the_engine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`status()` 只查文件与可导入性，**不建引擎**——健康检查不能把 363 MB 常驻起来。"""
+    monkeypatch.setenv("MINDMAP_ASR_LOCAL", "1")
+    monkeypatch.setattr(asr_local, "_missing_reason", lambda: "模型文件缺失：x")
+    assert asr_local.status() == "missing_dependency"
+
+
+def test_model_dir_env_is_honoured(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MINDMAP_ASR_MODEL_DIR", "/custom/dir")
+    assert asr_local.model_dir() == "/custom/dir"
+    # VAD 不拼在 model_dir 下（它一直在根目录），显式给了 VAD 变量才改它。
+    assert asr_local.vad_model_path() == asr_local.DEFAULT_VAD_MODEL
+    monkeypatch.setenv("MINDMAP_ASR_VAD_MODEL", "/custom/dir/silero_vad.onnx")
+    assert asr_local.vad_model_path() == "/custom/dir/silero_vad.onnx"
+
+
+def test_vad_env_overrides_the_derived_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MINDMAP_ASR_VAD_MODEL", "/custom/vad.onnx")
+    assert asr_local.vad_model_path() == "/custom/vad.onnx"

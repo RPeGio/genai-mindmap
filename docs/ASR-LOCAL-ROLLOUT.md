@@ -53,8 +53,9 @@ uvicorn worker（1 个）
 | 变量 | 默认 | 含义 |
 |---|---|---|
 | `MINDMAP_ASR_LOCAL` | `0`（**关**） | 总开关。truthy 语义抄 `knowledge/service.py:1254` 的 `{"1","on","true","yes"}` |
-| `MINDMAP_ASR_MODEL_DIR` | `/var/lib/genai-mindmap/asr-models/sense-voice` | 含 `model.int8.onnx` + `tokens.txt` |
-| `MINDMAP_ASR_VAD_MODEL` | 同目录 `silero_vad.onnx` | 16 kHz 那版（k2-fsa 导出，629 KB） |
+| `MINDMAP_ASR_MODEL_DIR` | `/var/lib/genai-mindmap/asr-models/sense-voice` | 识别器目录，含 `model.int8.onnx` + `tokens.txt`。`fetch-asr-models.sh` 装到这个固定名字的子目录；早期脚本解出的版本化目录（`sherpa-onnx-sense-voice-…-2024-07-17/`）仍会被自动识别 |
+| `MINDMAP_ASR_VAD_MODEL` | `/var/lib/genai-mindmap/asr-models/silero_vad.onnx` | 16 kHz 那版（k2-fsa 导出，629 KB）。**在模型根目录，不在识别器目录里** |
+| `MINDMAP_ASR_LANGUAGE` | `auto` | 识别语言。模型本身是 zh/en/ja/ko/yue 五语种，`auto` 自动判；只收中文时钉 `zh` 略快，钉死会让英文/日文段落按中文解码（现象是一串发音相近的汉字，不报错） |
 | `MINDMAP_ASR_IDLE_SECONDS` | `120` | 子进程空闲多久退出。`0` = 不退出（等同形态 A，不建议） |
 | `MINDMAP_ASR_MIN_FREE_MB` | `512` | 子进程启动前 / 运行中 `MemAvailable` 的硬下限，跌破就退出并让本次请求失败 |
 
@@ -279,9 +280,11 @@ def transcribe_audio(filename, raw):
 **与计划原文的三处偏离**（都是实测推翻了预判）：
 
 1. **双声道不是"顺序跑两趟"**，按重叠比例分流（§8.2）。
-2. **`fetch-asr-models.sh` 校验的是解包后的 `model.int8.onnx`，不是 tar 包**。
-   报告里一直写的 `0e8e5504...` 是前者；拿它去核 tar 永远对不上（tar 是
-   `df20c6ab...`）。这个错写进过计划原文，已改。
+2. **`fetch-asr-models.sh` 现在校验两层，顺序是先 tar 后权重**（本轮修正）。报告里
+   一直写的 `0e8e5504...` 是解包后的 `model.int8.onnx`；tar 是 `df20c6ab...`。拿
+   前者去核 tar 永远对不上——这个错写进过计划原文，已改。先核 tar 是为了在解包前
+   就拒掉"镜像给的是别的内容"（省一次 228 MB 的落盘，也不会 tar 解到一半才炸），
+   再核权重是因为**真正被加载的是后者**，tar 换个压缩参数重打包就会变、权重不会。
 3. **`--with-local-asr` 装完不开开关**。开不开取决于这台机器扛不扛得住，
    是运维看着 `/api/health` 决定的事，不该由安装脚本替人决定。
 

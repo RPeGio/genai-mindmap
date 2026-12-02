@@ -82,7 +82,7 @@ def local_enabled() -> bool:
 
     **只读环境变量，不探测依赖**：这个函数会被 `/api/health` 与本模块两条路调用，
     在它里面 import sherpa-onnx 等于把"探一下开关"变成"加载一个 363MB 的引擎"。
-    依赖装没装由 `asr_local.probe()` 单独回答（用文件存在性 + 可导入性，不建引擎）。
+    依赖装没装由 `asr_local.status()` 单独回答（用文件存在性 + 可导入性，不建引擎）。
     """
     return os.getenv(LOCAL_ENV, "0").strip().lower() in _TRUTHY
 

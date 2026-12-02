@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import atexit
 import base64
+import glob
 import json
 import logging
 import os
@@ -38,7 +39,19 @@ VAD_MODEL_ENV = "MINDMAP_ASR_VAD_MODEL"
 IDLE_ENV = "MINDMAP_ASR_IDLE_SECONDS"
 MIN_FREE_ENV = "MINDMAP_ASR_MIN_FREE_MB"
 
-DEFAULT_MODEL_DIR = "/var/lib/genai-mindmap/asr-models/sense-voice"
+#: 模型根目录。识别器与 VAD **不在同一层**，这是被踩过的地方：`fetch-asr-models.sh`
+#: 早先原样解包，识别器躺在 `<root>/sherpa-onnx-sense-voice-…-2024-07-17/` 里，
+#: 而 VAD 躺在 `<root>/silero_vad.onnx`。代码却把两者都拼成 `model_dir()/文件名`，
+#: 于是"按文档装完"的机器 `_missing_reason()` 恒报缺文件、`/api/health` 恒为
+#: `missing_dependency`。现在脚本装到固定名字的子目录，代码两头都认（见 `model_dir`）。
+DEFAULT_ASR_ROOT = "/var/lib/genai-mindmap/asr-models"
+#: 布局一：`fetch-asr-models.sh` 现在的产出。模型升级只换目录里的文件，路径不变。
+DEFAULT_MODEL_DIR = os.path.join(DEFAULT_ASR_ROOT, "sense-voice")
+#: 布局二：同一个脚本更早的产出（解包目录名里带版本日期）。留着是为了已经装好的
+#: 机器不必因为这次修正重下 228 MB——两种布局都能跑，且都在 `_missing_reason` 里。
+_BUNDLE_GLOB = "sherpa-onnx-sense-voice-*"
+#: VAD 的默认位置：根目录下，不在识别器目录里。
+DEFAULT_VAD_MODEL = os.path.join(DEFAULT_ASR_ROOT, "silero_vad.onnx")
 DEFAULT_IDLE_SECONDS = 120.0
 #: 2C2G 上给 Docling 留的余量。子进程启动前就低于这条线，干脆别启动。
 DEFAULT_MIN_FREE_MB = 512
@@ -81,13 +94,46 @@ _ENVELOPE_FRAME = 320
 _ENVELOPE_MIN_VARIATION = 0.05
 
 
+def _has_weights(directory: str) -> bool:
+    return os.path.exists(os.path.join(directory, "model.int8.onnx")) and os.path.exists(
+        os.path.join(directory, "tokens.txt"))
+
+
 def model_dir() -> str:
-    return (os.getenv(MODEL_DIR_ENV, "").strip() or DEFAULT_MODEL_DIR)
+    """识别器目录。
+
+    `MINDMAP_ASR_MODEL_DIR` 是显式 override，指向哪儿就只认哪儿——运维手工挪过
+    文件时不该被我们猜。没有 override 时先看新布局（`sense-voice/`），再看老脚本
+    解出来的版本化目录，最后回落新布局（让报错文案指向"以后该有的样子"）。
+    """
+    explicit = os.getenv(MODEL_DIR_ENV, "").strip()
+    if explicit:
+        return explicit
+    if _has_weights(DEFAULT_MODEL_DIR):
+        return DEFAULT_MODEL_DIR
+    try:
+        for candidate in sorted(glob.glob(os.path.join(DEFAULT_ASR_ROOT, _BUNDLE_GLOB))):
+            if _has_weights(candidate):
+                logger.info("本地 ASR 用旧布局的模型目录：%s", candidate)
+                return candidate
+    except OSError:
+        pass
+    return DEFAULT_MODEL_DIR
 
 
 def vad_model_path() -> str:
+    """VAD 的路径。**不拼在 `model_dir()` 下**：它一直是放在根目录的。
+
+    老布局（和这次修正前的代码）会去找 `<model_dir>/silero_vad.onnx`，那条也留着
+    兼容，但顺序上新位置优先。
+    """
     explicit = os.getenv(VAD_MODEL_ENV, "").strip()
-    return explicit or os.path.join(model_dir(), "silero_vad.onnx")
+    if explicit:
+        return explicit
+    if os.path.exists(DEFAULT_VAD_MODEL):
+        return DEFAULT_VAD_MODEL
+    legacy = os.path.join(model_dir(), "silero_vad.onnx")
+    return legacy if os.path.exists(legacy) else DEFAULT_VAD_MODEL
 
 
 def idle_seconds() -> float:
@@ -114,16 +160,20 @@ def _missing_reason() -> str | None:
 
     **只看文件与可导入性，不建引擎**：`/api/health` 每次都可能调它，建一个 363 MB
     的识别器只为回答"装没装"是荒谬的。
+
+    报错文案里带上**是哪一项、该改哪个变量**：识别器与 VAD 不在同一层，只写
+    "模型文件缺失"会让人去改 `MINDMAP_ASR_MODEL_DIR`——而 VAD 缺的时候改它没用。
     """
-    missing = [
-        path for path in (
-            os.path.join(model_dir(), "model.int8.onnx"),
-            os.path.join(model_dir(), "tokens.txt"),
-            vad_model_path(),
-        ) if not os.path.exists(path)
-    ]
+    wanted = (
+        ("识别器", MODEL_DIR_ENV, os.path.join(model_dir(), "model.int8.onnx")),
+        ("词表", MODEL_DIR_ENV, os.path.join(model_dir(), "tokens.txt")),
+        ("VAD", VAD_MODEL_ENV, vad_model_path()),
+    )
+    missing = [f"{label} {path}（{env}）"
+               for label, env, path in wanted if not os.path.exists(path)]
     if missing:
-        return "模型文件缺失：" + "、".join(missing)
+        return "模型文件缺失：" + "、".join(missing) + \
+            "；先跑 sudo bash deploy/fetch-asr-models.sh"
     try:
         import sherpa_onnx  # noqa: F401 - 只为探测可导入性
     except ImportError:
@@ -164,6 +214,9 @@ class AsrSession:
     def __init__(self) -> None:
         self._proc: subprocess.Popen | None = None
         self._lock = threading.Lock()
+        #: 有请求正在跑（持有锁的那条路走完之前为 True）。`reap_if_idle` 用它挡
+        #: "回收线程撞上刚起来的请求"，见那里的注释。
+        self._busy = False
         self._load_seconds = 0.0
         self._last_used = 0.0
         self._last_error = ""
@@ -212,30 +265,68 @@ class AsrSession:
         )
         deadline = time.monotonic() + READY_TIMEOUT
         self._stderr_tail = []
+        # **不能 `proc.stderr.readline()`**：它是阻塞的，`deadline` 只在两行之间判，
+        # 子进程一旦在加载模型时不吐日志，父进程就永久卡在这里——`READY_TIMEOUT`
+        # 形同虚设，而这条路径正好在"第一次上传语音"上。也不能用 `select`：管道
+        # 在 Windows 上没法 select（只有 socket 可以），而开发机就是 Windows。
+        # 所以交给一条读线程，主线程只带超时地从队列取。
+        stderr = proc.stderr
+        if stderr is None:  # 理论上不会（stderr=PIPE），但别让它变成 AttributeError
+            proc.kill()
+            raise AsrError("本地 ASR 子进程没有 stderr 管道")
+        lines: queue.Queue[str | None] = queue.Queue()
+        # `ready` 之后读线程仍然要活着、继续把 stderr 读走：管道写满子进程会阻塞在
+        # 日志输出上。只是不再往队列里堆（否则长会话下队列无限长）。
+        drained = threading.Event()
+
+        def _tail() -> None:
+            try:
+                for raw in iter(stderr.readline, ""):
+                    if drained.is_set():
+                        continue
+                    self._stderr_tail = (self._stderr_tail + [raw])[-20:]
+                    lines.put(raw)
+            except (OSError, ValueError):
+                pass
+            finally:
+                if not drained.is_set():
+                    lines.put(None)
+
+        threading.Thread(target=_tail, name="asr-stderr", daemon=True).start()
+
+        def _fail_on_exit(code: int) -> None:
+            tail = "".join(self._stderr_tail[-5:]).strip()
+            if code == 4:
+                raise AsrError("本地语音转写不可用：" + (tail or "缺少模型或 sherpa-onnx"))
+            raise AsrError(f"本地 ASR 子进程启动失败（退出码 {code}）：{tail}")
+
         while time.monotonic() < deadline:
-            line = proc.stderr.readline() if proc.stderr else ""
-            if not line:
+            try:
+                line = lines.get(timeout=0.2)
+            except queue.Empty:
                 code = proc.poll()
                 if code is not None:
-                    tail = "".join(self._stderr_tail[-5:]).strip()
-                    if code == 4:
-                        raise AsrError(
-                            "本地语音转写不可用：" + (tail or "缺少模型或 sherpa-onnx"))
-                    raise AsrError(f"本地 ASR 子进程启动失败（退出码 {code}）：{tail}")
+                    _fail_on_exit(code)
                 continue
-            self._stderr_tail.append(line)
+            if line is None:  # stderr 关了：进程要么死了、要么在退出的路上
+                time.sleep(0.05)  # 给 poll() 一点收尸时间
+                _fail_on_exit(proc.poll() if proc.poll() is not None else -1)
             try:
                 event = json.loads(line)
             except json.JSONDecodeError:
                 continue  # sherpa-onnx 自己的日志也走 stderr，不干扰事件行
             if event.get("event") == "ready":
+                drained.set()
                 self._load_seconds = float(event.get("load_seconds") or 0.0)
                 logger.info("本地 ASR 就绪：加载 %.2f s（含 spawn 共 %.2f s）",
                             self._load_seconds, time.perf_counter() - started)
                 return proc
             if event.get("event") in ("missing_dependency", "missing_model", "low_memory"):
                 detail = event.get("detail") or event.get("event")
+                drained.set()
+                proc.kill()
                 raise AsrError(f"本地语音转写不可用：{detail}")
+        drained.set()
         proc.kill()
         raise AsrError(f"本地 ASR 子进程 {READY_TIMEOUT:.0f} s 内没有就绪（模型加载太慢？）")
 
@@ -273,16 +364,24 @@ class AsrSession:
 
         由 `transcribe` 的入口与本模块的一个后台线程一起调：只在请求入口调的话，
         "上传一次之后再没人用"这个最常见的场景永远轮不到回收。
+
+        **`_alive()` + `_last_used` 这两步必须在锁里复查**。锁外那两步是为了少抢锁
+        的快速路径，但它们不能当判据：后台线程刚读到"空闲 121 s"、真正的请求就
+        开始转写，接着 `_kill()` 会掐掉正在跑的 `_request`——用户看到的是随机超时，
+        而且只在高频使用 + 回收窗口撞上时出现。`_busy` 是给"转写进行中"这件事一个
+        显式标记，比"锁被占着"可靠：`transcribe` 持有的锁跨了整个 `_request`，
+        而读线程退出后锁已经放了、进程却还在收尾。
         """
         limit = idle_seconds()
-        if limit <= 0 or not self._alive():
+        if limit <= 0 or self._busy or not self._alive():
             return
         if time.monotonic() - self._last_used < limit:
             return
         if not self._lock.acquire(blocking=False):
             return  # 正在转写，别碰
         try:
-            if self._alive() and time.monotonic() - self._last_used >= limit:
+            if (not self._busy and self._alive()
+                    and time.monotonic() - self._last_used >= limit):
                 logger.info("本地 ASR 子进程空闲 %.0f s，退出并释放内存", limit)
                 self._kill()
         finally:
@@ -294,10 +393,11 @@ class AsrSession:
         """写一行、读一行。超时或子进程崩了都清掉进程（下一个请求重新 spawn）。"""
         if not self._alive():
             self._proc = self._spawn()
-        assert self._proc is not None and self._proc.stdin and self._proc.stdout
+        proc = self._proc  # 捕获局部：读线程**不能**在超时 kill 之后再去读 self._proc
+        assert proc is not None and proc.stdin and proc.stdout
         try:
-            self._proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
-            self._proc.stdin.flush()
+            proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
+            proc.stdin.flush()
         except (BrokenPipeError, OSError) as exc:
             self._kill()
             raise AsrError(f"本地 ASR 子进程写入失败：{exc}") from exc
@@ -308,8 +408,11 @@ class AsrSession:
 
         def _pump() -> None:
             try:
-                assert self._proc is not None and self._proc.stdout
-                lines.put(self._proc.stdout.readline())
+                stdout = proc.stdout
+                if stdout is None:  # 被 _kill 关掉了
+                    lines.put(None)
+                    return
+                lines.put(stdout.readline())
             except (OSError, ValueError):
                 lines.put(None)
 
@@ -322,7 +425,7 @@ class AsrSession:
             raise AsrError(
                 f"本地语音转写超时（{timeout:.0f} s）；子进程已结束，下次请求会重新加载") from None
         if not line:
-            code = self._proc.poll()
+            code = proc.poll()
             tail = "".join(self._stderr_tail[-5:]).strip()
             self._kill()
             raise AsrError(f"本地 ASR 子进程提前退出（退出码 {code}）：{tail}")
@@ -331,6 +434,14 @@ class AsrSession:
         except json.JSONDecodeError as exc:
             self._kill()
             raise AsrError(f"本地 ASR 返回了非 JSON 的一行：{line[:200]}") from exc
+        # 答非所问也是坏消息：父进程与子进程的行是 1:1 的，`id` 对不上说明有一条
+        # 迟到的回复混了进来（上一次超时的残留、或者协议被改了），此时把它的结果
+        # 当成这次请求的结果，是静默的错误数据——比报错难查得多。
+        if reply.get("id") not in (None, payload.get("id")):
+            self._kill()
+            raise AsrError(
+                f"本地 ASR 回复错位：期望 id={payload.get('id')!r}，"
+                f"收到 id={reply.get('id')!r}")
         if not reply.get("ok"):
             # 单条请求失败不杀进程：模型还在，下一条可能就好了（例如空音频）。
             raise AsrError(f"本地语音转写失败：{reply.get('error') or '未知错误'}")
@@ -343,16 +454,20 @@ class AsrSession:
         with self._lock:
             if not self._alive():
                 self._proc = self._spawn()
+            self._busy = True
             self._last_used = time.monotonic()
-            payload = {
-                "id": f"{os.getpid()}-{int(self._last_used * 1000)}",
-                "pcm_b64": base64.b64encode(pcm).decode(),
-                "rate": rate,
-                "want_rss": True,
-            }
-            timeout = BASE_TIMEOUT + duration * PER_AUDIO_SECOND + self._load_seconds
-            result = self._request(payload, timeout=timeout)
-            self._last_used = time.monotonic()
+            try:
+                payload = {
+                    "id": f"{os.getpid()}-{int(self._last_used * 1000)}",
+                    "pcm_b64": base64.b64encode(pcm).decode(),
+                    "rate": rate,
+                    "want_rss": True,
+                }
+                timeout = BASE_TIMEOUT + duration * PER_AUDIO_SECOND + self._load_seconds
+                result = self._request(payload, timeout=timeout)
+            finally:
+                self._busy = False
+                self._last_used = time.monotonic()
             return result
 
 
@@ -493,6 +608,16 @@ def _envelope_similarity(left: bytes, right: bytes) -> float:
     return float((a * b).sum()) / denom if denom else 0.0
 
 
+#: 峰值归一化的**最小**放大倍数。低于它就别放大——见 `_downmix`。
+#:
+#: 2 这个数覆盖了归一化唯一要解决的那个问题：一路静音时 `(a+b)/2` 把语音压掉
+#: 约 6 dB（一半幅度）。超过 2 倍说明"峰值低"不是因为混音，而是因为**输入本身
+#: 就没有语音**——底噪、空调声、断了线的麦。那种素材放大只会把噪声灌到满幅，
+#: 而 VAD 的判据是绝对能量（`_SPEECH_ABS = 50`），一旦被灌到 30000，整段噪声
+#: 都会被当成"有人在说话"，转写结果是一堆幻觉文本。
+_DOWNMIX_MAX_GAIN = 2.0
+
+
 def _downmix(left: bytes, right: bytes) -> bytes:
     """降混单声道，并峰值归一化。
 
@@ -500,6 +625,11 @@ def _downmix(left: bytes, right: bytes) -> bytes:
     整段漏掉（`scripts/_stereo_ab/alternate_average.wav` 只识别出 2 句 / 应 9 句）。
     直接相加（`sum_clipped`）幅度对了，但两路同时满幅时会削顶。先平均再拉回峰值
     是唯一两个毛病都不带的组合。
+
+    **放大有上限**（`_DOWNMIX_MAX_GAIN`）：没有上限的峰值归一化是个放大器，输入
+    多安静就放大多少倍——两路各只有 ±5 的底噪时它放大 6000 倍，于是"有没有人
+    说话"这个判断被它自己抹掉了。要求的是"把被除以 2 的语音补回来"，不是"把任何
+    输入都变成满幅"。
     """
     import numpy as np
 
@@ -509,7 +639,9 @@ def _downmix(left: bytes, right: bytes) -> bytes:
     mixed = (a + b) // 2
     peak = int(np.abs(mixed).max()) if mixed.size else 0
     if peak > 0:
-        mixed = mixed * 30000 // peak
+        gain = min(30000.0 / peak, _DOWNMIX_MAX_GAIN)
+        if gain > 1.0:
+            mixed = (mixed * gain).astype(np.int32)
     return np.clip(mixed, -32768, 32767).astype("<i2").tobytes()
 
 

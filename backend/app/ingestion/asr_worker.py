@@ -7,10 +7,18 @@
 
 协议（每行一个 JSON，UTF-8，无 BOM）：
 
-    父 → 子：{"wav_b64": "...", "rate": 16000, "lanes": 1, "id": "req-1"}
+    父 → 子：{"id": "req-1", "pcm_b64": "...", "rate": 16000, "want_rss": true}
+             {"id": "req-1", "wav_b64": "...", "want_rss": true}   # 未解码的整段 WAV
     子 → 父：{"id": "req-1", "ok": true, "text": "...", "sentences": [...],
               "timings": {...}, "rss_mb": [cur, peak], "load_seconds": 2.58}
              {"id": "req-1", "ok": false, "error": "..."}
+
+`id` 由父进程生成、子进程**原样回填**：两边行是 1:1 的，一条迟到的回复（上一次
+超时的残留）靠它对回来，父进程收到对不上的 `id` 会直接报错而不是把别人的结果当成
+自己的。`want_rss` 为真才回 `rss_mb`，因为它要读 `/proc` 且只在观测时有用。
+
+启动时**先**往 stderr 写一行 `{"event": "starting"}`、加载完再写 `{"event": "ready",
+"load_seconds": ...}`：父进程等的是后者，`Popen` 返回只代表 fork 成功。
 
 **为什么用 stdio 而不是 HTTP**：不开端口、不进 nginx、也不会被
 `MINDMAP_EXTERNAL_PROXY` 那条全局代理设置带跑（那是给模型调用用的）。
@@ -41,7 +49,12 @@ import threading
 import time
 
 # 默认值集中在这里，父进程用 CLI 传参覆盖——两边不共享常量，避免"改了父进程忘了子进程"。
-DEFAULT_MODEL_DIR = "/var/lib/genai-mindmap/asr-models/sense-voice"
+# 模型根目录与父进程 `asr_local.DEFAULT_ASR_ROOT` 是同一个地方：VAD 在根目录，识别器
+# 在 `sense-voice/`。父进程每次都会显式传 `--model-dir`/`--vad-model`，这里的默认值
+# 只在"人手工跑一次 worker"时生效，但它写错的代价是排查半小时，所以同样跟着改。
+DEFAULT_ASR_ROOT = "/var/lib/genai-mindmap/asr-models"
+DEFAULT_MODEL_DIR = os.path.join(DEFAULT_ASR_ROOT, "sense-voice")
+DEFAULT_VAD_MODEL = os.path.join(DEFAULT_ASR_ROOT, "silero_vad.onnx")
 DEFAULT_MIN_FREE_MB = 512
 #: 地址空间硬上限。实测峰值 393.6 MB（1 小时流式，`ru_maxrss`），1.2 GB 留 3 倍余量：
 #: 太紧会在正常的 malloc 抖动上误杀，太松就失去意义。
@@ -184,13 +197,14 @@ def _load_engine(args: argparse.Namespace):
 def _readline_ready(timeout_s: float) -> bool:
     """stdin 上是否有整行可读（超时返回 False）。
 
-    POSIX 用 `select`；Windows 没有 `select` 对管道的支持，退化成一个短 `readline`
-    ——子进程只在 Linux 上跑（`deploy/` 全是 systemd），Windows 分支只为本地调试
-    不崩。
+    POSIX 用 `select`；Windows 没有 `select` 对管道的支持，只能用 `PeekNamedPipe`
+    问"缓冲区里有没有数据"。两种情况都**必须真的判**：这里返回 `True` 而实际没有
+    一行可读，`sys.stdin.readline()` 就会阻塞到父进程写下一条请求，空闲退出永远轮
+    不到——线上是 Linux，但开发机是 Windows，一条"本机能跑、线上才生效"的差异
+    比两行 ctypes 难查得多。
     """
     if os.name == "nt":
-        time.sleep(min(timeout_s, 0.05))
-        return True
+        return _nt_peek_stdin()
     try:
         ready, _w, _x = select.select([sys.stdin], [], [], timeout_s)
     except (OSError, ValueError):
@@ -199,11 +213,32 @@ def _readline_ready(timeout_s: float) -> bool:
     return bool(ready)
 
 
+def _nt_peek_stdin() -> bool:
+    """Windows：管道里有没有还没读走的数据。拿不到就当作"没有"（宁可晚一条）。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        import msvcrt  # 仅 Windows；POSIX 上走上面的 select，不会到这
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        handle = msvcrt.get_osfhandle(sys.stdin.fileno())
+        avail = wintypes.DWORD(0)
+        ok = kernel32.PeekNamedPipe(
+            wintypes.HANDLE(handle), None, wintypes.DWORD(0), None, None,
+            ctypes.byref(avail))
+        return bool(ok) and avail.value > 0
+    except (OSError, AttributeError, ImportError, ValueError):
+        time.sleep(0.05)
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="本地 ASR 子进程（stdio JSON 协议）")
     ap.add_argument("--model-dir", default=os.environ.get("MINDMAP_ASR_MODEL_DIR")
                     or DEFAULT_MODEL_DIR)
-    ap.add_argument("--vad-model", default=os.environ.get("MINDMAP_ASR_VAD_MODEL", ""))
+    ap.add_argument("--vad-model", default=os.environ.get("MINDMAP_ASR_VAD_MODEL", "")
+                    or DEFAULT_VAD_MODEL)
     ap.add_argument("--threads", type=int, default=1)
     ap.add_argument("--min-silence", type=float, default=1.2)
     ap.add_argument("--idle-seconds", type=float, default=120.0)
@@ -211,7 +246,7 @@ def main(argv: list[str] | None = None) -> int:
                     default=int(os.environ.get("MINDMAP_ASR_MIN_FREE_MB", DEFAULT_MIN_FREE_MB)))
     args = ap.parse_args(argv)
     if not args.vad_model:
-        args.vad_model = os.path.join(args.model_dir, "silero_vad.onnx")
+        args.vad_model = DEFAULT_VAD_MODEL
 
     limited = _set_address_space_limit()
     watchdog = Watchdog(args.min_free_mb)

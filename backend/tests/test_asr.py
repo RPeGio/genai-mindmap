@@ -2,6 +2,7 @@
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -11,7 +12,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from app.contracts.source import SourceKind
-from app.ingestion import asr
+from app.ingestion import asr, asr_local
 from app.ingestion.asr import AsrError, transcribe_audio
 from app.ingestion.router import list_supported_formats
 from app.ingestion.service import NotSupportedSource, parse_bytes
@@ -417,6 +418,142 @@ class ServiceBranchTest(unittest.TestCase):
         data = list_supported_formats()
         self.assertIn(".wav", data["audio"])
         self.assertGreater(data["maxAudioBytes"], data["maxUploadBytes"])
+
+
+class SplitSentencesTest(unittest.TestCase):
+    """`asr_engine.split_sentences` 的硬切必须按**字符**而不是 token 数。
+
+    这里一条用例都没有过，而它是真炸过的形态：SenseVoice 的 token 是 BPE 子词，
+    499 个 `" word"` 拼出来 2495 个字符，`AudioSentence.text` 的 `max_length=500`
+    当场 `ValidationError`——整份录音 500，而错误发生在最末尾的构造上，日志里
+    只看得到"契约校验失败"，看不出是哪一段文本。
+    """
+
+    def _split(self, tokens, stamps=None, seg_len=None):
+        from app.ingestion.asr_engine import split_sentences
+
+        stamps = stamps if stamps is not None else [i * 0.05 for i in range(len(tokens))]
+        seg_len = seg_len if seg_len is not None else (max(stamps) + 0.5 if stamps else 0.0)
+        return split_sentences(tokens, stamps, 0.0, seg_len)
+
+    def test_long_sentence_is_split_by_characters_not_tokens(self):
+        from app.contracts.source import AudioSentence
+
+        tokens = [" word"] * 499 + ["."]
+        out = self._split(tokens)
+        self.assertGreater(len(out), 1)
+        for sentence in out:
+            self.assertLessEqual(len(sentence.text), 500)
+            # 逐条过一遍真实契约：这才是下游会做的事。
+            AudioSentence(text=sentence.text, begin_ms=sentence.begin_ms,
+                          end_ms=sentence.end_ms)
+
+    def test_split_keeps_every_character(self):
+        """切分不许吞字：拼回去必须与原文逐字节相等。"""
+        tokens = [" word"] * 499 + ["."]
+        out = self._split(tokens)
+        self.assertEqual("".join(s.text for s in out), "".join(tokens))
+
+    def test_split_timeline_is_monotonic_and_continuous(self):
+        tokens = [" word"] * 120 + ["."]
+        out = self._split(tokens)
+        self.assertGreater(len(out), 1)
+        for prev, cur in zip(out, out[1:]):
+            self.assertLessEqual(prev.end_ms, cur.begin_ms)
+
+    def test_single_oversized_token_does_not_hang(self):
+        """一个 token 自己就超预算时至少吐一条，否则 `flush` 死循环。"""
+        out = self._split(["x" * 1200])
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0].text, "x" * 1200)
+
+    def test_short_sentence_is_untouched(self):
+        out = self._split(["你好。"], stamps=[0.0], seg_len=1.0)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0].text, "你好。")
+        self.assertEqual((out[0].begin_ms, out[0].end_ms), (0, 1000))
+
+    def test_empty_tokens_yield_nothing(self):
+        self.assertEqual(self._split([]), [])
+
+
+class ModelLayoutTest(unittest.TestCase):
+    """模型目录的两种布局都要认。
+
+    这是 PR#36 里的 P0：`fetch-asr-models.sh` 把识别器解到
+    `<root>/sherpa-onnx-sense-voice-…/`、VAD 放在 `<root>/silero_vad.onnx`，而
+    代码默认是 `<root>/sense-voice` 且把 VAD 拼进识别器目录——于是"按文档装完"
+    的机器 `/api/health` 恒为 `missing_dependency`。文档、env 模板、代码三处
+    一致地错，只有那个脚本是对的。
+    """
+
+    def setUp(self):
+        import tempfile
+
+        self.root = Path(tempfile.mkdtemp())
+        self._saved = (
+            asr_local.DEFAULT_ASR_ROOT, asr_local.DEFAULT_MODEL_DIR,
+            asr_local.DEFAULT_VAD_MODEL,
+        )
+        asr_local.DEFAULT_ASR_ROOT = str(self.root)
+        asr_local.DEFAULT_MODEL_DIR = str(self.root / "sense-voice")
+        asr_local.DEFAULT_VAD_MODEL = str(self.root / "silero_vad.onnx")
+        os.environ.pop("MINDMAP_ASR_MODEL_DIR", None)
+        os.environ.pop("MINDMAP_ASR_VAD_MODEL", None)
+
+    def tearDown(self):
+        import shutil
+
+        (asr_local.DEFAULT_ASR_ROOT, asr_local.DEFAULT_MODEL_DIR,
+         asr_local.DEFAULT_VAD_MODEL) = self._saved
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _install(self, directory, *, vad_in_root=True):
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "model.int8.onnx").write_bytes(b"")
+        (directory / "tokens.txt").write_text("a 0\n", encoding="utf-8")
+        if vad_in_root:
+            (self.root / "silero_vad.onnx").write_bytes(b"")
+
+    def test_default_layout_after_fetch(self):
+        """脚本现在的产出：识别器在 sense-voice/，VAD 在根目录。"""
+        self._install(self.root / "sense-voice")
+        self.assertEqual(asr_local.model_dir(), str(self.root / "sense-voice"))
+        self.assertEqual(asr_local.vad_model_path(), str(self.root / "silero_vad.onnx"))
+
+    def test_legacy_versioned_bundle_is_still_found(self):
+        """早期脚本解出来的版本化目录：已经装好的机器不必重下 228 MB。"""
+        legacy = self.root / "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17"
+        self._install(legacy)
+        self.assertEqual(asr_local.model_dir(), str(legacy))
+        self.assertEqual(asr_local.vad_model_path(), str(self.root / "silero_vad.onnx"))
+
+    def test_new_layout_wins_over_legacy(self):
+        self._install(self.root / "sense-voice")
+        self._install(self.root / "sherpa-onnx-sense-voice-old")
+        self.assertEqual(asr_local.model_dir(), str(self.root / "sense-voice"))
+
+    def test_explicit_env_points_only_there(self):
+        """显式 override 不许被"猜"覆盖——运维手工挪过文件时我们不该自作聪明。"""
+        self._install(self.root / "elswhere")
+        os.environ["MINDMAP_ASR_MODEL_DIR"] = str(self.root / "elswhere")
+        try:
+            self.assertEqual(asr_local.model_dir(), str(self.root / "elswhere"))
+        finally:
+            os.environ.pop("MINDMAP_ASR_MODEL_DIR", None)
+
+    def test_missing_reason_names_the_variable(self):
+        """缺 VAD 时要说是 VAD、并指出该改哪个变量。
+
+        只写"模型文件缺失"会让人去改 `MINDMAP_ASR_MODEL_DIR`——VAD 缺的时候改它
+        没用，因为 VAD 在根目录。
+        """
+        self._install(self.root / "sense-voice", vad_in_root=False)
+        reason = asr_local._missing_reason()
+        self.assertIsNotNone(reason)
+        self.assertIn("VAD", reason)
+        self.assertIn("MINDMAP_ASR_VAD_MODEL", reason)
+        self.assertNotIn("识别器", reason)
 
 
 if __name__ == "__main__":

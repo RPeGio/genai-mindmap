@@ -186,8 +186,9 @@ HF_ENDPOINT=https://hf-mirror.com
 # 开不开取决于这台机器到底跑不跑得动——那是运维看着 /api/health 决定的事。
 # `--with-local-asr` 只把依赖和模型装好，**不会**顺手把它打开。
 MINDMAP_ASR_LOCAL=0
-# 模型目录（fetch-asr-models.sh 下到这里）。留空时用
-# /var/lib/genai-mindmap/asr-models/sense-voice，即下面这行的值。
+# 模型根目录（fetch-asr-models.sh 下到这里）。识别器在 sense-voice/ 子目录，
+# VAD 在根目录——两者不在同一层，别把它们写成同一个值。
+# 留空时用下面这两行的值。
 # MINDMAP_ASR_MODEL_DIR=/var/lib/genai-mindmap/asr-models/sense-voice
 # MINDMAP_ASR_VAD_MODEL=/var/lib/genai-mindmap/asr-models/silero_vad.onnx
 # 子进程空闲多少秒后退出、把 390 MB 还给 Docling。0 = 永不退出（不推荐）。
@@ -259,6 +260,9 @@ if [[ "$WITH_LOCAL_ASR" == "1" ]]; then
   else
     printf '\n⚠️ 模型没下成，本地转写用不了（云端 ASR 不受影响）。\n'
     printf '   稍后单独重试：sudo bash deploy/fetch-asr-models.sh\n'
+    # 开关已经写成 0 了（上面那段），这里只是把「装完还是坏的」这句话说在前面：
+    # 不写这一行，运维开机后看到 /api/health 报 missing_dependency 只会以为是依赖装错。
+    printf '   MINDMAP_ASR_LOCAL 保持 0；模型补齐之前请勿改成 1。\n'
   fi
 fi
 

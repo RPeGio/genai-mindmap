@@ -54,8 +54,14 @@ export function fileKind(file: File): SourceKind {
 /**
  * 从 WAV 头读录音时长（秒）。读不出来返回 `undefined`。
  *
- * **只解析头，不读全文**：`File.slice(0, 64)` 就够 RIFF/WAVE 与 `fmt ` 块，
- * 一秒内能出结果，对 20 MB 的录音也不产生一次完整读取。
+ * **只解析头，不读全文**：读前 `WAV_HEAD_BYTES` 字节就够走到 `data` 块，一秒内
+ * 能出结果，对 20 MB 的录音也不产生一次完整读取。
+ *
+ * 为什么是 4096 而不是 64：`fmt ` 后面常夹一条 `LIST`（`ISFT`/`INFO` 元数据），
+ * ffmpeg / Audacity 导出的 WAV 都有。实测算一副 88 字节头的标准文件，`data` 块的
+ * 头落在第 64 字节之后——64 字节的窗口读到 `LIST` 就用完了，函数退回 `undefined`，
+ * 而它本来要回答的正是"这条录音多长"。2048 也能覆盖绝大多数，取 4096 是为了
+ * 盖上带一串 `LIST`/`JUNK` 的文件；再长的（几 MB 的 `INFO` 块）本来就该退回上限。
  *
  * 为什么不靠 `file.size` 估：比特率由 `fmt ` 块里的字节率决定，20 MB 既可能是
  * 16k/16bit 的 10 分钟，也可能是 44.1k 立体声的 2 分钟——差 5 倍，而超时要
@@ -65,9 +71,11 @@ export function fileKind(file: File): SourceKind {
  * 只能靠调用方那一支兜），但语义上"读不出来"和"零秒"是两件事，混起来以后
  * 没人分得清。
  */
+const WAV_HEAD_BYTES = 4096;
+
 export async function wavDurationSeconds(file: File): Promise<number | undefined> {
   try {
-    const head = new Uint8Array(await file.slice(0, 64).arrayBuffer());
+    const head = new Uint8Array(await file.slice(0, WAV_HEAD_BYTES).arrayBuffer());
     const view = new DataView(head.buffer);
     const ascii = (start: number, length: number) =>
       String.fromCharCode(...head.subarray(start, start + length));

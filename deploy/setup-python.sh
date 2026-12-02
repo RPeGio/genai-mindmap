@@ -129,6 +129,10 @@ if [[ "$WITH_LOCAL_ASR" == "1" ]]; then
   # 装完必须验一次并让它响亮：装是装上了、但 wheel 与这台机器的 glibc/架构不匹配
   # 时，`import sherpa_onnx` 才会炸，而那一刻是用户第一次上传语音的时候。
   # GPU 版的 onnxruntime 也会在这里暴露成别的错误。
+  #
+  # **`die` 与模型的 warn 口径 deliberately 不同**：sherpa-onnx 装坏了，这个 venv 里
+  # 别的东西（psycopg、fastapi）也可能已经跟着坏了，继续装下去只是把问题推到运行时；
+  # 而模型是**数据**，可以稍后单独补，不该让一台机器因为 228 MB 下不下来而装不上。
   if "$VENV/bin/python" -c 'import sherpa_onnx' 2>/dev/null; then
     log "sherpa-onnx 可导入"
   else
@@ -136,7 +140,14 @@ if [[ "$WITH_LOCAL_ASR" == "1" ]]; then
      直接跑一次看完整报错：$VENV/bin/python -c 'import sherpa_onnx'"
   fi
   # 模型是数据，放在 deploy/fetch-asr-models.sh 里单独下（228 MB，带 md5 校验）。
-  if [[ -f /var/lib/genai-mindmap/asr-models/silero_vad.onnx ]]; then
+  # 检查的是**识别器**那一侧（`sense-voice/model.int8.onnx`）：只验 VAD 会漏掉大头，
+  # 而 missing_dependency 正是这两件任一缺失时才会报。
+  #
+  # `ASR_DATA_DIR` 与 fetch 脚本共用同一个变量：写死 `/var/lib/genai-mindmap` 的话，
+  # 换过数据目录的机器会在这里报"还没有模型"，而模型其实在——诊断信息把人带偏一
+  # 个目录，比不给信息更贵。
+  ASR_ROOT="${ASR_DATA_DIR:-/var/lib/genai-mindmap}/asr-models"
+  if [[ -f "$ASR_ROOT/sense-voice/model.int8.onnx" ]]; then
     log "模型已存在"
   else
     log "⚠️ 还没有模型：sudo bash deploy/fetch-asr-models.sh"

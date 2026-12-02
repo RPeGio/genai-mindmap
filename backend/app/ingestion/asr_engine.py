@@ -64,6 +64,12 @@ def split_sentences(
     - `end_ms` = 下一句第一个 token 的起点；最后一句退化到 VAD 段尾。
       **end 是推导值，不是模型输出**——报告里要这么写。
     - 超过 `_MAX_SENTENCE_CHARS` 的句子按 token 边界硬切，避免契约校验失败。
+
+    **硬切的单位是"字"不是"token"**：下游 `AudioSentence.text` 是
+    `Field(min_length=1, max_length=500)`，那个 500 数的是**字符**；而 SenseVoice 的
+    token 是 BPE 子词，一个 token 常常 3–5 个字符。按 token 数切过一次，`len(cur)`
+    看着只有 500，拼出来 2496 个字符，构造 `AudioSentence` 当场 `ValidationError`，
+    整份录音 500。所以这里逐 token 累加 `len(tok)`，budget 到顶就切。
     """
     if not tokens:
         return []
@@ -86,12 +92,22 @@ def split_sentences(
         nonlocal cur
         if not cur:
             return
-        while len(cur) > _MAX_SENTENCE_CHARS:
-            head, cur = cur[:_MAX_SENTENCE_CHARS], cur[_MAX_SENTENCE_CHARS:]
-            emit(head, head[-1][1])
-        if cur:
-            emit(cur, next_start)
-            cur = []
+        while cur:
+            # 按**字符预算**贪心取一段：`_MAX_SENTENCE_CHARS` 与契约里
+            # `AudioSentence.text` 的 max_length 是同一个数，单位也必须是同一个。
+            head: list[tuple[str, float]] = []
+            chars = 0
+            for tok, ts in cur:
+                if head and chars + len(tok) > _MAX_SENTENCE_CHARS:
+                    break
+                head.append((tok, ts))
+                chars += len(tok)
+            if not head:  # 单个 token 就超限：至少吐一个，否则死循环
+                head = cur[:1]
+            cur = cur[len(head):]
+            # 切出来的中间段：end = 下一段的起点；**最后一段**才用外界给的
+            # `next_start`（下一句首个 token 的起点，句尾退化到 VAD 段尾）。
+            emit(head, cur[0][1] if cur else next_start)
 
     for idx, tok in enumerate(tokens):
         cur.append((tok, stamps[idx]))
@@ -187,7 +203,11 @@ class Engine:
             tokens=os.path.join(self.model_dir, "tokens.txt"),
             num_threads=self.threads,
             use_itn=True,
-            language="zh",
+            # `auto` 而不是 `zh`：这个模型（sense-voice int8 2024-07-17）本身是
+            # zh-en-ja-ko-yue 五语种，钉死 `zh` 会让英文/日文段落按中文解码——
+            # 现象是"识别出一串相近发音的汉字"，而不是报错。可在部署时用
+            # `MINDMAP_ASR_LANGUAGE` 钉回来（线上只收中文时钉 `zh` 略快）。
+            language=os.getenv("MINDMAP_ASR_LANGUAGE", "auto").strip() or "auto",
             provider="cpu",
         )
         self._vad = self._new_vad()
@@ -249,24 +269,31 @@ class Engine:
         duration = len(audio) / SAMPLE_RATE
 
         t0 = time.perf_counter()
-        with self._lock:  # VAD 的状态是共享的，必须串行；识别本身是每段独立
+        # 串行的是**识别器**（`create_stream` / `decode_stream`），不是 VAD：`_segments`
+        # 每次请求都 `_new_vad()` 自己建一个，VAD 的状态根本不跨请求（见那里的注释）。
+        # 早先的注释写成"VAD 的状态是共享的"、锁又只包住 `_segments`，正好把真正共用
+        # 的 `self._rec` 留在了锁外——一条注释和一行代码各自都对，合起来是反的。
+        # 保留锁而不是删掉：`OfflineRecognizer` 内部虽以 per-stream 为主，但
+        # sherpa-onnx 没有为跨线程并发 `create_stream` 出过保证，而 2C2G 上本来
+        # 也只跑一条请求（`asr_local.AsrSession` 的锁），这把锁的代价接近零。
+        with self._lock:
             segs = self._segments(audio)
-        vad_seconds = time.perf_counter() - t0
+            vad_seconds = time.perf_counter() - t0
 
-        t0 = time.perf_counter()
-        sentences: list[Sentence] = []
-        for seg_start, samples in segs:
-            st = self._rec.create_stream()
-            st.accept_waveform(SAMPLE_RATE, samples)
-            self._rec.decode_stream(st)
-            res = st.result
-            sentences.extend(
-                split_sentences(
-                    list(res.tokens), list(res.timestamps), seg_start,
-                    len(samples) / SAMPLE_RATE,
+            t0 = time.perf_counter()
+            sentences: list[Sentence] = []
+            for seg_start, samples in segs:
+                st = self._rec.create_stream()
+                st.accept_waveform(SAMPLE_RATE, samples)
+                self._rec.decode_stream(st)
+                res = st.result
+                sentences.extend(
+                    split_sentences(
+                        list(res.tokens), list(res.timestamps), seg_start,
+                        len(samples) / SAMPLE_RATE,
+                    )
                 )
-            )
-        asr_seconds = time.perf_counter() - t0
+            asr_seconds = time.perf_counter() - t0
 
         return {
             "text": "".join(s.text for s in sentences),
