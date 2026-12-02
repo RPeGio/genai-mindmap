@@ -47,6 +47,18 @@ const selectedId = computed(() => mindmap.selectedId);
 const mapId = computed(() => mindmap.mapId);
 
 /**
+ * 本机导图（游客/离线保存的那张）：id 以 `local-` 开头，服务端没有它的改动记录。
+ *
+ * 用户反馈：拿本机 id 去读账本，三条请求全 404，界面上就是「导图不存在」。
+ * 本机图与"未保存"都不该发请求，但要说的话不同：未保存是"从第一次保存开始记"，
+ * 本机图是"过程记录只在线上导图上"。
+ */
+const isLocalMap = computed(() => mapId.value?.startsWith('local-') === true);
+
+/** 这一块在这张图上没有服务端数据可读：未保存与本机图都算。 */
+const noServerData = computed(() => !mapId.value || isLocalMap.value);
+
+/**
  * `<details>` 的原生开合 → 组件状态。
  *
  * 数据只在**真展开**时才读（`store.load`）：抽屉常驻，一挂载就问后端等于每次开页面
@@ -57,10 +69,12 @@ async function syncOpen(event: Event): Promise<void> {
   const next = (event.target as HTMLDetailsElement).open;
   if (next === open.value) return;
   open.value = next;
-  if (next) await store.load(mapId.value);
+  // 本机图不发请求：拿 `local-` id 去读只会换回 404「导图不存在」。
+  if (next && !noServerData.value) await store.load(mapId.value);
 }
 
 function reload(): void {
+  if (noServerData.value) return;
   void store.load(mapId.value);
 }
 
@@ -72,7 +86,7 @@ function reload(): void {
  */
 watch(mapId, id => {
   if (id === store.mapId) return;
-  if (open.value && id) {
+  if (open.value && id && !isLocalMap.value) {
     void store.load(id);
     return;
   }
@@ -157,9 +171,13 @@ function hasChildren(count: number): boolean {
     </summary>
 
     <div class="fold-body flex flex-col gap-2">
-      <!-- 还没保存过的图：没有 map_id，事件无从归属。说清"从哪一刻开始记"。 -->
-      <p v-if="!mapId" data-test="edit-ledger-unsaved" class="leading-relaxed text-ink-mute">
-        这张图还没保存过。改动记录从第一次保存开始记——之前改的不会补记。
+      <!--
+        没有服务端记录的图：还没保存过（没有 map_id，事件无从归属）或本机导图
+        （`local-` id，记录只在线上图上）。两者都不发请求，但要说清各自的后果。
+      -->
+      <p v-if="noServerData" data-test="edit-ledger-unsaved" class="leading-relaxed text-ink-mute">
+        <template v-if="isLocalMap">本机导图的过程记录只在线上导图上。</template>
+        <template v-else>这张图还没保存过。改动记录从第一次保存开始记——之前改的不会补记。</template>
       </p>
 
       <template v-else>

@@ -141,12 +141,12 @@ const wrappers: VueWrapper[] = [];
  * 一个用例一份 pinia：组件与用例必须**看同一个 store 实例**，否则 UI 读到的是一份
  * 空状态（`map-members.spec.ts` 的 `mountPanel` 是同一个套路）。
  */
-function setupStore(): { store: ReturnType<typeof useMindMapStore>; calls: Calls; pinia: Pinia } {
+function setupStore(mapId = 'm1'): { store: ReturnType<typeof useMindMapStore>; calls: Calls; pinia: Pinia } {
   const calls = stubFetch();
   const pinia = createPinia();
   setActivePinia(pinia);
   const store = useMindMapStore();
-  store.loadMap(CONTENT, { id: 'm1', version: 4, updated_at: '2026-11-30T00:00:00.000Z' });
+  store.loadMap(CONTENT, { id: mapId, version: 4, updated_at: '2026-11-30T00:00:00.000Z' });
   return { store, calls, pinia };
 }
 
@@ -276,5 +276,30 @@ describe('译文面板', () => {
     expect(calls.posts[0].body).not.toHaveProperty('force', true);
     expect(store.translateReport?.translated).toBe(1);
     expect(store.translateReport?.skipped).toBe(79);
+  });
+
+  /**
+   * 本机导图（`local-` id）是"已经存下来了，只是存在本机"，与"还没保存"不是一件事。
+   *
+   * 用户反馈：右抽屉四块在本机图上全是红字「导图不存在」——这块也拿本机 id 去读了译文
+   * 快照。这条钉住"展开、切语言都不发请求"，且那句话是「本机导图没有译文。」而不是
+   * 「这张图还没保存过」。
+   */
+  it('本机导图：展开与切语言都不发请求，只说"本机导图没有译文"', async () => {
+    const { calls, pinia } = setupStore('local-9c4f2d');
+
+    const wrapper = mountPanel(pinia);
+    await wrapper.get('[data-test="translate-toggle"]').trigger('click');
+    await flushPromises();
+
+    const note = wrapper.get('[data-test="translate-unsaved"]');
+    expect(note.text()).toBe('本机导图没有译文。');
+    expect(note.text()).not.toContain('这张图还没保存过');
+    expect(calls.loads).toHaveLength(0);
+    expect(calls.posts).toHaveLength(0);
+    expect(calls.langs).toBe(0);
+    // 语言选择器与「翻译」都不出现：它们只会把本机 id 送到服务端。
+    expect(wrapper.find('[data-test="translate-lang"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="translate-run"]').exists()).toBe(false);
   });
 });

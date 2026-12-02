@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from '../src/views/AppView.vue';
-import type { Diagnostic, MindMapContent, Suggestion } from '../src/api/types';
+import type { Diagnostic, LinkStatus, MindMapContent, Suggestion } from '../src/api/types';
 import {
   diagnosticLabel,
   diagnosticLevelOf,
@@ -17,6 +17,7 @@ import {
 import { useMindMapStore } from '../src/stores/mindmap';
 import { useStructureStore } from '../src/stores/structure';
 import { isPrefsRequest, prefsReply } from './helpers/prefs-stub';
+import { isSettingsRequest, settingsReply } from './helpers/settings-stub';
 
 /**
  * 结构检查（`/optimization/check` + `/optimization/suggest`）接进界面之后的行为。
@@ -52,14 +53,18 @@ const TREE: MindMapContent = {
 interface Payload {
   check?: Diagnostic[];
   suggest?: { suggestions?: Suggestion[]; diagnostics?: Diagnostic[] };
+  /** `/suggest` 响应里那一层「补关系」的结论；不传 = 这次没跑它。 */
+  link?: LinkStatus;
 }
 
 /** 按 URL 分派的 fetch 替身；同时记下结构检查两个端点各被调了几次。 */
 function stubFetch(payload: Payload = {}) {
   const hits = { check: 0, suggest: 0, stream: 0 };
-  const mock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+  const mock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (isPrefsRequest(url)) return prefsReply(url);
+    // 「深度思考」挂载时读一次设置里的思考档位；背景请求，不计入任何 hits。
+    if (isSettingsRequest(url)) return settingsReply(url, init);
     if (url.endsWith('/health')) return json({ status: 'ok', version: 'test' });
     if (url.includes('/optimization/check')) {
       hits.check += 1;
@@ -70,6 +75,7 @@ function stubFetch(payload: Payload = {}) {
       return json({
         suggestions: payload.suggest?.suggestions ?? [],
         diagnostics: payload.suggest?.diagnostics ?? [],
+        link: payload.link ?? null,
       });
     }
     hits.stream += 1;
@@ -619,6 +625,92 @@ describe('入口文案与实际请求对得上', () => {
     expect(wrapper.get('[data-test="structure-run"]').text()).toBe('检查与建议');
     // 说明里写的也是这个名字：抄错一次，用户就会去找一个不存在的按钮。
     expect(wrapper.get('[data-test="structure-empty"]').text()).toContain('点「检查与建议」');
+  });
+});
+
+// ---------------------------------------------------------------- 短句
+
+describe('面板上的话是短句，不是说明书', () => {
+  /**
+   * 用户点名「补关系这一层问过了：模型认为这几处现在挂得都对。」太长——「这一层」
+   * 「问过了」「模型认为」讲的都是过程，用户只想知道关系有没有问题。后端原文不动
+   * （它还有别的消费者），界面按已知状态换成短句。
+   */
+  it('补关系没有建议时只说"关系都挂得对"，不念后端的解释过程', async () => {
+    stubFetch({
+      suggest: { suggestions: [], diagnostics: [] },
+      link: {
+        status: 'already_best',
+        targets: ['n2'],
+        calls: 1,
+        dropped: 3,
+        detail: '补关系这一层问过了：模型认为这几处现在挂得都对。',
+      },
+    });
+    const wrapper = mountApp();
+    useMindMapStore().preview(structuredClone(TREE), 'right');
+    await useStructureStore().run({ withSuggest: true });
+    await flushPromises();
+
+    const note = wrapper.get('[data-test="link-note"]').text();
+    expect(note).toBe('关系都挂得对');
+    expect(note).not.toContain('这一层');
+    expect(note).not.toContain('模型');
+  });
+
+  /** 未知状态没有等价短句：念后端 `detail`，不猜一个可能说错的短句。 */
+  it('不认识的 link 状态仍念后端那一句', async () => {
+    stubFetch({
+      suggest: { suggestions: [], diagnostics: [] },
+      link: {
+        status: 'quota_exhausted',
+        targets: [],
+        calls: 0,
+        dropped: 0,
+        detail: '这一轮的模型额度用完了。',
+      },
+    });
+    const wrapper = mountApp();
+    useMindMapStore().preview(structuredClone(TREE), 'right');
+    await useStructureStore().run({ withSuggest: true });
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="link-note"]').text()).toBe('这一轮的模型额度用完了。');
+  });
+
+  it('一条问题都没有时只说"没有发现问题"，不再补一句解释', async () => {
+    stubFetch({ suggest: { suggestions: [], diagnostics: [] } });
+    const wrapper = mountApp();
+    useMindMapStore().preview(structuredClone(TREE), 'right');
+    await useStructureStore().run({ withSuggest: true });
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="structure-clean"]').text()).toBe('没有发现问题');
+  });
+});
+
+// ---------------------------------------------------------------- 本机导图
+
+describe('本机导图不做结构检查', () => {
+  /**
+   * 用户反馈：游客保存的图在右抽屉里四块全是红字「导图不存在」。这一块和其他三块
+   * 统一：本机图不发任何服务端请求，只留一句说明。
+   */
+  it('本机导图不发请求，只说"本机导图不做结构检查"', async () => {
+    const hits = stubFetch({ check: [DUPLICATE] });
+    const wrapper = mountApp();
+    const store = useMindMapStore();
+    store.preview(structuredClone(TREE), 'right');
+    // `preview` 会把 mapId 置 null（示例图不落库），本机图要在它之后设。
+    store.mapId = 'local-5be90c';
+    await flushPromises();
+
+    const empty = wrapper.get('[data-test="structure-empty"]');
+    expect(empty.text()).toBe('本机导图不做结构检查。');
+    // 入口整颗消失：它只会把内容发给服务端，本机图上没有这个动作。
+    expect(wrapper.find('[data-test="structure-run"]').exists()).toBe(false);
+    expect(hits.check).toBe(0);
+    expect(hits.suggest).toBe(0);
   });
 });
 
