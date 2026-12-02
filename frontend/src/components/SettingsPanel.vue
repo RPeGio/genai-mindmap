@@ -688,10 +688,10 @@ function trapFocus(event: KeyboardEvent): void {
       </p>
 
       <footer class="mt-4 border-t border-slate-100 pt-2 text-[11px] leading-relaxed text-slate-400">
-        <p>
-          这里存的值优先于环境变量（<code>MINDMAP_LLM_BASE_URL</code> / <code>MINDMAP_LLM_API_KEY</code> /
-          <code>MINDMAP_LLM_MODEL</code> / <code>MINDMAP_LLM_MODEL_DEEP</code>）；把某一项清空就回到环境变量那套。
-        </p>
+        <!-- 这里只留"存了会怎样"，不留变量名清单。四个 MINDMAP_* 的名字是部署方
+             要的东西，面板上的用户要的是"填了会不会被 .env 顶掉"。清的语义（回到
+             .env 那套）必须说，否则用户会以为清空 = 不填。 -->
+        <p>这里填的优先于服务器上的配置；某一项清空就回到服务器那份。</p>
         <p v-if="view?.updated_at" class="mt-1">上次保存：{{ view.updated_at }}</p>
       </footer>
     </section>

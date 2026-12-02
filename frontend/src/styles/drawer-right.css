@@ -395,6 +395,24 @@
   color: var(--color-danger);
 }
 
+/* —— 抽屉脚 ——
+ * 样板 07 的 `.drawer-foot`：一条分隔线 + 上下不对称的留白（上 10、下 12），把"这一类
+ * 动作"与上面那些"读的东西"分开。之前这里只有 Tailwind 的 `px-4 pb-4`，没有分隔线，
+ * 于是「复制全文」看起来像正文的最后一行，而不是抽屉的动作区。
+ *
+ * **必须带 `.app-drawer` 前缀**：`.drawer-foot` 这个类名 `drawer-left.css` 里也有一份
+ * （历史导图抽屉在用），而 `drawer-right.css` 在 `styles.css` 里排在它后面——裸写一条
+ * 会连左抽屉的脚一起改成 flex，那是别的组件的地盘。 */
+.app-drawer .drawer-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+  border-top: 1px solid var(--color-line);
+  padding: 10px 16px 12px;
+}
+
 @media (max-width: 899px) {
   .app-drawer {
     width: 100%;

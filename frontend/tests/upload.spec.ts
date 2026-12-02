@@ -294,12 +294,17 @@ describe('多来源输入界面', () => {
       source: { ...source(), id: 'text-1', kind: 'text', filename: null, text: '讨论主题' },
       error: '', seconds: 0,
     }];
-    await buttonByText(wrapper, '录音添加来源').trigger('click');
-    await vi.waitFor(() => expect(buttonByText(wrapper, '停止并添加')).toBeTruthy());
+    // 录音只剩麦克风这一条路（没有材料面板了）：点麦克风进"按住说话"，那里按一下
+    // 开始、再松手结束。
+    await wrapper.get('[data-test="voice-toggle"]').trigger('click');
+    const voice = wrapper.findComponent({ name: 'VoicePress' });
+    voice.vm.$emit('active', true);
+    await wrapper.vm.$nextTick();
     // 录音停下来的那一刻才会多出一份材料：此刻发出去的请求一定缺这一块。
     expect(submitButton(wrapper).attributes('disabled')).toBeDefined();
     expect(wrapper.get('[data-test="intent-box"]').text()).toContain('正在录音');
-    await buttonByText(wrapper, '停止并添加').trigger('click');
+
+    voice.vm.$emit('recorded', audioFile);
     await vi.waitFor(() => expect(sources.readySources).toHaveLength(2));
     expect(sources.readySources[1].kind).toBe('audio');
     expect(calls.map(call => call.url)).toEqual([UPLOAD_URL]);
@@ -314,31 +319,30 @@ describe('多来源输入界面', () => {
     await pickFile(wrapper, smallFile('失败.png'));
     await vi.waitFor(() => expect(wrapper.text()).toContain('图片识别失败'));
     expect(submitButton(wrapper).attributes('disabled')).toBeDefined();
-    await wrapper.get('[aria-label="从本轮移除 失败.png"]').trigger('click');
+    await wrapper.get('[aria-label="移除 失败.png"]').trigger('click');
     // 失败项移除后闸门放开：剩下的来源仍然可用（投递形态由 agent 那条链路的用例验）。
     expect(submitButton(wrapper).attributes('disabled')).toBeUndefined();
     expect(sources.readySources).toHaveLength(1);
   });
 
-  it('合并长度只算来源：粘贴框里的草稿要点「添加文本到来源」才计入', async () => {
+  it('合并长度只算来源：加进来的材料超限时按钮禁用，移除一份后恢复', async () => {
     stubFetch(() => jsonResponse({}));
     const { wrapper, sources } = mountApp();
     sources.addText('字'.repeat(MAX_INPUT_CHARS - 2));
     await wrapper.get('textarea#intent').setValue('主题');
-
-    // 草稿还不是材料：它既不算进合并字数，也不会被发出去
-    await wrapper.get('#material-text').setValue('补');
-    expect(wrapper.text()).toContain(`${MAX_INPUT_CHARS - 2} / ${MAX_INPUT_CHARS} 字`);
     expect(submitButton(wrapper).attributes('disabled')).toBeUndefined();
 
-    // 点「添加文本到来源」之后它才成为第二份材料：正文 + 分隔换行 + 一个字 = 超限
-    await buttonByText(wrapper, '添加文本到来源').trigger('click');
-    expect(wrapper.text()).toContain(`${MAX_INPUT_CHARS + 1} / ${MAX_INPUT_CHARS} 字`);
+    // 第二份材料把合并字数顶过上限：正文 + 分隔换行 + 一个字
+    sources.addText('补');
+    await wrapper.vm.$nextTick();
+    // 合并字数原来写在材料面板里，面板删掉后界面上只剩每份材料自己的「N 字」——
+    // 这里改断闸门本身：超限就不许提交，一条请求都不会发出去。
     expect(submitButton(wrapper).attributes('disabled')).toBeDefined();
+    expect(wrapper.text()).toContain('字');
     expect(calls).toHaveLength(0);
     expect(sources.items).toHaveLength(2);
 
-    await wrapper.get('[aria-label="从本轮移除 文本 2"]').trigger('click');
+    await wrapper.get('[aria-label="移除 文本 2"]').trigger('click');
     expect(submitButton(wrapper).attributes('disabled')).toBeUndefined();
   });
 
@@ -374,18 +378,18 @@ describe('多来源输入界面', () => {
 
     await submitButton(wrapper).trigger('click');
     await vi.waitFor(() => expect(store.busy).toBe(true));
-    // 生成中整块对话框收成一条细进度（新状态机）：材料此刻根本点不到，
-    // 比"灰着但还在"更彻底。取消按钮就在那一行里。
-    expect(wrapper.find('input[type="file"]').exists()).toBe(false);
-    expect(wrapper.find('#material-text').exists()).toBe(false);
+    // 生成中卡片还在（输入框留着、进度写在提示行），但材料这一侧冻住：
+    // ✕ 灰着、回形针灰着，取消按钮就是那颗提交按钮（换成方块）。
     expect(wrapper.find('[data-test="run-status"]').text()).toContain('正在生成');
+    expect(wrapper.get('[aria-label="移除 文本 1"]').attributes('disabled')).toBeDefined();
+    expect(wrapper.get('[data-test="attach"]').attributes('disabled')).toBeDefined();
 
-    await buttonByText(wrapper, '取消').trigger('click');
+    await wrapper.get('[data-test="run-status-cancel"]').trigger('click');
     expect(store.busy).toBe(false);
-    // 取消之后对话框回来，材料还在、能继续改：取消不该顺手把用户收集的材料清掉。
+    // 取消之后材料还在、能继续改：取消不该顺手把用户收集的材料清掉。
     await wrapper.vm.$nextTick();
     expect(sources.items).toHaveLength(1);
-    expect(buttonByText(wrapper, '从本轮移除').attributes('disabled')).toBeUndefined();
+    expect(wrapper.get('[aria-label="移除 文本 1"]').attributes('disabled')).toBeUndefined();
     release(jsonResponse({}));
   });
 

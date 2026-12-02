@@ -15,8 +15,8 @@ import { isOptimizationRequest, optimizationReply } from './helpers/optimization
  * 底部对话框的状态机、语音态、材料缩略图与悬浮球。
  *
  * 这一版的核心交互就是这几条：
- *   空闲 → 完整对话框；生成中 → 一条细进度；生成完 → 淡出（只剩画布 + 悬浮球）；
- *   选中节点 → 工具条；点「改」→ 对话框回来并预填。
+ *   空闲 → 完整对话框；生成中 → **还是这张卡片**（输入框只读、顶沿扫光、提示行变进度）；
+ *   生成完 → 淡出（只剩画布 + 悬浮球）；选中节点 → 工具条；点「改」→ 对话框回来并预填。
  *
  * jsdom 量不出像素，但**谁渲染、谁消失、谁带什么文字**全都钉得住；像素那部分在
  * `.visioncheck/verify_chat_dock.py` 的真浏览器里量。
@@ -100,7 +100,7 @@ describe('底部对话框的状态机', () => {
     expect(dockFaded(wrapper)).toBe(false);
   });
 
-  it('生成中：整块收成一条细进度，输入框与参数都不渲染', async () => {
+  it('生成中：还是这张卡片，输入框留着但只读，提示行变进度', async () => {
     stubFetch();
     const wrapper = mountApp();
     const store = useMindMapStore();
@@ -111,10 +111,31 @@ describe('底部对话框的状态机', () => {
     const row = wrapper.get('[data-test="run-status"]');
     expect(row.text()).toContain('正在生成');
     expect(row.text()).toContain('正在定框架');
-    expect(row.find('[data-test="run-status-cancel"]').exists()).toBe(true);
-    // 「收缩」不是"盖一层"：输入框、按钮行、参数全都不在了
-    expect(wrapper.find('textarea#intent').exists()).toBe(false);
-    expect(wrapper.find(DOCK_CARD).exists()).toBe(false);
+    // 「保留输入区」不是"盖一层"：卡片、输入框、按钮行全都还在
+    expect(wrapper.find(DOCK_CARD).exists()).toBe(true);
+    const input = wrapper.get('textarea#intent');
+    expect(input.attributes('readonly')).toBeDefined();
+    expect(input.attributes('disabled')).toBeUndefined();
+    // 上沿扫光与"在跑"的标记都在，但它们不占布局
+    expect(wrapper.find('.composer-progress').exists()).toBe(true);
+    // 停止就在提交按钮那个位置：同一颗按钮换一副样子
+    const stop = wrapper.get('[data-test="run-status-cancel"]');
+    expect(stop.classes()).toContain('composer-submit');
+    expect(stop.classes()).toContain('is-running');
+    expect(stop.attributes('aria-label')).toBe('停止生成');
+  });
+
+  it('运行中点那颗按钮是"停止"，不是再提交一次', async () => {
+    const fetchMock = stubFetch();
+    const wrapper = mountApp();
+    const store = useMindMapStore();
+    store.busy = true;
+    await wrapper.vm.$nextTick();
+
+    await wrapper.get('[data-test="run-status-cancel"]').trigger('click');
+    expect(store.busy).toBe(false);
+    // 没有第二条生成请求：它走的是取消，不是提交
+    expect(fetchMock.mock.calls.filter(([input]) => String(input).includes('/agent/runs/stream'))).toHaveLength(0);
   });
 
   it('模型在思考：细进度下面多一行滚动尾巴', async () => {
@@ -576,36 +597,70 @@ describe('底部对话框的状态机', () => {
 
 describe('材料缩略图', () => {
   /**
-   * 空状态的入口。
+   * 材料只有两个入口：回形针（文件）与麦克风（录音）。
    *
-   * 以前整行缩略图（连同里面那个「管理材料」）挂在 `v-if="sources.items.length"` 上，
-   * 于是第一次打开的人只看得到一个 `+` 图标——"材料能怎么给"（粘贴正文 / 上传文件 /
-   * 录音）一个字都没出现在屏幕上，只有把鼠标停在 `+` 上才知道。而材料是**可选**的，
-   * 所以这个入口不能只在"已经有材料"之后才存在。
-   *
-   * 这条钉三件事：空状态有一个词（不是「· 0 份」）、它是同一个面板、点开之后词换成
-   * 「收起材料」。
+   * 这里钉住"没有多余的入口"：早先还有一颗「添加材料 / 管理材料」胶囊和一个下拉面板
+   * （粘贴正文 / 上传文件 / 录音添加 / 来源列表四件事挤在里面，能长到视口 60%）。
+   * 样板里没有这两样，上传就是回形针、录音就是麦克风、移除就是 chip 上的 ✕。
    */
-  it('空状态也有材料入口：「添加材料」，点开就是粘贴 / 上传 / 录音', async () => {
+  it('没有材料时不出缩略图行，也没有「添加材料」按钮', async () => {
     stubFetch();
     const wrapper = mountApp();
     await flushPromises();
 
-    // 空状态仍然不出缩略图区（一条空横条只是占地方），但入口在。
+    // 空一条横条只是占地方
     expect(wrapper.find('[data-test="thumbs"]').exists()).toBe(false);
-    const entry = wrapper.get('[data-test="manage-materials"]');
-    expect(entry.text()).toBe('添加材料');
+    // 「莫须有的添加材料按钮」已经删掉：入口只剩回形针与麦克风
+    expect(wrapper.find('[data-test="manage-materials"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="material-panel"]').exists()).toBe(false);
+  });
 
-    await entry.trigger('click');
+  it('回形针只弹文件框：不展开任何面板', async () => {
+    stubFetch();
+    const wrapper = mountApp();
+    const input = wrapper.get('[data-test="attach-input"]');
+    // jsdom 里 `click()` 不会真弹框，但能记到"点了"
+    const clicked = vi.spyOn(input.element as HTMLInputElement, 'click');
+
+    await wrapper.get('[data-test="attach"]').trigger('click');
     await wrapper.vm.$nextTick();
 
-    const panel = wrapper.get('[data-test="material-panel"]');
-    expect(panel.attributes('style') ?? '').not.toContain('display: none');
-    expect(panel.text()).toContain('粘贴材料正文');
-    expect(panel.text()).toContain('添加文件（可多选）');
-    expect(panel.text()).toContain('录音添加来源');
-    // 展开之后同一个按钮变成"收起来"，否则它会指着一个已经打开的面板说"添加"。
-    expect(entry.text()).toBe('收起材料');
+    expect(clicked).toHaveBeenCalledTimes(1);
+    expect(wrapper.find('[data-test="material-panel"]').exists()).toBe(false);
+  });
+
+  it('选完文件就走 addFiles：材料直接进缩略行', async () => {
+    stubFetch();
+    const wrapper = mountApp();
+    const sources = useSourcesStore();
+    const added = vi.spyOn(sources, 'addFiles').mockResolvedValue(undefined);
+    const input = wrapper.get('[data-test="attach-input"]');
+
+    const file = new File([''], '综述.pdf', { type: 'application/pdf' });
+    Object.defineProperty(input.element, 'files', { value: [file], configurable: true });
+    await input.trigger('change');
+
+    expect(added).toHaveBeenCalledTimes(1);
+    expect(added.mock.calls[0]![0]).toHaveLength(1);
+    // 选完把 input 清空：再选同一个文件时 change 还会触发
+    expect((input.element as HTMLInputElement).value).toBe('');
+  });
+
+  it('录音仍然能进材料：麦克风换成「按住说话」，松手出来的 WAV 变成一份来源', async () => {
+    stubFetch();
+    const wrapper = mountApp();
+    const sources = useSourcesStore();
+    const added = vi.spyOn(sources, 'addFiles').mockResolvedValue(undefined);
+
+    await wrapper.get('[data-test="voice-toggle"]').trigger('click');
+    await wrapper.vm.$nextTick();
+
+    const rec = new File([new Uint8Array([1, 2, 3])], '录音.wav', { type: 'audio/wav' });
+    wrapper.findComponent({ name: 'VoicePress' }).vm.$emit('recorded', rec);
+    await flushPromises();
+
+    expect(added).toHaveBeenCalledTimes(1);
+    expect(added.mock.calls[0]![0]![0]!.name).toBe('录音.wav');
   });
 
   it('一份材料一个缩略块，✕ 就地移除', async () => {
@@ -640,57 +695,15 @@ describe('材料缩略图', () => {
     expect(wrapper.get('[data-test="thumbs"]').find('button:not([aria-label])').exists()).toBe(true);
   });
 
-  it('「+」打开材料面板：粘贴、上传、录音都还在', async () => {
+  it('材料正文草稿算刹车：草稿还在时成功也不淡出', async () => {
     stubFetch();
     const wrapper = mountApp();
-    expect(wrapper.get('[data-test="material-panel"]').attributes('style') ?? '').toContain('display: none');
-
-    await wrapper.get('[data-test="attach"]').trigger('click');
-    await wrapper.vm.$nextTick();
-
-    const panel = wrapper.get('[data-test="material-panel"]');
-    expect(panel.attributes('style') ?? '').not.toContain('display: none');
-    expect(panel.text()).toContain('粘贴材料正文');
-    expect(panel.text()).toContain('添加文件（可多选）');
-    expect(panel.text()).toContain('录音添加来源');
-  });
-
-  it('还没点「添加」的材料正文在生成态之后还在（组件被卸载也不丢）', async () => {
-    stubFetch();
-    const wrapper = mountApp();
-    await wrapper.get('[data-test="attach"]').trigger('click');
-    await wrapper.vm.$nextTick();
-    await wrapper.get('#material-text').setValue('还没点添加的一段正文');
-
     const sources = useSourcesStore();
-    expect(sources.draftText).toBe('还没点添加的一段正文');
-
-    // 进入生成态：整块对话框换成一条细进度，材料面板那个组件被 `v-if` 整个卸载。
-    // 草稿以前住在那里面，这一刻就没了。
-    const store = useMindMapStore();
-    store.busy = true;
-    await wrapper.vm.$nextTick();
-    expect(wrapper.find('#material-text').exists()).toBe(false);
-    expect(sources.draftText).toBe('还没点添加的一段正文');
-
-    store.busy = false;
-    await wrapper.vm.$nextTick();
-    await wrapper.get('[data-test="attach"]').trigger('click');
-    await wrapper.vm.$nextTick();
-
-    const box = wrapper.get('#material-text').element as HTMLTextAreaElement;
-    expect(box.value).toBe('还没点添加的一段正文');
-  });
-
-  it('草稿算刹车：有没点「添加」的正文时，成功也不淡出', async () => {
-    stubFetch();
-    const wrapper = mountApp();
-    await wrapper.get('[data-test="attach"]').trigger('click');
-    await wrapper.vm.$nextTick();
-    await wrapper.get('#material-text').setValue('写了一半的材料');
+    // 草稿现在只可能来自恢复（本地快照 / 上一次会话），没有输入框可写；
+    // 但"有草稿就别收走对话框"这条判据还在，直接置上验它。
+    sources.draftText = '写了一半的材料';
 
     const store = useMindMapStore();
-    const sources = useSourcesStore();
     store.preview(TREE, 'right');
     store.generatedSummary = { nodes: 2, changes: null };
     await wrapper.vm.$nextTick();
@@ -1228,178 +1241,33 @@ describe('thinking 全链路：请求体与折叠展示', () => {
 });
 
 /**
- * 材料面板什么时候挡在画布上。
+ * 生成中：材料缩略行跟着卡片一起留着。
  *
- * 判据（改动前只有第 1 条成立）：
- *
- *   1. 上传后            展开——他还要粘贴、录音、看解析进度。
- *   2. 生成中            不在画布上。
- *   3. 生成成功之后      **收起**，入口留在缩略图行（「管理材料 · N 份」）。
- *   4. 生成失败 / 部分完成 / 冲突  不收：那几种都在等他改材料重试。
- *   5. 用户自己点开的    收起一律让路，`materialBusy`（有草稿 / 录音中 / 解析中）同理。
- *
- * 第 5 条是这道改动的核心纪律：**自动行为不许覆盖用户刚做的操作**。它有两个真实
- * 窗口——生成成功后那 2 秒里他点了「管理材料」；以及他正在粘贴框里写的时候，别处
- * 触发的一轮生成落地了。
+ * 面板那一套（什么时候展开、什么时候自动收起、入口文案带不带份数）随面板一起删了；
+ * 这里只钉仍然成立的那条：**跑起来不等于把材料藏起来**。用户正盯着"解析中…N 秒"，
+ * 那一刻把行收掉，他会以为文件丢了。
  */
-describe('材料面板：什么时候挡在画布上', () => {
-  /** `v-show` 收面板，所以可见性看内联样式；组件被卸载也算不可见。 */
-  function panelVisible(wrapper: VueWrapper): boolean {
-    const panel = wrapper.find('[data-test="material-panel"]');
-    if (!panel.exists()) return false;
-    return !(panel.attributes('style') ?? '').includes('display: none');
-  }
-
-  /** 造一个"成功落地"的终态：画布有树、状态行是 ok。 */
-  async function succeed(wrapper: VueWrapper): Promise<void> {
-    const store = useMindMapStore();
-    store.preview(TREE, 'right');
-    store.generatedSummary = { nodes: 2, changes: null };
-    await wrapper.vm.$nextTick();
-  }
-
-  it('上传后：面板展开（他还要粘贴、录音、看解析进度）', async () => {
-    stubFetch();
-    const wrapper = mountApp();
-    expect(panelVisible(wrapper)).toBe(false);
-
-    await wrapper.get('[data-test="attach"]').trigger('click');
-    await wrapper.vm.$nextTick();
-    expect(panelVisible(wrapper)).toBe(true);
-  });
-
-  it('生成中：面板跟着整块对话框一起不在（一条细进度取代它）', async () => {
-    stubFetch();
-    const wrapper = mountApp();
-    await wrapper.get('[data-test="attach"]').trigger('click');
-    await wrapper.vm.$nextTick();
-
-    useMindMapStore().busy = true;
-    await wrapper.vm.$nextTick();
-
-    expect(wrapper.find('[data-test="material-panel"]').exists()).toBe(false);
-  });
-
-  it('生成一开始就收起：跑完回来是收起的样子，不用等成功那一刻', async () => {
-    stubFetch([{ type: 'done', seq: 2, content: TREE, mode: 'model' }]);
-    const wrapper = mountApp();
-    await wrapper.get('[data-test="attach"]').trigger('click');
-    await wrapper.vm.$nextTick();
-
-    // 提交之后面板那一轮就归自动态管（`submitIntent` 交还用户意图）。
-    await wrapper.get('textarea#intent').setValue('按主题生成');
-    await wrapper.get(SUBMIT).trigger('click');
-    await flushPromises();
-
-    // 生成中整块被一条细进度取代，面板连 DOM 都没有；跑完回来时 materialOpen 已经
-    // 是 false——这一条钉的正是"回来那个样子"，它是那个 bug 的直接反面。
-    expect(panelVisible(wrapper)).toBe(false);
-    expect(wrapper.find('[data-test="material-panel"]').exists()).toBe(true);
-  });
-
-  it('生成开始时手里有草稿、没能收起：他把草稿点进来源之后就补收', async () => {
-    stubFetch([{ type: 'done', seq: 2, content: TREE, mode: 'model' }]);
-    const wrapper = mountApp();
-    const sources = useSourcesStore();
-    await wrapper.get('[data-test="attach"]').trigger('click');
-    await wrapper.vm.$nextTick();
-    await wrapper.get('#material-text').setValue('一段还没点添加的正文');
-
-    // 草稿把"生成开始那次收"拦下来了：他显然还要接着处理这段正文。
-    await wrapper.get('textarea#intent').setValue('按主题生成');
-    await wrapper.get(SUBMIT).trigger('click');
-    await flushPromises();
-    expect(panelVisible(wrapper)).toBe(true);
-
-    // 点「添加」进来源 → 闸门松开 → 那次被拦下的收立即补办（不等下一次生成）。
-    sources.addDraft();
-    await wrapper.vm.$nextTick();
-    expect(panelVisible(wrapper)).toBe(false);
-  });
-
-  it('生成失败：不收——他可能要改材料重试', async () => {
-    stubFetch();
-    const wrapper = mountApp();
-    const store = useMindMapStore();
-    await wrapper.get('[data-test="attach"]').trigger('click');
-    await wrapper.vm.$nextTick();
-
-    store.agentError = '上游 502';
-    await wrapper.vm.$nextTick();
-    vi.advanceTimersByTime(5000);
-    await wrapper.vm.$nextTick();
-
-    expect(panelVisible(wrapper)).toBe(true);
-  });
-
-  it('他亲手点开的：之后一轮生成落地也不自动收起', async () => {
-    stubFetch();
-    const wrapper = mountApp();
-    const store = useMindMapStore();
-    await wrapper.get('[data-test="attach"]').trigger('click');
-    await wrapper.vm.$nextTick();
-
-    // 这一轮是别处起的（画布「展开这一支」/ 悬浮球），不经过 `submitIntent`，
-    // 所以"用户开过"这件事还挂着——自动收起必须让路。
-    store.busy = true;
-    await wrapper.vm.$nextTick();
-    store.busy = false;
-    await succeed(wrapper);
-
-    expect(panelVisible(wrapper)).toBe(true);
-  });
-
-  it('粘贴框里有没点「添加」的正文时，成功也不自动收起', async () => {
-    stubFetch();
-    const wrapper = mountApp();
-    await wrapper.get('[data-test="attach"]').trigger('click');
-    await wrapper.vm.$nextTick();
-    await wrapper.get('#material-text').setValue('刚粘进来的一大段正文');
-
-    await succeed(wrapper);
-    vi.advanceTimersByTime(5000);
-    await wrapper.vm.$nextTick();
-
-    expect(panelVisible(wrapper)).toBe(true);
-    expect(useSourcesStore().draftText).toBe('刚粘进来的一大段正文');
-  });
-
-  it('有材料正在解析时，成功也不自动收起（进度正在这里显示）', async () => {
+describe('生成中：材料缩略行跟着卡片留着', () => {
+  it('生成中缩略行还在，✕ 冻住（busy 时不许改材料集合）', async () => {
     stubFetch();
     const wrapper = mountApp();
     const sources = useSourcesStore();
-    await wrapper.get('[data-test="attach"]').trigger('click');
-    await wrapper.vm.$nextTick();
-
     sources.items = [{
       key: 'k1', id: 'k1', label: '长文档.pdf', kind: 'document', state: 'parsing',
       source: null, error: '', seconds: 3,
     }];
-    await succeed(wrapper);
-    vi.advanceTimersByTime(5000);
+    const store = useMindMapStore();
+    store.busy = true;
     await wrapper.vm.$nextTick();
 
-    expect(panelVisible(wrapper)).toBe(true);
+    const thumbs = wrapper.get('[data-test="thumbs"]');
+    expect(thumbs.text()).toContain('长文档.pdf');
+    expect(thumbs.text()).toContain('解析中');
+    expect(thumbs.get('[aria-label="移除 长文档.pdf"]').attributes('disabled')).toBeDefined();
   });
 
-  it('收起态入口：一个按钮，文案带份数，点它还能打开', async () => {
+  it('生成完淡出之后材料仍在 store 里（淡出不收材料）', async () => {
     stubFetch();
-    const wrapper = mountApp();
-    const sources = useSourcesStore();
-    sources.addText('一段材料正文');
-    await wrapper.vm.$nextTick();
-
-    expect(wrapper.get('[data-test="manage-materials"]').text()).toBe('管理材料 · 1 份');
-
-    await wrapper.get('[data-test="manage-materials"]').trigger('click');
-    await wrapper.vm.$nextTick();
-    expect(panelVisible(wrapper)).toBe(true);
-    // 展开时同一个按钮变成"收起"，不再多长一个入口出来。
-    expect(wrapper.get('[data-test="manage-materials"]').text()).toBe('收起材料 · 1 份');
-  });
-
-  it('最常走的那条路：点「+」传材料 → 提交 → 成功后照样收起', async () => {
-    stubFetch([{ type: 'done', seq: 2, content: TREE, mode: 'model' }]);
     const wrapper = mountApp();
     const sources = useSourcesStore();
     sources.items = [{
@@ -1407,16 +1275,15 @@ describe('材料面板：什么时候挡在画布上', () => {
       source: { ...textSource('材料正文'), id: 'doc-1', kind: 'document', filename: '材料.pdf' },
       error: '', seconds: 0,
     }];
-    await wrapper.get('[data-test="attach"]').trigger('click');
+    const store = useMindMapStore();
+    store.preview(TREE, 'right');
+    store.generatedSummary = { nodes: 2, changes: null };
     await wrapper.vm.$nextTick();
-    expect(panelVisible(wrapper)).toBe(true);
-
-    await wrapper.get('textarea#intent').setValue('按材料生成');
-    await wrapper.get(SUBMIT).trigger('click');
-    await flushPromises();
     vi.advanceTimersByTime(2100);
     await wrapper.vm.$nextTick();
-    expect(panelVisible(wrapper)).toBe(false);
+
+    expect(dockFaded(wrapper)).toBe(true);
+    expect(sources.items).toHaveLength(1);
   });
 });
 

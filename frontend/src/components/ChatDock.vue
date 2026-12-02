@@ -4,9 +4,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Globe, ListChecks, Paperclip, SlidersHorizontal } from '@lucide/vue';
 
 import ComposerBox from './composer/ComposerBox.vue';
-import SourceInputs from './SourceInputs.vue';
 import VoicePress from './VoicePress.vue';
-import { mergedCharCount, SHORT_MATERIAL_CHARS, materialTitle, SOURCE_LABELS } from '../sources/input';
+import { FILE_ACCEPT, mergedCharCount, SHORT_MATERIAL_CHARS, materialTitle, SOURCE_LABELS, sourceWarning } from '../sources/input';
 import { INITIAL_STATUS, useMindMapStore } from '../stores/mindmap';
 import { useChatStore } from '../stores/chat';
 import { useGenerationOptions, DIAGRAM_TYPE_OPTIONS, THINKING_MODEL_OPTIONS } from '../stores/options';
@@ -24,7 +23,7 @@ import { structureHint } from '../mindmap/diagnostics';
  * 并且把状态机显式化了——这是这一版的核心交互：
  *
  *   空闲      完整对话框（缩略图 + 输入 + 按钮行）
- *   生成中    收成一条细进度（"正在生成 · 已定好框架 · 12 秒" + 取消）
+ *   生成中    **同一张卡片**（输入框只读、顶沿扫光 + 思考标签、提示行变进度）
  *   生成完    淡出，只剩画布 + 悬浮球（结果进消息流）
  *   选中节点  节点旁浮出小工具条；点「改」把对话框叫回来并预填
  *   语音      输入框换成「按住说话」，右侧图标变 ⌨
@@ -156,12 +155,20 @@ const canSubmit = computed(() => {
   return true;
 });
 
-/** 材料够长到"这次一定不走外部检索"没有。够长时那个勾置灰。 */
+/** 材料够长到"这次一定不走外部检索"没有。 */
 const materialLongEnough = computed(
   () => mergedCharCount(sources.readySources) >= SHORT_MATERIAL_CHARS,
 );
 
-/** 这个开关这次真的会起作用：新建、且材料不够长。 */
+/**
+ * 这个开关**这一次**真的会起作用：新建、且材料不够长。
+ *
+ * 只用来算 `prefs_applied`（写了偏好却没走这条路，不能记成"上次生效"）。
+ * **不再拿它决定按钮可不可点**：开关写的是偏好，此刻点了也是给以后用的；
+ * 而"这一次不生效"由旁边那行提示说明（见 `externalSearchState`）。早先把它
+ * 绑成 `:disabled`，于是改图或带材料时那颗胶囊是死的——用户的原话是"智能
+ * 搜索点击后无法启用"，它看起来就是坏了。
+ */
 const externalSearchApplies = computed(
   () => intentState.value === 'create' && !materialLongEnough.value,
 );
@@ -183,21 +190,20 @@ type SearchState = {
 };
 
 const externalSearchState = computed<SearchState>(() => {
-  // edit / expand 这条路不生成骨架、也不发检索请求：灰着就得说明原因，
-  // 否则用户会以为"勾了没反应"是坏了。
+  // edit / expand 这条路不生成骨架、也不发检索请求：得说清为什么这一轮用不上，
+  // 否则用户会以为"勾了没反应"是坏了。每句都压到一行说得完。
   if (intentState.value !== 'create') {
     return { kind: 'edit', line: '这次是改图，不走联网检索' };
   }
   if (materialLongEnough.value) {
-    // 置灰的原因必须写出来。灰着不解释，用户只会以为功能坏了。
     // 这一态排在开关之前：材料够长时开关本来就不起作用，说"已关闭"会让人
     // 以为关掉它是这次不联网的原因。
     return { kind: 'enough', line: '这次带材料，不走联网检索' };
   }
   if (!prefs.externalSearchEnabled) {
-    return { kind: 'off', line: '已关闭：直接按主题生成，节点上不会有引用' };
+    return { kind: 'off', line: '已关闭：节点上不会有引用' };
   }
-  return { kind: 'short', line: '会先去外部搜一轮，命中的资料会变成能点回原文的引用（约 4 秒）' };
+  return { kind: 'short', line: '会先联网搜一轮，资料会变成能点回原文的引用（约 4 秒）' };
 });
 
 const externalSearchHint = computed(() => externalSearchState.value.line);
@@ -228,7 +234,8 @@ function chipKindClass(kind: SourceKind): string {
   return chipIcon(kind) ? '' : 'is-text';
 }
 
-/** 这一次运行**实际带着哪些偏好**（与 `stores/options.ts` 同一口径，多一条联网检索）。 */function appliedKeys(): string[] {
+/** 这一次运行**实际带着哪些偏好**（与 `stores/options.ts` 同一口径，多一条联网检索）。 */
+function appliedKeys(): string[] {
   const keys = options.appliedKeys();
   if (externalSearchApplies.value && prefs.value(EXTERNAL_SEARCH_PREF_KEY) !== null) {
     keys.push(`${EXTERNAL_SEARCH_PREF_KEY}=${prefs.externalSearchEnabled ? 'true' : 'false'}`);
@@ -341,11 +348,15 @@ const intentHint = computed(() => {
       : '写一个主题，或者添加材料。';
   }
   if (intentState.value === 'edit-all') {
-    return '先在画布上选中节点，或直接描述要改哪里（按住 Ctrl 点节点可以多选）。';
+    // 只留"怎么开始"这一句。原来后面还挂着"（按住 Ctrl 点节点可以多选）"，与上面
+    // 那个多选提示重复，凑成一条要读完的说明。
+    return '先在画布上选中节点，或直接描述要改哪里。';
   }
+  // 「别处要动也能动，清单里会标出来」是**机制解释**，不是用户此刻要知道的事：
+  // 提示行只回答"这一次会先动谁"。
   return selectionCount.value === 1
-    ? '优先改这个节点及其子分支；别处要动也能动，清单里会标出来。'
-    : `优先改这 ${selectionCount.value} 个节点及其子分支；别处要动也能动，清单里会标出来。`;
+    ? '优先改这个节点及其子分支。'
+    : `优先改这 ${selectionCount.value} 个节点及其子分支。`;
 });
 
 /**
@@ -379,41 +390,16 @@ const showStatus = computed(() => store.status !== INITIAL_STATUS);
 const deepThinking = ref(false);
 
 /**
- * 材料面板（粘贴 / 文件 / 录音 / 来源列表）开着没有。
+ * 材料没有"面板"，只有一条缩略图行 + 回形针。**这里是那条行的全部入口。**
  *
- * **它是"准备材料"这一步，不是每一轮都要看的东西**：面板挂在对话框最下面、能长到
- * 视口 60%，展开就把画布底边盖掉半块。而它最不该在的时刻正是"生成完"——刚落地的那
- * 棵树等着看，面板却还铺在上面（实测 73 个节点被挡掉一半）。
+ * 早先它是一块挂在卡片下面、能长到视口 60% 的下拉（粘贴正文 / 上传文件 / 录音添加 /
+ * 来源列表四件事挤在里面）。样板里没有这块：材料在框里是一个 chip、上传是回形针、
+ * 录音是麦克风，而"管理这份材料"就是 chip 上的 ✕。面板把这三件事各做了一遍，还顺手
+ * 挡掉了半张画布——所以整块删掉，能力一条不减地并回回形针与缩略 chip。
  *
- * 可见性由两个输入决定：
- *
- *   1. `materialByUser`——他点过「管理材料」/ 回形针之后，**任何自动收起都不执行**，
- *      直到他自己点「收起」。这是这个对话框里反复出现的那条纪律的另一半：自动行为
- *      不许覆盖用户刚做的操作（同 `pinned`、同淡出那三条刹车）。
- *   2. 自动态——初始收起；生成开始与生成成功各收一次（见 `autoCloseMaterial` 的两个
- *      调用点）。收起来之后入口不消失：缩略图行里那个按钮变成「管理材料 · N 份」。
- *
- * 空状态（没材料、没生成过）**也保持收起**。那是"第一步：准备材料"没错，但画布此刻
- * 是空的、没有东西可挡，而面板展开会把输入框推到视口上半、并且暗示"必须先传材料"
- * ——材料是可选的，第一眼要看的是"你要生成什么"。
+ * `fileInput` 必须**常驻 DOM**：它现在是回形针唯一的下游，挂进任何 `v-if` / `v-show`
+ * 包起来的分支，那些分支不成立时点回形针就什么都不会发生。
  */
-const materialOpen = ref(false);
-/** 这一次是用户自己点开的。为真时自动收起一律让路（见上）。 */
-const materialByUser = ref(false);
-/** 有一次"该收"被 `materialBusy` 拦下了，等他手里那件事做完补办。 */
-const autoClosePending = ref(false);
-
-/**
- * 面板里正有一件没做完的事：粘贴框里有没点「添加」的正文 / 正在录音 / 有材料在解析。
- *
- * 这三种时候**不自动收起**。理由不是"收起来会丢数据"——草稿和解析进度都住在
- * `stores/sources` 里，收起来一份都不丢——而是"看不见＝以为丢了"：他刚把一份 3.8 万字
- * 的正文粘进去，标题还没点「添加」，面板自己合上，他下一步就是回去重新粘一遍。
- */
-const materialBusy = computed(
-  () => !!sources.draftText.trim() || sources.recording || sources.parsing,
-);
-
 const fileInput = ref<HTMLInputElement | null>(null);
 
 async function submitIntent() {
@@ -432,18 +418,14 @@ async function submitIntent() {
   // 这句话发出去之后，"用户要求留着"这件事就结束了：输入框已经空出来，
   // 接下来该按状态判（生成中就收起、成功就淡出）。
   pinned.value = false;
-  // 「管理材料」那个用户意图只对这一轮有效：材料已经随请求发出去了，面板在这一轮
-  // 结束之后该回到收起。不清的话，他最常走的那条路（点「添加材料」传材料 → 生成）会恰好
-  // 把面板留成展开的样子——那正是"生成完一直挡着画布"。
-  materialByUser.value = false;
   // 那句"这段正文已放进材料"的提示随着这一轮发出去就过期了：材料进了请求体，
   // 再摆一个"放回输入框"只会把用户已提交的东西又抄回框里。
   pastedMaterial.value = null;
   // 浮层只是这一次的旋钮：发出去之后它就与这次请求无关了。留着的话，下一轮
   // 生成时它会盖在卡片上方——用户还没看清新卡片，先看到上次那两个下拉。
   closeOptions();
-  // 发出去的那一刻就把这句话记进时间线：对话框随后会收成进度条，"我说了什么"
-  // 不能只活在输入框里（那个框马上要清空）。
+  // 发出去的那一刻就把这句话记进时间线："我说了什么"不能只活在输入框里——
+  // 框马上要清空，而运行中它是只读的。
   emit('submit', wanted);
   await syncStickyPrefs();
   await store.runGeneration(
@@ -758,6 +740,20 @@ const runningVerb = computed(() => {
 });
 
 /**
+ * 后端 `准备` 那一帧的 detail 是 `edit 意图，9 个工具可用`——"意图"和"工具"都是
+ * 开发侧的目录，不是用户此刻要知道的事（见 `backend/app/agent/service.py` 的
+ * `StageEvent(stage="准备", detail=...)`）。它以前会原样落进提示行，读到的就是
+ * 「正在改这张图 · edit 意图，9 个工具可用 · 1 秒」这种腔调。
+ *
+ * 在这里滤掉而不是去改后端：那句话对排查有用，`agent` 面板也一直显示它；
+ * 只有**面向用户**的提示行不该出现。其余阶段（"正在给 33 个节点写说明"）照常。
+ */
+const DEV_STAGE_DETAIL = /\d+\s*个工具可用/;
+const userStageText = computed(() =>
+  DEV_STAGE_DETAIL.test(store.stageText) ? '' : store.stageText,
+);
+
+/**
  * 已经跑了多少秒。**只用于状态行**，不写进 store：它是纯展示计时器，放进 store
  * 会让每一下心跳都触发一轮与数据无关的重算。
  */
@@ -801,7 +797,7 @@ const statusText = computed(() => {
       if (store.waitedMs >= SILENT_HINT_SECONDS) {
         parts.push(`模型正在思考，已等 ${store.waitedMs} 秒`);
       } else {
-        if (store.stageText) parts.push(store.stageText);
+        if (userStageText.value) parts.push(userStageText.value);
         if (elapsedSec.value > 0) parts.push(`${elapsedSec.value} 秒`);
       }
       return parts.join(' · ');
@@ -1025,22 +1021,16 @@ watch(
 
 const running = computed(() => statusKind.value === 'running');
 /**
- * 生成中：整块收成一条细进度。
- *
- * **欢迎页不收**（`props.minimal`）：那一屏的组合器正在往下走，600ms 里把它从一张
- * 卡片换成一个细条，等于让人看着自己的输入框消失——而"无缝"要的正是"东西没变，
- * 只是位置变了"。工作页收细条是对的（那里画布是主角），两处要的不一样。
- */
-const compact = computed(() => running.value && !props.minimal);
-/**
  * 生成完淡出：**opacity 归零而不是 v-if**，DOM 留着——「继续说一句」要能把它原样
- * 叫回来，`v-if` 会把材料面板、输入框状态一起扔掉。
+ * 叫回来，`v-if` 会把输入框状态一起扔掉。
  *
  * 但"留着"不等于"还能操作"：淡出时整块要 `inert`。只给 `opacity-0` +
  * `pointer-events-none` + `aria-hidden` 挡得住鼠标和读屏，挡不住 Tab——焦点会走进
  * 一个用户根本看不见的对话框，接着再按 Enter 就是对着空气提交。
+ *
+ * 生成中**不许**淡出：那一轮还没结束就把卡片收走，用户既看不到进度也按不到停止。
  */
-const faded = computed(() => dismissed.value && !shouldKeep.value && !compact.value);
+const faded = computed(() => dismissed.value && !shouldKeep.value && !running.value);
 
 function openComposer(prefill?: string): void {
   pinned.value = true;
@@ -1066,77 +1056,18 @@ function takeDraft(): string {
   return draft;
 }
 
-function closeMaterial(): void {
-  // 他自己收的：意图交还自动态，下一轮该收的时候照收。
-  materialByUser.value = false;
-  materialOpen.value = false;
-}
-
-function openMaterial(): void {
-  materialByUser.value = true;
-  materialOpen.value = true;
-}
-
 /**
- * 缩略图行里那个按钮的文案：收起态叫「管理材料」，展开态叫「收起材料」，都带份数。
+ * 回形针 = **只弹系统文件框**，一次动作一件事。
  *
- * 收起之后"这次带了几份"必须还看得见——缩略块本来就在，但一个 132px 宽的块在横向
- * 滚动区里只能露出一个半，数不出总数；而这个数决定"要不要再补一份"。
- *
- * **空状态也用它，但不说"· 0 份"**：那一行是"材料能怎么给"唯一的常驻入口，而
- * 「管理材料 · 0 份」读起来像一个点了没反应的空容器。第一眼要回答的是"材料从哪来"，
- * 所以空的时候它就叫「添加材料」，点开就是粘贴框 / 上传 / 录音三件东西。
+ * 它以前顺手把材料面板也展开（`openMaterial()` 再 `nextTick` 点文件框）。于是"点附件"
+ * 的观感变成"弹出一整块面板"，而面板又把输入框推上去、把画布盖住一半。样板里回形针
+ * 就是纯上传、材料是框里的 chip，所以这里只剩一次 `click()`。
  */
-const materialEntryLabel = computed(() => {
-  if (!sources.items.length) return materialOpen.value ? '收起材料' : '添加材料';
-  return `${materialOpen.value ? '收起材料' : '管理材料'} · ${sources.items.length} 份`;
-});
-
-/**
- * 按钮行里那颗材料胶囊的词。
- *
- * 有材料时（顶上那行在）它会说「管理材料 · N 份」——与顶上那颗同一个词，因为它们是
- * 同一个动作的两个位置；没有材料时顶上那行整行不存在，这里就说「添加材料」。
- */
-const materialChipLabel = computed(() => materialEntryLabel.value);
-
-function toggleMaterial(): void {
-  if (materialOpen.value) closeMaterial();
-  else openMaterial();
-}
-
-/**
- * 该收就收：用户手动开的**永远**不动（`materialByUser`），手里还有活的不动（`materialBusy`）。
- *
- * 被第二道闸拦下时记一笔 `autoClosePending`：那不是"这次算了"，而是"等他手里那件事做完
- * 就收"。闸门一松开（草稿点进来源 / 录音停 / 解析完）由下面那个 watch 补办——否则他粘完
- * 正文、点「添加」、回头看画布，面板会一直在那儿，等到下一次生成才轮得到它。
- *
- * `materialByUser` 拦下的**不记**：用户自己开的，没有"等一会儿再收"这回事。
- */
-function autoCloseMaterial(): void {
-  if (materialByUser.value) return;
-  if (materialBusy.value) {
-    autoClosePending.value = true;
-    return;
-  }
-  autoClosePending.value = false;
-  materialOpen.value = false;
-}
-
-/** 生成开始：收起来。 */
-watch(running, now => { if (now) autoCloseMaterial(); });
-
-/** 闸门松开了：把那次被拦下的收起补办掉。 */
-watch(materialBusy, busy => { if (!busy && autoClosePending.value) autoCloseMaterial(); });
-
 function pickFiles(): void {
-  // 回形针既开材料面板又直接弹文件选择框：用户点它是想传东西，两步一次做完。
-  openMaterial();
-  void nextTick(() => fileInput.value?.click());
+  fileInput.value?.click();
 }
 
-/** `+` 弹出来的文件选择：与材料面板里的入口走同一条上传链路。 */
+/** 回形针选完文件：走同一条上传链路，结果落成缩略图行里的 chip。 */
 async function onPickMaterials(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement;
   const selected = Array.from(input.files ?? []);
@@ -1154,12 +1085,11 @@ onBeforeUnmount(() => {
 });
 
 /**
- * 关页面提醒：材料没入库、粘贴框里还有没点「添加」的正文、或者正在录音。
+ * 关页面提醒：材料还没传完、材料框里还有没随这次提交的草稿、或者正在录音。
  *
- * **挂在 `ChatDock` 而不是 `SourceInputs`**：后者在生成中会被 `v-if` 整个卸载
- * （对话框收成一条细进度），那一刻起提醒就没了——而"草稿还在、关掉就丢"这件事
- * 恰恰发生在用户最可能离开的时候。`ChatDock` 只淡出不卸载，是这个提醒唯一
- * 站得住的挂载点。
+ * **挂在 `ChatDock` 而不是材料入口**：材料多选一次就散，草稿只活在内存里，而"草稿还在、
+ * 关掉就丢"恰恰发生在用户最可能离开的时候。`ChatDock` 只淡出不卸载，是这个提醒
+ * 唯一站得住的挂载点。
  */
 function guardUnload(event: BeforeUnloadEvent): void {
   if (!sources.items.length && !sources.draftText.trim() && !sources.recording) return;
@@ -1176,7 +1106,7 @@ onMounted(() => {
 });
 
 defineExpose({
-  openComposer, openMaterial, closeMaterial, focusInput: () => openComposer(), takeDraft,
+  openComposer, focusInput: () => openComposer(), takeDraft,
   // 欢迎页的示例主题要"填字 + 提交"走同一条路：它们不能自己调 `runGeneration`，
   // 那会绕过材料合法性闸门、选区与 `prefs_applied` 的计算。
   submit: submitIntent,
@@ -1214,64 +1144,44 @@ defineExpose({
       :aria-hidden="faded ? 'true' : undefined"
       :inert="faded ? true : undefined"
     >
-      <!-- 生成中：一条细进度。它取代了整个对话框（不是叠在上面）——两处都说"正在生成"
-           只会互相削弱，而画布此刻正是用户想看的东西。 -->
-      <div
-        v-if="compact"
-        data-test="run-status"
-        class="flex items-center gap-2 rounded-full border border-line bg-white px-4 py-2 text-xs shadow-card"
-        aria-live="polite"
-      >
-        <span class="h-2 w-2 shrink-0 animate-pulse rounded-full bg-accent" aria-hidden="true" />
-        <span class="min-w-0 flex-1">
-          <span class="block truncate font-medium text-ink" data-test="run-status-text">
-            {{ statusText }}
-          </span>
-          <!--
-            模型正在思考的那一行：**固定一行、只显示尾部、滚动更新**。
-
-            用户的原话是"固定只流式显示 1 行，让用户知道模型在跑就行，不关注思考
-            内容本身"。所以这里既不做展开、也不可选中：`truncate` + 弱色让它明显是
-            "背景噪声"而不是要读的内容；`aria-hidden` 让屏幕阅读器跳过——每几百毫秒
-            蹦一句半截话对读屏用户是纯粹的干扰，而"它在动"这件事已经由上面那行状态
-            与旋转的圆点表达了。
-          -->
-          <span
-            v-if="store.thinkingTail"
-            data-test="run-status-thinking"
-            aria-hidden="true"
-            class="block truncate text-2xs leading-tight text-ink-mute"
-          >{{ store.thinkingTail }}</span>
-        </span>
-        <button
-          v-for="action in statusActions"
-          :key="action.key"
-          type="button"
-          :data-test="action.test"
-          class="shrink-0 rounded-full border border-line-strong bg-white px-3 py-0.5 text-2xs hover:bg-hover"
-          @click="action.run()"
-        >{{ action.label }}</button>
-      </div>
-
-      <!-- 空闲 / 失败 / 有草稿：完整对话框。 -->
-      <ComposerBox v-else>
+      <!-- 生成中**也是这张卡片**：输入框留着（只读）、顶沿扫光、提示行改成进度。
+           早先这里换成了一条细进度条，整个对话框被它取代——用户看到的是"我的输入框
+           没了"，而样板要的是"东西没变，只是它正在跑"。 -->
+      <ComposerBox>
         <!--
-          材料缩略图区。`flex-nowrap` + `overflow-x-auto`：材料多了就**横向滚**，
-          不换行也不撑宽——换行会把对话框一层层顶高，直到把画布盖住。
-
-          **空状态整行不出现**：一张只有"添加材料"一颗胶囊的顶栏，在没材料的卡片
-          上就是一块悬在标题上方的浮屑。那时入口在下面的开关组里（与深度思考同级），
-          有材料了才升到顶上与缩略块并排——因为它此时的功能是"管理已加的这些"。
+          卡片上沿运行中的两件东西（都不参与布局，所以按钮不动）：
+          - `.composer-progress`：顶沿一道 2px 的扫光，表示"在跑"。
+          - `.composer-think`：从卡片上沿顶出来的标签，写的是此刻在做哪一步。
+          包一层 `div` 是因为一个具名插槽只能出现一次；这层里两个子元素都是绝对定位，
+          所以它自己高度为 0，不吃卡片的排布。
         -->
-        <template v-if="sources.items.length" #leading>
-          <div class="flex items-center gap-2 pr-2">
+        <template #leading>
+          <div v-if="running">
+            <i class="composer-progress" aria-hidden="true"></i>
+            <!-- 思考标签只在真有思考尾巴时出现：老后端不认识的帧不会来，硬摆一个空的
+                 「思考中」反而像是卡住了。它抽在卡片上沿、绝对定位，所以出现/消失都不
+                 推挤按钮行。 -->
+            <div v-if="store.thinkingTail" class="composer-think is-open" aria-hidden="true">
+              <div class="panel">
+                <span class="kind">思考中</span>
+                <span class="txt" data-test="run-status-thinking">{{ store.thinkingTail }}</span>
+                <i class="caret"></i>
+              </div>
+            </div>
+          </div>
+
+          <!-- 材料缩略图区。`flex-nowrap` + `overflow-x-auto`：材料多了就**横向滚**，
+               不换行也不撑宽——换行会把对话框一层层顶高，直到把画布盖住。 -->
+          <div v-if="sources.items.length" class="flex items-center gap-2 pr-2">
             <div data-test="thumbs" class="composer-materials min-w-0 flex-1">
               <span
                 v-for="item in sources.items"
                 :key="item.key"
                 class="material-chip"
                 :data-state="item.state"
-                :title="item.label"
+                :title="item.source && sourceWarning(item.source)
+                  ? `${item.label}：${sourceWarning(item.source)}`
+                  : item.label"
               >
                 <span class="kind" :class="chipKindClass(item.kind)">
                   <i v-if="chipIcon(item.kind)" :class="['ico', chipIcon(item.kind)]" aria-hidden="true"></i>
@@ -1283,6 +1193,13 @@ defineExpose({
                   解析中…{{ item.seconds }} 秒
                 </span>
                 <span v-else-if="item.state === 'queued'" class="meta">等待解析…</span>
+                <!-- 缺页 / 被截断的提醒挂在 chip 上，不挂面板：这一行会省略，全文在 title 里。
+                     材料面板删了，这些提醒不能跟着消失——它们是"这份材料不完整"的唯一提示。 -->
+                <span
+                  v-else-if="item.source && sourceWarning(item.source)"
+                  class="meta is-warn"
+                  role="alert"
+                >{{ sourceWarning(item.source) }}</span>
                 <span v-else-if="item.source" class="meta">
                   {{ Array.from(item.source.text?.trim() ?? '').length }} 字
                 </span>
@@ -1302,14 +1219,6 @@ defineExpose({
                 >✕</button>
               </span>
             </div>
-            <button
-              type="button"
-              data-test="manage-materials"
-              class="shrink-0 whitespace-nowrap rounded-full border border-dashed border-line-strong px-2.5 py-1 text-2xs text-ink-mute hover:bg-hover"
-              :aria-expanded="materialOpen"
-              :title="materialOpen ? '收起材料面板' : '展开材料面板：粘贴正文 / 上传文件 / 录音'"
-              @click="toggleMaterial"
-            >{{ materialEntryLabel }}</button>
           </div>
         </template>
 
@@ -1351,7 +1260,7 @@ defineExpose({
             rows="2"
             aria-label="主题或修改指令"
             class="composer-input"
-            :disabled="runBlocked"
+            :readonly="runBlocked"
             :placeholder="intentPlaceholder"
             @keydown="onIntentKeydown"
             @paste="onIntentPaste"
@@ -1466,28 +1375,49 @@ defineExpose({
                  触发胶囊、点卡片外、按 Esc。 -->
           </div>
 
+          <!--
+            提示行：空闲时说"这一次会发生什么"，运行中同一行就地变成进度。
+            位置固定在按钮行之上——换行不换位置，按钮就不会跳。
+
+            **这一行里不放按钮**：`[data-test="intent-box"] button` 取文档顺序第一个当
+            提交按钮，而这一行排在按钮行之前。运行中的"停止"就是提交按钮自己换的那副
+            样子（`.composer-submit.is-running`），不在这里另起一颗。
+          -->
           <p
             v-if="!props.minimal"
-            data-test="intent-hint"
+            :data-test="running ? 'run-status' : 'intent-hint'"
             class="composer-hint"
             :class="intentHintWarn ? 'is-warn' : ''"
-          >{{ intentHint }}</p>
+            aria-live="polite"
+          >
+            <span v-if="running" data-test="run-status-text">{{ statusText }}</span>
+            <template v-else>{{ intentHint }}</template>
+          </p>
 
           <!-- 按钮行。视觉顺序靠 `order`，DOM 顺序靠"提交在最前"——后者是测试契约。 -->
           <div class="composer-actions">
+            <!--
+              提交按钮就是"停止"按钮：运行中换一副样子（同一个位置、同一颗 DOM，方块图标，
+              由 `.composer-submit.is-running` 画），点下去中止这一轮。样板里"停止的落点"
+              写的就是这一句——换位置或另起一颗都会把用户的肌肉记忆打散。
+
+              `data-test` 留在外面这层：`run-status-cancel` 是既有入口契约，禁改的用户
+              路径用例按它取"取消"。
+            -->
             <button
               type="button"
               class="composer-submit"
               :class="running ? 'is-running' : ''"
+              :data-test="running ? 'run-status-cancel' : undefined"
               :disabled="!canSubmit && !running"
-              :aria-label="intentButton"
-              :title="submitTitle"
-              @click="submitIntent"
+              :aria-label="running ? '停止生成' : intentButton"
+              :title="running ? '停止生成' : submitTitle"
+              @click="running ? store.cancel() : submitIntent()"
             >
               <!-- 箭头是品牌资产 `submit.svg` 的遮罩，天然居中；不再用伪元素画 `↑`：
                    字形有一份 baseline，垂直居中要手工配 `line-height`，换字体就偏。 -->
               <i class="ico ico-submit" aria-hidden="true"></i>
-              <span class="sr-only">{{ intentButton }}</span>
+              <span class="sr-only">{{ running ? '停止生成' : intentButton }}</span>
             </button>
             <!-- 欢迎页只留"上传 + 提交"：开关组整块不渲染（理由见上面 `minimal` 那段）。 -->
             <div v-if="!props.minimal" class="composer-switches">
@@ -1498,43 +1428,36 @@ defineExpose({
                 class="composer-pill"
                 :aria-pressed="deepThinking"
                 :disabled="runBlocked"
-                title="这一次走推理模型：先想一遍再动手，慢一些，拆解更稳。检索仍走普通模型。"
+                title="走推理模型：想得更细，也慢一些"
                 @click="deepThinking = !deepThinking"
               >
                 <i class="ico ico-reasoning" aria-hidden="true"></i>
                 <span class="pill-lbl">深度思考</span>
               </button>
-              <!-- 「智能搜索」：原来那个联网检索开关。它写的是偏好，所以勾一下就落库。 -->
+              <!--
+                「智能搜索」：这颗开关写的是**偏好**，不是这一次生不生效。所以它只有
+                "正在跑"和"偏好正在存"两种情形下不可点；改图、带材料这些"这一轮用不上"
+                的说法交给旁边那行提示，不拿它把开关锁死。
+
+                早先 `:disabled` 绑了 `externalSearchApplies`，于是带材料或改图时这颗
+                胶囊是死的——用户点它没反应、绿框也不出现，读起来就是"智能搜索无法启用"。
+              -->
               <label
                 class="composer-pill"
-                :aria-pressed="prefs.externalSearchEnabled && externalSearchApplies"
-                :aria-disabled="externalSearchApplies ? undefined : 'true'"
+                :aria-pressed="prefs.externalSearchEnabled"
                 :title="externalSearchHint"
               >
                 <input
                   type="checkbox"
                   class="sr-only"
                   :checked="prefs.externalSearchEnabled"
-                  :disabled="runBlocked || !externalSearchApplies || prefs.saving === EXTERNAL_SEARCH_PREF_KEY"
+                  :disabled="runBlocked || prefs.saving === EXTERNAL_SEARCH_PREF_KEY"
                   data-test="external-search"
                   @change="toggleExternalSearch(($event.target as HTMLInputElement).checked, $event)"
                 />
                 <Globe :size="13" :stroke-width="1.9" aria-hidden="true" />
                 <span class="pill-lbl">智能搜索</span>
               </label>
-              <!-- 纸夹同形。它不是"上传按钮的副本"：回形针直接开文件选择框，这颗打开材料面板
-                   （粘贴正文 / 上传 / 录音三条路都在里面）。两件事、两个入口。 -->
-              <button
-                type="button"
-                data-test="manage-materials"
-                class="composer-pill"
-                :aria-expanded="materialOpen"
-                title="材料面板：粘贴正文 / 上传文件 / 录音"
-                @click="toggleMaterial"
-              >
-                <Paperclip :size="13" :stroke-width="1.9" aria-hidden="true" />
-                <span class="pill-lbl">{{ materialChipLabel }}</span>
-              </button>
               <!--
                 拆解方式与图型的入口。原来这一整行是常驻的 `<details>`，现在收成一颗
                 胶囊：常态只显示当前选的是哪两样（如 `通用 · 自动判断`），点开才浮出
@@ -1550,7 +1473,7 @@ defineExpose({
                 class="composer-pill"
                 :aria-expanded="optionsOpen"
                 :disabled="runBlocked"
-                title="拆解方式与图型：这一次按什么方式拆、画成什么形状"
+                title="选拆解方式与图型"
                 @click="optionsOpen = !optionsOpen"
               >
                 <SlidersHorizontal :size="13" :stroke-width="1.9" aria-hidden="true" />
@@ -1578,8 +1501,8 @@ defineExpose({
                 :class="structureAlert > 0 ? 'is-warn' : ''"
                 :disabled="runBlocked || structure.busy"
                 :title="structureAlert > 0
-                  ? `这张图有 ${structureAlert} 处值得看一眼；打开右侧逐条看`
-                  : '检查这张图并给出建议：结构问题（单子节点 / 深度上限 / 同级重名）、修改建议、以及引用能否核验。只读，不改任何东西。'"
+                  ? `有 ${structureAlert} 处值得看一眼，打开右侧逐条看`
+                  : '检查结构、引用与可改进处，只读'"
                 @click="runStructureCheck"
               >
                 <ListChecks :size="13" :stroke-width="1.9" aria-hidden="true" />
@@ -1594,13 +1517,28 @@ defineExpose({
               data-test="attach"
               class="composer-icon attach"
               :disabled="runBlocked"
-              aria-label="添加材料"
-              title="添加材料（文档 / 图片 / 文本 / 录音）"
+              aria-label="上传文件"
+              title="上传文件"
               @click="pickFiles"
             >
               <!-- 纸夹不是品牌资产，用图标库。尺寸与描边由 `.composer-icon > svg` 统一。 -->
               <Paperclip :size="18" :stroke-width="1.75" aria-hidden="true" />
             </button>
+            <!--
+              回形针弹的就是它。**常驻 DOM**（不再挂在材料面板里）：放进去的那一刻面板没了，
+              若还一起没掉，`fileInput.value` 永远是 `null`，回形针就变成一个点了没反应的图标。
+            -->
+            <input
+              ref="fileInput"
+              type="file"
+              multiple
+              class="hidden"
+              :accept="FILE_ACCEPT"
+              aria-hidden="true"
+              tabindex="-1"
+              data-test="attach-input"
+              @change="onPickMaterials"
+            />
             <button
               type="button"
               data-test="voice-toggle"
@@ -1617,7 +1555,8 @@ defineExpose({
           </div>
 
           <!--
-            状态行：失败 / 部分完成 / 冲突 / 成功。运行中的那一版在上面的细进度条里。
+            状态行：失败 / 部分完成 / 冲突 / 成功。**运行中不渲染**——那一轮的进度写在
+            上面的提示行里，同一个位置不摆两块"正在进行中"。
 
             **欢迎页不渲染它。** 它排在按钮行**之后**，而容器是底对齐的，所以它一出现
             就把提交按钮往上顶——实测顶了 271.6px（卡片从 133 涨到 281）。方案 §5.2 的
@@ -1626,7 +1565,7 @@ defineExpose({
             文字把按钮顶上去，是把"无缝"换成了"看得见进度"——这两者里这一屏只要前者。
           -->
           <div
-            v-if="statusKind && !props.minimal"
+            v-if="statusKind && statusKind !== 'running' && !props.minimal"
             data-test="run-status"
             aria-live="polite"
             class="composer-note flex items-center gap-2 rounded-control border px-2 py-1.5 text-xs"
@@ -1684,40 +1623,13 @@ defineExpose({
             >{{ action.label }}</button>
           </div>
 
-          <!-- `role="status"` 只该有一个来源：这一行。生成中不渲染（细进度条已经占位）。 -->
+          <!-- `role="status"` 只该有一个来源：这一行。生成中不渲染——进度已经写在提示行。 -->
           <p
             v-if="showStatus && statusKind !== 'running' && !props.minimal"
             role="status"
             class="composer-note text-2xs leading-tight text-ink-mute"
           >{{ store.status }}</p>
         </div>
-
-        <!--
-          材料面板：粘贴正文、上传文件、录音、来源列表与引用计数。
-
-          它**在 `intent-box` 之外**（外壳的 `trailing` 槽）：面板里的说明会重复输入框
-          提示里的"写一个主题"，混在同一个分组里会让"这个框里有几句话在说同一件事"
-          变成一件要数一数才知道的事。
-
-          `max-h` + `overflow-y-auto`：这份列表是**无上限**的（最多 30 份，每份还可能
-          展开正文与引用明细）。不给高度上限时它一路往下长，把画布连同视口一起顶出去。
-        -->
-        <template #trailing>
-          <div
-            v-show="materialOpen"
-            data-test="material-panel"
-            class="max-h-[min(60vh,520px)] overflow-y-auto overscroll-contain border-t border-line px-2.5 py-2"
-          >
-            <div class="mb-1 flex items-center justify-between">
-              <p class="text-2xs font-medium text-ink-soft">材料（可选）</p>
-              <button type="button" class="text-2xs text-ink-mute hover:text-ink" @click="closeMaterial">收起</button>
-            </div>
-            <SourceInputs />
-            <!-- 回形针弹出的那个文件选择框。全页只有这一个 `input[type=file]` 的材料入口：
-                 再放一个（比如 import）会让"选文件"的定位二义。 -->
-            <input ref="fileInput" type="file" multiple class="hidden" aria-hidden="true" tabindex="-1" @change="onPickMaterials" />
-          </div>
-        </template>
       </ComposerBox>
     </div>
   </div>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 
-import { Database, SlidersHorizontal, Trash2, X } from '@lucide/vue';
+import { Trash2, X } from '@lucide/vue';
 
 import AuthPanel from './AuthPanel.vue';
 import ImportMindmap from './ImportMindmap.vue';
@@ -145,6 +145,19 @@ async function deleteMap(id: string): Promise<void> {
 
 const prefsSuggestCount = computed(() => prefs.suggestions.length);
 
+/**
+ * 来历那一截的**字色**，从 `modeTone` 的类串里挑出来。
+ *
+ * `modeTone` 给的是 `bg-amber-100 text-amber-700` 这种"底色 + 字色"一对（顶栏徽章
+ * 时代需要底色）。抽屉里这一行是灰字里的一截，底色会把它变成一块提醒；只取字色，
+ * 四种来历仍然是四种颜色（琥珀=演示、翠绿=模型、石板=已保存、天蓝=导入），读者照样
+ * 分得开"这张图是哪来的"。
+ */
+const modeTextClass = computed(() => {
+  const tone = props.modeTone.split(/\s+/).filter(name => name.startsWith('text-'));
+  return ['mode-text', ...tone];
+});
+
 const prefsTitle = computed(() => {
   if (prefsSuggestCount.value) return `${prefsSuggestCount.value} 条偏好建议待确认`;
   if (prefs.error) return `偏好操作失败：${prefs.error}`;
@@ -230,55 +243,59 @@ function onExportChange(event: Event): void {
           生成之后点顶栏的「保存」，这张图就会出现在这里。
         </p>
         <ul v-else class="map-list">
-          <li
-            v-for="item in store.localMaps"
-            :key="item.id"
-            class="map-item"
-            :aria-current="item.id === store.mapId ? 'true' : undefined"
-          >
-            <button
-              type="button"
-              data-test="local-map-open"
-              class="map-open"
-              :title="`打开「${item.title}」`"
-              @click="emit('openMap', item.id)"
+          <li v-for="item in store.localMaps" :key="item.id">
+            <div
+              class="map-item"
+              :aria-current="item.id === store.mapId ? 'true' : undefined"
             >
-              <span class="name">{{ item.title }}</span>
-              <span class="meta">版本 {{ item.version }} · {{ clockText(item.updated_at) }}</span>
-            </button>
-            <template v-if="pendingLocalDelete === item.id">
+              <button
+                type="button"
+                data-test="local-map-open"
+                class="map-open"
+                :title="`打开「${item.title}」`"
+                @click="emit('openMap', item.id)"
+              >
+                <span class="name">{{ item.title }}</span>
+                <span class="meta">版本 {{ item.version }} · {{ clockText(item.updated_at) }}</span>
+              </button>
+              <button
+                v-if="pendingLocalDelete !== item.id"
+                type="button"
+                data-test="local-map-delete"
+                class="del"
+                :aria-label="`从这台设备上删除「${item.title}」`"
+                :title="`从这台设备上删除「${item.title}」`"
+                @click="pendingLocalDelete = item.id"
+              >
+                <Trash2 :size="14" :stroke-width="1.75" aria-hidden="true" />
+              </button>
+            </div>
+            <!--
+              确认条是 `.map-item` 的**兄弟**，不是它的子元素——样板 06 也是这么排的。
+              放进 `.map-item` 那一行里时，说明句、两个按钮、标题全挤在 320 宽的
+              flex 行里，标题被压成一列竖排的单字（实测截图里就是这个样子）。
+              它影响的是"这一张"，所以贴在**这张图那一行下面**、横跨整行。
+            -->
+            <div v-if="pendingLocalDelete === item.id" class="map-confirm">
               <!--
                 本机删除**没有回收站**，所以这句话说的是后果（"会从这台设备上删除"），
                 而不是机制（"localStorage 中的记录将被移除"）。
               -->
-              <div class="map-confirm shrink-0">
-                <p data-test="local-map-delete-hint">
-                  这张图会从这台设备上删除。
-                </p>
-                <button
-                  type="button"
-                  data-test="local-map-delete-confirm"
-                  class="is-danger"
-                  @click="deleteLocal(item.id)"
-                >删除</button>
-                <button
-                  type="button"
-                  data-test="local-map-delete-cancel"
-                  @click="pendingLocalDelete = null"
-                >取消</button>
-              </div>
-            </template>
-            <button
-              v-else
-              type="button"
-              data-test="local-map-delete"
-              class="del"
-              :aria-label="`从这台设备上删除「${item.title}」`"
-              :title="`从这台设备上删除「${item.title}」`"
-              @click="pendingLocalDelete = item.id"
-            >
-              <Trash2 :size="14" :stroke-width="1.75" aria-hidden="true" />
-            </button>
+              <p data-test="local-map-delete-hint">
+                这张图会从这台设备上删除。
+              </p>
+              <button
+                type="button"
+                data-test="local-map-delete-cancel"
+                @click="pendingLocalDelete = null"
+              >取消</button>
+              <button
+                type="button"
+                data-test="local-map-delete-confirm"
+                class="is-danger"
+                @click="deleteLocal(item.id)"
+              >删除</button>
+            </div>
           </li>
         </ul>
       </section>
@@ -306,84 +323,96 @@ function onExportChange(event: Event): void {
             : '登录后，存到账号里的导图会出现在这里。' }}
         </p>
         <ul v-else class="map-list">
-          <li
-            v-for="item in store.maps"
-            :key="item.id"
-            class="map-item"
-            :aria-current="item.id === store.mapId ? 'true' : undefined"
-          >
-            <button
-              type="button"
-              class="map-open"
-              :title="`打开「${item.content?.title ?? '未命名'}」`"
-              @click="emit('openMap', item.id)"
+          <li v-for="item in store.maps" :key="item.id">
+            <div
+              class="map-item"
+              :aria-current="item.id === store.mapId ? 'true' : undefined"
             >
-              <span class="name">{{ item.content?.title ?? '未命名' }}</span>
-              <span class="meta">版本 {{ item.version }} · {{ clockText(item.updated_at) }}</span>
-            </button>
-            <template v-if="pendingDelete === item.id">
-              <div class="map-confirm shrink-0">
-                <p data-test="drawer-map-delete-hint">
-                  彻底删除这张导图，连同它的改动记录。不可恢复。
-                </p>
-                <button
-                  type="button"
-                  data-test="drawer-map-delete-confirm"
-                  class="is-danger"
-                  :disabled="store.deleting === item.id"
-                  @click="deleteMap(item.id)"
-                >{{ store.deleting === item.id ? '删除中…' : '删除' }}</button>
-                <button
-                  type="button"
-                  data-test="drawer-map-delete-cancel"
-                  @click="pendingDelete = null"
-                >取消</button>
-              </div>
-            </template>
-            <!--
-              账号段的删除保留文字「删除导图」而不是图标：它删的是**服务器上**的那一份，
-              与本机那一行「从这台设备上删除」是两种后果。两行都摆图标垃圾桶时，读者要
-              先读 aria-label 才知道自己点的是哪一个；文字是这里唯一能立刻分开的维度。
-            -->
-            <button
-              v-else
-              type="button"
-              data-test="drawer-map-delete"
-              class="map-del-text"
-              :title="`彻底删除导图「${item.content?.title ?? '未命名'}」（不可恢复）`"
-              :aria-label="`彻底删除导图「${item.content?.title ?? '未命名'}」（不可恢复）`"
-              @click="pendingDelete = item.id"
-            >删除导图</button>
+              <button
+                type="button"
+                class="map-open"
+                :title="`打开「${item.content?.title ?? '未命名'}」`"
+                @click="emit('openMap', item.id)"
+              >
+                <span class="name">{{ item.content?.title ?? '未命名' }}</span>
+                <span class="meta">版本 {{ item.version }} · {{ clockText(item.updated_at) }}</span>
+              </button>
+              <!--
+                账号段的删除保留文字「删除导图」而不是图标：它删的是**服务器上**的那一份，
+                与本机那一行「从这台设备上删除」是两种后果。两行都摆图标垃圾桶时，读者要
+                先读 aria-label 才知道自己点的是哪一个；文字是这里唯一能立刻分开的维度。
+              -->
+              <button
+                v-if="pendingDelete !== item.id"
+                type="button"
+                data-test="drawer-map-delete"
+                class="map-del-text"
+                :title="`彻底删除导图「${item.content?.title ?? '未命名'}」（不可恢复）`"
+                :aria-label="`彻底删除导图「${item.content?.title ?? '未命名'}」（不可恢复）`"
+                @click="pendingDelete = item.id"
+              >删除导图</button>
+            </div>
+            <!-- 与本机段同一个理由：确认条是行的兄弟、贴在这张图下面，不是挤进那一行。 -->
+            <div v-if="pendingDelete === item.id" class="map-confirm">
+              <p data-test="drawer-map-delete-hint">
+                彻底删除这张导图，连同它的改动记录。不可恢复。
+              </p>
+              <button
+                type="button"
+                data-test="drawer-map-delete-cancel"
+                @click="pendingDelete = null"
+              >取消</button>
+              <button
+                type="button"
+                data-test="drawer-map-delete-confirm"
+                class="is-danger"
+                :disabled="store.deleting === item.id"
+                @click="deleteMap(item.id)"
+              >{{ store.deleting === item.id ? '删除中…' : '删除' }}</button>
+            </div>
           </li>
         </ul>
       </section>
 
-      <!-- 状态：版本、来历、节点数、有没有没存的东西 -->
-      <div class="border-t border-line px-4 py-2.5 text-2xs text-ink-mute flex flex-col gap-1">
+      <!--
+        状态：来历、节点数、版本、有没有没存的东西。
+
+        **一行**，不再是一块。样板 06 的体里只有两段列表——它没有状态块，因为这三样
+        都不是"这一屏要做的事"。但它们不能删：画布上看不出来这张图是模型生成的还是
+        演示占位（`app.spec` 那两条"来源徽标"断的就是这件事），节点数回答"这张图多大"，
+        版本号回答"我存的是哪一版"。所以降成一行 12px 的灰字，贴着列表的尾巴站着。
+
+        字号与颜色跟着 `--text-2xs` / `--color-ink-mute` 走，不用 `bg-*` 色块：
+        一块黄底在 320 宽里相当于一个标题，会把"这只是元信息"读成"这是一个提醒"。
+        来历只把 `modeTone` 里的**字色**拿出来用（`text-amber-700` 这类），底色丢掉。
+      -->
+      <div class="drawer-status">
         <p v-if="props.saveHint" :class="store.dirty ? 'text-warn' : 'text-ink-mute'" data-test="save-hint">
           {{ props.saveHint }}
         </p>
-        <p class="flex flex-wrap items-center gap-2">
-          <span class="rounded px-2 py-0.5" :class="props.modeTone">{{ props.modeLabel }}</span>
+        <p class="drawer-status-line">
+          <span :class="modeTextClass">{{ props.modeLabel }}</span>
+          <span class="sep" aria-hidden="true">·</span>
           <span>{{ props.nodeCount }} 个节点</span>
-          <span v-if="props.versionLabel" class="rounded bg-canvas px-1.5 py-0.5 font-mono text-ink-mute">
-            {{ props.versionLabel }}
-          </span>
-        </p>
-        <p class="leading-relaxed text-ink-mute">
-          双击节点改文字，Tab 加子节点，Enter 加兄弟，Delete 删除，Ctrl+Z 撤销。
+          <template v-if="props.versionLabel">
+            <span class="sep" aria-hidden="true">·</span>
+            <span class="mono">{{ props.versionLabel }}</span>
+          </template>
         </p>
       </div>
 
-      <!-- 布局示例：五张预置图，点开直接换画布。只有开发版有（生产构建传空数组），
-           所以摆在状态块之后——它不该抢第一屏，也不该和脚部那些真动作混成一组。 -->
-      <div v-if="props.samples.length" class="more-row border-t border-line px-4 py-2.5">
-        <span class="w-full text-2xs text-ink-mute">布局示例</span>
+      <!--
+        布局示例：五张预置图，点开直接换画布。只有开发版有（生产构建传空数组）。
+        它们**不是**用户动作，所以不给小标题、不给独立分段——留一个"布局示例"标签
+        就等于在抽屉里写一句只有开发者看得懂的说明。压成一行无边框小字，接在状态
+        之后：找得到，但不抢注意力。
+      -->
+      <div v-if="props.samples.length" class="more-row drawer-samples">
         <button
           v-for="item in props.samples"
           :key="item.id"
           type="button"
-          class="more-link border border-line px-2"
+          class="more-link"
           @click="emit('loadSample', item.id)"
         >{{ item.label }}</button>
       </div>
@@ -411,31 +440,40 @@ function onExportChange(event: Event): void {
       重新找一遍。
     -->
     <div class="drawer-foot">
-      <!-- 空间：只在用了三成才出现。游客一天生成 3 次，绝大多数人永远看不到它。 -->
-      <template v-if="store.localBudget && store.localUsed / store.localBudget > 0.3">
-        <div
-          class="usage"
-          :class="{ 'is-warn': store.localUsed / store.localBudget > 0.9 }"
-        >
-          <span data-test="local-usage">本机空间</span>
-          <span class="num">{{ usageText }} / {{ budgetText }}</span>
-          <button type="button" class="manage" @click="emit('openList')">管理</button>
-        </div>
-        <!-- 条与字之间是**兄弟**选择器：`.is-warn` 加在字那一行上，条是它的下一个兄弟。
-             写成父子的话，97% 时字变橙而条还是绿的——那正是"快满了"最该被看见的时刻。 -->
-        <div
-          class="usage-bar"
-          role="img"
-          :aria-label="`本机空间已用 ${usagePercent}%`"
-        >
-          <span :style="{ width: `${Math.min(100, usagePercent)}%` }" />
-        </div>
-      </template>
+      <!-- 空间：样板 06 里它常驻（"0 KB / 3.5 M"也画出来）。到三成才出现是上一版的
+           想法，理由是"游客绝大多数时候看不到它"——但看不见的那一版里，脚部只剩
+           四颗按钮，高度与样式都不像一条"底栏"。常驻之后它回答的是"这台机器还剩
+           多少"，而不是"你是不是快满了"，这才是它该常驻的原因。 -->
+      <div
+        v-if="store.localBudget"
+        class="usage"
+        :class="{ 'is-warn': store.localUsed / store.localBudget > 0.9 }"
+      >
+        <span data-test="local-usage">本机空间</span>
+        <span class="num">{{ usageText }} / {{ budgetText }}</span>
+        <button type="button" class="manage" @click="emit('openList')">管理</button>
+      </div>
+      <!-- 条与字之间是**兄弟**选择器：`.is-warn` 加在字那一行上，条是它的下一个兄弟。
+           写成父子的话，97% 时字变橙而条还是绿的——那正是"快满了"最该被看见的时刻。 -->
+      <div
+        v-if="store.localBudget"
+        class="usage-bar"
+        role="img"
+        :aria-label="`本机空间已用 ${usagePercent}%`"
+      >
+        <span :style="{ width: `${Math.min(100, usagePercent)}%` }" />
+      </div>
 
       <!--
         更多操作：四颗带图标的小按钮（导入 / 导出 / 知识库 / 偏好）。
         保存、新建、演示示例、节点详情不在这一组里——它们属于"对这张图做什么"，
         写成第二排的无边框小字，读起来是"还有这些"，不是"还有四个按钮"。
+
+        图标用**遮罩 span**（`.dico`），不是内联 SVG：上一版把 `<Database class="ico">`
+        这种 lucide 组件直接挂在这四个按钮里，而 `.ico` 是"遮罩容器"的样式
+        （`background-color: currentColor` + `mask-image: var(--ico-src)`）——lucide
+        的 svg 上既没有 `--ico-src`、又自带 `fill/stroke`，于是遮罩取不到图、背景铺满，
+        四颗实心方块。样式类只能挂到"它本来就是遮罩"的元素上。
       -->
       <div class="more-row">
         <ImportMindmap
@@ -445,23 +483,28 @@ function onExportChange(event: Event): void {
           show-icon
         />
         <!-- 导出是下拉，不是按钮：四种格式各自展开成一屏会把脚部撑成两行。
-             宽度钉死 68 而不是让它按最长的那个 option 撑开——`导出…（可再导入）`
+             图标要画在 `select` **外面**（原生 select 里放不进元素），所以包一层
+             `.more-btn-wrap`：图标绝对定位在左，select 让出 25px 文字起点。
+             宽度钉死在 CSS 里而不是让它按最长的那个 option 撑开——`导出…（可再导入）`
              这类文字会把这一颗撑到 120px，四颗就换行了，而换行后的第二排只剩两颗。 -->
-        <select
-          :value="props.exportChoice"
-          data-test="export-select"
-          class="more-btn w-[68px] shrink-0 appearance-none pr-1"
-          :disabled="!store.content || props.exporting"
-          title="导出为文本格式"
-          @change="onExportChange"
-        >
-          <option value="" hidden>{{ props.exporting ? '导出中…' : '导出…' }}</option>
-          <option v-for="format in EXPORT_FORMATS" :key="format" :value="format">
-            {{ exportLabel(format) }}
-          </option>
-        </select>
+        <div class="more-btn-wrap">
+          <span class="dico dico-export" aria-hidden="true" />
+          <select
+            :value="props.exportChoice"
+            data-test="export-select"
+            class="more-btn more-btn--select"
+            :disabled="!store.content || props.exporting"
+            title="导出为文本格式"
+            @change="onExportChange"
+          >
+            <option value="" hidden>{{ props.exporting ? '导出中…' : '导出…' }}</option>
+            <option v-for="format in EXPORT_FORMATS" :key="format" :value="format">
+              {{ exportLabel(format) }}
+            </option>
+          </select>
+        </div>
         <button type="button" class="more-btn" @click="emit('library')">
-          <Database :size="13" :stroke-width="1.75" class="ico" aria-hidden="true" />知识库
+          <span class="dico dico-knowledge-base" aria-hidden="true" />知识库
         </button>
         <!-- 偏好挂一个浮层：它下面是一张表单，摆进这排按钮里会把脚部撑成两屏。 -->
         <div ref="prefsWrap" class="relative">
@@ -474,7 +517,7 @@ function onExportChange(event: Event): void {
             :title="prefsTitle"
             @click="togglePrefs"
           >
-            <SlidersHorizontal :size="13" :stroke-width="1.75" class="ico" aria-hidden="true" />偏好
+            <span class="dico dico-preference" aria-hidden="true" />偏好
             <span
               v-if="prefsSuggestCount"
               data-test="prefs-badge"

@@ -110,10 +110,10 @@ describe('图型选择器', () => {
     const wrapper = mountApp();
     useMindMapStore().busy = true;
     await wrapper.vm.$nextTick();
-    // 生成中整个对话框收成一条细进度（那一版是这一轮的核心交互），参数连渲染都不渲染——
-    // 比"灰着但还能看见"更彻底：此刻改了也确实不会生效。
-    expect(wrapper.find('#diagram-type').exists()).toBe(false);
-    expect(wrapper.find('#thinking-model').exists()).toBe(false);
+    // 生成中卡片**还在**（输入框留着、进度写在提示行里），所以这两格照样本位不动，
+    // 只是灰着——此刻改了也确实不会生效，下一轮才读它。
+    expect(wrapper.get('#diagram-type').attributes('disabled')).toBeDefined();
+    expect(wrapper.get('#thinking-model').attributes('disabled')).toBeDefined();
     expect(wrapper.find('[data-test="run-status"]').exists()).toBe(true);
   });
 

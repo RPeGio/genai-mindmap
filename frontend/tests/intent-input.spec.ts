@@ -404,55 +404,49 @@ describe('键盘', () => {
   });
 });
 
-describe('材料区只剩材料', () => {
+describe('材料只剩缩略图行，上传只有回形针一个口子', () => {
   it('没有输入主题的框，也没有「合并生成导图」按钮', () => {
     const wrapper = mountApp();
     // 合并前这两个都在左侧栏里；现在同一个意图只在一个地方
     expect(wrapper.find('textarea#prompt').exists()).toBe(false);
     expect(wrapper.text()).not.toContain('合并生成导图');
     expect(wrapper.text()).not.toContain('输入主题或文本');
-    // 材料区该有的东西一件不少
-    expect(wrapper.find('#material-text').exists()).toBe(true);
-    expect(wrapper.text()).toContain('添加文本到来源');
-    expect(wrapper.text()).toContain('添加文件（可多选）');
-    expect(wrapper.text()).toContain('录音添加来源');
-    expect(wrapper.text()).toContain('来源列表（0/50）');
+    // 材料没有面板了：正文走粘贴（≥120 字自动变材料），文件走回形针
+    expect(wrapper.find('[data-test="material-panel"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="manage-materials"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="attach-input"]').exists()).toBe(true);
   });
 
-  it('材料区的说明写清它是干什么的，并交代"不传材料会去外部搜资料"', () => {
+  it('材料区不再教用户"怎么写主题"：那些话是开发阶段的说明书，不是界面', () => {
     const wrapper = mountApp();
-    // 材料区不再常驻左栏，它收进对话框的「+」面板里（`data-test="material-panel"`）。
-    const panel = wrapper.get('[data-test="material-panel"]').text();
-    expect(panel).toContain('材料（可选）');
-    expect(panel).toContain('上传文档、粘贴文字或录音');
-    expect(panel).toContain('不传材料就按主题生成（会去外部搜资料）');
-    // 老用户习惯"在左侧框里打字然后点生成"：这一句是防误用的关键
-    expect(panel).toContain('写主题、说「怎么改」在画布底部那个对话框里');
+    expect(wrapper.text()).not.toContain('材料（可选）');
+    expect(wrapper.text()).not.toContain('上传文档、粘贴文字或录音');
+    expect(wrapper.text()).not.toContain('写主题、说「怎么改」在画布底部那个对话框里');
   });
 
-  it('粘贴的材料只有在点「添加文本到来源」之后才算来源', async () => {
+  it('粘贴长正文：够长就直接算一份材料（没有"添加文本到来源"那一步了）', async () => {
     const wrapper = mountApp();
     const sources = useSourcesStore();
 
-    await wrapper.get('#material-text').setValue('一段材料正文');
-    expect(sources.items).toHaveLength(0);
+    const long = '这一段正文足够长，长到应该被当成一份材料而不是主题：'.repeat(6);
+    const clipboard = { getData: () => long };
+    await wrapper.get(INTENT).trigger('paste', { clipboardData: clipboard });
 
-    await wrapper.findAll('button').find(item => item.text() === '添加文本到来源')!.trigger('click');
     expect(sources.items).toHaveLength(1);
-    expect((wrapper.get('#material-text').element as HTMLTextAreaElement).value).toBe('');
-    expect(wrapper.text()).toContain('来源列表（1/50）');
+    expect(sources.items[0].kind).toBe('text');
+    // 它没有占掉主题框：粘贴被接住之后，那个人还要自己写一句主题。
+    expect((wrapper.get(INTENT).element as HTMLTextAreaElement).value).toBe('');
   });
 
-  it('清空来源把材料清空，计数归零', async () => {
+  it('粘贴短正文：仍然只是主题，不会自作主张变成材料', async () => {
     const wrapper = mountApp();
     const sources = useSourcesStore();
-    sources.addText('一');
-    sources.addText('二');
-    await wrapper.vm.$nextTick();
-    expect(wrapper.text()).toContain('来源列表（2/50）');
 
-    await wrapper.findAll('button').find(item => item.text() === '清空来源')!.trigger('click');
+    // 短粘贴不 preventDefault，浏览器会把它放进 textarea；
+    // jsdom 里的 paste 没有默认行为，所以这里只钉"没有变成材料"。
+    const clipboard = { getData: () => '搬家前一周要处理哪些事' };
+    await wrapper.get(INTENT).trigger('paste', { clipboardData: clipboard });
+
     expect(sources.items).toHaveLength(0);
-    expect(wrapper.text()).toContain('来源列表（0/50）');
   });
 });

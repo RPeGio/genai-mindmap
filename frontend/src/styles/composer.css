@@ -210,6 +210,17 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 「这份材料不完整」（缺页 / 被截断）以前写在材料面板那一行下面，面板删掉之后
+ * 它只剩 chip 里这一处。截断成省略号，全文在 `title` 里——不把警示挤进一行之外，
+ * 也不让它悄悄消失。 */
+.material-chip .meta.is-warn {
+  max-width: 22ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-warn);
+}
+
 .material-chip .x {
   flex: none;
   display: inline-flex;
@@ -482,9 +493,9 @@
   --ico: 13px;
 }
 
-/* 胶囊里也可能装图标库的组件（空状态的「添加材料」用纸夹）。尺寸必须单独写：
- * 内联 SVG 没有 `width`/`height` 属性时，在 flex 里会按 300×150 的默认替换尺寸占位，
- * 把旁边的文字挤成一个省略号。 */
+/* 胶囊里也可能装图标库的组件（`Globe` / `SlidersHorizontal` / `ListChecks`）。尺寸必须
+ * 单独写：内联 SVG 没有 `width`/`height` 属性时，在 flex 里会按 300×150 的默认替换尺寸
+ * 占位，把旁边的文字挤成一个省略号。 */
 .composer-pill > svg {
   display: block;
   flex: none;

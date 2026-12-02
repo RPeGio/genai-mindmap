@@ -5107,7 +5107,9 @@ export const useMindMapStore = defineStore('mindmap', () => {
     savedAt.value = null;
     dirty.value = false;
     resetHistory();
-    status.value = '这是本地示例数据，用来检查布局与截断，不是模型生成的。';
+    // 面向用户的一句话，不写"示例数据 / 用来检查布局与截断"这种开发期说明：
+    // 这条状态会一直挂在坞里，读者只会问"那我现在能干什么"。
+    status.value = '这是一张示例导图，可以直接改。';
   }
 
   /**

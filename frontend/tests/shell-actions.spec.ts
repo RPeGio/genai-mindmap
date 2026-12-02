@@ -325,7 +325,7 @@ describe('☰ 抽屉：原来那些按钮一件不少', () => {
 });
 
 describe('材料与左栏', () => {
-  it('左栏已经撤掉：材料只出现在对话框的缩略图与「+」面板里', async () => {
+  it('左栏已经撤掉：材料只出现在对话框的缩略图里', async () => {
     stubFetch();
     const wrapper = mountApp();
     useSourcesStore().addText('一段材料');
@@ -334,7 +334,11 @@ describe('材料与左栏', () => {
     const main = wrapper.get('main').element;
     // 常驻的 320px 左栏（`w-80`）一个都不该有
     expect(main.querySelectorAll('.w-80')).toHaveLength(0);
-    expect(wrapper.find('[data-test="thumbs"]').exists()).toBe(true);
-    expect(wrapper.get('[data-test="material-panel"]').text()).toContain('材料（可选）');
+    // 加进去的那份材料就在缩略行里（chip 的文案由材料标题派生，这里只判"它在"）。
+    const thumbs = wrapper.get('[data-test="thumbs"]');
+    expect(thumbs.findAll('.material-chip')).toHaveLength(1);
+    // 材料面板（"材料（可选）"那块下拉）已经删除：上传走回形针、录音走麦克风、
+    // 移除走 chip 上的 ✕，一个动作一个入口，不再有第三层收容所。
+    expect(wrapper.find('[data-test="material-panel"]').exists()).toBe(false);
   });
 });

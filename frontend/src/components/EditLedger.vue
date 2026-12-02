@@ -46,9 +46,18 @@ const onlySelected = ref(false);
 const selectedId = computed(() => mindmap.selectedId);
 const mapId = computed(() => mindmap.mapId);
 
-async function toggleOpen(): Promise<void> {
-  open.value = !open.value;
-  if (open.value) await store.load(mapId.value);
+/**
+ * `<details>` 的原生开合 → 组件状态。
+ *
+ * 数据只在**真展开**时才读（`store.load`）：抽屉常驻，一挂载就问后端等于每次开页面
+ * 都多三个请求。"收起时不发请求"这条判断原来写在按钮的 `toggleOpen` 里，换成
+ * `<details>` 之后必须挂在 `toggle` 上，否则它会随着外壳一起丢掉。
+ */
+async function syncOpen(event: Event): Promise<void> {
+  const next = (event.target as HTMLDetailsElement).open;
+  if (next === open.value) return;
+  open.value = next;
+  if (next) await store.load(mapId.value);
 }
 
 function reload(): void {
@@ -122,34 +131,34 @@ function hasChildren(count: number): boolean {
 </script>
 
 <template>
-  <section class="text-xs" aria-label="改动记录">
-    <button
-      type="button"
-      data-test="edit-ledger-toggle"
-      class="flex w-full items-start justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-left"
-      :aria-expanded="open"
-      @click="toggleOpen"
-    >
-      <span class="min-w-0 flex-1">
-        <span class="font-medium text-slate-600">改动记录</span>
-        <!--
-          摘要单独一行并截断。放在标题右边那一行里会长到两行——"模型给了 47 个节点 ·
-          图上 6 处改动 · 1 / 2 次生成一字未改"比标题本身长三倍，挤在一起时标题反而
-          被压成一个尾巴。全文在 `title` 里，鼠标放上去能读全。
-        -->
-        <span
-          v-if="store.headline"
-          data-test="edit-ledger-headline"
-          class="mt-0.5 block truncate text-[11px] text-slate-400"
-          :title="store.headline"
-        >· {{ store.headline }}</span>
-      </span>
-      <span class="shrink-0 text-[11px] text-slate-400">{{ open ? '收起' : '展开' }}</span>
-    </button>
+  <!--
+    外壳是样板 07 的 `.fold`：一块折叠 = 一行标题 + 三角。此前面板自己画一个
+    `bg-slate-50` 的描边按钮当标题，四块叠在抽屉底部时就是四条框套框的横条，
+    既不像折叠、又每块都比样板多占十几像素——用户说的"挤在底部没呼吸"就是这个。
+  -->
+  <details
+    class="fold"
+    aria-label="改动记录"
+    :open="open"
+    @toggle="syncOpen"
+  >
+    <summary data-test="edit-ledger-toggle">
+      <span>改动记录</span>
+      <!--
+        摘要跟在标题后面并截断。"模型给了 47 个节点 · 图上 6 处改动 · 1 / 2 次生成一字未改"
+        比标题本身长三倍，不截断会把整行撑成两行。全文在 `title` 里。
+      -->
+      <span
+        v-if="store.headline"
+        data-test="edit-ledger-headline"
+        class="fold-count min-w-0 truncate"
+        :title="store.headline"
+      >· {{ store.headline }}</span>
+    </summary>
 
-    <div v-show="open" class="mt-2 flex flex-col gap-2">
+    <div class="fold-body flex flex-col gap-2">
       <!-- 还没保存过的图：没有 map_id，事件无从归属。说清"从哪一刻开始记"。 -->
-      <p v-if="!mapId" data-test="edit-ledger-unsaved" class="leading-relaxed text-slate-500">
+      <p v-if="!mapId" data-test="edit-ledger-unsaved" class="leading-relaxed text-ink-mute">
         这张图还没保存过。改动记录从第一次保存开始记——之前改的不会补记。
       </p>
 
@@ -274,5 +283,5 @@ function hasChildren(count: number): boolean {
         </template>
       </template>
     </div>
-  </section>
+  </details>
 </template>

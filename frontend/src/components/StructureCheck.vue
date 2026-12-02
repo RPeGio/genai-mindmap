@@ -4,7 +4,6 @@ import { computed, ref } from 'vue';
 import {
   structureSummaryLine,
   type SuggestionNote,
-  type Tone,
 } from '../mindmap/diagnostics';
 import { CHANGE_LIMIT, repairPlanLine } from '../mindmap/repair';
 import { useMindMapStore } from '../stores/mindmap';
@@ -103,18 +102,27 @@ const hiddenSuggestions = computed(
   () => check.visibleSuggestions.length - shownSuggestions.value.length,
 );
 
-/** 颜色 → class。色值只在这里，判据全在 `mindmap/diagnostics.ts`。 */
-const TONE_CLASS: Record<Tone, string> = {
-  slate: 'bg-slate-100 text-slate-600',
-  amber: 'bg-amber-100 text-amber-800',
-  rose: 'bg-rose-100 text-rose-700',
-};
+/**
+ * 建议的 `evidence` 能不能读。
+ *
+ * 后端把 `link` 类建议的调试载荷整个塞进 `evidence`（`json.dumps` 后的
+ * `{"what":…,"candidates":[…]}`，见 `backend/app/optimization/link.py`），
+ * 那是给排查用的，界面上就是一坨花括号。这里只放行**人能读的**那种：
+ * 短、且不是 JSON 字面量。长文本也不放——`message` 已经把结论说全了。
+ *
+ * 注意这层过滤放在组件里而不是 `mindmap/diagnostics.ts`：那层是契约镜像，
+ * 只照抄后端字段；"什么该显示给人看"是界面判断。
+ */
+const EVIDENCE_LIMIT = 120;
 
-const TONE_BORDER: Record<Tone, string> = {
-  slate: 'border-slate-200 bg-white',
-  amber: 'border-amber-200 bg-amber-50/60',
-  rose: 'border-rose-200 bg-rose-50/60',
-};
+function readableEvidence(evidence: string): string {
+  const text = (evidence ?? '').trim();
+  if (!text) return '';
+  // JSON 对象 / 数组开头就是调试载荷，整段不显示。
+  if (text.startsWith('{') || text.startsWith('[')) return '';
+  if (text.length > EVIDENCE_LIMIT) return '';
+  return text;
+}
 
 /**
  * 标题行那句摘要。**没有发现时是空串**：正文那一行已经在说「没有发现问题。」，
@@ -124,6 +132,19 @@ const summary = computed(() => {
   const counts = check.counts;
   if (!counts.attention && !counts.suggestions && !counts.hints) return '';
   return structureSummaryLine(counts);
+});
+
+/**
+ * 收起来时，标题本身就是这块的状态灯（样板 07 的 `.fold--diag`）。
+ *
+ * 不给 data-state 时标题是普通墨色——"没什么要看的"应该看起来就是普通的；
+ * 有要处理的事才染色。只按"要不要人动手"分两档：结构性问题（后端直接报错）
+ * 最重，其余（诊断/建议/可自动修复）都是"可以看一眼"。
+ */
+const diagState = computed<'warn' | 'error' | null>(() => {
+  if (check.error) return 'error';
+  if (attention.value.length || check.visibleSuggestions.length || check.repairableCount > 0) return 'warn';
+  return null;
 });
 
 /**
@@ -143,6 +164,20 @@ const runLabel = computed(() => {
   if (check.stale) return '图改过了，重新检查';
   return '重新检查';
 });
+
+/**
+ * 展开状态。默认收起——与样板 07 的"三块折叠全收"一致：抽屉的头等任务是节点详情，
+ * 检查结论是"要不要管"的提示，先给一行，要看再点开。
+ *
+ * 用 `:open` + `@toggle` 而不是让浏览器自己管：`structure-run` 在标题行上点完要
+ * 保持原来的开合状态（用户可能就是在收起状态下点的"跑一次"），受控才能保证这一点。
+ */
+const panelOpen = ref(false);
+
+/** 跑一趟检查与建议（入口在标题行上，见模板里的 `.stop.prevent`）。 */
+function run(): void {
+  void check.runFull(sources.readySources);
+}
 
 /** 一条建议点了「应用」之后，界面要能指出它做了什么——文案来自 store 的 status。 */
 function apply(note: SuggestionNote): void {
@@ -219,48 +254,61 @@ function repair(): void {
 </script>
 
 <template>
-  <section
+  <!--
+    与样板 07 一致：这块是**一条折叠**，收起时只有一行、标题本身当状态灯
+    （`.fold--diag` 的 `data-state`）。抽屉里已经有三块内容，这一块再整片铺开
+    就是用户抱怨的"密密麻麻"——他的诉求是"先告诉我要不要管"，要看再点开。
+  -->
+  <details
     v-if="visible"
     data-test="structure-check"
     aria-label="检查与建议"
-    class="flex flex-col gap-2 text-xs"
+    class="fold fold--diag"
+    :data-state="diagState ?? undefined"
+    :open="panelOpen"
+    @toggle="panelOpen = ($event.target as HTMLDetailsElement).open"
   >
-    <div class="flex items-center justify-between gap-2">
-      <p class="font-medium text-slate-600">
-        检查与建议
-        <span v-if="check.ran && summary" data-test="structure-summary" class="font-normal text-slate-400">
-          · {{ summary }}
-        </span>
-      </p>
+    <summary>
+      <span>检查与建议</span>
+      <span v-if="check.ran && summary" data-test="structure-summary" class="fold-count">
+        · {{ summary }}
+      </span>
+      <!--
+        跑一次的那个按钮放在标题行上：它是这块的**入口**，收起时也得点得到。
+        `.stop.prevent` 必须留着——按钮在 `<summary>` 里，不拦的话点它除了发请求
+        还会把这块展开/收起一次，看起来像"点了没反应却抖了一下"。
+      -->
       <button
         type="button"
         data-test="structure-run"
-        class="shrink-0 rounded-md border border-slate-300 px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+        class="ml-auto shrink-0 rounded border border-line-strong px-2 py-0.5 text-[11px] text-ink-soft hover:bg-hover disabled:opacity-40"
         :disabled="check.busy || !store.content"
-        @click="check.runFull(sources.readySources)"
+        @click.stop.prevent="run"
       >{{ runLabel }}</button>
-    </div>
+    </summary>
 
-    <p v-if="check.neverRun" data-test="structure-empty" class="leading-relaxed text-slate-400">
-      还没检查过。点「检查与建议」跑一次：结构问题、修改建议、引用能否核验，一次给全。只读，不改任何东西。
+    <div class="fold-body">
+    <p v-if="check.neverRun" data-test="structure-empty" class="leading-relaxed text-ink-mute">
+      还没检查过。点「检查与建议」跑一次。
     </p>
     <p v-else-if="check.ran && !attention.length && !hints.length && !check.visibleSuggestions.length"
-      data-test="structure-clean" class="leading-relaxed text-slate-400">
+      data-test="structure-clean" class="leading-relaxed text-ink-mute">
       没有发现问题。
     </p>
 
     <!-- 过期：报告说的已经不是眼前这张图。说出来比悄悄重跑好——用户改掉了那个
-         重名之后，看到一句"同级重名"而没有这个标记，他会以为界面在说他没改过。 -->
+         重名之后，看到一句"同级重名"而没有这个标记，他会以为界面在说他没改过。
+         样式不再画卡片：折叠体里全是小字，一层嵌套卡片只会让"一条一条读"更难。 -->
     <p
       v-if="check.stale && !check.busy"
       data-test="structure-stale"
-      class="rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] leading-relaxed text-slate-500"
+      class="text-[11px] leading-relaxed text-ink-mute"
     >
       这张图在检查之后又改过，下面的结论可能不准了。
     </p>
 
     <p v-if="check.error" data-test="structure-error" role="alert"
-      class="rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] leading-relaxed text-amber-800">
+      class="text-[11px] leading-relaxed text-warn">
       {{ check.error }}
     </p>
 
@@ -270,33 +318,32 @@ function repair(): void {
       **与下面那串建议是两条路**：建议是"一条建议 → 一个节点的动作"，这里是"三条规则
       跑到不动点 → 整棵树整体替换"。所以它有自己的按钮，不走 `APPLIERS` 那套白名单。
       只有点了才改图；改完按一次 Ctrl+Z 整体退回（粒度是"点了一次"，不是"改了几处"）。
+
+      解释只留一句：这里原本写了三类规则各自的修法，那是后端的规格，不是用户要
+      拿来做决定的依据（用户只要知道"点了会改什么、能不能退"）。
     -->
     <div
       v-if="check.repairableCount > 0"
       data-test="repair-block"
-      class="flex flex-col gap-1 rounded border border-emerald-200 bg-emerald-50/60 px-2 py-1.5"
+      class="flex flex-col gap-1"
     >
       <p class="flex items-center gap-1.5">
-        <span class="rounded bg-emerald-100 px-1 text-[10px] text-emerald-700">可自动修复</span>
-        <span data-test="repair-plan" class="min-w-0 flex-1 break-words leading-relaxed text-slate-700">
+        <span class="rounded bg-accent-wash px-1 text-[10px] text-accent-deep">可自动修复</span>
+        <span data-test="repair-plan" class="min-w-0 flex-1 break-words leading-relaxed text-ink-soft">
           {{ planLine }}，共 {{ check.repairableCount }} 处
         </span>
-      </p>
-      <p class="leading-relaxed text-[11px] text-slate-500">
-        只修"修法唯一"的三类：合并同级重名（两边的子节点与引用都保留）、压掉单子链
-        （两层标题拼成「外层 / 内层」）。超上限的那几条会列出来，不截断。
       </p>
       <div class="flex items-center gap-2">
         <button
           type="button"
           data-test="repair-apply"
-          class="rounded-md bg-emerald-700 px-2 py-0.5 text-[11px] text-white disabled:opacity-40"
+          class="rounded bg-accent-deep px-2 py-0.5 text-[11px] text-white disabled:opacity-40"
           :disabled="check.busy || check.repairing"
           title="一次修到底；改完按一次 Ctrl+Z 就能整体退回"
           @click="repair"
         >{{ check.repairing ? '正在修…' : '一键修复' }}</button>
         <!-- 说清"点了会怎样"：步骤数在点之前是从诊断数来的，点之后以后端为准。 -->
-        <span class="text-[11px] text-slate-400">改完可整体撤销</span>
+        <span class="text-[11px] text-ink-mute">改完可整体撤销</span>
       </div>
     </div>
 
@@ -304,11 +351,11 @@ function repair(): void {
     <div
       v-if="report"
       data-test="repair-report"
-      class="flex flex-col gap-1 rounded border border-sky-200 bg-sky-50/60 px-2 py-1.5"
+      class="flex flex-col gap-1"
     >
       <p class="flex items-center gap-1.5">
-        <span class="rounded bg-sky-100 px-1 text-[10px] text-sky-700">已修复</span>
-        <span data-test="repair-summary" class="min-w-0 flex-1 break-words leading-relaxed text-slate-700">
+        <span class="rounded bg-accent-wash px-1 text-[10px] text-accent-deep">已修复</span>
+        <span data-test="repair-summary" class="min-w-0 flex-1 break-words leading-relaxed text-ink-soft">
           {{ report.summary || `改了 ${report.steps} 处` }}
         </span>
       </p>
@@ -316,16 +363,16 @@ function repair(): void {
       <p
         v-if="!check.repairReportCurrent"
         data-test="repair-report-stale"
-        class="leading-relaxed text-[11px] text-amber-800"
+        class="leading-relaxed text-[11px] text-warn"
       >这张图在修复之后又改过（或者撤销了），下面这份清单说的是修复当时那一棵。</p>
       <ul v-if="shownChanges.length" data-test="repair-changes" class="flex flex-col gap-0.5">
         <li
           v-for="(item, index) in shownChanges"
           :key="index"
           data-test="repair-change"
-          class="flex flex-wrap items-baseline gap-x-1 break-words text-[11px] leading-relaxed text-slate-600"
+          class="flex flex-wrap items-baseline gap-x-1 break-words text-[11px] leading-relaxed text-ink-soft"
         >
-          <span class="rounded bg-slate-100 px-1 text-[10px] text-slate-500">{{ item.label }}</span>
+          <span class="rounded bg-hover px-1 text-[10px] text-ink-mute">{{ item.label }}</span>
           <span class="min-w-0 flex-1">{{ item.message }}</span>
         </li>
       </ul>
@@ -333,59 +380,68 @@ function repair(): void {
         v-if="hiddenChanges > 0 || changesOpen"
         type="button"
         data-test="repair-changes-expand"
-        class="self-start text-[11px] text-slate-500 underline decoration-dotted underline-offset-2 hover:text-slate-900"
+        class="self-start text-[11px] text-ink-mute underline decoration-dotted underline-offset-2 hover:text-ink"
         :aria-expanded="changesOpen"
         @click="changesOpen = !changesOpen"
       >{{ changesOpen ? '收起改动' : `展开全部 ${report.changes.length} 处改动（还有 ${hiddenChanges} 处）` }}</button>
       <!-- 没修的那几条必须说出来：静默跳过会让"点了一键修复却没变"变成查不出来的状态。 -->
-      <p v-if="report.skipped.length" data-test="repair-skipped" class="leading-relaxed text-[11px] text-amber-800">
-        有 {{ report.skipped.length }} 处没修（{{ skipLine }}）：超出契约上限的会整条放弃，不截断引文。
+      <p v-if="report.skipped.length" data-test="repair-skipped" class="leading-relaxed text-[11px] text-warn">
+        有 {{ report.skipped.length }} 处没修（{{ skipLine }}）。
       </p>
-      <p class="leading-relaxed text-[11px] text-slate-500">
-        按一次 Ctrl+Z 回到修复之前，Ctrl+Shift+Z 回来。
+      <p class="leading-relaxed text-[11px] text-ink-mute">
+        按一次 Ctrl+Z 回到修复之前。
       </p>
     </div>
 
     <!-- 建议：**只有点了「应用」才改图**，而且走的是 store 的编辑路径（可撤销）。 -->
-    <ul v-if="shownSuggestions.length" class="flex flex-col gap-1.5">
+    <ul v-if="shownSuggestions.length" class="flex flex-col gap-1">
       <li
         v-for="note in shownSuggestions"
         :key="note.key"
         data-test="suggestion-item"
-        class="rounded border border-sky-200 bg-sky-50/60 px-2 py-1.5"
+        class="diag"
       >
-        <p class="flex items-center gap-1.5">
-          <!-- 徽标写 kind 的人话；未知 kind 显示原 kind（同诊断码的规则）。 -->
-          <span
-            data-test="suggestion-kind"
-            class="rounded bg-sky-100 px-1 text-[10px] text-sky-700"
-          >{{ note.kindLabel }}</span>
-          <span class="min-w-0 flex-1 break-words leading-relaxed text-slate-700">{{ note.message }}</span>
-        </p>
-        <p v-if="note.evidence" class="mt-0.5 break-words text-[11px] text-slate-500">
-          依据：{{ note.evidence }}
-        </p>
-        <div class="mt-1 flex items-center gap-2">
-          <button
-            v-if="note.applicable"
-            type="button"
-            data-test="suggestion-apply"
-            class="rounded-md bg-slate-900 px-2 py-0.5 text-[11px] text-white disabled:opacity-40"
-            :disabled="check.busy"
-            title="按这条建议改图；改完可以 Ctrl+Z 撤销"
-            @click="apply(note)"
-          >应用</button>
-          <button
-            type="button"
-            data-test="suggestion-dismiss"
-            class="rounded-md border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-600 hover:bg-slate-50"
-            title="这次会话里不再显示这条"
-            @click="dismiss(note.key)"
-          >忽略</button>
-          <!-- 没有应用动作时**不给灰按钮**：灰着会让人一直去试它。给一句原因。 -->
-          <span v-if="!note.applicable" data-test="suggestion-blocked" class="text-[11px] text-slate-400">
-            {{ note.blockedReason }}
-          </span>
+        <span class="bar" aria-hidden="true"></span>
+        <div class="min-w-0 flex-1">
+          <p class="flex flex-wrap items-baseline gap-x-1.5">
+            <!-- 徽标写 kind 的人话；未知 kind 显示原 kind（同诊断码的规则）。 -->
+            <span
+              data-test="suggestion-kind"
+              class="rounded bg-hover px-1 text-[10px] text-ink-mute"
+            >{{ note.kindLabel }}</span>
+            <span class="min-w-0 flex-1 break-words leading-relaxed text-ink-soft">{{ note.message }}</span>
+          </p>
+          <!--
+            这里原来直接打 `依据：{{ note.evidence }}`。`link` 类建议的 evidence 是后端
+            整段 `json.dumps`（what / line / candidates / history…），界面上就是一大坨
+            花括号——那是调试载荷，不是给用户看的东西，人话后端已经写进 `message` 了。
+            非 JSON 的 evidence（引文、节点 id）仍然照原样显示：那些是能读的。
+          -->
+          <p v-if="readableEvidence(note.evidence)" class="mt-0.5 break-words text-[11px] text-ink-mute">
+            {{ readableEvidence(note.evidence) }}
+          </p>
+          <div class="mt-1 flex items-center gap-2">
+            <button
+              v-if="note.applicable"
+              type="button"
+              data-test="suggestion-apply"
+              class="rounded bg-ink px-2 py-0.5 text-[11px] text-white disabled:opacity-40"
+              :disabled="check.busy"
+              title="按这条建议改图；改完可以 Ctrl+Z 撤销"
+              @click="apply(note)"
+            >应用</button>
+            <button
+              type="button"
+              data-test="suggestion-dismiss"
+              class="rounded border border-line-strong bg-white px-2 py-0.5 text-[11px] text-ink-soft hover:bg-hover"
+              title="这次会话里不再显示这条"
+              @click="dismiss(note.key)"
+            >忽略</button>
+            <!-- 没有应用动作时**不给灰按钮**：灰着会让人一直去试它。给一句原因。 -->
+            <span v-if="!note.applicable" data-test="suggestion-blocked" class="text-[11px] text-ink-mute">
+              {{ note.blockedReason }}
+            </span>
+          </div>
         </div>
       </li>
     </ul>
@@ -395,58 +451,73 @@ function repair(): void {
       v-if="hiddenSuggestions > 0 || suggestionsOpen"
       type="button"
       data-test="suggestion-expand"
-      class="self-start text-[11px] text-slate-500 underline decoration-dotted underline-offset-2 hover:text-slate-900"
+      class="self-start text-[11px] text-ink-mute underline decoration-dotted underline-offset-2 hover:text-ink"
       :aria-expanded="suggestionsOpen"
       @click="suggestionsOpen = !suggestionsOpen"
     >{{ suggestionsOpen ? '收起建议' : `展开全部 ${check.visibleSuggestions.length} 条建议（还有 ${hiddenSuggestions} 条）` }}</button>
 
-    <!-- 「补关系」这一层：跑了但没给建议时，说清是哪一环停的（见 `linkNote`）。 -->
+    <!-- 「补关系」这一层：跑了但没给建议时，说清是哪一环停的（见 `linkNote`）。
+         前缀按需加：后端 `detail` 常常自己就以「补关系这一层…」开头，固定加前缀会得到
+         「补关系：补关系这一层问过了：…」这种同一句话说两遍。 -->
     <p
       v-if="linkNote"
       data-test="link-note"
-      class="rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] leading-relaxed text-slate-500"
-    >补关系：{{ linkNote }}</p>
+      class="text-[11px] leading-relaxed text-ink-mute"
+    >{{ linkNote.startsWith('补关系') ? linkNote : `补关系：${linkNote}` }}</p>
 
-    <!-- 诊断：warn / error 直接铺开（默认上限 6 条，其余给一条出路）。 -->
-    <ul v-if="shownAttention.length" data-test="diagnostic-list" class="flex flex-col gap-1">
+    <!--
+      诊断：warn / error 直接铺开（默认上限 6 条，其余给一条出路）。
+      一条一行、左侧 2px 色条，**不画卡片**——样板 07 的原话是"卡片会让 6 条读起来像
+      6 个待办"，它们只是同一份检查里的几条结论。
+    -->
+    <ul v-if="shownAttention.length" data-test="diagnostic-list" class="flex flex-col">
       <li
         v-for="note in shownAttention"
         :key="note.key"
         data-test="diagnostic-item"
-        class="rounded border px-2 py-1.5"
-        :class="TONE_BORDER[note.tone]"
+        class="diag"
+        :data-tone="note.tone === 'slate' ? undefined : note.tone"
       >
-        <p class="flex items-center gap-1.5">
-          <span class="rounded px-1 text-[10px]" :class="TONE_CLASS[note.tone]">{{ note.label }}</span>
-          <span class="min-w-0 flex-1 break-words leading-relaxed text-slate-700">{{ note.message }}</span>
-          <button
-            type="button"
-            data-test="diagnostic-dismiss"
-            class="shrink-0 text-[11px] text-slate-400 hover:text-slate-700"
-            title="这次会话里不再显示这条"
-            @click="dismiss(note.key)"
-          >忽略</button>
-        </p>
+        <span class="bar" aria-hidden="true"></span>
+        <div class="min-w-0 flex-1">
+          <p class="flex items-baseline gap-1.5">
+            <span class="min-w-0 flex-1 break-words leading-relaxed text-ink-soft">
+              <span class="text-ink-mute">{{ note.label }}</span>
+              {{ note.message }}
+            </span>
+            <button
+              type="button"
+              data-test="diagnostic-dismiss"
+              class="shrink-0 text-[11px] text-ink-mute hover:text-ink"
+              title="这次会话里不再显示这条"
+              @click="dismiss(note.key)"
+            >忽略</button>
+          </p>
         <!--
           原码默认收起：已知码已经有中文标题，`DUPLICATE_LABEL` 这种内部码留在正文里
           是给写代码的人看的。但它又是排查时唯一能对上后端日志的东西，所以不能删——
           收进「查看原码」，并用面板级的总开关（`showCodes`）一次全露出来。
           未知码不受影响：它的标题**就是**原码（`diagnosticLabel` 的 `?? code`）。
         -->
-        <p class="mt-0.5 flex flex-wrap items-baseline gap-x-1 break-words text-[10px] text-slate-400">
+        <p class="mt-0.5 flex flex-wrap items-baseline gap-x-1 break-words text-[10px] text-ink-mute">
           <code v-if="codeVisible(note.key)" data-test="diagnostic-code">{{ note.code || '（无码）' }}</code>
           <!-- 单条开关在总开关打开时就不出现了：那时"收起"归总开关管，两条路互不打架。 -->
           <button
             v-if="!showCodes"
             type="button"
             data-test="diagnostic-code-toggle"
-            class="text-slate-400 underline decoration-dotted underline-offset-2 hover:text-slate-700"
+            class="underline decoration-dotted underline-offset-2 hover:text-ink"
             :title="`原码：${note.code || '（无码）'}`"
             :aria-expanded="codeVisible(note.key)"
             @click="toggleCode(note.key)"
           >{{ codeVisible(note.key) ? '收起原码' : '查看原码' }}</button>
-          <span v-if="note.evidence">依据：{{ note.evidence }}</span>
+          <!--
+            这里原来还有一句 `依据：{{ note.evidence }}`。诊断的 evidence 是节点 id /
+            引文原文，属于"从来历追到后端日志"的排查材料，不是在读结论时要看的字；
+            它已经能从「查看原码」那条路走（原码本身就把范围指到了具体规则）。
+          -->
         </p>
+        </div>
       </li>
     </ul>
 
@@ -454,7 +525,7 @@ function repair(): void {
       v-if="hiddenAttention > 0 || attentionOpen"
       type="button"
       data-test="diagnostic-expand"
-      class="self-start text-[11px] text-slate-500 underline decoration-dotted underline-offset-2 hover:text-slate-900"
+      class="self-start text-[11px] text-ink-mute underline decoration-dotted underline-offset-2 hover:text-ink"
       :aria-expanded="attentionOpen"
       @click="attentionOpen = !attentionOpen"
     >{{ attentionOpen ? '收起诊断' : `展开全部 ${attention.length} 条诊断（还有 ${hiddenAttention} 条）` }}</button>
@@ -468,32 +539,35 @@ function repair(): void {
       <button
         type="button"
         data-test="diagnostic-hints-toggle"
-        class="text-[11px] text-slate-500 underline decoration-dotted underline-offset-2 hover:text-slate-900"
+        class="text-[11px] text-ink-mute underline decoration-dotted underline-offset-2 hover:text-ink"
         :aria-expanded="hintsOpen"
         @click="hintsOpen = !hintsOpen"
       >{{ hintsOpen ? '收起提示' : `展开 ${hints.length} 条提示（结构常态，不影响使用）` }}</button>
-      <ul v-if="hintsOpen" class="mt-1 flex flex-col gap-1">
+      <ul v-if="hintsOpen" class="mt-1 flex flex-col">
         <li
           v-for="note in hints"
           :key="note.key"
           data-test="diagnostic-hint-item"
-          class="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] leading-relaxed text-slate-600"
+          class="diag"
         >
-          <span class="mr-1 rounded bg-slate-100 px-1 text-[10px] text-slate-500">{{ note.label }}</span>
-          <span class="break-words">{{ note.message }}</span>
-          <code
-            v-if="codeVisible(note.key)"
-            data-test="diagnostic-hint-code"
-            class="ml-1 text-[10px] text-slate-400"
-          >{{ note.code || '（无码）' }}</code>
-          <button
-            v-else-if="!showCodes"
-            type="button"
-            data-test="diagnostic-hint-code-toggle"
-            class="ml-1 text-[10px] text-slate-400 underline decoration-dotted underline-offset-2 hover:text-slate-700"
-            :title="`原码：${note.code || '（无码）'}`"
-            @click="toggleCode(note.key)"
-          >查看原码</button>
+          <span class="bar" aria-hidden="true"></span>
+          <div class="min-w-0 flex-1">
+            <span class="mr-1 text-ink-mute">{{ note.label }}</span>
+            <span class="break-words">{{ note.message }}</span>
+            <code
+              v-if="codeVisible(note.key)"
+              data-test="diagnostic-hint-code"
+              class="ml-1 text-[10px] text-ink-mute"
+            >{{ note.code || '（无码）' }}</code>
+            <button
+              v-else-if="!showCodes"
+              type="button"
+              data-test="diagnostic-hint-code-toggle"
+              class="ml-1 text-[10px] text-ink-mute underline decoration-dotted underline-offset-2 hover:text-ink"
+              :title="`原码：${note.code || '（无码）'}`"
+              @click="toggleCode(note.key)"
+            >查看原码</button>
+          </div>
         </li>
       </ul>
     </div>
@@ -506,9 +580,10 @@ function repair(): void {
       v-if="attention.length || hints.length"
       type="button"
       data-test="diagnostic-code-all"
-      class="self-start text-[11px] text-slate-400 underline decoration-dotted underline-offset-2 hover:text-slate-700"
+      class="self-start text-[11px] text-ink-mute underline decoration-dotted underline-offset-2 hover:text-ink"
       :aria-pressed="showCodes"
       @click="showCodes = !showCodes"
     >{{ showCodes ? '隐藏原码' : '显示原码' }}</button>
-  </section>
+    </div>
+  </details>
 </template>

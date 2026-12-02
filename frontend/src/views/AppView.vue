@@ -126,25 +126,27 @@ const citationSummary = computed(() => {
   const { total, cited, uncited } = store.refCoverageStat;
   const gaps = total - cited;
   if (!total || gaps <= 0) return '';
-  // 每一段的结尾都是"用户能做什么"。顺序按动作的紧迫度：能补的先说。
+  // 每一段只留"这是哪一类 + 要不要处理"。上面 `NO_CITE_NOTE` 刚刚已经把"为什么"
+  // 说过了，这里再展开一遍就是同一件事在同一屏里说两次。
   const parts: string[] = [];
   if (uncited.generated) {
-    parts.push(`${uncited.generated} 个是生成时没在材料里找到对应句子`
-      + '（补材料再生成一次，它们就可能带上出处）');
+    parts.push(`${uncited.generated} 个是生成时没在材料里找到对应句子（补材料再生成就可能带上）`);
   }
   if (uncited.manual) {
-    parts.push(`${uncited.manual} 个不来自生成链路（本来就没有原文可引，不必处理）`);
+    parts.push(`${uncited.manual} 个不来自生成链路（本来就没有原文可引）`);
   }
   if (uncited.unknown) {
-    parts.push(`${uncited.unknown} 个没有来历记录（界面不判断它们）`);
+    parts.push(`${uncited.unknown} 个没有来历记录`);
   }
   const split = parts.join('；');
   if (!cited) {
     return `这张图 ${total} 个节点都没有原文引用${split ? `：${split}` : ''}。`;
   }
   const percent = Math.round((cited / total) * 100);
-  return `这张图 ${total} 个节点里有 ${cited} 个带原文引用（${percent}%）。`
-    + `这个数说的是"有多少条结论能核对到原文"，不是质量分数${split ? `：${split}` : ''}。`;
+  // 只保留"这个数不是质量分数"这半句解释——它防的是一处真实误读（有人把覆盖率当
+  // 内容好坏），必须留；前半句"有多少条结论能核对到原文"改成直陈，读起来省一行。
+  return `这张图 ${total} 个节点里有 ${cited} 个带原文引用（${percent}%），`
+    + `这是能核对到原文的条数，不是质量分数${split ? `：${split}` : ''}。`;
 });
 
 /**
@@ -163,9 +165,13 @@ const citationSummary = computed(() => {
  * 的原因，就是把"不知道"又写成了"归因"。
  */
 const NO_CITE_NOTE: Record<NodeOrigin, string> = {
-  generated: '它是生成时写的：模型没在材料里找到对应句子。补一份材料、或把主题写得更贴原文，再生成一次就可能带上出处。',
-  manual: '它不来自生成链路，本来就没有原文可引——不必处理。',
-  unknown: '它没有来历记录，界面不判断原因。没有引用不代表内容有错——要出处就把材料加进来再生成一次。',
+  // 三句都压到一行。原文各自还带着"为什么会这样"的展开（比如"或把主题写得更贴原文"
+  // "界面分不出是哪种"），那些是写代码的人的推理；用户只需要知道"要不要处理"。
+  // 测试钉住的关键词（生成时写的 / 补一份材料 / 不来自生成链路 / 不必处理 /
+  // 没有来历记录 / 不判断原因）一个都没动，动的是它们后面的解释。
+  generated: '生成时写的：模型没在材料里找到对应句子。补一份材料再生成一次，就可能带上出处。',
+  manual: '不来自生成链路，本来就没有原文可引，不必处理。',
+  unknown: '没有来历记录，界面不判断原因；没有引用不代表内容有错。',
 };
 
 const noCiteNote = computed(() =>
@@ -250,10 +256,20 @@ const selected = computed(() => store.selectedNode);
  */
 const bodyText = computed(() => (selected.value ? displayBody(selected.value.node) : ''));
 const bodyFrom = computed(() => (selected.value ? bodySource(selected.value.node) : 'label'));
+
+/**
+ * 路径行：`store.breadcrumb` 的**祖先**部分。
+ *
+ * `breadcrumb` 的末项永远是选中的那个节点自己（链首是它所在子树的根），而它的
+ * 全文字就在下面的大标题里。原样铺进路径行，用户选一个二级节点就会看到
+ * 「根 › 甲 › 甲」——最后那段和标题一字不差，读起来像界面把内容渲染了两遍。
+ * 所以这里切掉末项，只留"它在哪一支下面"。
+ */
+const pathCrumbs = computed(() => store.breadcrumb.slice(0, -1));
 const BODY_SOURCE_NOTE: Record<string, string> = {
   detail: '这次生成写的说明',
-  note: '这个节点没有生成详情，下面是你以前写的备注',
-  label: '这个节点没有正文，下面是标题全文',
+  note: '这个节点没有生成详情，上面是你以前写的备注',
+  label: '这个节点只有标题，没有正文。',
 };
 
 /**
@@ -1124,16 +1140,28 @@ function toggleSide(): void {
 }
 
 /**
- * 右抽屉是**覆盖式**的：它盖在画布上，右下角那排缩放正好在它底下。
+ * 右抽屉与左抽屉都是**覆盖式**的：它们盖在画布上，右下角那排缩放与左上那块工具
+ * 正好在它们底下。
  *
- * 所以抽屉开着时把 `--composer-shift` 设成抽屉宽度，缩放跟着往左让一格
- * （`styles.css` 的 `.app-zoom { right: calc(12px + var(--composer-shift)) }`）。
- * 写成变量而不是给缩放加一个 `if`：坞（`ChatDock`）用的是同一套让位口径，
- * 将来再多一个右下角的东西不用各写一遍。
+ * 所以抽屉开着时把变量设成抽屉宽度，缩放跟着往左让一格
+ * （`styles/canvas-tools.css` 的 `.app-zoom { right: calc(72px + var(--composer-shift)) }`、
+ * `.app-tools { left: calc(12px + var(--drawer-shift)) }`）。写成变量而不是给每块
+ * 加一个 `if`：坞（`ChatDock`）用的是同一套让位口径，将来再多一个角上的东西不用
+ * 各写一遍。
+ *
+ * 两个抽屉不可能同时开着（`toggleHistory` / `toggleSide` 互相不联动，但抽屉都是
+ * `absolute` 铺满 `main` 的左右两侧，同时开会把画布夹成一条），所以左抽屉开时
+ * 直接把右抽屉那份位移也占上——工具条让位与缩放让位是同一件事。
  */
-const canvasShift = computed(() => (
-  sideOpen.value ? { '--composer-shift': 'calc(var(--side-panel-width) + var(--side-panel-gap))' } : {}
-));
+const canvasShift = computed(() => {
+  const shift = sideOpen.value
+    ? 'calc(var(--side-panel-width) + var(--side-panel-gap))'
+    : '0px';
+  const drawer = historyOpen.value
+    ? 'var(--history-drawer-width)'
+    : '0px';
+  return { '--composer-shift': shift, '--drawer-shift': drawer };
+});
 
 function closeSide(): void {
   sideOpen.value = false;
@@ -1372,8 +1400,14 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
       中间列写成 `minmax(0, 420px)` 而不是 `auto`：`auto` 会按内容收缩，输入框的
       `w-full` 于是量到 213px（一个空输入框的固有宽度），图名可点区域跟着缩水。
       420 是输入框原本的 `max-w`，列宽钉住它，"图名能写多宽"这件事就不随内容漂移。
+
+      **900 以下换成 `auto 1fr auto`**：等宽两翼在窄屏上意味着左列也必须留出与右列
+      一样宽的空位，而左列里只有 22px 图标和 32px 的 `☰`。390 宽时实测两翼各分到
+      0 宽（`minmax(0,1fr)` 被压缩），内容溢出格子叠到中间列上，`elementFromPoint`
+      打在 `☰` 中心命中的是图名输入框——**历史抽屉在手机上点不开**。窄屏让两翼按
+      内容取宽（`auto`）、中间吃掉剩下的，图名在窄屏上不再严格居中，但它至少可点。
     -->
-    <header class="grid h-12 shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,420px)_minmax(0,1fr)] items-center gap-3 border-b border-line bg-white px-3">
+    <header class="grid h-12 shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 border-b border-line bg-white px-3 min-[900px]:grid-cols-[minmax(0,1fr)_minmax(0,420px)_minmax(0,1fr)]">
       <div class="flex min-w-0 items-center gap-2">
         <!--
           品牌块：`logo-512.png` 缩到 22px + 纯文字字标，与欢迎页、登录页同一个东西。
@@ -1629,9 +1663,15 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             抽屉的名字叫「节点详情」，打开它的人十次有九次是来看这一处正在编辑的东西。
           -->
           <template v-if="selected">
-          <p class="node-path" data-test="node-path">
-            <template v-for="(crumb, index) in store.breadcrumb" :key="crumb.id">
-              <span v-if="index" class="sep" aria-hidden="true">›</span><b v-if="index">{{ crumb.label.trim() }}</b><template v-else>{{ crumb.label.trim() }}</template>
+          <!--
+            路径行只在**真的有一条祖先链**时出现：根节点选中时它是空的，而原来那版
+            会把根节点自己的标题铺在这里，与下面的大标题一字不差——同一句话在抽屉里
+            连出三遍，读的人第一反应是界面坏了，不是"这里在标注位置"。
+            末项（选中的节点自己）也切掉了，理由同上。
+          -->
+          <p v-if="pathCrumbs.length" class="node-path" data-test="node-path">
+            <template v-for="(crumb, index) in pathCrumbs" :key="crumb.id">
+              <span v-if="index" class="sep" aria-hidden="true">›</span>{{ crumb.label.trim() }}
             </template>
           </p>
           <!-- 标题：与画布上那颗节点是同一段文字（双击节点改的就是它） -->
@@ -1640,13 +1680,18 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
           </h2>
 
           <!--
-            正文长什么样（模型的说明 / 用户备注 / 标题兜底）由 `bodyFrom` 决定。
-            下面那行小字**每一档都出现**（含 `detail`）：它是这段字的出处，读的人
-            需要知道"这是模型写的"还是"这是你自己以前写的备注"——两者都在同一个
-            位置、同一个排版里，不说明就分不开。样式上压到最灰，不抢正文。
+            正文长什么样（模型的说明 / 用户备注）由 `bodyFrom` 决定。
+            下面那行小字**每一档都出现**：它是这段字的出处，读的人需要知道
+            "这是模型写的"还是"这是你自己以前写的备注"——两者都在同一个位置、
+            同一个排版里，不说明就分不开。样式上压到最灰，不抢正文。
+
+            `label` 那一档**不渲染正文段**：兜底正文就是标题本身，而标题就在上面
+            一行、且没有截断。原来是照着"三段回退"的写法把 label 也铺一遍，
+            结果屏幕上同一句话出现三次（路径 / 标题 / 正文），每一处看起来都像
+            一个独立的信息，读的人只会以为界面把内容重复渲染了。
           -->
           <section aria-label="节点详情">
-            <p class="node-detail" data-test="node-detail">{{ bodyText }}</p>
+            <p v-if="bodyFrom !== 'label'" class="node-detail" data-test="node-detail">{{ bodyText }}</p>
             <p class="node-detail node-detail--source">{{ BODY_SOURCE_NOTE[bodyFrom] }}</p>
           </section>
 
@@ -1658,13 +1703,13 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
           <section class="flex flex-col gap-1" aria-label="展开这一支">
             <button
               type="button"
-              class="rounded-md border border-slate-300 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:hover:bg-transparent"
+              class="rounded-md border border-line-strong px-3 py-1.5 text-xs text-ink-soft hover:bg-hover disabled:opacity-40 disabled:hover:bg-transparent"
               :disabled="expandState.disabled"
               @click="expandBranch"
             >
               {{ expandState.label }}
             </button>
-            <p class="text-xs leading-relaxed text-slate-400">{{ expandState.hint }}</p>
+            <p class="text-[11px] leading-relaxed text-ink-mute">{{ expandState.hint }}</p>
           </section>
 
           <!--
@@ -1675,11 +1720,11 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             图标是**一个 emoji**：前端没有图标库，为一个纯装饰字段新增依赖不划算。
           -->
           <section class="flex flex-col gap-1" aria-label="节点样式">
-            <h3 class="text-xs font-medium text-slate-500">样式</h3>
+            <h3 class="text-xs font-medium text-ink-mute">样式</h3>
             <div class="flex items-center gap-2">
               <select
                 aria-label="节点颜色"
-                class="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-700"
+                class="min-w-0 flex-1 rounded-md border border-line-strong bg-white px-2 py-1.5 text-xs text-ink-soft"
                 :value="selected.node.color ?? ''"
                 @change="changeColor"
               >
@@ -1690,7 +1735,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
               </select>
               <input
                 aria-label="节点图标"
-                class="w-16 rounded-md border border-slate-300 px-2 py-1.5 text-center text-xs text-slate-700"
+                class="w-16 rounded-md border border-line-strong px-2 py-1.5 text-center text-xs text-ink-soft"
                 :value="selected.node.icon ?? ''"
                 :maxlength="16"
                 placeholder="🎯"
@@ -1698,30 +1743,30 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
                 @change="changeIcon"
               />
             </div>
-            <p class="text-[11px] leading-relaxed text-slate-400">
-              颜色只收预设的 8 个语义色（换主题时自动适配）；图标是一个 emoji。生成时只有一级分支会带这两个值。
-            </p>
             <!--
-              继承规则必须写出来，否则这里会成为一处"看起来坏了"的地方：给一个二级
-              节点选「默认（无色）」之后它**仍然是带色的**（继承上级），用户会以为
-              选择没生效。说清"下级选默认 = 继承"比让那条下拉自己解释要省事。
+              只留一句「继承规则」。原来这里还有一段解释"预设的 8 个语义色 / 生成时
+              只有一级分支带这两个值"——那是实现约定，用户看一眼控件就懂，留着只是
+              在抽屉里多两行灰字。
+              继承那句必须写：给二级节点选「默认（无色）」之后它**仍然是带色的**，
+              不说明的话那是一处"看起来坏了"的地方。
             -->
-            <p class="text-[11px] leading-relaxed text-slate-400">
-              一级分支定了颜色，整支都跟着用这个色；下级选「默认」表示继承上级。
+            <p class="text-[11px] leading-relaxed text-ink-mute">
+              一级分支定的颜色整支沿用；下级选「默认」表示继承上级。
             </p>
           </section>
 
           <!-- 备注框不再用 `flex-1` 争抢高度：抽屉的滚动容器里没有"剩余高度"可分，
                那会让滚动区忽高忽低；固定 `min-h-24` + 可拖拽更可预测。 -->
           <label class="flex flex-col gap-1 px-4 pb-3">
-            <span class="text-xs text-slate-400">
+            <span class="flex items-baseline gap-1 text-[11px] text-ink-mute">
               我的备注 {{ noteLength }} / 2000
-              <span v-if="!(selected.node.note ?? '').trim()">· 现在是空的，不影响详情与导出</span>
+              <!-- 空态不再解释"不影响详情与导出"：它是一句自我辩护，用户看输入框空着
+                   就知道自己还没写。 -->
             </span>
             <textarea
               v-model="noteDraft"
               aria-label="我的备注"
-              class="min-h-24 flex-1 resize-y rounded-md border border-slate-200 px-2 py-1.5 text-sm leading-relaxed text-slate-700 focus:border-slate-400 focus:outline-none"
+              class="min-h-20 flex-1 resize-y rounded-md border border-line-strong px-2 py-1.5 text-xs leading-relaxed text-ink-soft focus:border-ink-mute focus:outline-none"
               maxlength="2000"
               placeholder="写你自己的备忘；这里的字不会被重新生成覆盖"
               @blur="commitNoteDraft"
@@ -1748,7 +1793,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
                     class="ref-src"
                     :title="`在新窗口打开原文：${item.url}`"
                   >
-                    {{ item.name }}<span v-if="item.where" class="text-slate-400"> · {{ item.where }}</span>
+                    {{ item.name }}<span v-if="item.where" class="text-ink-mute"> · {{ item.where }}</span>
                   </a>
                   <button
                     v-else
@@ -1756,7 +1801,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
                     class="ref-src text-left"
                     @click="activeRef = item"
                   >
-                    {{ item.name }}<span v-if="item.where" class="text-slate-400"> · {{ item.where }}</span>
+                    {{ item.name }}<span v-if="item.where" class="text-ink-mute"> · {{ item.where }}</span>
                   </button>
                   <button
                     type="button"
@@ -1795,11 +1840,11 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             class="refs"
             data-test="ref-empty"
           >
-            <p class="text-xs text-slate-500">这个节点没有原文引用。</p>
-            <p class="mt-1 text-xs leading-relaxed text-slate-500" data-test="ref-empty-why">
+            <p class="text-xs text-ink-soft">这个节点没有原文引用。</p>
+            <p class="mt-1 text-[11px] leading-relaxed text-ink-mute" data-test="ref-empty-why">
               {{ noCiteNote }}
             </p>
-            <p v-if="citationSummary" class="mt-1 text-xs leading-relaxed text-slate-400">
+            <p v-if="citationSummary" class="mt-1 text-[11px] leading-relaxed text-ink-mute">
               {{ citationSummary }}
             </p>
           </section>
@@ -1823,10 +1868,10 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
           -->
           <section
             v-if="showEdgeSection"
-            class="flex flex-col gap-2 border-t border-slate-200 pt-3"
+            class="flex flex-col gap-2 border-t border-line pt-3"
             aria-label="附加关系"
           >
-            <h3 class="text-xs font-medium text-slate-500">
+            <h3 class="text-xs font-medium text-ink-mute">
               附加关系（{{ selectedEdgeTotal }}）
             </h3>
             <!--
@@ -1836,21 +1881,21 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
               是两件不同的事：一个是主干的走向，一个是某一步上的分叉。
             -->
             <div v-if="selectedEdgeRows.length" class="flex flex-col gap-1">
-              <p v-if="selectedInnerEdgeRows.length" class="text-[11px] text-slate-400">阶段之间</p>
+              <p v-if="selectedInnerEdgeRows.length" class="text-[11px] text-ink-mute">阶段之间</p>
               <ul class="flex flex-col gap-1">
                 <li
                   v-for="row in selectedEdgeRows"
                   :key="row.id"
-                  class="flex items-center gap-2 rounded-md border border-slate-200 px-2 py-1"
-                  :class="row.kind === 'loop' ? 'border-amber-200 bg-amber-50' : ''"
+                  class="flex items-center gap-2 rounded-md border border-line-strong px-2 py-1"
+                  :class="row.kind === 'loop' ? 'border-warn bg-accent-wash' : ''"
                 >
-                  <span class="min-w-0 flex-1 truncate text-xs text-slate-700" :title="row.text">
+                  <span class="min-w-0 flex-1 truncate text-xs text-ink-soft" :title="row.text">
                     {{ row.text }}
-                    <span v-if="row.label" class="text-slate-500">（{{ row.label }}）</span>
+                    <span v-if="row.label" class="text-ink-mute">（{{ row.label }}）</span>
                   </span>
                   <button
                     type="button"
-                    class="shrink-0 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-50"
+                    class="shrink-0 rounded border border-line-strong bg-white px-1.5 py-0.5 text-[11px] text-ink-soft hover:bg-hover"
                     :title="`删除这条关系（${row.id}）`"
                     @click="disconnectEdge(row.id)"
                   >
@@ -1860,21 +1905,21 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
               </ul>
             </div>
             <div v-if="selectedInnerEdgeRows.length" class="flex flex-col gap-1">
-              <p class="text-[11px] text-slate-400">阶段内部（判定出口）</p>
+              <p class="text-[11px] text-ink-mute">阶段内部（判定出口）</p>
               <ul class="flex flex-col gap-1">
                 <li
                   v-for="row in selectedInnerEdgeRows"
                   :key="row.id"
-                  class="flex items-center gap-2 rounded-md border border-dashed border-slate-200 px-2 py-1"
-                  :class="row.kind === 'loop' ? 'border-amber-200 bg-amber-50' : ''"
+                  class="flex items-center gap-2 rounded-md border border-dashed border-line-strong px-2 py-1"
+                  :class="row.kind === 'loop' ? 'border-warn bg-accent-wash' : ''"
                 >
-                  <span class="min-w-0 flex-1 truncate text-xs text-slate-700" :title="row.text">
+                  <span class="min-w-0 flex-1 truncate text-xs text-ink-soft" :title="row.text">
                     {{ row.text }}
-                    <span v-if="row.label" class="text-slate-500">（{{ row.label }}）</span>
+                    <span v-if="row.label" class="text-ink-mute">（{{ row.label }}）</span>
                   </span>
                   <button
                     type="button"
-                    class="shrink-0 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-50"
+                    class="shrink-0 rounded border border-line-strong bg-white px-1.5 py-0.5 text-[11px] text-ink-soft hover:bg-hover"
                     :title="`删除这条关系（${row.id}）`"
                     @click="disconnectEdge(row.id)"
                   >
@@ -1883,14 +1928,15 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
                 </li>
               </ul>
             </div>
-            <p v-if="!selectedEdgeTotal" class="text-xs text-slate-400">
-              这个节点没有附加关系。流程图里的条件分支与回退线都记在这里。
+            <!-- 空态只留一句"为什么这里没有"，不再解释这种东西记在哪——标题已经说了。 -->
+            <p v-if="!selectedEdgeTotal" class="text-[11px] leading-relaxed text-ink-mute">
+              这个节点没有附加关系。
             </p>
             <div class="flex items-center gap-1">
               <select
                 v-model="edgeTarget"
                 aria-label="关系终点"
-                class="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-700"
+                class="min-w-0 flex-1 rounded-md border border-line-strong bg-white px-2 py-1.5 text-xs text-ink-soft"
               >
                 <option value="">连到哪个节点…</option>
                 <option v-for="item in edgeTargets" :key="item.id" :value="item.id">
@@ -1900,7 +1946,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
               <select
                 v-model="edgeKind"
                 aria-label="关系类型"
-                class="w-24 shrink-0 rounded-md border border-slate-300 bg-white px-1 py-1.5 text-xs text-slate-700"
+                class="w-24 shrink-0 rounded-md border border-line-strong bg-white px-1 py-1.5 text-xs text-ink-soft"
               >
                 <option v-for="kind in EDGE_KINDS" :key="kind" :value="kind">
                   {{ EDGE_KIND_LABELS[kind] }}
@@ -1911,20 +1957,20 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
               <input
                 v-model="edgeLabel"
                 aria-label="关系说明"
-                class="min-w-0 flex-1 rounded-md border border-slate-300 px-2 py-1.5 text-xs text-slate-700"
+                class="min-w-0 flex-1 rounded-md border border-line-strong px-2 py-1.5 text-xs text-ink-soft"
                 :maxlength="40"
                 placeholder="边上的文字：是 / 否 / 驳回"
               />
               <button
                 type="button"
-                class="shrink-0 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                class="shrink-0 rounded-md border border-line-strong bg-white px-2 py-1.5 text-xs text-ink-soft hover:bg-hover disabled:opacity-40"
                 :disabled="!edgeTarget || store.busy"
                 @click="connectEdge"
               >
                 连一条关系
               </button>
             </div>
-            <p class="text-[11px] leading-relaxed text-slate-400">{{ edgeHint }}</p>
+            <p class="text-[11px] leading-relaxed text-ink-mute">{{ edgeHint }}</p>
           </section>
           <!--
             跨分支关系（`ContentBase.relations`）。与上面「附加关系」**分成两块**，
@@ -1936,45 +1982,48 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
           -->
           <section
             v-if="showRelationSection"
-            class="flex flex-col gap-2 border-t border-slate-200 pt-3"
+            class="flex flex-col gap-2 border-t border-line pt-3"
             aria-label="跨分支关系"
           >
-            <h3 class="text-xs font-medium text-slate-500">
+            <h3 class="text-xs font-medium text-ink-mute">
               跨分支关系（{{ selectedRelationRows.length }} / 全图 {{ store.contentRelations.length }}）
             </h3>
             <ul v-if="selectedRelationRows.length" class="flex flex-col gap-1">
               <li
                 v-for="row in selectedRelationRows"
                 :key="row.id"
-                class="flex flex-col gap-0.5 rounded-md border border-dashed border-slate-300 px-2 py-1"
+                class="flex flex-col gap-0.5 rounded-md border border-dashed border-line-strong px-2 py-1"
               >
                 <div class="flex items-center gap-2">
                   <span
-                    class="shrink-0 rounded border border-slate-300 px-1 text-[10px] text-slate-600"
+                    class="shrink-0 rounded border border-line-strong px-1 text-[10px] text-ink-soft"
                     :title="row.kind"
                   >
                     {{ row.label }}
                   </span>
-                  <span class="min-w-0 flex-1 truncate text-xs text-slate-700" :title="row.text">
+                  <span class="min-w-0 flex-1 truncate text-xs text-ink-soft" :title="row.text">
                     {{ row.text }}
                   </span>
                   <button
                     type="button"
-                    class="shrink-0 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-50"
+                    class="shrink-0 rounded border border-line-strong bg-white px-1.5 py-0.5 text-[11px] text-ink-soft hover:bg-hover"
                     :title="`删除这条跨分支关系（${row.id}）`"
                     @click="disconnectRelation(row.id)"
                   >
                     删除
                   </button>
                 </div>
-                <p v-if="row.why" class="text-[11px] leading-relaxed text-slate-500">
+                <p v-if="row.why" class="text-[11px] leading-relaxed text-ink-mute">
                   {{ row.why }}
                 </p>
               </li>
             </ul>
-            <p v-else class="text-xs text-slate-400">
-              这个节点没有跨分支关系。关系线只在**不同一级分支**之间连——同一父节点下的
-              关系由树本身表达。
+            <!--
+              这里原来把 `**不同一级分支**` 当纯文本渲染——模板不解析 markdown，用户
+              看到的是两个裸星号。改成直接说清限制，不留标记符。
+            -->
+            <p v-else class="text-[11px] leading-relaxed text-ink-mute">
+              这个节点没有跨分支关系。关系线只在两个一级分支之间连。
             </p>
           </section>
           <div class="grid grid-cols-2 gap-2 px-4 pb-3">
@@ -2007,16 +2056,6 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             >
               删除（Delete）
             </button>
-          </div>
-          <div class="flex items-center gap-2 px-4 pb-4">
-            <button
-              type="button"
-              class="drawer-btn"
-              @click="copyBody"
-            >
-              复制全文
-            </button>
-            <span class="text-xs text-slate-400">{{ copied }}</span>
           </div>
         </template>
         <template v-else>
@@ -2086,19 +2125,37 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
         <details v-if="store.content?.source_usage?.length" class="fold" open>
           <summary>本图来源 <span class="fold-count">· {{ store.content.source_usage.length }}</span></summary>
           <div class="fold-body">
-            <ul class="flex flex-col gap-2">
+            <ul class="flex flex-col gap-1.5">
               <li v-for="(source, index) in store.content.source_usage" :key="source.source_id" class="break-words">
                 {{ SOURCE_LABELS[source.kind] }} · {{ source.filename || `来源 ${index + 1}` }} · {{ source.char_count }} 字
                 <span
                   v-if="store.refIndex.counts[source.source_id]"
-                  class="text-slate-400"
+                  class="text-ink-mute"
                 >· 被 {{ store.refIndex.counts[source.source_id] }} 个节点引用</span>
-                <span v-else class="text-amber-700">· 没有节点引用</span>
+                <span v-else class="text-warn">· 没有节点引用</span>
               </li>
             </ul>
-            <p class="mt-2 leading-relaxed">生成时用到的来源；具体出处见各节点引用，原文未随导图保存。</p>
+            <!-- 只留一句：这句话是"原文没存下来"的免责，不能删（用户会以为能点开看原文），
+                 但不必再解释一遍"具体出处见各节点引用"。 -->
+            <p class="mt-2 leading-relaxed">生成时用到的来源。原文未随导图保存。</p>
           </div>
         </details>
+        </div>
+        <!--
+          抽屉脚：**在 body 之外**（`flex: none` + 分隔线），这样滚动的永远是上面那些
+          "读的东西"，「复制全文」不会随着滚动跑到中间去。样板 07 的 `.drawer-foot` 就是
+          这个位置。之前它是一个 `px-4 pb-4` 的 div、在 body 里面，滚一下看起来就像正文
+          中间凭空长出一条按钮。
+        -->
+        <div v-if="selected" class="drawer-foot">
+          <button
+            type="button"
+            class="drawer-btn"
+            @click="copyBody"
+          >
+            复制全文
+          </button>
+          <span class="text-[11px] text-ink-mute">{{ copied }}</span>
         </div>
       </aside>
     </main>

@@ -111,11 +111,18 @@ const detected = computed(() => {
 /** 当前语向的显示名：后端回过就用它，否则用本地那张表。 */
 const langLabel = computed(() => summary.value?.langLabel ?? LANG_LABELS[lang.value]);
 
-function toggleOpen(): void {
-  open.value = !open.value;
-  // 展开时先拉一份快照（免费）：用户不必为了“看见现在有几条”再点第二个按钮。
-  // 只在还没有数据时拉，免得每次开合抽屉都多一次往返。
-  if (open.value && !summary.value && store.mapId) void store.loadTranslations(lang.value);
+/**
+ * `<details>` 的原生开合 → 组件状态。
+ *
+ * 展开时先拉一份快照（免费）：用户不必为了"看见现在有几条"再点第二个按钮。
+ * 只在还没有数据时拉，免得每次开合都多一次往返。这条判断原来写在按钮的
+ * `toggleOpen` 里，换成 `<details>` 外壳后必须挂到 `toggle` 上。
+ */
+function syncOpen(event: Event): void {
+  const next = (event.target as HTMLDetailsElement).open;
+  if (next === open.value) return;
+  open.value = next;
+  if (next && !summary.value && store.mapId) void store.loadTranslations(lang.value);
 }
 
 function changeLang(event: Event): void {
@@ -145,34 +152,29 @@ function checkLanguages(): void {
 </script>
 
 <template>
-  <section class="text-xs" aria-label="多语言译文">
-    <button
-      type="button"
-      data-test="translate-toggle"
-      class="flex w-full items-start justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-left"
-      :aria-expanded="open"
-      @click="toggleOpen"
-    >
-      <span class="min-w-0 flex-1">
-        <span class="font-medium text-slate-600">译文</span>
-        <span
-          v-if="summary"
-          data-test="translate-headline"
-          class="mt-0.5 block truncate text-[11px] text-slate-400"
-        >
-          · {{ summary.langLabel }}：已译 {{ summary.translated }} / {{ summary.total }}，
-          还有 {{ summary.missing }} 条没译
-          <span v-if="summary.stale">，{{ summary.stale }} 条原文已改</span>
-        </span>
-        <span v-else class="mt-0.5 block truncate text-[11px] text-slate-400">
-          · 译成另一种语言看（不发请求，展开后自己选）
-        </span>
+  <!-- 外壳与「改动记录」「成员」同一套 `.fold`：抽屉底部并排的折叠块样式必须一致。 -->
+  <details
+    class="fold"
+    aria-label="多语言译文"
+    :open="open"
+    @toggle="syncOpen"
+  >
+    <summary data-test="translate-toggle">
+      <span>译文</span>
+      <span
+        v-if="summary"
+        data-test="translate-headline"
+        class="fold-count min-w-0 truncate"
+      >
+        · {{ summary.langLabel }}：已译 {{ summary.translated }} / {{ summary.total }}，
+        还有 {{ summary.missing }} 条没译
+        <span v-if="summary.stale">，{{ summary.stale }} 条原文已改</span>
       </span>
-      <span class="shrink-0 text-[11px] text-slate-400">{{ open ? '收起' : '展开' }}</span>
-    </button>
+      <span v-else class="fold-count min-w-0 truncate">· 展开后选语言</span>
+    </summary>
 
-    <div v-show="open" class="mt-2 flex flex-col gap-2">
-      <p v-if="!store.mapId" data-test="translate-unsaved" class="leading-relaxed text-slate-500">
+    <div class="fold-body flex flex-col gap-2">
+      <p v-if="!store.mapId" data-test="translate-unsaved" class="leading-relaxed text-ink-mute">
         这张图还没保存过。译文挂在导图 id 上——先保存，再来翻译。
       </p>
 
@@ -180,7 +182,7 @@ function checkLanguages(): void {
         <div class="flex items-center gap-1">
           <select
             data-test="translate-lang"
-            class="min-w-0 flex-1 rounded border border-slate-200 px-1 py-1 text-xs text-slate-700"
+            class="min-w-0 flex-1 rounded border border-line-strong px-1 py-1 text-xs text-ink-soft"
             :value="lang"
             aria-label="目标语言"
             @change="changeLang"
@@ -192,7 +194,7 @@ function checkLanguages(): void {
           <button
             type="button"
             data-test="translate-run"
-            class="shrink-0 rounded bg-slate-900 px-2 py-1 text-[11px] text-white disabled:opacity-40"
+            class="shrink-0 rounded bg-ink px-2 py-1 text-[11px] text-white disabled:opacity-40"
             :disabled="store.translateBusy"
             title="译成上面选的语言。没改过的条目会被跳过（幂等）"
             @click="runTranslate"
@@ -201,19 +203,19 @@ function checkLanguages(): void {
           </button>
         </div>
 
-        <p v-if="store.translateBusy" data-test="translate-busy" class="text-slate-400">
+        <p v-if="store.translateBusy" data-test="translate-busy" class="text-ink-mute">
           正在与翻译服务交互…
         </p>
 
         <p
           v-if="store.translateError"
           data-test="translate-error"
-          class="leading-relaxed text-rose-600"
+          class="leading-relaxed text-danger"
         >
           {{ store.translateError }}
         </p>
 
-        <p v-if="summary" data-test="translate-summary" class="leading-relaxed text-slate-600">
+        <p v-if="summary" data-test="translate-summary" class="leading-relaxed text-ink-soft">
           译文 {{ langLabel }}：共 {{ summary.total }} 个节点，已译 {{ summary.translated }}，
           没译 {{ summary.missing }}，原文已改 {{ summary.stale }}。
           <span v-if="summary.glossaryTerms">术语表 {{ summary.glossaryTerms }} 条。</span>
@@ -228,7 +230,7 @@ function checkLanguages(): void {
         <p
           v-if="store.translationSnapshotLag"
           data-test="translate-lag"
-          class="rounded border border-amber-200 bg-amber-50/60 px-2 py-1 leading-relaxed text-[11px] text-amber-800"
+          class="rounded border border-line-strong bg-accent-wash px-2 py-1 leading-relaxed text-[11px] text-warn"
         >
           这份译文是照着版本 {{ store.translationSnapshotLag.mapVersion }} 的内容读出来的，
           现在这一版是 {{ store.translationSnapshotLag.currentVersion }}<span
@@ -242,34 +244,34 @@ function checkLanguages(): void {
 
         <!--
           ★ 用户预期纠正：默认预期是"改了原文，译文跟着变"，而后端是**标出来而不是
-          自动更新**。这句话必须写在译文旁边，否则那枚“原文已改”角标会被读成 bug。
+          自动更新**。这句话必须写在译文旁边，否则那枚"原文已改"角标会被读成 bug。
+          但要短：整段解释"自动重译会花钱"是设计理由，不是用户此刻要读的操作提示。
         -->
-        <p data-test="translate-expectation" class="leading-relaxed text-[11px] text-slate-500">
-          译文不会跟着原文自动更新：你改了原文，这里会把旧译文标成「原文已改」，要不要
-          重译由你决定。自动重译会在你只改一个词时把整张图重新翻一遍（一次一花钱）。
+        <p data-test="translate-expectation" class="leading-relaxed text-[11px] text-ink-mute">
+          译文不会跟着原文自动更新：改了原文，旧译文会被标成「原文已改」，要不要重译由你决定。
         </p>
 
-        <!-- 需要动手的那一批，排在最上面：它是这一块唯一的“下一步”。 -->
+        <!-- 需要动手的那一批，排在最上面：它是这一块唯一的"下一步"。 -->
         <section v-if="staleRows.length" class="flex flex-col gap-1" aria-label="原文已改的译文">
-          <h3 class="font-medium text-amber-700">原文已改（{{ staleRows.length }}）</h3>
-          <ul class="flex flex-col divide-y divide-slate-100">
+          <h3 class="font-medium text-warn">原文已改（{{ staleRows.length }}）</h3>
+          <ul class="flex flex-col divide-y divide-line">
             <li
               v-for="row in staleRows"
               :key="row.id"
               data-test="translate-stale-row"
               class="flex flex-col gap-0.5 py-1"
             >
-              <p class="break-words text-[11px] text-slate-400">
+              <p class="break-words text-[11px] text-ink-mute">
                 原文：{{ row.source }}
               </p>
               <div class="flex items-start gap-2">
-                <span class="min-w-0 flex-1 break-words leading-relaxed text-amber-700">
+                <span class="min-w-0 flex-1 break-words leading-relaxed text-warn">
                   {{ row.translation.label }}
                 </span>
                 <button
                   type="button"
                   data-test="translate-one"
-                  class="shrink-0 rounded border border-amber-300 px-1.5 py-0.5 text-[11px] text-amber-800 hover:bg-amber-50 disabled:opacity-40"
+                  class="shrink-0 rounded border border-line-strong px-1.5 py-0.5 text-[11px] text-warn hover:bg-hover disabled:opacity-40"
                   :disabled="store.translateBusy"
                   title="只重译这一条（后端 node_ids=[这一个]）"
                   @click="retranslate(row.id)"
@@ -282,16 +284,16 @@ function checkLanguages(): void {
         </section>
 
         <section v-if="restRows.length" class="flex flex-col gap-1" aria-label="其余译文">
-          <h3 class="font-medium text-slate-500">其余译文（{{ restRows.length }}）</h3>
-          <ul class="flex flex-col divide-y divide-slate-100">
+          <h3 class="font-medium text-ink-soft">其余译文（{{ restRows.length }}）</h3>
+          <ul class="flex flex-col divide-y divide-line">
             <li
               v-for="row in shownRest"
               :key="row.id"
               data-test="translate-row"
               class="flex flex-col gap-0.5 py-1"
             >
-              <p class="break-words text-[11px] text-slate-400">原文：{{ row.source }}</p>
-              <span class="break-words leading-relaxed text-slate-700">
+              <p class="break-words text-[11px] text-ink-mute">原文：{{ row.source }}</p>
+              <span class="break-words leading-relaxed text-ink-soft">
                 {{ row.translation.label }}
               </span>
             </li>
@@ -299,7 +301,7 @@ function checkLanguages(): void {
           <button
             v-if="restRows.length > REST_LIMIT"
             type="button"
-            class="self-start text-[11px] text-slate-500 hover:text-slate-900"
+            class="self-start text-[11px] text-ink-mute hover:text-ink"
             @click="restOpen = !restOpen"
           >
             {{ restOpen ? '收起' : `展开全部 ${restRows.length} 条` }}
@@ -309,17 +311,16 @@ function checkLanguages(): void {
         <p
           v-if="!rows.length && !store.translateBusy"
           data-test="translate-empty"
-          class="leading-relaxed text-slate-500"
+          class="leading-relaxed text-ink-mute"
         >
-          这条语向下还没有译文。点「翻译」译一次——
-          <span class="text-slate-400">没改过的条目以后会被跳过，重译一条不必重翻整张图。</span>
+          这条语向下还没有译文。点「翻译」译一次——没改过的条目以后会被跳过。
         </p>
 
         <div class="flex flex-wrap items-center gap-2 pt-1">
           <button
             type="button"
             data-test="translate-force"
-            class="rounded border border-slate-200 px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+            class="rounded border border-line-strong px-2 py-1 text-[11px] text-ink-soft hover:bg-hover disabled:opacity-40"
             :disabled="store.translateBusy"
             title="连没过期的也重译一遍：模型调用次数 = 当前节点数 / 每批条数，是这里最贵的一个动作"
             @click="forceTranslate"
@@ -329,7 +330,7 @@ function checkLanguages(): void {
           <button
             type="button"
             data-test="translate-reload"
-            class="rounded border border-slate-200 px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+            class="rounded border border-line-strong px-2 py-1 text-[11px] text-ink-soft hover:bg-hover disabled:opacity-40"
             :disabled="store.translateBusy"
             title="按后端现在的内容重新算一次 stale（读时算，所以只有重读才知道现在是什么样）"
             @click="store.loadTranslations(lang)"
@@ -339,7 +340,7 @@ function checkLanguages(): void {
           <button
             type="button"
             data-test="translate-check-langs"
-            class="rounded border border-slate-200 px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+            class="rounded border border-line-strong px-2 py-1 text-[11px] text-ink-soft hover:bg-hover disabled:opacity-40"
             :disabled="store.translateBusy"
             title="逐节点语言检测：不花钱、不落库（纯码点统计）"
             @click="checkLanguages"
@@ -348,10 +349,10 @@ function checkLanguages(): void {
           </button>
         </div>
 
-        <p v-if="detected" data-test="translate-detected" class="text-[11px] text-slate-500">
+        <p v-if="detected" data-test="translate-detected" class="text-[11px] text-ink-mute">
           检测结果：{{ detected }}
         </p>
       </template>
     </div>
-  </section>
+  </details>
 </template>

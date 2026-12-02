@@ -531,6 +531,49 @@ describe('抽屉里的那块面板', () => {
 
     expect(wrapper.get('[data-test="structure-error"]').text()).toContain('请求失败');
   });
+
+  /**
+   * 后端 `link` 建议的 `evidence` 是 `json.dumps(payload_out)` —— 整段
+   * `{"what":…,"candidates":[…]}`。它是契约里唯一的自由载荷（`Suggestion` 是
+   * `extra="forbid"` 的响应模型，加字段要重导 openapi），所以后端只能往这里塞。
+   *
+   * 界面不能照抄：那不是"依据"，那是调试数据。这条用例盯两件事：
+   *  1. 花括号 JSON 一个字都不许出现在面板里；
+   *  2. 人话 `message` 必须还在（后端已经把"为什么"写进去了，删掉 JSON 不等于删掉信息）。
+   *
+   * 之前的实现是 `依据：{{ note.evidence }}`，link 类建议一出现，用户就看到一大坨
+   * JSON——这正是"密密麻麻的文字没人看得下去"的来源之一。
+   */
+  it('建议里的 JSON 载荷不渲染，但人话的那句必须还在', async () => {
+    const payload = JSON.stringify({
+      what: '聚类是一种无监督学习',
+      line: '无监督学习',
+      candidates: [{ parent_id: 'n1', label: '监督学习', why: '同属机器学习' }],
+      suggestion_kind: 'link',
+    });
+    stubFetch({
+      suggest: {
+        suggestions: [{
+          id: 'uuid-link',
+          kind: 'link',
+          node_id: 'n2',
+          message: '「无监督学习」现在挂在「机器学习」下面，也可以挂到「监督学习」',
+          evidence: payload,
+        }],
+      },
+    });
+    const wrapper = mountApp();
+    const structure = useStructureStore();
+    useMindMapStore().preview(structuredClone(TREE), 'right');
+    await structure.run({ withSuggest: true });
+    await flushPromises();
+
+    const panel = wrapper.get('[data-test="structure-check"]').text();
+    expect(panel).toContain('也可以挂到「监督学习」');
+    expect(panel).not.toContain('candidates');
+    expect(panel).not.toContain('suggestion_kind');
+    expect(panel).not.toContain('依据：');
+  });
 });
 
 // ---------------------------------------------------------------- 名字与请求

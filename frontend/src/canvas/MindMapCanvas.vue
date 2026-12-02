@@ -517,11 +517,18 @@ const emit = defineEmits<{ (e: 'toggle-side'): void }>();
  *
  * 图标用双人字（`chevrons-*`）而不是单箭头：单箭头在画布上已经表示"父子方向"，
  * 同一个符号两种含义会读混。`both` 是双向，画两条人字各朝一边。
+ *
+ * **四条 path 必须在 24×24 的 viewBox 里同重心**（都是 x/y ∈ [4, 20]、中心 12,12）：
+ * 四颗按钮并排、图标尺寸一样，"哪颗偏一格"就会读成"那颗没对齐"。`down` 曾经是
+ * `M17 11l-5 5-5-5M17 18l-5 5-5-5`——它的纵坐标落在 11–23，重心 17 而不是 12，
+ * 于是同一行里唯独它往下坠了 5 个单位（用户报的"向下箭头明显偏下了"）。
+ * 现在改用 `docs/previews/brand-icons.css` 里那份 `.ico-chevron-down` 的同源写法，
+ * 与 `up`（`M17 11l-5-5-5 5…`）互为镜像、重心都在 12。
  */
 const directions: { value: Direction; aria: string; title: string; icon: string }[] = [
   { value: 'right', aria: '向右展开', title: '向右展开', icon: 'M13 17l5-5-5-5M6 17l5-5-5-5' },
   { value: 'left', aria: '向左展开', title: '向左展开', icon: 'M11 17l-5-5 5-5M18 17l-5-5 5-5' },
-  { value: 'down', aria: '向下展开', title: '向下展开', icon: 'M17 11l-5 5-5-5M17 18l-5 5-5-5' },
+  { value: 'down', aria: '向下展开', title: '向下展开', icon: 'M7 13l5 5 5-5M7 6l5 5 5-5' },
   { value: 'both', aria: '双向展开', title: '双向展开', icon: 'M8 8l-4 4 4 4M16 8l4 4-4 4' },
 ];
 

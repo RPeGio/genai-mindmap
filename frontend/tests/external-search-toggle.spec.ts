@@ -187,14 +187,27 @@ describe('开关本身', () => {
 });
 
 describe('有材料时它不生效', () => {
-  it('材料够长：置灰，并写明"这次带材料，不走联网检索"', async () => {
+  it('材料够长：开关照样点得动（它写的是偏好），旁边写明"这次带材料，不走联网检索"', async () => {
     stubBackend();
     const wrapper = mountApp();
     addMaterial('字'.repeat(320));
     await wrapper.vm.$nextTick();
 
-    expect(wrapper.get(TOGGLE).attributes('disabled')).toBeDefined();
+    // 早先这颗胶囊在这条路上是 `disabled`：带材料的人点它毫无反应，看到的就是
+    // "智能搜索点击后无法启用"。它写的是**偏好**（下一次还用不用），所以只有
+    // "正在跑"和"偏好正在存"两种情形能拦住它；"这一次不生效"由下面那行说。
+    expect(wrapper.get(TOGGLE).attributes('disabled')).toBeUndefined();
     expect(wrapper.get(HINT).text()).toBe('这次带材料，不走联网检索');
+  });
+
+  it('材料够长时点它仍然会存偏好：不生效不等于不许改', async () => {
+    const backend = stubBackend();
+    const wrapper = mountApp();
+    addMaterial('字'.repeat(320));
+    await wrapper.vm.$nextTick();
+
+    await wrapper.get(TOGGLE).setValue(false);
+    await vi.waitFor(() => expect(backend.writes.length).toBeGreaterThan(0));
   });
 
   it('材料太短时仍然可用：那种材料会被降级成主题提示，后端照样联网补依据', async () => {
@@ -220,16 +233,16 @@ describe('有材料时它不生效', () => {
     expect('prefs_applied' in backend.runs[0].body).toBe(false);
   });
 
-  it('有图（edit）时置灰不生效：那条路不生成，也没有外部检索', async () => {
+  it('有图（edit）时同样点得动，旁边说明这次不走联网检索', async () => {
     stubBackend();
     const wrapper = mountApp();
     useMindMapStore().preview(content('原图'), 'right');
     await wrapper.vm.$nextTick();
 
-    // 「智能搜索」这一格留在按钮行里（截图里那一行是三件东西，抽掉一格会让布局跳），
-    // 但 edit 这条路根本不生成、也不发检索请求，所以它必须是灰的。
+    // 「智能搜索」这一格留在按钮行里，但 edit 这条路根本不生成、也不发检索请求：
+    // 开关仍可点（它是全局偏好），"这一轮用不上"由旁边那行说清楚。
     const toggle = wrapper.get(TOGGLE);
-    expect(toggle.attributes('disabled')).toBeDefined();
+    expect(toggle.attributes('disabled')).toBeUndefined();
     expect(wrapper.get(HINT).text()).toContain('不走联网检索');
   });
 });

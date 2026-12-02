@@ -29,6 +29,12 @@
      暗色主题里调——同一个 10% 在深色底上会太脏，而那不该逼着人改色值。 */
   --mind-color-tint: 10%;
   --mind-color-surface: #ffffff;
+
+  /* 节点正文色。底色会跟着主题变（上面 `--mind-color-surface`），文字却一直是
+     Tailwind 的 `text-slate-700`——两者必须成对存在，否则一旦底色变深，字就没了。
+     亮色下这个值等于 `text-slate-700`（`--color-ink-soft`），所以亮色主题的渲染
+     一个字节不变；只有暗色主题换掉它，见下面那段媒体查询。 */
+  --mind-node-text: #334155;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -43,6 +49,28 @@
     --mind-color-gray: #94a3b8;
     --mind-color-tint: 22%;
     --mind-color-surface: #1e293b;
+
+    /* 底色在上面变深了，文字必须同时往上走。这是这一整个文件里**唯一**一处
+       "改底色必须配套改字色"的地方——把它留在 `:root` 里一起重定义，而不是写进
+       某条选择器，是为了让"哪个元素该用哪个字色"只由变量决定。 */
+    --mind-node-text: #e2e8f0;
+  }
+
+  /*
+   * 带语义色的节点：底色是 `accent × 22% + #1e293b`，实测落在 #214f58–#4f4a36
+   * 这一段（8 种色全在），而正文类一直是 `text-slate-700`(#334155)——对比度
+   * 只有 **1.00–1.17:1**，就是用户说的"深色节点还用黑色字"。这里把字色接管成
+   * 变量，暗色下走 #e2e8f0，实测 ≥7:1。
+   *
+   * 只写在暗色媒体查询里、不写进无条件规则：亮色下 `--mind-node-text` 与
+   * `text-slate-700` 同值，改无条件规则等于给每个彩色节点都多盖一条声明，
+   * 亮色渲染会跟着动——而那一档本来就没有缺陷（实测 8.84–9.29:1）。
+   *
+   * 深度 0 排除在外：根节点是深底白字（`TONE_CLASS.root` 的 `text-white`），
+   * 它不需要跟着变的字色。
+   */
+  [data-node-color]:not([data-node-depth="0"]) {
+    color: var(--mind-node-text);
   }
 }
 
@@ -124,7 +152,9 @@
   --diamond-inset: 2px;
   --diamond-glow: transparent;
   --diamond-glow-spread: 0px;
-  --diamond-text: #334155;
+  /* 走变量而不是写死 #334155：填充是 `var(--mind-color-surface)`，暗色下它变成
+     #1e293b，写死的深灰字就看不见了（与矩形节点同一个缺陷）。 */
+  --diamond-text: var(--mind-node-text);
   position: relative;
   /* 三层背景要压在内容下面，又要压在节点自己的背景上面：isolate 把它们关进
      同一个层叠上下文，避免光晕渗到相邻节点上。 */
@@ -263,7 +293,8 @@
   --shape-inset: 2px;
   --shape-glow: transparent;
   --shape-glow-spread: 0px;
-  --shape-text: #334155;
+  /* 同菱形：填充用 `--mind-color-surface`，字色就必须跟着主题走。 */
+  --shape-text: var(--mind-node-text);
   position: relative;
   isolation: isolate;
   text-align: center;
@@ -322,7 +353,8 @@
   --shape-width: 1.5px;
   --shape-glow: transparent;
   --shape-glow-blur: 0px;
-  --shape-text: #334155;
+  /* 同菱形 / 平行四边形：字色跟着 `--mind-color-surface` 的主题走。 */
+  --shape-text: var(--mind-node-text);
   position: relative;
   isolation: isolate;
   text-align: center;
