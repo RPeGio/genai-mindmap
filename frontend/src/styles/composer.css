@@ -1,0 +1,775 @@
+/* ============================================================================
+ * 组合器（`components/composer/ComposerBox.vue` 与其调用方）
+ *
+ * 这一整段从 `docs/previews/composer.css` 搬来，规则名一一对应——预览站是**规格**，
+ * 这里是**实现**，两份改一份就会分叉。搬过来的原因：卡片材质（毛玻璃 + `::after`
+ * 画描边 + 焦点环）与"提交按钮钉在最右"那套 `order` 布局，用 Tailwind 类写不出来，
+ * 硬写会得到十几个 `[&>...]` 变体，读的人算不出最终样式。
+ *
+ * **为什么这些规则不放 `@layer`**：`@import "tailwindcss"` 自带 `utilities` 层，
+ * 而未分层的规则优先级高于任何层。卡片要被 `bg-*` / `border-*` 工具类覆盖时，
+ * 应该是明确的改写意图，而不是"谁写在后"。节点调色板那段也出于同一理由不分层。
+ * ========================================================================= */
+
+/* —— 品牌图标：遮罩 + `currentColor` ——
+ * 直接 `url("/brand/submit.svg")` 在 http 下没问题（这里没有预览站那个 `file://`
+ * 跨源限制）。遮罩而不是 `<img>`：那几个 SVG 写的是 `stroke="currentColor"`，
+ * 当独立文档加载时 `currentColor` 解析成黑色，永远不跟着按钮的 `color` 走。 */
+.ico {
+  display: block;
+  flex: none;
+  width: var(--ico, 18px);
+  height: var(--ico, 18px);
+  background-color: currentColor;
+  -webkit-mask-image: var(--ico-src);
+  mask-image: var(--ico-src);
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+}
+
+.ico-submit { --ico: 17px; --ico-src: url("/brand/submit.svg"); }
+/* 抽屉脚部那四颗。它们是**文字按钮**：图标负责"这是哪一类动作"，文字负责命名，
+ * 缺一边都不行——只给图标时导出的四种格式没人猜得到，只给文字时四颗挤成一行
+ * 四个词。尺寸 13 而不是样板的 12：13 与 `--text-2xs` 的中文字面几乎等高，
+ * 同排时不显小。 */
+.ico-import { --ico: 13px; --ico-src: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 3h6v18h-6M10 17l5-5-5-5M13.8 12H3'/%3E%3C/svg%3E"); }
+.ico-export { --ico: 13px; --ico-src: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 3H6a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h4M16 17l5-5-5-5M19.8 12H9'/%3E%3C/svg%3E"); }
+.ico-knowledge-base { --ico: 13px; --ico-src: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cellipse cx='12' cy='5' rx='9' ry='3'%3E%3C/ellipse%3E%3Cpath d='M21 12c0 1.66-4 3-9 3s-9-1.34-9-3'%3E%3C/path%3E%3Cpath d='M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5'%3E%3C/path%3E%3C/svg%3E"); }
+.ico-preference { --ico: 13px; --ico-src: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2'%3E%3C/path%3E%3Ccircle cx='8.5' cy='7' r='4'%3E%3C/circle%3E%3Cpolyline points='17 11 19 13 23 9'%3E%3C/polyline%3E%3C/svg%3E"); }
+.ico-image { --ico: 11px; --ico-src: url("/brand/image.svg"); }
+.ico-mic { --ico: 18px; --ico-src: url("/brand/mic.svg"); }
+.ico-reasoning { --ico: 13px; --ico-src: url("/brand/reasoning.svg"); }
+
+/* —— 卡片外壳 ——
+ * 圆角 16、1px 淡墨描边、内侧一圈白色微光。**不要**大阴影：边界靠线与微光定。
+ *
+ * 描边与焦点环画在 `::after` 上，不画在卡片本体上——原因是思考标签：它从卡片上沿
+ * 顶出来，底边与卡片上边框在同一条线上；描边若画在卡片上，标签的白底会把那一小段
+ * 描边和整圈焦点环盖掉。 */
+.composer {
+  width: 100%;
+  max-width: 760px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 8px;
+  border: 1px solid transparent;
+  border-radius: 16px;
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  position: relative;
+  /* 自成层叠上下文：标签在里面按 z-index 排，不会掉到页面背景后面去。 */
+  isolation: isolate;
+}
+
+/* `inset: -1px` 不是随手写的：绝对定位子元素的 `inset: 0` 对齐的是父级 padding box，
+ * 而卡片留了 1px 透明边框，`inset: 0` 会让这条线缩进 1px、外圈多出一圈空档。
+ * 往外让 1px 才回到原位，圆角也要跟着大 1px（16 → 17）。 */
+.composer::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  z-index: 2;
+  border: 1px solid var(--glass-rim);
+  border-radius: 17px;
+  box-shadow: inset 0 0 0 1px var(--glass-edge), var(--glass-shadow);
+  pointer-events: none;
+  transition: box-shadow 140ms ease, border-color 140ms ease;
+}
+
+/* 不支持 `backdrop-filter` 时降级成实心白，而不是"看起来糊"。 */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .composer {
+    background: rgb(255 255 255 / 0.94);
+  }
+}
+
+/* 焦点画在卡片上，不画在 textarea 上：输入框没有边框，用户 Tab 进来若只看到光标、
+ * 看不到"整块活了"，就不知道焦点域有多大。环用 accent-deep（#356100，7.34:1）
+ * 而不是 accent（#7dcf19，1.94:1）——后者当环在浅底上根本看不见。 */
+.composer:focus-within::after {
+  border-color: rgb(53 97 0 / 0.42);
+  box-shadow:
+    inset 0 0 0 1px var(--glass-edge),
+    var(--glass-shadow),
+    0 0 0 2px rgb(53 97 0 / 0.14);
+}
+
+/* —— 输入区 ——
+ * 无边框、无外轮廓：卡片就是它的壳。两行高。两行是刻意的：一行看起来像搜索条，
+ * 用户会以为只能问一句话；三行以上在欢迎页会把标题推得太远。 */
+.composer-input {
+  display: block;
+  width: 100%;
+  min-height: 52px;
+  max-height: 200px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  color: var(--color-ink);
+  resize: none;
+  outline: none;
+  overflow-y: auto;
+}
+
+.composer-input::placeholder {
+  color: var(--color-ink-mute);
+}
+
+/* 运行中不置灰也不禁用光标：用户要能看着自己那句话、还能选中复制，确认机器在按它干活。
+ * `readonly` 而不是 `disabled` 就是为这一条。 */
+.composer-input[readonly] {
+  color: var(--color-ink-soft);
+  cursor: default;
+}
+
+/* —— 材料行：卡片最上面 ——
+ * 只在有材料时存在。它占的是"增量"的高度，而卡片底对齐，所以它出现时是把输入框
+ * 往上顶，按钮行原地不动。横向滚不换行：换行会把卡片一层层顶高，最后把画布盖住。 */
+.composer-materials {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 2px 6px;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.composer-materials::-webkit-scrollbar {
+  display: none;
+}
+
+/* 芯片底色比卡片更实（0.72 对 0.62）：芯片压在卡片上，两层玻璃叠起来的模糊会把
+ * 12px 的字边缘磨掉。 */
+.material-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  max-width: 240px;
+  height: 26px;
+  padding: 0 4px 0 5px;
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  background: rgb(255 255 255 / 0.72);
+  font-size: var(--text-2xs);
+  color: var(--color-ink-soft);
+}
+
+/* 类型徽标：18×18 的小方块，里面装图标或两个字。「图」「音」用品牌图标，
+ * 「PDF」仍然用字——PDF 是**格式名**，图/音是**媒体类型**，两类信息不该长得一样；
+ * 而 18px 的盒子里塞三个字母会挤成一团墨。 */
+.material-chip .kind {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  background: rgb(255 255 255 / 0.9);
+  border: 1px solid var(--color-line);
+  color: var(--color-ink-mute);
+}
+
+.material-chip .kind.is-text {
+  width: auto;
+  min-width: 22px;
+  padding: 0 3px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+/* 徽标里的图标统一 12px，不跟按钮里那档（11 / 18）走：徽标只有 18×18，
+ * 18px 的麦克风正好顶满、四角没有留白，看上去是"一块黑"而不是"一个图标"。 */
+.material-chip .kind .ico {
+  --ico: 12px;
+}
+
+.material-chip .name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.material-chip .meta {
+  flex: none;
+  color: var(--color-ink-mute);
+  font-variant-numeric: tabular-nums;
+}
+
+.material-chip .x {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-ink-mute);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.material-chip .x:hover {
+  background: rgb(15 23 42 / 0.07);
+  color: var(--color-ink);
+}
+
+.material-chip:focus-within {
+  border-color: var(--color-line-strong);
+}
+
+/* 解析中 / 失败：同一枚芯片，只换状态色的那一段字。 */
+.material-chip[data-state="parsing"] {
+  border-color: var(--color-line);
+  background: rgb(255 255 255 / 0.9);
+}
+
+.material-chip[data-state="failed"] {
+  border-color: #fecaca;
+  background: #fef2f2;
+  color: #991b1b;
+}
+
+.material-chip[data-state="failed"] .kind {
+  border-color: #fecaca;
+  color: #991b1b;
+}
+
+/* —— 按钮行 ——
+ * DOM 顺序：**提交按钮排第一**。`[data-test="intent-box"] button` 取文档顺序第一个，
+ * 一批既有用例靠它拿提交按钮。视觉顺序靠 `order`，不靠源码顺序——两者在这里故意是反的。 */
+.composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  padding: 0 2px;
+  /* **这一行永远不是滚动容器。** 一旦它是，`order:10` + `margin-left:auto` 就
+   * 不再能把提交按钮压在右边缘——滚动容器里 `auto` 外边距吃不到可滚动溢出部分，
+   * 提交按钮会跟着内容一起滚到卡片外面。窄屏要滚动的是**胶囊**，所以胶囊另起
+   * 一个 `.composer-switches` 自己去滚。 */
+  overflow: visible;
+  /* **这一行永远是卡片里最后一个视觉行。** 状态行、可恢复条、`role=status` 在源码里
+   * 排在它后面（读起来是"先操作、后反馈"），但视觉上必须在它**上面**：容器是底对齐
+   * 的，谁在按钮行下面，谁一出现就把提交按钮往上顶。实测那一下把按钮顶了 271.6px
+   * （欢迎页提交后 600ms 里状态行出现，切到工作页时按钮已经不在原位了）。
+   * 提交按钮是用户眼睛跟着的那个东西，它不动——所以要顶就顶输入框，不顶按钮行。 */
+  order: 9;
+}
+
+/* 反馈类整行（状态 / 可恢复）排在按钮行上面，见 `.composer-actions` 的 `order: 9`。 */
+.composer-note {
+  order: 8;
+}
+
+/* —— 后出现的行淡入 ——
+ * 卡片是底对齐的，多一行就往上长一截（方案 §5.2 的"高度只能向上长"）。从欢迎页切到
+ * 工作页时，标签行、拆解方式、提示、开关组、状态行会**一次全部出现**，卡片顶边瞬间
+ * 跳 148px（1440×900 实测）。跳是几何上的必然，能改的只有"它是不是一下子跳出来"：
+ * 这一条让后出现的行自己淡进来，跳的那一瞬间眼睛在读的是输入框，不是顶边。
+ * 只给不透明度，不给位移——位移会让"正在长"变成"正在抖"。 */
+@keyframes composer-row-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.composer-note,
+.composer-hint,
+.composer-inline-hint {
+  animation: composer-row-in 180ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-note,
+  .composer-hint,
+  .composer-inline-hint {
+    animation-duration: 1ms;
+  }
+}
+
+/* 胶囊容器：宽屏按内容宽度、靠 `margin-right:auto` 把右侧组顶过去；
+ * 窄屏上它压不了别的元素（上传/语音/提交都在它外面），只能自己横向滚。 */
+.composer-switches {
+  order: 1;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  /* `0 1 auto`：宽屏按内容宽度，窄屏**可以被压窄**——这是它唯一让位的方式。
+   * 写 `flex:none` 它就不肯缩，整行会溢出；写 `flex:1` 它又会抢走全部富余，
+   * 把右侧组挤成零宽。 */
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-right: auto;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.composer-switches::-webkit-scrollbar {
+  display: none;
+}
+
+/* 提交：32px 圆，**强调色底 + 墨色箭头**。
+ * 白箭头对这块黄绿只有 1.94:1；墨色对它是 9.20:1。这也正好是品牌的本色关系——
+ * 黄绿是"填充"，墨是"内容"。 */
+.composer-submit {
+  order: 10;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--color-accent);
+  color: var(--color-ink);
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.composer-submit:hover { background: #8ddb32; }
+.composer-submit:active { background: #6bbd10; }
+
+.composer-submit:focus-visible {
+  outline: 2px solid var(--color-accent-deep);
+  outline-offset: 2px;
+}
+
+/* 空态（没有文字也没有材料）：**空槽**——浅底 + 弱箭头，不是变半透明。
+ * `opacity: .3` 会让人以为"还能点，只是鼠标没对准"；空槽说的是"先写点东西"，
+ * 而且 30% 的黄绿在浅底上就是一块脏色。箭头留着（不撤空）：撤空之后那块灰圆
+ * 看着像"加载失败"，而这里要说的是"位置在此、还差一句话"。 */
+.composer-submit:disabled {
+  background: rgb(15 23 42 / 0.055);
+  color: #94a3b8;
+  cursor: not-allowed;
+}
+
+/* —— 运行中：提交按钮原地变成"停止" ——
+ * 不是转圈。转圈只说明"在忙"，而这一刻用户唯一想做的事是**中止**：agent 循环
+ * 可能跑几十秒、烧 token，没有出口就只能刷新页面。同一个位置、同一个黄绿，
+ * 只把里面的形状从箭头换成方块——"同一个按钮，现在做另一件事"。
+ * 方块是 CSS 画的（8×8、2px 圆角），不是资产：品牌目录里没有停止符。 */
+.composer-submit.is-running {
+  background: var(--color-accent);
+  color: var(--color-ink);
+  cursor: pointer;
+}
+
+.composer-submit.is-running .ico-submit {
+  --ico: 10px;
+  width: 10px;
+  height: 10px;
+  -webkit-mask-image: none;
+  mask-image: none;
+  border-radius: 2px;
+  background-color: currentColor;
+}
+
+/* 次级圆形按钮：上传、语音。32px，只有 hover 才有底。 */
+.composer-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--color-ink-soft);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.composer-icon:hover {
+  background: rgb(15 23 42 / 0.06);
+  color: var(--color-ink);
+}
+
+.composer-icon:active {
+  background: rgb(15 23 42 / 0.1);
+}
+
+.composer-icon:focus-visible {
+  outline: 2px solid var(--color-accent-deep);
+  outline-offset: 1px;
+}
+
+.composer-icon:disabled {
+  color: #94a3b8;
+  cursor: default;
+  background: transparent;
+}
+
+/* 上传与语音是"右组"，靠 `margin-left:auto` 顶到右边。
+ * 这条 `auto` 曾经出过事：那时 `.composer-actions` 是 `overflow-x:auto` 的滚动容器，
+ * `auto` 外边距吃不到可滚动溢出部分，提交按钮被顶到卡片外（390 实测：右边缘 379 >
+ * 卡片 374）。现在整行 `overflow:visible`、只有胶囊容器自己滚，`auto` 才重新可靠。
+ * **两件事是一对，改一个要回头看另一个。** */
+.composer-icon.attach {
+  order: 5;
+  margin-left: auto;
+}
+
+.composer-icon.voice {
+  order: 6;
+}
+
+.composer-icon[aria-pressed="true"] {
+  background: var(--color-accent-wash);
+  color: var(--color-accent-deep);
+}
+
+/* 纸夹不是品牌资产，来自图标库（`Paperclip`），所以尺寸与描边要单独写：
+ * 内联 SVG 没有 `width`/`height` 属性时，在 flex 里会按 300×150 的默认替换尺寸
+ * 占位——盒子被撑开、旁边的按钮被挤走。盒子里是 grid 居中，这里只需把 svg 钉住。 */
+.composer-icon > svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+}
+
+/* —— 开关胶囊：深度思考 / 智能搜索 / 检查与建议 ——
+ * 只在工作页出现。它们是"这一次的开关"与"此刻的状态"，不是设置项，
+ * 所以待在输入框的同一张卡片里，不另起一行、不进菜单。 */
+.composer-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.5);
+  font: inherit;
+  font-size: var(--text-2xs);
+  line-height: 1;
+  color: var(--color-ink-soft);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+/* 胶囊里的图标统一 13px（语音/上传 18px、胶囊 13px、材料徽标 12px：三级尺寸，
+ * 跟着各自的容器大小走，不强行统一）。 */
+.composer-pill .ico {
+  --ico: 13px;
+}
+
+/* 胶囊里也可能装图标库的组件（空状态的「添加材料」用纸夹）。尺寸必须单独写：
+ * 内联 SVG 没有 `width`/`height` 属性时，在 flex 里会按 300×150 的默认替换尺寸占位，
+ * 把旁边的文字挤成一个省略号。 */
+.composer-pill > svg {
+  display: block;
+  flex: none;
+  width: 13px;
+  height: 13px;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+}
+
+/* 胶囊文字单独包一层只为一件事：窄屏能只藏文字、留住图标。直接写文本节点就没法
+ * 只藏一半，只能整颗消失——"能力消失"比"文字消失"严重得多。 */
+.composer-pill .pill-lbl {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.composer-pill:hover {
+  background: rgb(15 23 42 / 0.05);
+}
+
+/* 开启态：同一套强调色的浅底 + 深字。不要换成蓝——这套配色里蓝会变成第二个品牌色，
+ * 而"哪个是品牌色"正是这一版要立住的东西。 */
+.composer-pill[aria-pressed="true"] {
+  border-color: var(--color-accent-edge);
+  background: var(--color-accent-wash);
+  color: var(--color-accent-deep);
+}
+
+.composer-pill:focus-visible {
+  outline: 2px solid var(--color-accent-deep);
+  outline-offset: 1px;
+}
+
+.composer-pill:disabled {
+  color: #94a3b8;
+  cursor: default;
+  background: transparent;
+}
+
+.composer-pill.order-1 { order: 1; }
+.composer-pill.order-2 { order: 2; }
+.composer-pill.order-3 { order: 3; }
+
+/* 胶囊右侧那句短说明（"已开启联网"）。它挤，所以允许省略号；内容重复时由实现删掉，
+ * 不留空位。 */
+.composer-inline-hint {
+  order: 4;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0 2px;
+  font-size: var(--text-2xs);
+  line-height: 1.3;
+  color: var(--color-ink-mute);
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* —— 提示行：夹在输入区与按钮行之间 ——
+ * 位置是硬约束：**必须在按钮行之上**。放到按钮行之下，工作页的按钮就会比欢迎页
+ * 高出一个提示行的高度，切页那一下按钮会往上跳一下。 */
+.composer-hint {
+  margin: 0;
+  padding: 2px 12px 4px;
+  font-size: var(--text-2xs);
+  line-height: 1.5;
+  color: var(--color-ink-mute);
+}
+
+.composer-hint.is-warn { color: var(--color-warn); }
+.composer-hint.is-error { color: var(--color-danger); }
+
+/* —— 思考抽屉：从卡片上沿顶出来的一块标签 ——
+ * 三件事一起才对：
+ * 1. 绝对定位 + `bottom: 100%`——它不参与布局，卡片不会被撑高，而"卡片不长高、
+ *    按钮不动"是这一版的硬约束。
+ * 2. `clip-path: inset(0)`——容器是被剪裁的盒子，收起时 panel 落到
+ *    `translateY(100%)`，整块沉进被剪掉的区域，"藏在输入框后面"。
+ * 3. 开合只动 panel 的 `translateY`，**不动容器**：容器一移动，剪裁窗口就跟着走。
+ * 不用 `grid-template-rows: 0fr→1fr`：那套会把卡片撑高，正是要避免的。 */
+.composer-think {
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  bottom: 100%;
+  clip-path: inset(0);
+  z-index: 0;
+  /* 它是一块**状态**，不是控件：不接受点击，也不进 Tab 序（`aria-hidden`）。 */
+  pointer-events: none;
+}
+
+/* 抽屉本体：近乎实心的白标签。它已经不在卡片上了，所以不需要再做毛玻璃——
+ * 在卡片外面再叠一层半透明，透出来的是画布，会显得脏。通栏而不是小胶囊：
+ * 它读起来像"从输入框上沿长出来的一条边"，而不是飘在上面的一枚徽标。 */
+.composer-think .panel {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px 8px;
+  /* 上圆下平：底边要和卡片的上边框齐平咬合，圆了就会露出缝。 */
+  border: 1px solid rgb(53 97 0 / 0.16);
+  border-bottom: 0;
+  border-radius: 10px 10px 0 0;
+  background: rgb(255 255 255 / 0.94);
+  box-shadow: 0 -2px 8px -4px rgb(15 23 42 / 0.10);
+  font-size: var(--text-2xs);
+  line-height: 1.5;
+  color: var(--color-ink-soft);
+  /* 收起态：整块落到剪裁区里。多走 2px 是为了让边缘彻底离开，不留一条细线。 */
+  transform: translateY(calc(100% + 2px));
+  transition: transform 280ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  will-change: transform;
+}
+
+.composer-think.is-open .panel {
+  transform: translateY(0);
+}
+
+.composer-think .panel .ico {
+  color: var(--color-accent-deep);
+}
+
+.composer-think .panel .kind {
+  flex: none;
+  color: var(--color-ink-mute);
+  font-weight: 600;
+}
+
+.composer-think[data-kind="tool"] .panel .kind {
+  color: var(--color-accent-deep);
+}
+
+.composer-think .panel .kind::after {
+  content: "：";
+  font-weight: 400;
+  opacity: 0.6;
+}
+
+/* `0 1 auto`，**不是 `flex:1`**：写 `flex:1` 会把这句话推到容器满宽，末尾那个闪烁
+ * 的竖条就被顶到卡片最右边，看起来像一根无关的竖线。 */
+.composer-think .txt {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 光标：1px 竖条，1s 一呼一吸。有它，"还在写"才看得出来。 */
+.composer-think .caret {
+  flex: none;
+  width: 1px;
+  height: 10px;
+  background: var(--color-accent-deep);
+  animation: composer-blink 1s steps(1) infinite;
+}
+
+/* 收起时停掉闪烁：不可见的东西不该继续跑动画。 */
+.composer-think:not(.is-open) .caret {
+  animation: none;
+}
+
+@keyframes composer-blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+/* —— 运行条：卡片顶沿一道 2px，循环从左向右扫 ——
+ * `position:absolute` 是刻意的：它不占布局高度，所以"开始跑 / 跑完"不会让卡片
+ * 变高变矮——又是一次"按钮不许动"。
+ * 动画是**非确定**的（不知道进度，只知道在跑）：一段 38% 宽的亮条每 1.7 秒从左
+ * 滑到右，两端减速——看起来像"往复呼吸"而不是"匀速传送带"，也就不会被误读成
+ * "还剩 38%"。 */
+.composer-progress {
+  position: absolute;
+  top: 0;
+  left: 14px;
+  right: 14px;
+  height: 2px;
+  border-radius: 999px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.composer-progress::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 38%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    rgb(125 207 25 / 0) 0%,
+    rgb(125 207 25 / 0.55) 22%,
+    var(--color-accent) 100%
+  );
+  animation: composer-sweep 1.7s ease-in-out infinite;
+}
+
+@keyframes composer-sweep {
+  /* 位移百分比相对亮条**自己的宽度**：-100% 整个躲进左边界外，264% 让它的左沿走到
+   * 轨道 100% 处（38% × 2.64 ≈ 100%），于是两端都是干净地滑出去。 */
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(264%); }
+}
+
+/* —— 窄屏（≤720）——
+ * 卡片宽度由外面的容器给（min(760px, 视口-32px)）。这里只处理"一行放不下"。 */
+@media (max-width: 720px) {
+  .composer {
+    padding: 6px;
+    border-radius: 14px;
+    /* 玻璃的模糊半径降一档：手机 GPU 上 20px 的全屏模糊会掉帧，而这个尺寸下
+     * 14px 的白描边已经足够把质感说出来。 */
+    -webkit-backdrop-filter: blur(14px) saturate(170%);
+    backdrop-filter: blur(14px) saturate(170%);
+  }
+
+  .composer-input {
+    min-height: 48px;
+    padding: 4px 8px 2px;
+  }
+
+  .composer-materials {
+    padding-bottom: 4px;
+  }
+
+  .material-chip {
+    max-width: 180px;
+  }
+
+  .composer-actions {
+    gap: 2px;
+    padding: 0;
+    /* 这里**不**加 `overflow`：滚动只允许发生在 `.composer-switches` 里。 */
+  }
+
+  /* 窄屏上三颗胶囊 + 上传 + 语音 + 提交在 358px 里放不下。让它们横向滚是错的：
+   * 滚动容器会把第三颗胶囊**从字中间切开**，而没有任何东西提示"这里还能滑"。
+   * 宁可收成图标：文字进 `aria-label` 与 `title`，读屏与悬停都还在，三颗也都看得见。
+   * 这是"每个控件只丢一层信息"的底线——丢文字可以，丢能力不行。 */
+  .composer-switches {
+    gap: 2px;
+    padding-right: 0;
+  }
+
+  .composer-pill {
+    width: 26px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .composer-pill .pill-lbl {
+    display: none;
+  }
+
+  .composer-inline-hint {
+    display: none;
+  }
+}
+
+/* 少动效：整条填满、静止。进度"在动"是它唯一的信息，动不了就退化成"有一条在跑"
+ * 的静态痕迹，比完全消失好——消失会让人以为已经跑完了。 */
+@media (prefers-reduced-motion: reduce) {
+  .composer-progress::after {
+    animation: none;
+    width: 100%;
+    background: rgb(125 207 25 / 0.55);
+  }
+
+  .composer-think .caret {
+    animation: none;
+  }
+
+  /* 标签：瞬间开合。这里**只**关掉过渡，不能顺手写 `transform: none`——
+   * 收起态靠的就是那 100% 的位移把它藏进剪裁区，复位等于让它一直露在外面。 */
+  .composer-think,
+  .composer-think .panel {
+    transition: none;
+  }
+}

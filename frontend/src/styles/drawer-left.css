@@ -1,0 +1,465 @@
+/* ============================================================================
+ * 左抽屉（`components/HistoryDrawer.vue` 的 `[data-test="history-drawer"]`）
+ *
+ * 与右抽屉共用一套壳（`.app-drawer` 的宽、边、头、体、脚）：用户在两边的读法
+ * 一样——头是标题、体可滚、脚是常驻动作——只是装的东西不同。壳右倾、这条左倾，
+ * 差别只在 `inset` 那一行。
+ *
+ * 宽 320 而不是右抽屉的 400：这里装的是"标题 + 相对时间"两行短的列表项，没有一个
+ * 长句要读；320 时一行标题能放下 18 个汉字，够识别，而画布还能剩下 1120。
+ *
+ * 来源是 `docs/previews/drawer.css`，两份要一起改。
+ * ========================================================================= */
+
+/* 双类选择器不是啰嗦：`.app-drawer` 的 `inset: 0 0 0 auto` 写在下面，两条同权重时
+ * 后出现的那条赢——单写 `.app-drawer--left` 会让抽屉跑到右边去（真机上撞过）。
+ * 0,2,0 与书写顺序无关，这才是"左侧"这一条该有的确定性。 */
+.app-drawer.app-drawer--left {
+  inset: 0 auto 0 0;
+  z-index: var(--z-drawer-left);
+  width: var(--history-drawer-width);
+  border-right: 1px solid var(--color-line);
+  border-left: 0;
+}
+
+/* —— 段 ——
+ * 「本机 / 账号」两段的标题条。它是**吸附**的：列表滚到第 40 张时，用户仍要知道
+ * 自己在看哪一段——否则两段长得一模一样（都是标题 + 相对时间），滚过临界点就再也
+ * 分不出手中这张是"存在这台机器"还是"存在账号里"。 */
+.seg {
+  padding-bottom: 6px;
+}
+
+/* 段与段之间的分隔：只有向上那条。第一段顶上不加线——它紧贴着头，再加一条就成
+ * 两道横线夹一个空条。 */
+.seg + .seg {
+  margin-top: 4px;
+  border-top: 1px solid var(--color-line);
+}
+
+.seg-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  padding: 10px 16px 6px;
+  background: var(--color-white);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  color: var(--color-ink-soft);
+}
+
+.seg-head .count {
+  font-weight: 400;
+  color: var(--color-ink-mute);
+}
+
+.map-list {
+  margin: 0;
+  padding: 0 8px;
+  list-style: none;
+}
+
+/* —— 一张图 ——
+ * 一行里**两个并列的按钮**：左边是"打开这张图"，右边是"删除"。
+ *
+ * 不能写成一个大 `<button>` 套一个删除 `<span role="button">`：HTML 不允许按钮里
+ * 嵌交互内容，浏览器会把它拆开或让内层收不到键盘事件——而这个删除按钮恰恰需要
+ * `focus-visible` 才显示。这是语义问题，不是风格问题。 */
+.map-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-control);
+}
+
+.map-item:hover {
+  background: var(--color-hover);
+}
+
+/* 当前正打开的那张：底色 + 左侧一道 2px 竖条。只换底色不够——hover 也是底色，
+ * 两者在扫视时会混。 */
+.map-item[aria-current='true'] {
+  background: var(--color-accent-wash);
+}
+
+.map-item[aria-current='true']::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 5px;
+  bottom: 5px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--color-accent-deep);
+}
+
+.map-open {
+  min-width: 0;
+  flex: 1;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.map-open .name {
+  display: block;
+  overflow: hidden;
+  font-size: var(--text-xs);
+  color: var(--color-ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-open .meta {
+  display: block;
+  margin-top: 1px;
+  font-size: var(--text-2xs);
+  color: var(--color-ink-mute);
+}
+
+/* 删除：默认不显示，hover 或键盘聚焦时才出现。一屏十几行、行行末尾一个"删除"，
+ * 读起来像一张需要逐条处理的待办清单。但 `:focus-visible` 必须一起打开——只认
+ * hover 就等于键盘用户没有这个功能。 */
+.map-item .del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-ink-mute);
+  opacity: 0;
+  cursor: pointer;
+}
+
+.map-item:hover .del,
+.map-item .del:focus-visible {
+  opacity: 1;
+}
+
+.map-item .del:hover {
+  background: rgb(185 28 28 / 0.1);
+  color: var(--color-danger);
+}
+
+.map-item .del svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+}
+
+/* 删除确认：整行换成一条说明，而不是弹窗。弹窗要遮住整个应用来解释"删掉这一张
+ * 会怎样"，而这是一件只影响一行的事。 */
+.map-confirm {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 8px 4px;
+  padding: 6px 8px;
+  border: 1px solid rgb(185 28 28 / 0.24);
+  border-radius: var(--radius-control);
+  background: rgb(185 28 28 / 0.05);
+  font-size: var(--text-2xs);
+  color: var(--color-danger);
+}
+
+.map-confirm p {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  line-height: 1.45;
+}
+
+.map-confirm button {
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid rgb(185 28 28 / 0.3);
+  border-radius: 5px;
+  background: var(--color-white);
+  font-size: var(--text-2xs);
+  color: var(--color-danger);
+  cursor: pointer;
+}
+
+.map-confirm button.is-danger {
+  border-color: transparent;
+  background: var(--color-danger);
+  color: var(--color-white);
+}
+
+.map-confirm button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* —— 空态 ——
+ * 不写"这里空空如也"，写它什么时候会有东西——用户唯一能据此行动的信息。 */
+.seg-empty {
+  margin: 0;
+  padding: 6px 16px 12px;
+  font-size: var(--text-2xs);
+  line-height: 1.6;
+  color: var(--color-ink-mute);
+}
+
+/* —— 脚 ——
+ * 常驻、不随体滚。装的是"这一屏里随时可能要点、且与列表无关"的两件事：本机空间、
+ * 更多操作。列表滚到第四十张时，"还剩多少空间""导出在哪"必须还在同一个位置；
+ * 跟着滚走的按钮等于每次都要重新找一遍。 */
+.drawer-foot {
+  flex: none;
+  border-top: 1px solid var(--color-line);
+  padding: 10px 16px 12px;
+}
+
+.usage {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: var(--text-2xs);
+  color: var(--color-ink-mute);
+}
+
+.usage .num {
+  color: var(--color-ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage .manage {
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: var(--text-2xs);
+  color: var(--color-accent-deep);
+  cursor: pointer;
+}
+
+/* 进度条：4px、圆角、底槽用 `--color-line`。它不是为了好看——3.5M 的预算，用户
+ * 看着"1.2 MB"没有尺度感，看着一根走到 35% 的条才有。 */
+.usage-bar {
+  position: relative;
+  height: 4px;
+  margin-top: 6px;
+  border-radius: 2px;
+  background: var(--color-line);
+  overflow: hidden;
+}
+
+.usage-bar span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 2px;
+  background: var(--color-accent);
+}
+
+.usage.is-warn .num,
+.usage.is-warn .manage {
+  color: var(--color-warn);
+}
+
+/* 进度条是 `.usage` 的**兄弟**，不是子元素——第一版把这条写成 `.usage.is-warn
+ * .usage-bar span`，于是 97% 时文字变橙、条还是满格绿，截图上一眼就露了。 */
+.usage.is-warn + .usage-bar span {
+  background: var(--color-warn);
+}
+
+/* 四颗一行是硬要求：320 宽的抽屉里 16+16 内边距之下只剩 288，四颗带图标的按钮
+ * 按 8px 内边距算出来 305，第二排只剩「偏好」一颗挂着——那不像"更多操作"，
+ * 像排错了。内边距收到 6、间距收到 3 之后是 282，正好是一行。 */
+.more-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  margin-top: 10px;
+}
+
+.more-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 6px;
+  background: var(--color-white);
+  font-size: var(--text-2xs);
+  color: var(--color-ink-soft);
+  cursor: pointer;
+}
+
+/* 图标比文字淡一档：四颗按钮排成一行、图标与文字同色时，整行看起来像四个词，
+ * 图标就没有起"这是动作类型"的作用。 */
+.more-btn .ico {
+  color: var(--color-ink-mute);
+}
+
+.more-btn:hover .ico {
+  color: var(--color-ink-soft);
+}
+
+.more-btn:hover {
+  border-color: var(--color-line-strong);
+  background: var(--color-hover);
+  color: var(--color-ink);
+}
+
+.more-btn:disabled {
+  color: #94a3b8;
+  cursor: default;
+}
+
+.more-btn:disabled .ico {
+  color: #94a3b8;
+}
+
+.more-btn:disabled:hover {
+  border-color: var(--color-line-strong);
+  background: var(--color-white);
+}
+
+/* 第二排的"次一级动作"（保存 / 新建 / 演示示例 / 节点详情）。
+ * 它们在第一排四颗里是**并列动作**，混进去会把"这台机器上有什么"与"对这张图做什么"
+ * 摊成同一行；写成无边框小字，读起来是"还有这些"，不是"还有四个按钮"。 */
+.more-link {
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  font-size: var(--text-2xs);
+  color: var(--color-ink-mute);
+  cursor: pointer;
+}
+
+.more-link:hover {
+  background: var(--color-hover);
+  color: var(--color-ink);
+}
+
+.more-link:disabled {
+  color: #94a3b8;
+  cursor: default;
+}
+
+.more-link:disabled:hover {
+  background: transparent;
+}
+
+/* 第二排里的「节点详情」是个开关：`is-on` 与右抽屉头那颗同样是"已打开"的信号。 */
+.more-link.is-on {
+  background: var(--color-accent-wash);
+  color: var(--color-accent-deep);
+}
+
+.more-link.is-on:hover {
+  background: var(--color-accent-wash);
+  color: var(--color-accent-deep);
+}
+
+/* 账号段的删除：文字，不是图标。
+ * 本机那一行已经用了一个垃圾桶图标，两行都摆图标时，读者要先读 aria-label 才知道
+ * 自己点的是"从这台设备上删"还是"从服务器上删"——文字是唯一能立刻分开的维度。 */
+.map-del-text {
+  flex: none;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  font-size: var(--text-2xs);
+  color: var(--color-ink-mute);
+  opacity: 0;
+  cursor: pointer;
+}
+
+.map-item:hover .map-del-text,
+.map-item .map-del-text:focus-visible {
+  opacity: 1;
+}
+
+.map-del-text:hover {
+  background: rgb(185 28 28 / 0.1);
+  color: var(--color-danger);
+}
+
+/* 账号是低频动作（一次会话点不到一次），在抽屉里收成一折。展开才看见登录/注册
+ * 表单——它常驻展开时，一屏 320 宽里那句"登录后导图保存到自己名下"会和历史上
+ * 那两段抢注意力，而用户此刻要做的是打开一张图。 */
+.account-fold {
+  margin-top: 10px;
+  border-top: 1px solid var(--color-line);
+  padding-top: 8px;
+}
+
+.account-fold > summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-2xs);
+  color: var(--color-ink-mute);
+  cursor: pointer;
+  list-style: none;
+}
+
+.account-fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.account-fold > summary::before {
+  content: '';
+  width: 0;
+  height: 0;
+  border-left: 3.5px solid currentColor;
+  border-top: 3.5px solid transparent;
+  border-bottom: 3.5px solid transparent;
+  transition: transform 120ms ease;
+}
+
+.account-fold[open] > summary::before {
+  transform: rotate(90deg) translateX(1px);
+}
+
+.account-fold > summary:hover {
+  color: var(--color-ink);
+}
+
+/* 折的标签比右边那句状态深一档：一深一浅两段同色的灰字，读者会读成一句被折行
+ * 的长句（"账号 登录后导图存到自己名下"），而不是"标签 + 当前值"。 */
+.account-fold > summary .fold-label {
+  flex: none;
+  font-weight: 500;
+  color: var(--color-ink-soft);
+}
+
+/* 窄屏（<900）抽屉整宽：320 的抽屉放在 390 的屏上剩 70px，什么也干不了。整宽之后
+ * 它就是一页，关掉才是回到画布。这条与右抽屉不同——右抽屉窄屏是整屏覆盖，
+ * 由 `MessageFab` 那边管。 */
+@media (max-width: 899px) {
+  .app-drawer--left {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .account-fold > summary::before {
+    transition: none;
+  }
+}
