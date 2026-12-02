@@ -47,6 +47,7 @@ import type {
   WhoAmI,
 } from './types';
 import type { EditEvent } from '../mindmap/edit-log';
+import type { components } from './schema';
 
 /** 后端错误体现在只返回 detail；契约 v2 会带 code/request_id，这里先兼容两种。 */
 interface ErrorBody {
@@ -117,11 +118,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 /**
  * 后端自己报的版本。线上由 `deploy/install.sh` 写进 `MINDMAP_VERSION`，
  * 本机跑源码时是 `dev`——页面标题旁显示它，用来确认域名上跑的是哪一次部署。
+ *
+ * **这个类型不再手写**：它由 `schema.d.ts` 从 `backend/openapi.json` 生成
+ * （`npm run gen:api`）。手写镜像的失效方式是静默的——后端改了字段名，两份东西
+ * 谁也不红，前端拿到 `undefined` 后在界面上显示空白。`asr_local` 那三个取值
+ * 之所以要能分开（`off` / `ready` / `missing_dependency`），理由见
+ * `app/contracts/health.py`。
  */
-export interface Health {
-  status: string;
-  version: string;
-}
+export type Health = components['schemas']['Health'];
 
 export function getHealth(): Promise<Health> {
   return request<Health>('/health');
@@ -630,8 +634,52 @@ export async function repairOptimization(content: DiagramContent): Promise<Repai
  *
  * `.md` / `.adoc` 现在走文本直通（0.6 ms），不受这条线影响；它保护的是真会慢的
  * 那几档（docx/pdf/扫描件）。
+ *
+ * **音频不走这条线**，见 `audioTimeoutMs`：录音时长没有上限，固定的 180 秒会把
+ * 十分钟的会议录音截断在半路。
  */
 export const UPLOAD_TIMEOUT_MS = 180_000;
+
+/**
+ * 音频超时的固定部分。**这是后端预算的镜像，不是自己定的一档**：
+ *
+ * 后端 `asr_local.py` 的一次上传最坏要花 `READY_TIMEOUT(60s)`（冷加载子进程）
+ * `+ LANES_MAX(2) × BASE_TIMEOUT(60s)`（`_request` 的等待上限，每个车道各一份）
+ * 再加按秒的部分。前端比它窄 = "后端还在算、前端已经 abort"，用户看到的是
+ * "转写成功但上传失败"，而服务端那次 CPU 已经白花了。
+ */
+export const AUDIO_TIMEOUT_BASE_MS = 60_000 + 2 * 60_000;
+
+/**
+ * 音频超时里按秒计的部分。**按本地 ASR 在最坏情况下的 RTF 取**。
+ *
+ * 2C2G 真机实测（`docs/ASR-2C2G-FEASIBILITY.md`）：空载 RTF 0.116，一个核被别的
+ * 进程占满时 0.308。取 0.5 留 1.6 倍余量——超时宁宽勿窄，因为窄了的表现是"转写
+ * 成功但用户看到失败"，那种失败还会让已经花掉的几分钟 CPU 白费。
+ *
+ * `× 2` 是车道数：双声道走"两路同时在说话"那条支时，后端是**顺序**跑两趟
+ * （`asr_local.py` 的 `for lane in lanes`），两趟各拿一份按秒预算，不是均摊。
+ */
+export const AUDIO_TIMEOUT_PER_SECOND_MS = 500 * 2;
+
+/**
+ * 录音时长未知时的兜底（毫秒）。10 分钟 = 前端 `HARD_LIMIT_SECONDS` 的上限。
+ * 拿不到 duration 时按上限算，宁可多等也不能截断。
+ */
+export const AUDIO_TIMEOUT_UNKNOWN_MS = AUDIO_TIMEOUT_BASE_MS + 600 * AUDIO_TIMEOUT_PER_SECOND_MS;
+
+/**
+ * 按录音时长算音频上传的超时。
+ *
+ * `durationSeconds` 为 `undefined` / 非法值时退回上限——**不要退回 180 秒**：
+ * 那个数对音频没有意义，它会让"录音越长越容易失败"，而失败长得像"解析出错"。
+ */
+export function audioTimeoutMs(durationSeconds?: number): number {
+  if (durationSeconds === undefined || !Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+    return AUDIO_TIMEOUT_UNKNOWN_MS;
+  }
+  return Math.ceil(AUDIO_TIMEOUT_BASE_MS + durationSeconds * AUDIO_TIMEOUT_PER_SECOND_MS);
+}
 
 /** 把两个信号合成一个：任一 abort 就 abort。`AbortSignal.any` 出了 ES2024，不指望。 */
 function anySignal(signals: Array<AbortSignal | undefined>): AbortSignal {

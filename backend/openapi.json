@@ -2611,13 +2611,16 @@
           "基础服务"
         ],
         "summary": "Health",
+        "description": "健康检查。`asr_local` 让\"开关开了但模型没装\"能一眼看出来。\n\n不加这个字段时，那种状态只能翻日志——而 `deploy/setup-python.sh` 在换\nPython 版本时会 `rm -rf` 重建 venv、只装 `requirements.txt`，**会静默丢掉\nsherpa-onnx**。用户看到的是\"开了开关，语音还是走云端\"或\"转写失败\"，\n两种情况在界面上长得一样。\n\n返回**契约模型**而不是裸 dict：`backend/openapi.json` 是前后端唯一形状来源，\n裸 dict 在这里的 schema 是 `{}`，`gen:api` 生成不出类型，前端只能手写一份\n镜像——后端改字段名时两边都不会红。",
         "operationId": "health_api_health_get",
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
               }
             }
           }
@@ -3158,6 +3161,16 @@
           "items"
         ],
         "title": "AliasPreview"
+      },
+      "AsrLocalState": {
+        "type": "string",
+        "enum": [
+          "off",
+          "ready",
+          "missing_dependency"
+        ],
+        "title": "AsrLocalState",
+        "description": "本地语音转写的三态。\n\n只有三种取值是**有意的**：`off` 与 `missing_dependency` 必须能分开——前者是\n\"没开\"，后者是\"开了但装坏了\"，修法完全不同（改环境变量 vs 重装依赖/下模型）。\n把两者并成一个 `not_ready` 会让\"装了没生效\"重新变成只能翻日志的事。"
       },
       "AudioSentence": {
         "properties": {
@@ -4557,6 +4570,32 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "Health": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "进程存活即 `ok`；不探测数据库与外部服务"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "description": "后端版本号，来自 `app.version`"
+          },
+          "asr_local": {
+            "$ref": "#/components/schemas/AsrLocalState",
+            "description": "本地 ASR：`off` 开关关 / `ready` 依赖与模型都在 / `missing_dependency` 开关开但缺东西（日志里带具体缺什么）"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "version",
+          "asr_local"
+        ],
+        "title": "Health"
       },
       "ImportResponse": {
         "properties": {

@@ -8,6 +8,7 @@ from app.agent.router import router as agent_router
 from app.auth.gate import GateMiddleware
 from app.auth.identity import IdentityMiddleware
 from app.auth.router import router as auth_router
+from app.contracts.health import AsrLocalState, Health
 from app.core.errors import register_error_handlers
 from app.export.router import router as export_router
 from app.importing.router import router as import_router
@@ -131,6 +132,23 @@ app.include_router(translate_router, prefix="/api")
 # 阶段轨迹由 agent 的 `stage` 事件覆盖。留两条平行出口只会让同一件事有两处真相。
 
 
-@app.get("/api/health", tags=["基础服务"])
-def health():
-    return {"status": "ok", "version": app.version}
+@app.get("/api/health", tags=["基础服务"], response_model=Health)
+def health() -> Health:
+    """健康检查。`asr_local` 让"开关开了但模型没装"能一眼看出来。
+
+    不加这个字段时，那种状态只能翻日志——而 `deploy/setup-python.sh` 在换
+    Python 版本时会 `rm -rf` 重建 venv、只装 `requirements.txt`，**会静默丢掉
+    sherpa-onnx**。用户看到的是"开了开关，语音还是走云端"或"转写失败"，
+    两种情况在界面上长得一样。
+
+    返回**契约模型**而不是裸 dict：`backend/openapi.json` 是前后端唯一形状来源，
+    裸 dict 在这里的 schema 是 `{}`，`gen:api` 生成不出类型，前端只能手写一份
+    镜像——后端改字段名时两边都不会红。
+    """
+    from app.ingestion import asr, asr_local
+
+    if not asr.local_enabled():
+        asr_state = AsrLocalState.off
+    else:
+        asr_state = AsrLocalState(asr_local.status())
+    return Health(status="ok", version=app.version, asr_local=asr_state)
