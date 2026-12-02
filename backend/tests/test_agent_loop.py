@@ -887,7 +887,11 @@ class SnapshotEmissionTest(unittest.TestCase):
         # 节点，所以只钉形状不钉条数。
         self.assertEqual(types[:2], ["stage", "tool_start"])
         self.assertEqual(types[-3:], ["tool_end", "snapshot", "done"])
-        self.assertEqual(set(types[2:-3]), {"node_grow"})
+        middle = events[2:-3]
+        self.assertEqual({event.type for event in middle} - {"stage"}, {"node_grow"})
+        # 工具里只多出定框架那一步的一对阶段帧
+        self.assertEqual([event.stage for event in middle if event.type == "stage"],
+                         ["skeleton", "skeleton"])
         self.assertEqual([event.seq for event in events], list(range(1, len(events) + 1)))
 
         labels = [event.label for event in events if event.type == "node_grow"]

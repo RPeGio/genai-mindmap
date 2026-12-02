@@ -976,6 +976,10 @@ class ThinkingEvent(_EventBase):
     `THINKING_TAIL_CHARS` 个字符（前端滚动拼接与显示都只取尾部一行）。刻意
     不发全文——几万字思考过程推到浏览器既占带宽，也会诱使人去读它，而读它
     不会让用户更快拿到图。
+
+    工具选择轮还有一种来源：模型这一轮**没有出 reasoning** 时（关掉思考强度的
+    那一档常见），它写在正文里的话也走这一帧——那是这一轮唯一的"它在动"的证据。
+    出过 reasoning 之后正文就不再转，工具内部那些调用（正文是 JSON）一律不转。
     """
 
     type: Literal["thinking"] = "thinking"

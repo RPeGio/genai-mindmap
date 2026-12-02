@@ -640,6 +640,13 @@ DETAIL_STAGE = "detail"
 # 文案由 `detail` 承载，这个标识只用于前端与日志。
 SECTION_SLICE_STAGE = "section_slice"
 
+# 整树生成里另外三段完整等待的 `stage` 帧标识：定一级分支（一次模型调用）、按支
+# 找证据、写整棵树的结构（实测最长的一段）。它们此前只有心跳——界面上分不清"在
+# 写"与"卡住"。帧形状与上面几个相同：开始一帧，结束一帧带数量。
+SKELETON_STAGE = "skeleton"
+BRANCH_RETRIEVAL_STAGE = "branch_retrieval"
+STRUCTURE_STAGE = "structure"
+
 # 一条引文的上限。与 `SourceRef.quote` 的 `max_length=300` 同源（那边是硬边界）：
 # 模型偶尔会抄一整段，超过 300 时**截断**而不是整条丢掉——截断留下的是真原文，
 # 丢掉留下的是零引用。提示词里写的也是这个数（`SECTION_SLICE_REF_RULES`）。
@@ -6695,6 +6702,16 @@ def _external_query(topic: str, short_sources: Sequence[Source]) -> str:
     return f"{base} {hint}".strip()
 
 
+def _search_stage_text(query: str) -> str:
+    """外部检索开始那一帧：带上这次拿去搜的词。
+
+    截断与抓取层同一条上限（`QUERY_MAX_CHARS`）——帧上写的是真拿去搜的那几个字，
+    不是截断之前的一整段。没有检索词时退回不带词的那句。
+    """
+    shown = (query or "").strip()[:external_knowledge.QUERY_MAX_CHARS]
+    return f"正在检索外部资料：{shown}" if shown else "正在检索外部资料…"
+
+
 def _external_source_names(sources: Sequence[Source]) -> str:
     """这批来源来自哪几个站，拼成"openalex、wikipedia"。
 
@@ -7445,8 +7462,9 @@ async def _intake(topic: str, ctx: RunContext) -> _Intake:
         # 检索期间界面上什么都不动，看起来像卡死（实测中位 4.3 秒、最坏 20 秒）。
         # 一帧"开始"、一帧"结束"，结束帧**一定带 count**（包括 0）：前端靠
         # "有没有这个字段"区分开始与结束，`0` 与"还没结束"必须分得开。
-        await _emit_stage(ctx, EXTERNAL_SEARCH_STAGE, "正在检索外部资料…")
-        external = await _external_sources(_external_query(topic, short_material), ctx)
+        query = _external_query(topic, short_material)
+        await _emit_stage(ctx, EXTERNAL_SEARCH_STAGE, _search_stage_text(query))
+        external = await _external_sources(query, ctx)
         await _emit_stage(
             ctx, EXTERNAL_SEARCH_STAGE, _external_stage_text(external),
             count=len(external.sources),
@@ -10284,7 +10302,7 @@ async def _slice_structure(
 #
 # "未证实"是个状态，不是待删项：删是不可逆的，而"小众但正确"与"模型编的"在"搜不到"
 # 这个结果上长得一模一样。
-VERIFY_STAGE_DETAIL = "正在用一次联网搜索核对这棵树…"
+VERIFY_STAGE_DETAIL = "正在用一次联网搜索核对这棵树"
 
 # `ContentBase.source_usage` 的 `max_length`。与契约同值：多写一条就是 422，而报错
 # 指向的是"来源太多"，与真正的原因（这一步并了几篇进来）隔了三层。
@@ -10328,10 +10346,11 @@ async def _verify_after_generate(
                      "树本身不受影响"),
         ))
         return None
-    await _emit_stage(ctx, EXTERNAL_SEARCH_STAGE, VERIFY_STAGE_DETAIL)
-
     # 一次检索：query 由 `verify.build_query` 拼（标题 + 一级分支，去重截断）。
     query = verify_step.build_query(content)
+    # 一次检索：query 由 `verify.build_query` 拼（标题 + 一级分支，去重截断）。
+    query = verify_step.build_query(content)
+    await _emit_stage(ctx, EXTERNAL_SEARCH_STAGE, f"{VERIFY_STAGE_DETAIL}：{query}")
     search_started = time.perf_counter()
     try:
         hits = await asyncio.to_thread(verify_step.search_articles, query)
@@ -10903,6 +10922,7 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
                 f"\n这次的一级分支**就是这份材料的 {len(slice_chapters)} 章**："
                 "一条分支对应一章，顺序按材料里的顺序，标题照抄章节标题，不增不减。"
             )
+        await _emit_stage(ctx, SKELETON_STAGE, "正在定一级分支…")
         try:
             raw_plan = await _chat(
                 ctx,
@@ -10972,6 +10992,8 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
         if not prefs.icons_enabled():
             plan = _strip_plan_icons(plan)
         titles = [branch.label for branch in plan.flat]
+        await _emit_stage(ctx, SKELETON_STAGE,
+                          f"已定 {len(titles)} 个一级分支", count=len(titles))
         # **只在按章切时报"条数不对"**：那条路要求"一条分支 = 一章"，少一条就有一章
         # 没有支（那一章的覆盖率恒为 0），那是结构约定，不是配额。其余情况一律不报——
         # 已经没有任何地方在要求一个条数了，没有期望就没有落差（以前那条诊断比对的是
@@ -11015,6 +11037,9 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
     retrieval_seconds = 0.0
     if sources and not full_text:
         retrieval_started = time.perf_counter()
+        if titles:
+            await _emit_stage(ctx, BRANCH_RETRIEVAL_STAGE,
+                              f"正在给 {len(titles)} 个分支找证据…")
         # 两段式**不做 query 扩展**：`plan_branches` 的价值在于"骨架标题是模型臆造的
         # 通用词，让模型再猜两条同义问法"（见 `_expand_branches`），而两段式的 query
         # 是材料里真实出现过的实体名——再花一次模型调用把真词换成猜的词，方向是反的。
@@ -11035,6 +11060,10 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
                 # "这条引用落在可见的父块里吗"。少记一条，模型照它抄的引用就会
                 # 被判成编的（与 `_rag` / `_generate_deep` 记的是同一份东西）。
                 ctx.record_evidence(evidence.spans)
+        if titles:
+            found = sum(1 for item in evidences if item is not None)
+            await _emit_stage(ctx, BRANCH_RETRIEVAL_STAGE,
+                              f"{found}/{len(titles)} 个分支找到了证据", count=found)
     with_evidence = sum(1 for item in evidences if item is not None)
 
     # ---- 第三步：一次写完 ------------------------------------------------------
@@ -11304,6 +11333,7 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
         if ctx.emit is not None:
             stream_kwargs["on_delta"] = _GenerateGrowStream(ctx).feed
         structure_started = time.perf_counter()
+        await _emit_stage(ctx, STRUCTURE_STAGE, "正在写整棵树的结构…")
         try:
             raw = await _chat(ctx, system, user, max_tokens=_max_tokens(ctx), **stream_kwargs)
         except GenerationError as exc:
@@ -11407,6 +11437,10 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
     # `_validate` 那一步就被整棵树拒掉（`invalid_map`），走不到这里——这也说明
     # "存不下"从来是契约在管的事，`INITIAL_MAX_NODES` 从头到尾只是可读性口味。
     tree_nodes = _count_nodes(content.root)
+    if not slice_chapters:
+        # 按章切那条路有自己的结束帧（"已写完 X/N 章的子树"），这里只收自己那一帧。
+        await _emit_stage(ctx, STRUCTURE_STAGE,
+                          f"结构写完，共 {tree_nodes} 个节点", count=tree_nodes)
     if tree_nodes > initial_nodes:
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.info, code="TREE_OVER_READABILITY",
@@ -12652,6 +12686,7 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
     # `test_mixed_skeleton.py::test_both_generation_paths_compose_the_same_skeleton` 钉着）。
     if sources:
         plan_system += MATERIAL_AS_OBJECT_RULES
+    await _emit_stage(ctx, SKELETON_STAGE, "正在定一级分支…")
     try:
         raw_plan = await ask_model(
             plan_system,
@@ -12666,6 +12701,8 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
         return _fail("generation_failed", f"骨架生成失败：{exc}")
 
     branches = _skeleton_branches(raw_plan) or list(_skeleton_plan(raw_plan).flat)
+    await _emit_stage(ctx, SKELETON_STAGE,
+                      f"已定 {len(branches)} 个一级分支", count=len(branches))
     # 为什么这里也要收 `groups` 形状：这条路（分片）**不发两级骨架的提示词**
     # （`_group_plan_rules` 只在 `_generate` 里拼），所以正常情况下它只会看到扁平的
     # `branches`。但"模型自己给了一个 groups 响应"并不该让整次生成失败——把它压成
