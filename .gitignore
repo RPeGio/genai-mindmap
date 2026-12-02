@@ -108,4 +108,6 @@ backend/scripts/_*.json
 
 # ruff 的缓存目录（`python -m ruff check .` 在 backend/ 下生成）
 .ruff_cache/
-
+# 汇报 PPT 的渲染预览（PowerPoint COM 导出，只用于自查，不入库）
+docs/_preview/
+docs/_preview-full/
