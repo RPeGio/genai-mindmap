@@ -10217,13 +10217,15 @@ async def _slice_structure(
     subtrees = await asyncio.gather(
         *(run(position, chapter) for position, (chapter, _) in enumerate(aligned)))
     report["seconds"] = round(time.perf_counter() - started, 3)
+    # 三个口径必须是一个口径：`calls` 是**真的调了几次模型**（跳过的章没调），
+    # 所以它同时是"该写的章数"（分母）与 `count`（前端据此知道这一段收尾了）。
+    # 以前 detail 的分子减 `failed`、分母用全章数、`count` 用 `calls`，三个数
+    # 各说各的：4 章、1 章失败、1 章跳过时读出来像"写完了 3/4"，而实际只该写 3 章。
     report["calls"] = len(chapters) - report["skipped"]
-    # 结束帧与开始帧配对（`_emit_stage` 的既有约定，第三段与外部检索都是这么做的）：
-    # 只在开始那一帧，界面会把"正在按 12 章分别写结构"一直挂到第三段开始。
+    done = report["calls"]
     await _emit_stage(
         ctx, SECTION_SLICE_STAGE,
-        f"已写完 {len(subtrees) - len(report['failed']) - report['skipped']}"
-        f"/{len(chapters)} 章的子树", count=report["calls"])
+        f"已写完 {done - len(report['failed'])}/{done} 章的子树", count=done)
 
     children: list[dict[str, Any]] = []
     for (chapter, branch), subtree in zip(aligned, subtrees):
@@ -10346,8 +10348,6 @@ async def _verify_after_generate(
                      "树本身不受影响"),
         ))
         return None
-    # 一次检索：query 由 `verify.build_query` 拼（标题 + 一级分支，去重截断）。
-    query = verify_step.build_query(content)
     # 一次检索：query 由 `verify.build_query` 拼（标题 + 一级分支，去重截断）。
     query = verify_step.build_query(content)
     await _emit_stage(ctx, EXTERNAL_SEARCH_STAGE, f"{VERIFY_STAGE_DETAIL}：{query}")

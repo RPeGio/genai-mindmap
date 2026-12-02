@@ -5423,7 +5423,10 @@ export const useMindMapStore = defineStore('mindmap', () => {
         waitedMs.value = 0;
         switch (event.type) {
           case 'stage':
-            stageText.value = event.detail || event.stage;
+            // `model_facing` 的那几句是发给模型的指令与排障信息（「演示模式，不调用
+            // 模型」「到 16 次会停止这次运行」），原样搬到提示行就是把内部话术说给
+            // 用户听。步骤行那边也不念原文，只显示"思考中"。
+            if (!event.model_facing) stageText.value = event.detail || event.stage;
             break;
           case 'sources':
             // 后端刚把材料写进知识库，临时 id 已被换成持久 id。不换的话这张图里
@@ -5574,6 +5577,9 @@ export const useMindMapStore = defineStore('mindmap', () => {
         // 断流/异常退出时同理：这一轮已经结束，别再留着"模型正在思考"。
         waitedMs.value = 0;
         thinkingTail.value = '';
+        // 步骤行是"这一轮此刻在做哪一步"，不是历史：留着它，下一轮从"生成导图"
+        // 起步，或者换图后还挂着上一张图的最后一步。
+        runStep.value = initialRunStep();
       }
     }
   }

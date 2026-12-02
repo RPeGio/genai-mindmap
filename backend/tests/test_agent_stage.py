@@ -226,8 +226,25 @@ def test_stage_frame_assigns_seq_only_after_validation():
         {"type": "stage", "stage": "x", "count": True}, seq) is None         # bool 不是 count
     assert agent_service._stage_frame(
         {"type": "stage", "stage": "x", "count": -1}, seq) is None           # 负数
+    # `model_facing` 只认真正的布尔：字符串 "false" 是真值，放进去会把给用户看的
+    # 帧标成"说给模型听"，用户就再也看不到这条进度了——而且没人会收到报错。
+    assert agent_service._stage_frame(
+        {"type": "stage", "stage": "x", "model_facing": "false"}, seq) is None
+    assert agent_service._stage_frame(
+        {"type": "stage", "stage": "x", "model_facing": 1}, seq) is None
     event = agent_service._stage_frame({"type": "stage", "stage": "x"}, seq)
     assert isinstance(event, StageEvent) and event.seq == 1
+
+
+def test_stage_frame_carries_model_facing():
+    """`model_facing` 透传到帧上：前端靠这个位决定念不念 `detail`。"""
+    seq = _seq()
+    facing = agent_service._stage_frame(
+        {"type": "stage", "stage": "no_progress", "detail": "…", "model_facing": True}, seq)
+    plain = agent_service._stage_frame({"type": "stage", "stage": "skeleton"}, seq)
+
+    assert isinstance(facing, StageEvent) and facing.model_facing is True
+    assert isinstance(plain, StageEvent) and plain.model_facing is None
 
 
 def test_tool_frame_dispatches_both_kinds():
@@ -250,6 +267,17 @@ def test_stage_frame_is_encoded_on_the_existing_envelope():
     assert payload == {"seq": 1, "type": "stage", "stage": "external_search",
                        "detail": "正在检索外部资料…"}
     assert "count" not in payload
+
+
+def test_model_facing_frame_encodes_the_flag_but_not_an_absent_one():
+    """`model_facing=True` 要进线上帧；缺席时整条键不出现（旧客户端不认它也不炸）。"""
+    facing = json.loads(encode_event(
+        StageEvent(seq=1, stage="no_progress", detail="…", model_facing=True))[6:].strip())
+    plain = json.loads(encode_event(
+        StageEvent(seq=2, stage="skeleton", detail="…"))[6:].strip())
+
+    assert facing["model_facing"] is True
+    assert "model_facing" not in plain
 
 
 # ---------------------------------------------------------------- 4 端到端时序

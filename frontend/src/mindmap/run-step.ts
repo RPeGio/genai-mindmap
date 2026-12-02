@@ -29,6 +29,14 @@ export interface RunStepState {
   insideTool: boolean;
   /** 这次工具调用里已经长出几个节点（`node_grow`）。0 = 还没长。 */
   grown: number;
+  /**
+   * 最近一帧带 `count`：那件事已经收尾，`count` 就是它的条数结果。
+   *
+   * 开始帧不带这个键、结束帧带（`0` 也算带），所以这里读的是**有没有**而不是值。
+   * 它只影响一件事：收尾之后不再追加"已等 N 秒"——一件事已经做完了，界面却还在
+   * 说"等"，那是把两帧搞混了。
+   */
+  settled: boolean;
 }
 
 export function initialRunStep(): RunStepState {
@@ -39,6 +47,7 @@ export function initialRunStep(): RunStepState {
     tone: 'thinking',
     insideTool: false,
     grown: 0,
+    settled: false,
   };
 }
 
@@ -52,8 +61,14 @@ const STAGE_LABELS: Record<string, string> = {
   detail: '写说明',
 };
 
-/** 循环层发给模型的阶段帧：`detail` 是给模型的指令，不给用户看。 */
-const MODEL_FACING_STAGES = new Set(['准备', 'audit_pending']);
+/**
+ * `model_facing` 的帧（`stage` 带 `model_facing: true`）：`detail` 是发给模型的
+ * 指令或排障信息，不给用户看。
+ *
+ * 判据在**帧上**，不在这里再列一张阶段名单：名单是第二份真相，后端每加一个阶段
+ * 就多一处要记得同步——`no_progress` 与 `demo` 当初就是这么漏掉的，用户于是读到
+ * 了「到 16 次会停止这次运行」和「演示模式，不调用模型」。
+ */
 
 /** 工具参数里最能说明"这次在做什么"的几个键，按优先级排。 */
 const ARG_KEYS = ['query', 'topic', 'label', 'title'];
@@ -89,8 +104,8 @@ export function applyRunStep(state: RunStepState, event: AgentEvent): RunStepSta
     case 'thinking':
       // 工具里的思考帧不换步骤名：模型是在定框架时想的，步骤名留着比换成"思考中"有用。
       return state.insideTool
-        ? { ...state, streaming: true }
-        : { ...state, label: '思考中', detail: '', streaming: true, tone: 'thinking' };
+        ? { ...state, streaming: true, settled: false }
+        : { ...state, label: '思考中', detail: '', streaming: true, tone: 'thinking', settled: false };
     case 'tool_start':
       return {
         label: agentToolName(event.name),
@@ -99,24 +114,36 @@ export function applyRunStep(state: RunStepState, event: AgentEvent): RunStepSta
         tone: 'tool',
         insideTool: true,
         grown: 0,
+        settled: false,
       };
     case 'stage': {
-      if (MODEL_FACING_STAGES.has(event.stage)) {
+      if (event.model_facing) {
         return state.insideTool
           ? state
           : { ...state, label: '思考中', detail: '', streaming: false, tone: 'thinking' };
       }
       const label = STAGE_LABELS[event.stage] ?? (state.insideTool ? state.label : '思考中');
-      return { ...state, label, detail: event.detail || event.stage, streaming: false, tone: 'tool' };
+      return {
+        ...state,
+        label,
+        detail: event.detail || event.stage,
+        streaming: false,
+        tone: 'tool',
+        settled: event.count != null,
+      };
     }
     case 'node_grow': {
       // 生长帧比阶段说明具体：结构那一次要写几分钟，数字在动就说明它在写。
+      // 文案只说"已写出 N 个"——`grown` 是这一路本地数的，不是整棵树的总数。
       const grown = state.grown + 1;
-      return { ...state, grown, detail: `已写出 ${grown} 个节点`, streaming: false };
+      return { ...state, grown, detail: `已写出 ${grown} 个`, streaming: false };
     }
     case 'tool_end':
       // 工具一结束，循环就回去问模型下一步，这一行跟着回到"思考中"。
-      return { label: '思考中', detail: '', streaming: false, tone: 'thinking', insideTool: false, grown: 0 };
+      return {
+        label: '思考中', detail: '', streaming: false, tone: 'thinking',
+        insideTool: false, grown: 0, settled: false,
+      };
     default:
       return state;
   }
@@ -134,13 +161,17 @@ export interface RunStepLine {
  *
  * 思考尾巴只在模型还在吐字时显示：静默之后它是半截旧话，退回这一步的说明。
  * 等待中的行在文字后面追加"已等 N 秒"；没有别的文字时只显示这一句。
+ *
+ * 「完成」的行不追加：结束帧带 `count`（`settled`），那件事已经交出结果了，再挂
+ * 一句"已等 20 秒"会把"做完了"读成"卡住了"。开始帧与结束帧共用同一个阶段名，
+ * 前端只能靠这个键分开——`count` 的 `0` 也是有效结果（"一条都没搜到"）。
  */
 export function runStepLine(
   step: RunStepState,
   streamTail: string,
   waitedMs: number,
 ): RunStepLine {
-  const waiting = waitedMs >= SILENT_HINT_SECONDS;
+  const waiting = waitedMs >= SILENT_HINT_SECONDS && !step.settled;
   const body = step.streaming && !waiting && streamTail ? streamTail : step.detail;
   const waited = waiting ? `已等 ${waitedMs} 秒` : '';
   return {

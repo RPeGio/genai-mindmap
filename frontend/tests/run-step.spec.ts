@@ -76,13 +76,28 @@ describe('步骤行：把事件折成"此刻在做哪一步"', () => {
     expect(step.detail).toBe('brand_new_stage');
   });
 
-  it('说给模型听的阶段帧不显示原文', () => {
-    for (const stage of ['准备', 'audit_pending']) {
-      const step = feed([ev({ type: 'stage', seq: 1, stage, detail: 'create 意图，9 个工具可用' })]);
+  it('说给模型听的阶段帧不显示原文：判据是帧上的 model_facing，不是阶段名', () => {
+    // `no_progress` 与 `demo` 曾经因为不在前端那张阶段名单里，把「到 16 次会停止
+    // 这次运行」「演示模式，不调用模型」原样念给了用户。现在后端在这类帧上打
+    // `model_facing`，前端只认这个位——加新阶段不需要再动前端。
+    for (const stage of ['准备', 'audit_pending', 'no_progress', 'demo']) {
+      const step = feed([ev({
+        type: 'stage', seq: 1, stage, detail: 'create 意图，9 个工具可用', model_facing: true,
+      })]);
 
       expect(step.label).toBe('思考中');
       expect(step.detail).toBe('');
     }
+  });
+
+  it('工具里收到 model_facing 帧：整行留在当前步骤，不退回"思考中"', () => {
+    const step = feed([
+      GENERATE,
+      ev({ type: 'stage', seq: 3, stage: 'no_progress', detail: '连续 8 次没有改动导图', model_facing: true }),
+    ]);
+
+    expect(step.label).toBe('生成导图');
+    expect(step.detail).toBe('机器学习');
   });
 
   it('节点生长帧让数字往上走，每次工具调用重新计数', () => {
@@ -94,7 +109,7 @@ describe('步骤行：把事件折成"此刻在做哪一步"', () => {
       type: 'tool_end', seq: 5, call_id: 'c1', name: 'mindmap_generate', ok: true,
     }), ev({ type: 'tool_start', seq: 6, call_id: 'c2', name: 'node_expand', args_summary: {} })]);
 
-    expect(grown.detail).toBe('已写出 2 个节点');
+    expect(grown.detail).toBe('已写出 2 个');
     expect(again.grown).toBe(0);
   });
 
@@ -140,6 +155,35 @@ describe('步骤行：此刻显示什么', () => {
     const step = feed([GENERATE, ev({ type: 'stage', seq: 3, stage: 'skeleton', detail: '正在定一级分支…' })]);
 
     expect(runStepLine(step, '', SILENT_HINT_SECONDS - 1).text).toBe('正在定一级分支…');
+  });
+
+  it('带 count 的收尾帧不再追加"已等"：那件事已经交出结果了', () => {
+    // 开始帧与结束帧共用同一个阶段名，前端只能靠 `count` 有没有值分开。
+    const started = feed([ev({ type: 'stage', seq: 1, stage: 'external_search', detail: '正在联网核对…' })]);
+    const settled = feed([ev({
+      type: 'stage', seq: 1, stage: 'external_search', detail: '3 条命中', count: 3,
+    })]);
+
+    expect(runStepLine(started, '', 12).text).toBe('正在联网核对… · 已等 12 秒');
+    expect(runStepLine(settled, '', 12).text).toBe('3 条命中');
+  });
+
+  it('count 为 0 也算收尾：一条没搜到是正经结论，不是在等', () => {
+    const step = feed([ev({
+      type: 'stage', seq: 1, stage: 'external_search', detail: '一条都没搜到', count: 0,
+    })]);
+
+    expect(step.settled).toBe(true);
+    expect(runStepLine(step, '', 12).text).toBe('一条都没搜到');
+  });
+
+  it('下一帧开始/思考帧把"已收尾"复位', () => {
+    const settled = feed([ev({
+      type: 'stage', seq: 1, stage: 'external_search', detail: '3 条命中', count: 3,
+    })]);
+
+    expect(applyRunStep(settled, THINKING).settled).toBe(false);
+    expect(applyRunStep(settled, GENERATE).settled).toBe(false);
   });
 });
 

@@ -903,7 +903,10 @@ describe('静默提示', () => {
     return mount(App, { global: { plugins: [createPinia()] } });
   }
 
-  it('静默到 10 秒时把阶段文案换成「模型正在思考」，两句话不并存', async () => {
+  it('静默到 10 秒时阶段文案留着，"在等"只进步骤行', async () => {
+    // 判据曾经有两个落点，而且口径相反：提示行把阶段文案换成「模型正在思考，
+    // 已等 12 秒」，步骤行保留文案并追加同一句。同一次静默两种说法，其中一处
+    // 还把用户最想知道的进度顶掉了。现在提示行只说事实。
     const wrapper = panel();
     const store = useMindMapStore();
     store.busy = true;
@@ -914,9 +917,8 @@ describe('静默提示', () => {
 
     store.waitedMs = 12;
     await wrapper.vm.$nextTick();
-    expect(wrapper.text()).toContain('模型正在思考，已等 12 秒');
-    // 阶段文案被顶掉，不是两句叠在一起
-    expect(wrapper.text()).not.toContain('正在定框架');
+    expect(wrapper.text()).toContain('正在定框架');
+    expect(wrapper.text()).not.toContain('模型正在思考');
   });
 
   it('10 秒以内仍显示阶段文案，不额外加括号提示', async () => {
