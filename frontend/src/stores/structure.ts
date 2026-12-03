@@ -148,8 +148,7 @@ export const useStructureStore = defineStore('structure', () => {
     return {
       ...note,
       applicable: false,
-      blockedReason: `这一支下面还有 ${node.children.length} 个节点：删掉会丢内容，`
-        + '要合并请先把它下面的节点挪过去',
+      blockedReason: '请先移动子节点',
     };
   }
 
@@ -206,7 +205,7 @@ export const useStructureStore = defineStore('structure', () => {
       ran.value = true;
       checkedContent.value = content;
       withSuggestions.value = false;
-      error.value = '检查与建议现在只支持思维导图：后端的诊断只遍历树的根节点，鱼骨图与流程图还进不去。';
+      error.value = '暂仅支持思维导图';
       return 'unsupported';
     }
 
@@ -281,7 +280,7 @@ export const useStructureStore = defineStore('structure', () => {
       return false;
     }
     if (map.isContainerRootId(note.nodeId)) {
-      map.status = '这条建议指向的是中心主题 / 骨 / 阶段本身，不能删。';
+      map.status = '该节点不可删除';
       return false;
     }
     // 同一道闸门在动作这一层再判一次：按钮的显隐由 `visibleSuggestions` 决定，
@@ -383,7 +382,7 @@ export const useStructureStore = defineStore('structure', () => {
     const content = map.content;
     if (!content) return 'empty';
     if (!isTree(content)) {
-      error.value = '自动修复现在只支持思维导图：后端那三条规则读的是树的根节点。';
+      error.value = '暂仅支持思维导图';
       return 'unsupported';
     }
 
@@ -395,7 +394,7 @@ export const useStructureStore = defineStore('structure', () => {
       // 在途期间画布被换掉了：这份结果属于旧那棵树。与 `commitGenerated` 的冲突判定
       // 同一条判据（引用相等），只是这里不保留两棵树——修复可以再点一次。
       if (map.content !== content) {
-        error.value = '这张图在点了修复之后又改过，这次的结果没有应用。请重新检查再修。';
+        error.value = '图已变更，请重新检查';
         return 'stale';
       }
 
@@ -406,7 +405,7 @@ export const useStructureStore = defineStore('structure', () => {
         ran.value = true;
         checkedContent.value = content;
         map.status = result.skipped.length
-          ? `${result.skipped.length} 处没能自动修（超出契约上限或诊断过期）。`
+          ? `${result.skipped.length} 处未能修复`
           : '没有可以自动修的地方。';
         return 'none';
       }

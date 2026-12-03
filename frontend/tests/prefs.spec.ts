@@ -130,7 +130,7 @@ describe('预填：偏好决定初始值，用户的选择决定最终值', () =
 
     expect((wrapper.get('#thinking-model').element as HTMLSelectElement).value).toBe('feynman');
     // 用户必须看得出这个值不是他此刻选的
-    expect(wrapper.get('[data-test="intent-box"]').text()).toContain('来自偏好：流程图');
+    expect(wrapper.get('[data-test="intent-box"]').text()).toContain('*来自偏好');
   });
 
   it('请求体里带的是**界面上显示的那个值**，并标进 prefs_applied', async () => {
@@ -253,9 +253,9 @@ describe('偏好面板', () => {
       .toContain('2026-11-13');
     // 从没被任何运行报告过的那一条，如实写"尚未生效"
     expect(wrapper.get(`[data-test="pref-never-${THINKING_PREF_KEY}"]`).text())
-      .toContain('尚未生效');
+      .toContain('未生效');
     // 来源要能分辨：这条是用户同意过的系统建议
-    expect(text).toContain('系统建议（你已同意）');
+    expect(text).toContain('来自系统建议');
   });
 
   it('能改：点「改」写新值 → PUT 发出去', async () => {
@@ -288,8 +288,8 @@ describe('偏好面板', () => {
     stubBackend();
     const wrapper = mountApp();
     await vi.waitFor(() =>
-      expect(wrapper.get('[data-test="prefs-panel"]').text()).toContain('还没有任何偏好'));
-    expect(wrapper.get('[data-test="prefs-panel"]').text()).toContain('以后都这样');
+      expect(wrapper.get('[data-test="prefs-panel"]').text()).toContain('暂无偏好'));
+    expect(wrapper.get('[data-test="prefs-panel"]').text()).toContain('加一条');
   });
 });
 

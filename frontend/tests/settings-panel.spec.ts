@@ -299,7 +299,7 @@ describe('打开面板：读的是"当前生效值"，密钥只有打码值', ()
     const input = wrapper.get('[data-test="settings-api-key"]').element as HTMLInputElement;
     expect(input.type).toBe('password');
     expect(input.value).toBe('');
-    expect(input.getAttribute('placeholder')).toBe(`${MASKED}（留空＝不改）`);
+    expect(input.getAttribute('placeholder')).toBe('留空不改');
     // 最硬的一条：不管明文从哪条路径漏进来，这张断言都会抓到。
     expect(wrapper.html()).not.toContain(SECRET);
     expect(wrapper.html()).not.toContain('abcdefghijklmnop');
@@ -329,7 +329,7 @@ describe('打开面板：读的是"当前生效值"，密钥只有打码值', ()
     // 没 key 时不该出现"清除"按钮——点了也没东西可清。
     expect(has(wrapper, '[data-test="settings-clear-key"]')).toBe(false);
     // 三项不齐：右侧要给一句结论，而不是让人对着空表猜。
-    expect(wrapper.get(PANEL).text()).toContain('三项填齐后');
+    expect(wrapper.get(PANEL).text()).toContain('三项填齐即已配置');
   });
 
   it('地址换过之后，密钥那一栏要自己说清「重贴一次」，不能只显示「未设置」', async () => {
@@ -349,10 +349,10 @@ describe('打开面板：读的是"当前生效值"，密钥只有打码值', ()
     await openPanel(wrapper);
 
     const hint = wrapper.get('[data-test="settings-key-unbound"]').text();
-    expect(hint).toContain('重新粘贴');
-    expect(hint).toContain('旧地址');
+    expect(hint).toContain('地址已变更，请重填密钥');
+    expect(hint).toBe('地址已变更，请重填密钥');
     // 来源标签也得说这一档，而不是退回"未设置"。
-    expect(wrapper.get(PANEL).text()).toContain('地址换过，待重填');
+    expect(wrapper.get(PANEL).text()).toContain('待重填密钥');
     // 没有可清的密钥，所以"清除"按钮不该出现。
     expect(has(wrapper, '[data-test="settings-clear-key"]')).toBe(false);
   });
@@ -375,7 +375,7 @@ describe('打开面板：读的是"当前生效值"，密钥只有打码值', ()
     expect(hint.text()).toContain('/chat/completions');
     expect(hint.text()).toContain('请求格式');
     // 标签上写明兼容哪一种格式，这是唯一的护栏。
-    expect(wrapper.get(PANEL).text()).toContain('兼容 OpenAI 格式');
+    expect(wrapper.get(PANEL).text()).toContain('服务地址');
     // 提示属于地址框那个 label，位置对了才读得懂。
     expect(hint.element.closest('label')?.querySelector('[data-test="settings-base-url"]'))
       .not.toBeNull();
@@ -950,7 +950,7 @@ describe('store 与纯函数', () => {
   it('来源标签七档：saved / instance / public / free / env / unset / unbound', () => {
     expect(settingSourceLabel('saved')).toBe('我的设置');
     // 借用共享配置是独立一档：清掉自己那行会回到它，用户得知道这件事。
-    expect(settingSourceLabel('instance')).toBe('本站共享配置');
+    expect(settingSourceLabel('instance')).toBe('共享配置');
     // 公共免费密钥也只能自己一档：它是唯一一档"有次数上限"的来源，混进
     // `instance` 会让用户以为可以随便用。
     expect(settingSourceLabel('public')).toBe('本站免费额度');
@@ -960,13 +960,13 @@ describe('store 与纯函数', () => {
     expect(settingSourceLabel('env')).toBe('环境变量');
     expect(settingSourceLabel('unset')).toBe('未设置');
     // `unbound` 必须自己一档：它与 `unset` 的下一句完全不同（重贴一次 vs 去配一把）。
-    expect(settingSourceLabel('unbound')).toBe('地址换过，待重填');
+    expect(settingSourceLabel('unbound')).toBe('待重填密钥');
     // 后端加了新的来源值时不能炸，退回"未设置"比显示 `undefined` 诚实。
     expect(settingSourceLabel('future')).toBe('未设置');
   });
 
   it('密钥占位符：有 key 给打码值 + 留空说明，没 key 给形状示例', () => {
-    expect(apiKeyPlaceholder(settingsPayload())).toBe(`${MASKED}（留空＝不改）`);
+    expect(apiKeyPlaceholder(settingsPayload())).toBe('留空不改');
     expect(apiKeyPlaceholder(settingsPayload({ api_key_set: false, api_key_masked: '' }))).toBe('sk-…');
     expect(apiKeyPlaceholder(null)).toBe('sk-…');
   });
@@ -977,7 +977,7 @@ describe('store 与纯函数', () => {
     expect(apiKeyPlaceholder(settingsPayload({
       api_key_source: 'unbound',
       api_key_set: false,
-    }))).toBe('地址换过了，请重新粘贴密钥');
+    }))).toBe('地址已变更，请重填密钥');
   });
 
   it('store 的 `isDemoMode` 只认 `demo`，空串不算', async () => {
@@ -1005,7 +1005,7 @@ describe('游客是只读视图', () => {
     await openPanel(wrapper);
 
     expect(text(wrapper, '[data-test="settings-guest-model"]')).toBe('nemotron-3.5-super-vl-free');
-    expect(text(wrapper, '[data-test="settings-guest-hint"]')).toContain('免费体验额度');
+    expect(text(wrapper, '[data-test="settings-guest-hint"]')).toContain('注册后可配置模型');
     expect(has(wrapper, '[data-test="settings-base-url"]')).toBe(false);
     expect(has(wrapper, '[data-test="settings-api-key"]')).toBe(false);
     expect(has(wrapper, '[data-test="settings-model"]')).toBe(false);

@@ -92,9 +92,7 @@ function basis(item: AliasCandidate): string {
 async function apply(): Promise<void> {
   const job = preview.value;
   if (!job || !chosen.value.length || applying.value) return;
-  const names = chosen.value.slice(0, 5).map((item) => `「${item.alias} → ${item.canonical}」`).join('、');
-  const remaining = chosen.value.length > 5 ? `等 ${chosen.value.length} 对` : `共 ${chosen.value.length} 对`;
-  if (!window.confirm(`确认添加${remaining}别名：${names}？查询路径会随之变化。原始材料和证据边不变，可逐对撤回。`)) return;
+  if (!window.confirm('添加这些别名？')) return;
   applying.value = true;
   error.value = '';
   try {
@@ -142,7 +140,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="mt-3 space-y-2 text-xs text-slate-700">
     <p class="leading-relaxed text-slate-500">
-      查找会连接图谱并使用向量服务额度，可能需要几十秒；最多比较 500 个实体，其中为最近入图的实体保留席位，结果需要逐对核对后才会写入。
+      需要几十秒，会消耗额度
     </p>
     <button type="button" class="rounded border border-slate-300 px-2 py-1 hover:bg-slate-50 disabled:opacity-50"
       :disabled="starting || applying || preview?.status === 'running'" @click="start">
@@ -151,22 +149,21 @@ onBeforeUnmount(() => {
     <div v-if="preview?.status === 'running'" role="status" class="space-x-2">
       <span>{{ preview.stage }}…</span>
       <button type="button" class="underline" @click="cancel">取消查找</button>
-      <p class="mt-1 text-slate-400">已发出的向量请求可能仍会完成；结果不会被应用。</p>
+      <p class="mt-1 text-slate-400">已取消，结果不会应用</p>
     </div>
-    <p v-if="preview?.status === 'cancelled'" role="status">已取消查找，未应用任何候选。</p>
+    <p v-if="preview?.status === 'cancelled'" role="status">已取消</p>
     <p v-if="error" role="alert" class="rounded bg-rose-50 p-2 text-rose-700">{{ error }}</p>
     <p v-for="warning in preview?.warnings ?? []" :key="warning" role="status"
       class="rounded bg-amber-50 p-2 text-amber-800">{{ warning }}</p>
     <p v-if="notice" role="status" class="rounded bg-emerald-50 p-2 text-emerald-700">{{ notice }}</p>
 
     <div v-if="preview?.status === 'done'" class="space-y-2">
-      <p>找到 {{ preview.items.length }} 对建议；请选择要添加的别名。</p>
+      <p>找到 {{ preview.items.length }} 对建议</p>
       <p class="leading-relaxed text-slate-500">
-        每一对都经过直接比较，但仍是算法推测；摘录仅说明名字出自材料，不能证明两者为同一实体。
-        没有图谱出处时最多回查最近 100 份材料的前 5 万字；找不到不等于材料中不存在。
+        算法推测，请逐对核对；未找到出处
       </p>
       <div v-if="preview.items.length" class="flex gap-3">
-        <button type="button" class="underline" :disabled="!selectable.length" @click="selectAll">全选有出处的候选</button>
+        <button type="button" class="underline" :disabled="!selectable.length" @click="selectAll">全选候选</button>
         <button type="button" class="underline" @click="selected = []">清空选择</button>
         <button type="button" class="underline" @click="cancel">丢弃预览</button>
       </div>
@@ -178,7 +175,7 @@ onBeforeUnmount(() => {
           </label>
           <p v-if="item.notice" role="status"
             class="mt-1 break-words rounded bg-amber-50 px-2 py-1 leading-relaxed text-amber-800">
-            ⚠ {{ item.notice }}：两个名字可能指不同的事物，合并后它们会共用一条查询路径。
+            ⚠ {{ item.notice }}：两者可能不是同一事物
           </p>
           <div v-for="side in [{ name: item.alias, evidence: item.alias_evidence }, { name: item.canonical, evidence: item.canonical_evidence }]"
             :key="side.name" class="mt-2 break-words leading-relaxed">
@@ -197,7 +194,7 @@ onBeforeUnmount(() => {
       </button>
     </div>
     <p v-if="created.length" class="leading-relaxed text-slate-500">
-      撤回会删除这一对名称当前的全部别名边（包括此后新加的同名边），不会删除材料或证据边。
+      只撤销别名，不动材料
     </p>
     <ul v-if="created.length" class="space-y-1">
       <li v-for="pair in created" :key="`${pair.alias}→${pair.canonical}`" class="flex items-center justify-between gap-2">

@@ -129,15 +129,15 @@ const note = computed(() => {
   if (!item) return '';
   if (error.value) return error.value;
   if (loading.value) return '正在读取原文…';
-  if (!text.value) return '这份来源没有可回查的原文：它可能是一次性粘贴的文本，或者已被从知识库里清理。下面只是生成时记下的摘录。';
+  if (!text.value) return '原文不可用，仅存摘录';
   if (beyond.value) {
     return `这份材料共 ${total.value.toLocaleString('zh-CN')} 字，界面一次只载入前 ${MAX_READ_CHARS.toLocaleString('zh-CN')} 字，这条引用在第 ${(item.ref.start ?? 0) + 1} 字处，落在没载入的部分。`;
   }
   if (!location.value) {
-    return '这段引文在这份材料的正文里定位不到（逐字比对不上）。摘录仍然保留，但无法高亮原文。';
+    return '原文中定位不到';
   }
   if (location.value.via === 'quote') {
-    return `这条引用没有坐标，是按引文在原文里搜到的位置。${hits.value > 1 ? `同一句在全文出现 ${hits.value} 次，可用「上一处 / 下一处」逐个核对。` : ''}`;
+    return '按引文搜索定位';
   }
   if (truncated.value) {
     return `这份材料共 ${total.value.toLocaleString('zh-CN')} 字，已全部定位；上面显示的是引用前后的一段。`;

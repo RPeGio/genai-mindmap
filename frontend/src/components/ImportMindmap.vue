@@ -149,7 +149,7 @@ function dismiss(): void {
       class="disabled:opacity-40"
       :class="props.triggerClass ?? 'rounded-md border border-slate-300 px-3 py-1.5 text-xs text-slate-700'"
       :disabled="busy"
-      title="导入已有的思维导图（JSON / Markdown / OPML / XMind / FreeMind / PlantUML）"
+      title="导入"
       @click="pick"
     >
       <FileUp v-if="props.showIcon" :size="13" :stroke-width="1.75" aria-hidden="true" />
@@ -190,8 +190,7 @@ function dismiss(): void {
         <p class="min-w-0 break-words leading-relaxed" :class="error ? 'text-rose-700' : 'text-amber-800'">
           <span v-if="error">{{ error }}</span>
           <span v-else>
-            已导入「{{ store.content?.title }}」（{{ sourceLabel }}，{{ importedShape }}），
-            有 {{ warnings.length }} 条提示：
+            已导入，{{ warnings.length }} 条提示
           </span>
         </p>
         <button
@@ -213,9 +212,6 @@ function dismiss(): void {
           {{ warning.message }}
         </li>
       </ul>
-      <p v-if="warnings.length" class="mt-1.5 leading-relaxed text-slate-500">
-        导入的内容算未保存的修改，点保存才会写进库。
-      </p>
     </div>
   </div>
 </template>

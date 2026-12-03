@@ -80,7 +80,7 @@ function deleteLabel(item: SourceItem): string {
               type="button"
               class="link"
               :aria-label="`从本轮移除 ${item.label}`"
-              title="这次生成不用它；材料还在知识库里，下次还能用"
+              title="本次不使用"
               :disabled="generating"
               @click="sources.remove(item.key)"
             >从本轮移除</button>
@@ -106,11 +106,11 @@ function deleteLabel(item: SourceItem): string {
                 :class="item.deleteState === 'armed' ? 'is-armed' : ''"
                 :title="item.deleteState === 'armed'
                   ? '再点一次就永久删除，不可恢复'
-                  : '从知识库永久删除这份材料，不可恢复（被导图引用时会先问一次）'"
+                  : '永久删除'"
                 :disabled="generating || item.deleteState === 'busy'"
                 @click="sources.forget(item.key)"
               >{{ deleteLabel(item) }}</button>
-              <span v-if="item.deleteState === 'armed'" class="is-armed-text">再点一次即永久删除，不可恢复。</span>
+              <span v-if="item.deleteState === 'armed'" class="is-armed-text">再点确认删除</span>
             </p>
 
             <p v-if="item.error" role="alert" class="meta is-warn">{{ item.error }}</p>
@@ -137,7 +137,7 @@ function deleteLabel(item: SourceItem): string {
                   </li>
                 </ul>
               </details>
-              <p v-else class="meta is-warn">这份来源没有被任何节点引用——生成时可能没用上。</p>
+              <p v-else class="meta is-warn">未被引用</p>
             </template>
           </template>
 
@@ -153,9 +153,9 @@ function deleteLabel(item: SourceItem): string {
       </p>
       <p v-if="sources.error" role="alert" class="meta is-warn">{{ sources.error }}</p>
       <p class="meta" data-test="source-actions-legend">
-        「从本轮移除」= 这次生成不用它，材料还在知识库里；「彻底删除」= 从知识库永久删除，不可恢复。
+        「从本轮移除」= 本次不使用；「彻底删除」= 永久删除。
       </p>
-      <p class="meta">来源正文仅在本页保留；保存导图会保留来源摘要。</p>
+      <p class="meta">正文不随图保存</p>
     </div>
   </details>
 </template>

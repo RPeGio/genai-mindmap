@@ -151,7 +151,7 @@ describe('侧栏分区', () => {
 
     const detail = wrapper.find(DETAIL_SECTION);
     expect(detail.text()).toContain('以前写的备注');
-    expect(detail.text()).toContain('没有生成详情');
+    expect(detail.text()).toContain('以下为你的备注');
   });
 
   it('旧图连 note 都没有时，标题就是全部内容：正文段不再把标题重复一遍', async () => {
@@ -170,7 +170,7 @@ describe('侧栏分区', () => {
     expect(wrapper.get('.node-title').text()).toBe('只有标题的节点，长度超过画布上显示的二十四个字上限');
     const detail = wrapper.find(DETAIL_SECTION);
     // 正文段只留一句说明，不再把标题铺第二遍
-    expect(detail.text()).toContain('只有标题，没有正文');
+    expect(detail.text()).toContain('无正文');
     expect(detail.find('[data-test="node-detail"]').exists()).toBe(false);
     // 同一句话整个抽屉里只出现一次
     expect(wrapper.text().split('只有标题的节点，长度超过画布上显示的二十四个字上限').length - 1).toBe(1);
@@ -241,7 +241,7 @@ describe('画布节点', () => {
       const card = document.querySelector('[data-test="node-detail-card"]');
       expect(card).not.toBeNull();
       expect(card?.textContent).toContain('部门先提交申请');
-      expect(card?.textContent).toContain('生成时写的详情');
+      expect(card?.textContent).toContain('模型生成的详情');
       // 它也不该再挂在节点里：挂进去就会跟着 `transform: scale()` 一起缩。
       expect(wrapper.find('[data-test="node-detail-card"]').exists()).toBe(false);
     } finally {

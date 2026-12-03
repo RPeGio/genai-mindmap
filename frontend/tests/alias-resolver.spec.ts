@@ -70,7 +70,7 @@ describe('实体消解预览', () => {
     expect(wrapper.text()).toContain('不能选择这一对');
     // 合称提示：这一对可选，但"它们可能不是同一个东西"必须在界面上看得见。
     expect(wrapper.text()).toContain('「碳达峰碳中和」可能是「碳中和」与「碳达峰」的合称');
-    expect(wrapper.text()).toContain('可能指不同的事物');
+    expect(wrapper.text()).toContain('两者可能不是同一事物');
     const boxes = wrapper.findAll('input[type="checkbox"]');
     expect((boxes[0].element as HTMLInputElement).checked).toBe(false);
     expect((boxes[1].element as HTMLInputElement).disabled).toBe(true);
@@ -102,7 +102,7 @@ describe('实体消解预览', () => {
     await wrapper.findAll('button').find((button) => button.text() === '取消查找')!.trigger('click');
     await flushPromises();
     expect(api.cancelAliasPreview).toHaveBeenCalledWith('job');
-    expect(wrapper.text()).toContain('未应用任何候选');
+    expect(wrapper.text()).toContain('已取消');
     expect(api.applyAliasPreview).not.toHaveBeenCalled();
     wrapper.unmount();
   });

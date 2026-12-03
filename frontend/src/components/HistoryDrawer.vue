@@ -6,7 +6,6 @@ import { Trash2, X } from '@lucide/vue';
 import ImportMindmap from './ImportMindmap.vue';
 import PrefsPanel from './PrefsPanel.vue';
 import { exportLabel, type ExportFormat } from '../api/client';
-import { useAuthStore } from '../stores/auth';
 import { useMindMapStore } from '../stores/mindmap';
 import { usePrefsStore } from '../stores/prefs';
 
@@ -53,7 +52,6 @@ const emit = defineEmits<{
 
 const store = useMindMapStore();
 const prefs = usePrefsStore();
-const auth = useAuthStore();
 
 const prefsOpen = ref(false);
 const prefsWrap = ref<HTMLElement | null>(null);
@@ -144,8 +142,8 @@ const modeTextClass = computed(() => {
 });
 
 const prefsTitle = computed(() => {
-  if (prefsSuggestCount.value) return `${prefsSuggestCount.value} 条偏好建议待确认`;
-  if (prefs.error) return `偏好操作失败：${prefs.error}`;
+  if (prefsSuggestCount.value) return `${prefsSuggestCount.value} 条偏好建议`;
+  if (prefs.error) return '偏好操作失败';
   return '偏好';
 });
 
@@ -224,10 +222,7 @@ function onExportChange(event: Event): void {
           本机
           <span data-test="local-count" class="count">· 共 {{ store.localMaps.length }} 张</span>
         </p>
-        <p v-if="!store.localMaps.length" class="seg-empty">
-          生成之后点顶栏的「保存」，这张图就会出现在这里。
-        </p>
-        <ul v-else class="map-list">
+        <ul class="map-list">
           <li v-for="item in store.localMaps" :key="item.id">
             <div
               class="map-item"
@@ -297,17 +292,7 @@ function onExportChange(event: Event): void {
           <span data-test="account-count" class="count">· 共 {{ store.maps.length }} 张</span>
         </p>
         <p v-if="store.listBusy" class="seg-empty">正在读取…</p>
-        <!--
-          这句要按登录状态分开写。同一个位置写同一句话，未登录的人读到的就是
-          "生成之后点保存就会出现在这里"——而保存对未登录的人是存到本机，不会
-          出现在这一段里。一句对一半人成立的承诺，比不写更糟。
-        -->
-        <p v-else-if="!store.maps.length" class="seg-empty">
-          {{ auth.isSignedIn
-            ? '生成之后点顶栏的「保存」，这张图就会出现在这里。'
-            : '登录后，存到账号里的导图会出现在这里。' }}
-        </p>
-        <ul v-else class="map-list">
+        <ul class="map-list">
           <li v-for="item in store.maps" :key="item.id">
             <div
               class="map-item"
@@ -340,7 +325,7 @@ function onExportChange(event: Event): void {
             <!-- 与本机段同一个理由：确认条是行的兄弟、贴在这张图下面，不是挤进那一行。 -->
             <div v-if="pendingDelete === item.id" class="map-confirm">
               <p data-test="drawer-map-delete-hint">
-                彻底删除这张导图，连同它的改动记录。不可恢复。
+                彻底删除（不可恢复）
               </p>
               <button
                 type="button"
@@ -457,7 +442,7 @@ function onExportChange(event: Event): void {
             data-test="export-select"
             class="more-btn more-btn--select"
             :disabled="!store.content || props.exporting"
-            title="导出为文本格式"
+            title="导出"
             @change="onExportChange"
           >
             <option value="" hidden>{{ props.exporting ? '导出中…' : '导出…' }}</option>
@@ -525,7 +510,7 @@ function onExportChange(event: Event): void {
           type="button"
           data-test="history-open-list"
           class="more-link"
-          title="打开一张已保存的导图"
+          title="打开导图"
           :disabled="store.listBusy"
           @click="emit('openList')"
         >打开…</button>
@@ -537,7 +522,7 @@ function onExportChange(event: Event): void {
           @click="emit('save')"
         >保存</button>
         <button type="button" class="more-link" title="开一张空白导图" @click="emit('newMap')">新建</button>
-        <button type="button" class="more-link" title="载入一张预置导图看看样子" @click="emit('demo')">演示示例</button>
+        <button type="button" class="more-link" title="载入示例" @click="emit('demo')">演示示例</button>
         <button
           type="button"
           data-test="side-toggle"
@@ -545,7 +530,7 @@ function onExportChange(event: Event): void {
           :class="{ 'is-on': props.sideOpen }"
           :aria-expanded="props.sideOpen"
           aria-controls="side-panel"
-          title="节点详情与本次改动"
+          title="详情"
           @click="emit('toggleSide')"
         >节点详情</button>
       </div>

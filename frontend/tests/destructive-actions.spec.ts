@@ -95,8 +95,8 @@ describe('清空全部别名', () => {
 
     // 确认框必须写清代价：清空之后只能重跑实体消解，而重跑会按同一批阈值重新猜一遍。
     const asked = String(confirm.mock.calls[0]?.[0] ?? '');
-    expect(asked).toContain('重跑');
-    expect(asked).toContain('实体与证据边');
+    expect(asked).toContain('清空全部别名');
+    expect(asked).toContain('确认');
     // 打的是**整表**那个端点（路径到 `/knowledge/aliases` 为止，没有 id 段）。
     const cleared = fetchMock.mock.calls.find(([url, init]) =>
       (init as RequestInit | undefined)?.method === 'DELETE'

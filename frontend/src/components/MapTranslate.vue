@@ -107,9 +107,6 @@ const shownRest = computed(
   () => (restOpen.value ? restRows.value : restRows.value.slice(0, REST_LIMIT)),
 );
 
-/** 当前语向的显示名：后端回过就用它，否则用本地那张表。 */
-const langLabel = computed(() => summary.value?.langLabel ?? LANG_LABELS[lang.value]);
-
 /**
  * `<details>` 的原生开合 → 组件状态。
  *
@@ -165,8 +162,7 @@ function retranslate(id: string): void {
         data-test="translate-headline"
         class="fold-count min-w-0 truncate"
       >
-        · {{ summary.langLabel }}：已译 {{ summary.translated }} / {{ summary.total }}，
-        还有 {{ summary.missing }} 条没译
+        · {{ summary.langLabel }}：已译 {{ summary.translated }} / {{ summary.total }}
         <span v-if="summary.stale">，{{ summary.stale }} 条原文已改</span>
       </span>
       <span v-else class="fold-count min-w-0 truncate">· 展开后选语言</span>
@@ -175,7 +171,7 @@ function retranslate(id: string): void {
     <div class="fold-body flex flex-col gap-2">
       <p v-if="noServerData" data-test="translate-unsaved" class="leading-relaxed text-ink-mute">
         <template v-if="isLocalMap">本机导图没有译文。</template>
-        <template v-else>这张图还没保存过。译文挂在导图 id 上——先保存，再来翻译。</template>
+        <template v-else>请先保存</template>
       </p>
 
       <template v-else>
@@ -196,7 +192,7 @@ function retranslate(id: string): void {
             data-test="translate-run"
             class="shrink-0 rounded bg-ink px-2 py-1 text-[11px] text-white disabled:opacity-40"
             :disabled="store.translateBusy"
-            title="译成上面选的语言。没改过的条目会被跳过（幂等）"
+            title="翻译（跳过已译条目）"
             @click="runTranslate"
           >
             翻译
@@ -204,7 +200,7 @@ function retranslate(id: string): void {
         </div>
 
         <p v-if="store.translateBusy" data-test="translate-busy" class="text-ink-mute">
-          正在与翻译服务交互…
+          翻译中…
         </p>
 
         <p
@@ -216,43 +212,15 @@ function retranslate(id: string): void {
         </p>
 
         <p v-if="summary" data-test="translate-summary" class="leading-relaxed text-ink-soft">
-          译文 {{ langLabel }}：共 {{ summary.total }} 个节点，已译 {{ summary.translated }}，
-          没译 {{ summary.missing }}，原文已改 {{ summary.stale }}。
-          <span v-if="summary.glossaryTerms">术语表 {{ summary.glossaryTerms }} 条。</span>
+          已译 {{ summary.translated }} / 共 {{ summary.total }}
         </p>
 
-        <!--
-          ★ 第四条（`translationSnapshotLag`）：`stale` 是**读时算的**，所以它只对
-          "读出来的那一刻那一版内容"成立。快照对不上现在这一版时必须说出来——否则
-          用户改完标题，这块面板还在拿上一次 GET 的 `stale: 0` 说话，而那既不是前端
-          自己推导、也不是当前真相，却同样破了"只有一个真相"这条性质。
-        -->
         <p
           v-if="store.translationSnapshotLag"
           data-test="translate-lag"
           class="rounded border border-line-strong bg-accent-wash px-2 py-1 leading-relaxed text-[11px] text-warn"
         >
-          这份译文是照着版本 {{ store.translationSnapshotLag.mapVersion }} 的内容读出来的，
-          现在这一版是 {{ store.translationSnapshotLag.currentVersion }}<span
-            v-if="store.translationSnapshotLag.unsaved"
-          >，而且本地有未保存的改动</span>。下面的「原文已改」是那一刻的结论——
-          <!--
-            原来这里让用户点「重新读一次」那颗按钮。那颗按钮是开发期残留，已删；
-            这句话改成说清现状（为什么这一刻的结论不算现在的），不发操作指令。
-          -->
-          <span v-if="store.translationSnapshotLag.unsaved">
-            未保存的改动不在后端的判定里
-          </span>
-          <span v-else>切一次语言会按现在的内容重算</span>。
-        </p>
-
-        <!--
-          ★ 用户预期纠正：默认预期是"改了原文，译文跟着变"，而后端是**标出来而不是
-          自动更新**。这句话必须写在译文旁边，否则那枚"原文已改"角标会被读成 bug。
-          但要短：整段解释"自动重译会花钱"是设计理由，不是用户此刻要读的操作提示。
-        -->
-        <p data-test="translate-expectation" class="leading-relaxed text-[11px] text-ink-mute">
-          译文不会跟着原文自动更新：改了原文，旧译文会被标成「原文已改」，要不要重译由你决定。
+          数据已过期，请重新读取
         </p>
 
         <!-- 需要动手的那一批，排在最上面：它是这一块唯一的"下一步"。 -->
@@ -277,7 +245,7 @@ function retranslate(id: string): void {
                   data-test="translate-one"
                   class="shrink-0 rounded border border-line-strong px-1.5 py-0.5 text-[11px] text-warn hover:bg-hover disabled:opacity-40"
                   :disabled="store.translateBusy"
-                  title="只重译这一条（后端 node_ids=[这一个]）"
+                  title="重译这一条"
                   @click="retranslate(row.id)"
                 >
                   重译这一条
@@ -317,7 +285,7 @@ function retranslate(id: string): void {
           data-test="translate-empty"
           class="leading-relaxed text-ink-mute"
         >
-          这条语向下还没有译文。点「翻译」译一次——没改过的条目以后会被跳过。
+          暂无译文
         </p>
 
         <!--
@@ -331,7 +299,7 @@ function retranslate(id: string): void {
             data-test="translate-force"
             class="rounded border border-line-strong px-2 py-1 text-[11px] text-ink-soft hover:bg-hover disabled:opacity-40"
             :disabled="store.translateBusy"
-            title="连没过期的也重译一遍：模型调用次数 = 当前节点数 / 每批条数，是这里最贵的一个动作"
+            title="强制全部重译（较贵）"
             @click="forceTranslate"
           >
             全部重译

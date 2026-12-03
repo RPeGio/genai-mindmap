@@ -138,7 +138,7 @@ onMounted(() => {
 
     <template v-if="open">
       <p class="mt-1 leading-relaxed text-slate-400">
-        记住你的习惯，下次新建时预填进下拉，你仍可以当场改掉。
+        下次生成时自动预填
       </p>
 
       <!-- 建议：候选，不是事实。点「不用」什么都不写。 -->
@@ -171,7 +171,7 @@ onMounted(() => {
              话，重新拉一次数据会让提示闪一下——用户看到的是"我的偏好刚才还在"。
              数据本身由 `App` 挂载时拉过一次，面板只负责渲染（它没有第二个数据源）。 -->
         <p v-if="!prefs.loading" data-test="prefs-empty" class="mt-2 leading-relaxed text-slate-400">
-          还没有任何偏好。生成时勾「以后都这样」，或者在这里加一条备注。
+          暂无偏好
         </p>
         <p v-else class="mt-2 leading-relaxed text-slate-400">正在读取偏好…</p>
       </template>
@@ -243,7 +243,7 @@ onMounted(() => {
                   上次生效：{{ prefDate(item.last_applied_at) }}
                 </span>
                 <span v-else :data-test="`pref-never-${item.key}`" class="text-amber-700">
-                  尚未生效
+                  未生效
                 </span>
               </p>
             </div>
@@ -282,7 +282,7 @@ onMounted(() => {
           :disabled="!canAddNote"
           data-test="pref-note-draft"
           class="mt-1 w-full resize-y rounded border border-slate-300 px-1 py-0.5 text-xs outline-none focus:border-slate-500 disabled:opacity-50"
-          placeholder="例如：喜欢短标题，不要行业黑话"
+          placeholder="内容风格偏好"
         />
         <button
           type="button"
@@ -293,9 +293,9 @@ onMounted(() => {
         >添加备注</button>
         <p class="mt-1 leading-relaxed text-slate-400">
           <template v-if="canAddNote">
-            最多 8 条、合计 500 字。
+            上限 8 条 / 500 字
           </template>
-          <template v-else>已经 8 条了，要加新的请先删一条。</template>
+          <template v-else>已达上限（8 条）</template>
         </p>
       </div>
     </template>

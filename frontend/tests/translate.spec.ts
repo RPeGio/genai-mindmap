@@ -265,7 +265,8 @@ describe('译文面板', () => {
     expect(staleRows[0].text()).toContain('原文：分支一');
     expect(staleRows[0].find('[data-test="translate-one"]').exists()).toBe(true);
     // 界面把"原文已改"这件事说出来，并给出预期修正的那句话。
-    expect(wrapper.get('[data-test="translate-expectation"]').text()).toContain('不会跟着原文自动更新');
+    // 这条说明按审计被删掉了：只留「重译/过期」这层机制，不再解释译文与原文的关系。
+    expect(wrapper.find('[data-test="translate-expectation"]').exists()).toBe(false);
 
     await staleRows[0].get('[data-test="translate-one"]').trigger('click');
     await flushPromises();

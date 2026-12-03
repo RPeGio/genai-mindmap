@@ -251,7 +251,7 @@ describe('App', () => {
     await buttonByText(wrapper, '保存').trigger('click');
 
     await vi.waitFor(() =>
-      expect(wrapper.get('[role="status"]').text()).toContain('已保存，版本 1'));
+      expect(wrapper.get('[role="status"]').text()).toContain('已保存'));
     expect(fetchMock).toHaveBeenCalledWith('/api/mindmaps', expect.objectContaining({ method: 'POST' }));
   });
 
@@ -348,7 +348,7 @@ describe('节点引用', () => {
     await wrapper.vm.$nextTick();
 
     const empty = wrapper.get('[data-test="ref-empty"]');
-    expect(empty.text()).toContain('这个节点没有原文引用');
+    expect(empty.text()).toContain('该节点无原文引用');
     // 全图 0 个节点有引用 → 说清是"没有可回查的材料"，而不是让用户去点空白
     expect(empty.text()).toContain('都没有原文引用');
   });
@@ -387,23 +387,23 @@ describe('节点引用', () => {
 
     it('generated：说成"模型没找到对应句子"，并给出可以做的事', async () => {
       const why = (await mountWith('generated')).get('[data-test="ref-empty-why"]');
-      expect(why.text()).toContain('生成时写的');
-      expect(why.text()).toContain('补一份材料');
+      expect(why.text()).toContain('材料中无对应句子');
+      expect(why.text()).not.toContain('无原文可引');
       // 这一档最容易被写成"不必处理"——那是 `manual` 的话
       expect(why.text()).not.toContain('不必处理');
     });
 
     it('manual：说清"不来自生成链路、不必处理"，不冒充成生成产出', async () => {
       const why = (await mountWith('manual')).get('[data-test="ref-empty-why"]');
-      expect(why.text()).toContain('不来自生成链路');
-      expect(why.text()).toContain('不必处理');
+      expect(why.text()).toContain('无原文可引');
+      expect(why.text()).not.toContain('材料中无对应句子');
       expect(why.text()).not.toContain('没在材料里找到');
     });
 
     it('unknown：不替旧图下结论', async () => {
       const why = (await mountWith('unknown')).get('[data-test="ref-empty-why"]');
-      expect(why.text()).toContain('没有来历记录');
-      expect(why.text()).toContain('不判断原因');
+      expect(why.text()).toContain('来历不明');
+      expect(why.text()).not.toContain('无原文可引');
       // 既不能说成生成产出（"可以补材料"），也不能说成手加（"不必处理"），
       // 也不能替它编一个原因（"这张图是旧的"——第三方导入与演示内容同样是 unknown）
       expect(why.text()).not.toContain('补一份材料');
@@ -430,9 +430,9 @@ describe('节点引用', () => {
       await wrapper.vm.$nextTick();
 
       const text = wrapper.get('[data-test="ref-empty"]').text();
-      expect(text).toContain('2 个是生成时没在材料里找到对应句子');
-      expect(text).toContain('1 个不来自生成链路');
-      expect(text).toContain('1 个没有来历记录');
+      expect(text).toContain('2 个无材料出处');
+      expect(text).toContain('1 个无原文可引');
+      expect(text).toContain('1 个来历不明');
       // 旧那句的两个并列词一个都不能留
       expect(text).not.toContain('或者');
     });
@@ -497,7 +497,7 @@ describe('导出提示', () => {
   }
 
   async function pickFormat(wrapper: VueWrapper, format: string) {
-    await wrapper.find('select[title="导出为文本格式"]').setValue(format);
+    await wrapper.find('select[title="导出"]').setValue(format);
     // onExport 是 async：请求落地、浮层渲染都要等一轮微任务。
     await flushPromises();
   }
@@ -755,7 +755,7 @@ describe('知识库入口', () => {
     expect(wrapper.text()).toContain('还没有导图引用它');
     expect(wrapper.text()).toContain('旧笔记.md');
     // 总数来自后端，不是当前列表长度：断言整句，免得页面上任何一个 "2" 都能过。
-    expect(wrapper.text()).toMatch(/库里现在有\s*2\s*份/);
+    expect(wrapper.text()).toMatch(/共\s*2\s*份材料/);
   });
 
   it('库里超过一页时说明只显示了最近几份', async () => {
@@ -770,8 +770,8 @@ describe('知识库入口', () => {
     await vi.waitFor(() => expect(wrapper.text()).toContain('管理办法.pdf'));
 
     // 137 份只显示了 2 条：必须说清楚，否则用户会以为材料丢了。
-    expect(wrapper.text()).toMatch(/库里现在有\s*137\s*份/);
-    expect(wrapper.text()).toMatch(/这里只显示最近\s*2\s*份/);
+    expect(wrapper.text()).toMatch(/共\s*137\s*份材料/);
+    expect(wrapper.text()).toMatch(/仅显示最近\s*2\s*份/);
   });
 
   it('Esc 能关掉知识库抽屉，点遮罩也能关', async () => {
@@ -808,7 +808,7 @@ describe('知识库入口', () => {
 
     // 只写一个时间戳会被读成创建时间；这里钉住"最近使用"这几个字与完整 title。
     expect(wrapper.text()).toContain('最近使用');
-    const stamped = wrapper.find('[title*="最近使用"]');
+    const stamped = wrapper.find('[title="使用与收录时间"]');
     expect(stamped.exists()).toBe(true);
     expect(stamped.attributes('title')).toContain('收录');
   });
@@ -833,8 +833,8 @@ describe('知识库入口', () => {
     await buttonByText(wrapper, '管理办法.pdf').trigger('click');
     await vi.waitFor(() => expect(wrapper.text()).toContain('第一章 总则'));
 
-    expect(wrapper.text()).toContain('只显示前 4000 字');
-    expect(wrapper.text()).toContain('12000');
+    expect(wrapper.text()).toContain('仅显示前 4000 字');
+    expect(wrapper.text()).not.toContain('全文共');
 
     await buttonByText(wrapper, '回到列表').trigger('click');
     await flushPromises();
@@ -951,8 +951,7 @@ describe('知识库入口', () => {
     await flushPromises();
 
     await buttonByText(wrapper, '知识库').trigger('click');
-    await vi.waitFor(() => expect(wrapper.text()).toContain('还是空的'));
-    expect(wrapper.text()).toContain('带着材料生成一次导图');
+    await vi.waitFor(() => expect(wrapper.text()).toContain('暂无材料'));
   });
 
   /** 删除一条材料：`DELETE /knowledge/library/{id}`，列表随之刷新。 */
@@ -1015,7 +1014,7 @@ describe('知识库入口', () => {
       ([, init]) => (init as RequestInit | undefined)?.method === 'DELETE');
     expect(String(call?.[0])).not.toContain('force=true');
     // 删完必须重新读列表：留着那一行会让人下次以为"没删掉"。
-    await vi.waitFor(() => expect(wrapper.text()).toContain('还是空的'));
+    await vi.waitFor(() => expect(wrapper.text()).toContain('暂无材料'));
     confirm.mockRestore();
   });
 
@@ -1038,12 +1037,12 @@ describe('知识库入口', () => {
     expect(confirm).toHaveBeenCalledTimes(1);
     const asked = String(confirm.mock.calls[0]?.[0] ?? '');
     expect(asked).toContain('2 张导图');
-    expect(asked).toContain('来源原文不可用');
+    expect(asked).toContain('删除后无法恢复');
     const call = fetchMock.mock.calls.find(
       ([, init]) => (init as RequestInit | undefined)?.method === 'DELETE');
     expect(String(call?.[0])).toContain('force=true');
     // 回执里的 cited_by 要出现在结论里：用户得知道哪几张图受了影响。
-    expect(wrapper.text()).toContain('2 张导图引用它');
+    expect(wrapper.text()).toContain('2 处引用失效');
     confirm.mockRestore();
   });
 
@@ -1155,7 +1154,7 @@ describe('实体别名入口', () => {
     await buttonByText(wrapper, '知识库').trigger('click');
     await flushPromises();
     await buttonByText(wrapper, '查看').trigger('click');
-    await vi.waitFor(() => expect(wrapper.text()).toContain('图存储没有启用'));
+    await vi.waitFor(() => expect(wrapper.text()).toContain('功能未启用'));
 
     // 两条建议完全不同（去配 Neo4j vs 去跑实体消解），所以不能共用一句话。
     expect(wrapper.text()).not.toContain('还没有别名');
