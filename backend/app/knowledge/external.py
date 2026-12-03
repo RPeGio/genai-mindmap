@@ -1243,6 +1243,145 @@ def _parse_baike(page: str, limit: int, url: str = "") -> list[ExternalHit]:
     )]
 
 
+# ---------------------------------------------------------------- 查询形状
+#
+# 这一节的两件事共用同一套"这段话是什么形状"的判断，所以放在一起：
+#
+#   - `keyword_query`：问句 → **检索词**（拿哪几个词去搜）；
+#   - `looks_like_entry`：这段词能不能当**词条名**（快懂百科只能按词条查）。
+#
+# 两者都是纯规则、零模型调用。这一步跑在每次生成的外部检索之前，任何一次模型
+# 往返都会直接把"点一下生成"的等待加上几秒；而要解决的只是"搜索引擎按关键词
+# 匹配，不是按整句话理解"这件事，用规则就够。
+
+# 疑问词与祈使词。**长词在前**：`是什么` 必须排在 `是` 之前匹配，否则先被
+# `_STOP_CHARS` 删掉的 `是` 会把 `什么` 留成一个孤立片段。
+_QUESTION_WORDS = re.compile(
+    r"怎么样|怎么|怎样|如何|为什么|为何|是什么|什么是|哪些|哪个|哪一种|多少|"
+    r"是否|有没有|能不能|可不可以|会不会|该不该|要不要|值不值得|"
+    r"请问|帮我|帮忙|麻烦|我想要|我想|我们想|希望|需要|一下|"
+    r"介绍|说明|讲讲|聊聊|谈谈")
+
+# 虚词。删掉它们等于**在它们的位置切一刀**，于是
+# `蒲公英的种子是如何传播的` → `蒲公英 种子 传播`。
+# 中文没有词间空格，这是"不引分词器"的前提下唯一能让关键词之间出现边界的办法，
+# 而边界正是关键词搜索引擎最需要的东西。
+#
+# **只收最纯的虚词**：`的了吗呢吧啊呀嘛` 加一个判断词 `是`。刻意不收 `在`/`地`/
+# `得`/`过`/`着`/`和`/`与`/`及`/`或`——它们在一堆常用名词里出现（存在、地球、
+# 获得、过程、显著、碳中和、参与、以及），按字删会把「碳中和」切成「碳中」。
+# 第一次写就踩了这个：`什么是碳中和` 被压成 `碳中`，`和` 被当成虚词删掉了。
+_PARTICLES = re.compile(r"[的了吗呢吧啊呀嘛是]")
+
+# 含上面那几个字、但本身是内容词的两字词。**先保护再删**：`了解` 不能变 `解`、
+# `目的` 不能变 `目`。它只是一个短清单，不是词典——漏掉的词只影响这一次查询的
+# 形状（少两个边界），不会让生成失败；而漏保护一个常见词会把检索词切坏。
+_PROTECTED_WORDS = (
+    "目的", "的确", "标的", "有的", "真的", "了解",
+    "为了", "总是", "但是", "于是", "还是", "实事求是",
+)
+
+# 句读。出现了就不是一个词条名。
+_SENTENCE_MARK = re.compile(r"[，,。；;：:？?！!、（）()“”\"'《》]")
+
+
+def _is_sentence(text: str) -> bool:
+    """这段话是"一句问句/一段话"，还是"一个词或名词短语"。
+
+    判据只看**形状**，不看内容。四条里任一条命中就算一句话：
+    有疑问词、有句读、虚词出现两次以上、超长。
+
+    宁可把偏长的名词短语当句子压一次（压完通常还是它自己），也不要漏掉一整句
+    话——一次生成从外部抓回 8 份无关材料、模型照着那 8 篇的章节写树，起因就是
+    整句被原样当成了检索词（见 `docs/PLAN.md` 的变更记录）。
+    """
+    value = (text or "").strip()
+    if not value:
+        return False
+    if _QUESTION_WORDS.search(value):
+        return True
+    if _SENTENCE_MARK.search(value):
+        return True
+    # 「蒲公英的种子是如何传播的」一个句子里三个虚词、「碳中和政策的影响」两个，
+    # 而「碳中和」「光合作用」「量子计算」一个都没有——这是最省事的分界线。
+    if len(_PARTICLES.findall(value)) >= 2:
+        return True
+    return len(value) > 24
+
+
+def _strip_particles(value: str) -> str:
+    """把虚词换成空格，**先保护含虚词的内容词**。
+
+    `了解` 不能被删成 `解`、`目的` 不能被删成 `目`——保护清单是 `_PROTECTED_WORDS`。
+    做法是把它们临时换成一个不会出现在正文里的占位符，删完再换回来。
+    """
+    saved: list[str] = []
+    for word in _PROTECTED_WORDS:
+        while word in value:
+            index = value.index(word)
+            value = f"{value[:index]}\x00{len(saved)}\x00{value[index + len(word):]}"
+            saved.append(word)
+    value = _PARTICLES.sub(" ", value)
+    for index, word in enumerate(saved):
+        value = value.replace(f"\x00{index}\x00", word)
+    return value
+
+
+def keyword_query(text: str) -> str:
+    """问句 → 检索词。零模型、零网络。
+
+    搜索引擎按关键词匹配，整句扔进去只会让它对着"如何""的"这些字找共同点：
+    实测一次生成抓回 8 份材料、没有一份与主题有关。而把疑问词与虚词换成空格
+    之后，`蒲公英的种子是如何传播的` → `蒲公英 种子 传播`，正是人手动搜时会
+    输入的形状。
+
+    只在**看起来是句子**时才改（`_is_sentence`）：`碳中和`、`Rust 学习路线`、
+    `transformer architecture` 这类本来就是检索词，动它只会把好好的短语切碎。
+
+    已知边界：不做分词，靠"删虚词造边界"。所以含虚词又不在保护清单里的内容词
+    （「是的」以外的生僻组合）可能被切开——代价是这一次查询少一个词，而不是
+    生成失败。要做到不出错就得引分词器，那是另一个数量级的成本。
+
+    压完为空时**退回原文**：宁可拿回一句搜不准的话，也不要拿一个空查询去打
+    六个源。
+    """
+    value = (text or "").strip()
+    if not _is_sentence(value):
+        return value
+    cleaned = _QUESTION_WORDS.sub(" ", value)
+    cleaned = _strip_particles(cleaned)
+    cleaned = _SENTENCE_MARK.sub(" ", cleaned)
+    parts = [part for part in cleaned.split() if part]
+    return " ".join(parts) or value
+
+
+# 能当快懂百科词条名去查的长度上限。实测中文词条名基本在 2–12 字；20 是给
+# 「分布式系统中的一致性协议」这类偏长但确实是词条的名字留的余量。
+BAIKE_ENTRY_MAX_CHARS = 20
+
+
+def looks_like_entry(query: str) -> bool:
+    """这段词能不能直接当**词条名**去查快懂百科。
+
+    `_baike` 的路径是 `/wiki/<词条名>`——它的 `/search` 被 `robots.txt` 禁了，
+    所以只有"这串字恰好是一个词条名"时它才可能命中。整句主题在它那里必然是
+    404，而每次 404 都记一条 `外部检索：快懂百科失败`，把真正的失败淹掉。
+    2026-12-04 实测：网络是通的（`/wiki/蒲公英` 301 到词条页，0.27 秒），
+    词条也在，只是**查询形状与源能力不匹配**——这是设计噪音，不是网络故障。
+
+    判据与 `_is_sentence` 相反，再加一条"不能有空格"：带空格的组合短语不是一个
+    词条名。
+    """
+    value = (query or "").strip()
+    if not value:
+        return False
+    if len(value) > BAIKE_ENTRY_MAX_CHARS:
+        return False
+    if any(ch.isspace() for ch in value):
+        return False
+    return not _is_sentence(value)
+
+
 def _baike(
     query: str, budget: _Budget, limit: int, *, slot: _Slot | None = None,
 ) -> list[ExternalHit]:
@@ -1992,15 +2131,26 @@ DEFAULT_SOURCES: tuple[str, ...] = (
     "wikipedia", "arxiv", "openalex", "crossref", "baike", DEEPSEEK_SOURCE)
 
 
-def _source_available(name: str) -> bool:
+def _source_available(name: str, query: str = "") -> bool:
     """这个源这次参不参加。
 
-    只有 DeepSeek 会被拦：它是唯一一个**默认关**的源（理由见 `DEEPSEEK_SEARCH_ENV`）。
+    两个源会被拦，理由都是"这次它不可能给出东西"，不是"它不好用"：
+
+      - **DeepSeek**：唯一一个**默认关**的源（理由见 `DEEPSEEK_SEARCH_ENV`）；
+      - **快懂百科**：只能按词条名精确命中（`/wiki/<词条名>`，`/search` 被
+        `robots.txt` 禁了），所以整句主题、组合短语在它那里**必然是 404**。打它
+        一次不只会白花一次请求额度，还会在日志里记一条 `外部检索：快懂百科失败`
+        ——把真正的失败淹掉。判据是 `looks_like_entry`。
+
     拦在这里而不是拦在 `DEFAULT_SOURCES` 上，是因为那个元组同时是"顺序"的声明
     ——按开关裁一个常量会让顺序变成运行时的，而 `_interleave` 的稳定性依赖它是常量。
+    快懂百科这一条依赖**查询词**，所以 `query` 由调用方传进来；不传时它**不参加**
+    （没有查询词本来也不会发请求，少一个源不多一次往返）。
     """
     if name == DEEPSEEK_SOURCE:
         return deepseek_search_enabled()
+    if name == "baike":
+        return looks_like_entry(query)
     return True
 
 
@@ -2054,7 +2204,7 @@ def _search_one(
             DEEPSEEK_SOURCE: lambda: _deepseek_search(query, budget, limit, slot=slot),
         }
     planned = [(name, registry[name]) for name in sources
-               if name in registry and _source_available(name)]
+               if name in registry and _source_available(name, query)]
     collected: list[ExternalHit] = []
     if not planned:
         return collected
