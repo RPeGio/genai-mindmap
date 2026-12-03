@@ -76,16 +76,16 @@
 
 ## 一、欢迎页 / 登录页
 
-- [ ] `frontend/src/views/WelcomeView.vue`:75 · [说明机制] 登录后可用自己的模型 → **登录后可用自有模型**
+- [ ] `frontend/src/views/WelcomeView.vue`:75 · [说明机制] 登录后可用自己的模型 → **登录后可自行配置模型**
 - [ ] `frontend/src/views/WelcomeView.vue`:187 · [教操作] 已登录：{名字}。点一下展开退出登录 → **退出登录**
-- [ ] `frontend/src/views/WelcomeView.vue`:232 · [过长] 上传材料，或者直接写一句。 → **上传材料，或直接写主题**
+- [ ] `frontend/src/views/WelcomeView.vue`:232 · [过长] 上传材料，或者直接写一句。 → **写下感兴趣的主题，或上传材料**
 - [ ] `frontend/src/views/AuthView.vue`:133 · [说明机制] 模型设置（服务地址 / 密钥 / 模型名，改完立即生效） → **模型设置**
 - [ ] `frontend/src/views/AuthView.vue`:151 · [过长] 返回主页以游客身份使用 → **返回主页**
-- [ ] `frontend/src/views/AuthView.vue`:193 · [过长] placeholder：3 到 32 位字母、数字或下划线 → **3–32 位字母数字下划线**
+- [ ] `frontend/src/views/AuthView.vue`:193 · [过长] placeholder：3 到 32 位字母、数字或下划线 → **3~32 位字母/数字/下划线**
 - [ ] `frontend/src/views/AuthView.vue`:46 · [过长] 密码至少 8 位 → **至少 8 位**
-- [ ] `frontend/src/components/AuthPanel.vue`:85 · [说明机制] 这里没有改密码的入口：改密码要旧密码，而且改完所有设备都要重新登录，那是设置页的事。忘了密码这边也帮不上——仓库里没有发邮件的地方，只能让部署的人直接改库。 → **不支持修改密码**
+- [ ] `frontend/src/components/AuthPanel.vue`:85 · [说明机制] 这里没有改密码的入口：改密码要旧密码，而且改完所有设备都要重新登录，那是设置页的事。忘了密码这边也帮不上——仓库里没有发邮件的地方，只能让部署的人直接改库。 → **暂不支持修改密码**
 - [ ] `frontend/src/components/AuthPanel.vue`:33 · [说明机制] 登录之后：导图保存到自己名下，别的账号能看不能改。 → **登录后导图存到自己名下**
-- [ ] `frontend/src/components/AuthPanel.vue`:34 · [过长] 用户名 3–32 位字母数字下划线，密码至少 8 位。 → **3–32 位字符，密码至少 8 位**
+- [ ] `frontend/src/components/AuthPanel.vue`:34 · [过长] 用户名 3–32 位字母数字下划线，密码至少 8 位。 → **3~32 位字符，密码至少 8 位**
 
 ## 二、顶栏
 
@@ -97,13 +97,13 @@
 
 ### 3.1 输入区与提示行
 
-- [ ] `frontend/src/components/ChatDock.vue`:206 · [说明机制] 会先联网搜一轮，资料会变成能点回原文的引用（约 4 秒） → **联网检索，约 4 秒**
-- [ ] `frontend/src/components/ChatDock.vue`:196 · [说明机制] 这次是改图，不走联网检索 → **改图不检索**
-- [ ] `frontend/src/components/ChatDock.vue`:201 · [说明机制] 这次带材料，不走联网检索 → **有材料，不检索**
-- [ ] `frontend/src/components/ChatDock.vue`:204 · [说明机制] 已关闭：节点上不会有引用 → **已关闭（无引用）**
-- [ ] `frontend/src/components/ChatDock.vue`:262 · [过长] placeholder：把你想弄清楚的事写在这儿… → **写一个主题…**
+- [ ] `frontend/src/components/ChatDock.vue`:206 · [说明机制] 会先联网搜一轮，资料会变成能点回原文的引用（约 4 秒） → **（删）**
+- [ ] `frontend/src/components/ChatDock.vue`:196 · [说明机制] 这次是改图，不走联网检索 → **（删）**
+- [ ] `frontend/src/components/ChatDock.vue`:201 · [说明机制] 这次带材料，不走联网检索 → **（删）**
+- [ ] `frontend/src/components/ChatDock.vue`:204 · [说明机制] 已关闭：节点上不会有引用 → **（删）**
+- [ ] `frontend/src/components/ChatDock.vue`:262 · [过长] placeholder：把你想弄清楚的事写在这儿… → **写一个感兴趣的主题…**
 - [ ] `frontend/src/components/ChatDock.vue`:318 · [过长] 正在跑，等这一次结束。 → **正在运行…**
-- [ ] `frontend/src/components/ChatDock.vue`:322 · [教操作] 正在录音：先松开「按住说话」，再提交。 → **请先松手再提交**
+- [ ] `frontend/src/components/ChatDock.vue`:322 · [教操作] 正在录音：先松开「按住说话」，再提交。 → **（保持现状）**
 - [ ] `frontend/src/components/ChatDock.vue`:332 · [教操作] 正文已经当材料了，但它没有标题：写一句主题才能生成（比如「会议纪要」）。 → **材料无标题，请写主题**
 - [ ] `frontend/src/components/ChatDock.vue`:344 · [说明机制] 没写主题：用材料标题「…」当中心主题。 → **用材料标题当主题**
 - [ ] `frontend/src/components/ChatDock.vue`:347 · [说明机制] {原因}——写一个主题，或者换一份标题像样的材料。 → **请写主题或换材料**
@@ -114,24 +114,24 @@
 ### 3.2 拆解方式 / 图型浮层
 
 - [ ] `frontend/src/components/ChatDock.vue`:1331 · [过长] 按这种方式拆解主题 → **拆解方式**
-- [ ] `frontend/src/components/ChatDock.vue`:1332 · [括号补充] （来自偏好：…） → **偏好预填**
+- [ ] `frontend/src/components/ChatDock.vue`:1332 · [括号补充] （来自偏好：…） → **\*来自偏好**
 - [ ] `frontend/src/components/ChatDock.vue`:1341 · [口语化] 以后都这样 → **记为默认**
-- [ ] `frontend/src/components/ChatDock.vue`:1431 · [说明机制] title：走推理模型：想得更细，也慢一些 → **推理模型（较慢）**
+- [ ] `frontend/src/components/ChatDock.vue`:1431 · [说明机制] title：走推理模型：想得更细，也慢一些 → **（删，已弃用）**
 - [ ] `frontend/src/components/ChatDock.vue`:1476 · [过长] title：选拆解方式与图型 → **拆解与图型**
-- [ ] `frontend/src/stores/options.ts`:79 · [说明机制] （图型提示）一级分支按话题分解，不画附加连线。 → **按话题分解，无附加连线**
-- [ ] `frontend/src/stores/options.ts`:80 · [说明机制] （图型提示）一级分支会按执行阶段排，判断节点带是/否分支 → **按执行阶段排，含判定**
-- [ ] `frontend/src/stores/options.ts`:81 · [说明机制] （图型提示）一级分支固定为人/机/料/法/环/测 → **固定六类：人机料法环测**
-- [ ] `frontend/src/stores/options.ts`:89 · [说明机制] （自动判断提示）按你的描述判断图型；判断不出时按思维导图生成。 → **按描述自动判断**
+- [ ] `frontend/src/stores/options.ts`:79 · [说明机制] （图型提示）一级分支按话题分解，不画附加连线。 → **（保持现状）**
+- [ ] `frontend/src/stores/options.ts`:80 · [说明机制] （图型提示）一级分支会按执行阶段排，判断节点带是/否分支 → **（保持现状）**
+- [ ] `frontend/src/stores/options.ts`:81 · [说明机制] （图型提示）一级分支固定为人/机/料/法/环/测 → **（保持现状）**
+- [ ] `frontend/src/stores/options.ts`:89 · [说明机制] （自动判断提示）按你的描述判断图型；判断不出时按思维导图生成。 → **按描述自动判断图型**
 
 ### 3.3 生成结果与冲突裁决
 
-- [ ] `frontend/src/components/ChatDock.vue`:786 · [说明机制] 生成期间你改过这张图：两棵树都还在，选一个 → **选一份保留**
+- [ ] `frontend/src/components/ChatDock.vue`:786 · [说明机制] 生成期间你改过这张图：两棵树都还在，选一个 → **生成期间被人为修改，选一份保留**
 - [ ] `frontend/src/components/ChatDock.vue`:818 · [过长] 已落到画布（N 个节点，改了 M 处）… · 还没保存 → **已生成 N 个节点 · 未保存**
 - [ ] `frontend/src/components/ChatDock.vue`:727 · [说明机制] 上次（HH:MM）生成在写说明之前断了，结构还在，已保存 N 个节点：「目标」 → **上次生成中断，结构已留**
 
 ### 3.4 检查与建议胶囊 / 抽屉入口
 
-- [ ] `frontend/src/components/ChatDock.vue`:1504 · [说明机制] 有 N 处值得看一眼，打开右侧逐条看 → **N 处待看**
+- [ ] `frontend/src/components/ChatDock.vue`:1504 · [说明机制] 有 N 处值得看一眼，打开右侧逐条看 → **N 处待核查结构**
 - [ ] `frontend/src/components/ChatDock.vue`:1505 · [说明机制] 检查结构、引用与可改进处，只读 → **结构检查（只读）**
 - [ ] `frontend/src/components/ChatDock.vue`:607 · [教操作] title：打开右侧抽屉：N 条诊断逐条列出 → **查看 N 条诊断**
 - [ ] `frontend/src/components/ChatDock.vue`:609 · [教操作] title：打开右侧抽屉：结构检查的建议与诊断逐条列出 → **查看建议与诊断**
@@ -140,33 +140,33 @@
 ### 3.5 失败引导（`mindmap/failures.ts`）
 
 - [ ] `frontend/src/mindmap/failures.ts`:96 · [教操作] 这一轮还没真正发出请求；改好上面的输入再点生成。 → **请先修正输入**
-- [ ] `frontend/src/mindmap/failures.ts`:113 · [说明机制] 免费额度约 N 小时后恢复，那之后再来就行。 → **N 小时后恢复**
-- [ ] `frontend/src/mindmap/failures.ts`:137 · [教操作] 不是网络或额度问题。打开页面右上角的「模型设置」，填好地址、密钥和模型名，保存后直接重试，不用重启。没有那个入口说明这个部署没开面板，让部署的人配 MINDMAP_LLM_BASE_URL / MINDMAP_LLM_API_KEY / MINDMAP_LLM_MODEL。 → **模型未配置，请到「模型设置」**
+- [ ] `frontend/src/mindmap/failures.ts`:113 · [说明机制] 免费额度约 N 小时后恢复，那之后再来就行。 → **免费额度 N 小时后重置**
+- [ ] `frontend/src/mindmap/failures.ts`:137 · [教操作] 不是网络或额度问题。打开页面右上角的「模型设置」，填好地址、密钥和模型名，保存后直接重试，不用重启。没有那个入口说明这个部署没开面板，让部署的人配 MINDMAP_LLM_BASE_URL / MINDMAP_LLM_API_KEY / MINDMAP_LLM_MODEL。 → **模型未配置，请到「模型设置」确认配置正常**
 - [ ] `frontend/src/mindmap/failures.ts`:157 · [教操作] {额度恢复时间}想现在继续，打开页面右上角的「模型设置」填自己的密钥——填了就不再受这个限制。 → **填自己的密钥可继续**
-- [ ] `frontend/src/mindmap/failures.ts`:162 · [说明机制] 免费额度今天已经用完了，重试不会多出次数。 → **今日额度已用完**
+- [ ] `frontend/src/mindmap/failures.ts`:162 · [说明机制] 免费额度今天已经用完了，重试不会多出次数。 → **今日免费额度已用完**
 - [ ] `frontend/src/mindmap/failures.ts`:175 · [自我辩解] 刷新一下页面就好：刷新时会自动分配一个游客身份（每天有 3 次免费生成），想长期保存自己的图就注册一个账号。已经画在画布上的内容刷新后会丢，先点「保存」——不过保存同样需要身份，所以这里只能重来。 → **身份失效，请刷新（内容会丢）**
-- [ ] `frontend/src/mindmap/failures.ts`:188 · [教操作] 同一个步骤反复失败。先看一眼材料是不是都解析好了，再把目标说小一点重试。 → **请简化目标后重试**
+- [ ] `frontend/src/mindmap/failures.ts`:188 · [教操作] 同一个步骤反复失败。先看一眼材料是不是都解析好了，再把目标说小一点重试。 → **目标太复杂，请简化目标后重试**
 - [ ] `frontend/src/mindmap/failures.ts`:196 · [说明机制] 不是网络断了，是长度上限或内容过滤。把目标说得更具体再试；老是出现就把下面的原话发给维护的人。 → **内容超限或被过滤**
-- [ ] `frontend/src/mindmap/failures.ts`:203 · [说明机制] 多半是限流或临时故障，重试有意义；连着两次都这样，隔一会儿再试。 → **限流，稍后重试**
-- [ ] `frontend/src/mindmap/failures.ts`:210 · [自我辩解] 不是你的操作问题。重试一次通常能过；反复出现就把下面的原话发给维护的人。 → **请重试**
-- [ ] `frontend/src/mindmap/failures.ts`:217 · [说明机制] 它连着很多步没有产出新内容。把目标拆成几件小事分别试，比一次说一大段更容易成功。 → **请拆分目标**
-- [ ] `frontend/src/mindmap/failures.ts`:224 · [说明机制] 重复提交不会再开第二次。等它结束，或者到页面右侧读它的结果。 → **已有任务在跑**
-- [ ] `frontend/src/mindmap/failures.ts`:238 · [教操作] 它回了一段话却没生成图。把主题写得更像"要一张什么结构的图"，或者直接重试一次。 → **未生成导图，请重试**
+- [ ] `frontend/src/mindmap/failures.ts`:203 · [说明机制] 多半是限流或临时故障，重试有意义；连着两次都这样，隔一会儿再试。 → **遇限流或临时故障，稍后重试**
+- [ ] `frontend/src/mindmap/failures.ts`:210 · [自我辩解] 不是你的操作问题。重试一次通常能过；反复出现就把下面的原话发给维护的人。 → **请重试，反复出现请联系网站管理员**
+- [ ] `frontend/src/mindmap/failures.ts`:217 · [说明机制] 它连着很多步没有产出新内容。把目标拆成几件小事分别试，比一次说一大段更容易成功。 → **目标过于复杂，请拆分成小目标再试**
+- [ ] `frontend/src/mindmap/failures.ts`:224 · [说明机制] 重复提交不会再开第二次。等它结束，或者到页面右侧读它的结果。 → **已有生成任务在运行，请稍候**
+- [ ] `frontend/src/mindmap/failures.ts`:238 · [教操作] 它回了一段话却没生成图。把主题写得更像"要一张什么结构的图"，或者直接重试一次。 → **模型未返回任何导图，请修改主题措辞后重试**
 - [ ] `frontend/src/mindmap/failures.ts`:246 · [说明机制] 结果可能不完整。已经长出来的部分如果没落到画布，重试一次；重新生成会再花掉同样多的模型额度。 → **结果可能不完整**
-- [ ] `frontend/src/mindmap/failures.ts`:287 · [说明机制] 这一次的{上限名}上限之内没能把图长完。把目标写小一点（比如一次只做一两个分支）再重试。 → **触及上限，请缩小目标**
+- [ ] `frontend/src/mindmap/failures.ts`:287 · [说明机制] 这一次的{上限名}上限之内没能把图长完。把目标写小一点（比如一次只做一两个分支）再重试。 → **触及{上限名}上限，请缩小目标**
 
 ### 3.6 上传 / 数据层报错（`api/client.ts`）
 
-- [ ] `frontend/src/api/client.ts`:685 · [说明机制] 上传超过 N 秒还没有结果，这次解析没有完成。第一次解析 Word / PDF / PPT 要先加载解析器，可能要等一两分钟；也有可能这个文件太大。可以点「重试解析」，或者换一份更小的文件。 → **上传超时，可重试**
+- [ ] `frontend/src/api/client.ts`:685 · [说明机制] 上传超过 N 秒还没有结果，这次解析没有完成。第一次解析 Word / PDF / PPT 要先加载解析器，可能要等一两分钟；也有可能这个文件太大。可以点「重试解析」，或者换一份更小的文件。 → **解析失败，请重新上传**
 - [ ] `frontend/src/api/client.ts`:690 · [过长] 无法连接后端，请确认服务已启动。 → **无法连接服务**
-- [ ] `frontend/src/api/client.ts`:700 · [过长] 后端没有返回解析结果，请重试。 → **解析无结果，请重试**
+- [ ] `frontend/src/api/client.ts`:700 · [过长] 后端没有返回解析结果，请重试。 → **解析无结果，请重新上传**
 
 ### 3.7 悬浮球（消息记录）
 
 - [ ] `frontend/src/components/MessageFab.vue`:95 · [教操作] title：把底部对话框叫回来 → **继续对话**
 - [ ] `frontend/src/components/MessageFab.vue`:108 · [说明机制] 还没有消息。写一个主题生成之后，对话会按时间记在这里。 → **暂无消息**
 - [ ] `frontend/src/components/MessageFab.vue`:129 · [括号补充] （模型名未上报） → **模型名未知**
-- [ ] `frontend/src/components/MessageFab.vue`:142 · [教操作] title：把这句填回对话框，改完再发一次 → **改这句重发**
+- [ ] `frontend/src/components/MessageFab.vue`:142 · [教操作] title：把这句填回对话框，改完再发一次 → **改这句后重发**
 
 ### 3.8 状态行（画布底部那行小字，`stores/mindmap.ts`）
 
@@ -183,24 +183,24 @@
 - [ ] `frontend/src/stores/mindmap.ts`:4612 · [说明机制] 本机空间不够了：这张图要 N 千字符，已用 M / K 千。删掉几张旧图再存。 → **本机空间不足**
 - [ ] `frontend/src/stores/mindmap.ts`:4617 · [说明机制] 本机保存失败：浏览器不允许写本地存储。 → **本机保存失败**
 - [ ] `frontend/src/stores/mindmap.ts`:4643 · [说明机制] 这张图在本机上已经找不到了（可能被清理过），已从列表里移除。 → **本机记录已丢失**
-- [ ] `frontend/src/stores/mindmap.ts`:5872 · [自我辩解] 已落到画布（演示导图，固定结构，不是 AI 生成） → **已载入示例图**
+- [ ] `frontend/src/stores/mindmap.ts`:5872 · [自我辩解] 已落到画布（演示导图，固定结构，不是 AI 生成） → **已载入预置示例图**
 
 ## 四、左抽屉（历史 / 导入导出）
 
-- [ ] `frontend/src/components/HistoryDrawer.vue`:319 · [教操作] 生成之后点顶栏的「保存」，这张图就会出现在这里。 → **保存后会出现在这里**
-- [ ] `frontend/src/components/HistoryDrawer.vue`:320 · [说明机制] 登录后，存到账号里的导图会出现在这里。 → **登录后可存到账号**
-- [ ] `frontend/src/components/HistoryDrawer.vue`:70 · [说明机制] 登录后导图存到自己名下 → **登录后自动保存**
+- [ ] `frontend/src/components/HistoryDrawer.vue`:319 · [教操作] 生成之后点顶栏的「保存」，这张图就会出现在这里。 → **（删）**
+- [ ] `frontend/src/components/HistoryDrawer.vue`:320 · [说明机制] 登录后，存到账号里的导图会出现在这里。 → **（删）**
+- [ ] `frontend/src/components/HistoryDrawer.vue`:70 · [说明机制] 登录后导图存到自己名下 → **（删）**
 - [ ] `frontend/src/components/HistoryDrawer.vue`:159 · [过长] N 条偏好建议待确认 → **N 条偏好建议**
 - [ ] `frontend/src/components/HistoryDrawer.vue`:160 · [过长] 偏好操作失败：{错误} → **偏好操作失败**
 - [ ] `frontend/src/components/HistoryDrawer.vue`:479 · [说明机制] title：导出为文本格式 → **导出**
 - [ ] `frontend/src/components/HistoryDrawer.vue`:547 · [过长] title：打开一张已保存的导图 → **打开导图**
 - [ ] `frontend/src/components/HistoryDrawer.vue`:559 · [教操作] title：载入一张预置导图看看样子 → **载入示例**
 - [ ] `frontend/src/components/HistoryDrawer.vue`:567 · [过长] title：节点详情与本次改动 → **详情**
-- [ ] `frontend/src/components/HistoryDrawer.vue`:444 · [过长] 本机空间已用 N% → **本机空间 N%**
+- [ ] `frontend/src/components/HistoryDrawer.vue`:444 · [过长] 本机空间已用 N% → **（保持现状）**
 - [ ] `frontend/src/components/HistoryDrawer.vue`:355 · [免责] 彻底删除这张导图，连同它的改动记录。不可恢复。 → **彻底删除（不可恢复）**
-- [ ] `frontend/src/components/ImportMindmap.vue`:152 · [过长] title：导入已有的思维导图（JSON / Markdown / OPML / XMind / FreeMind / PlantUML） → **导入导图**
+- [ ] `frontend/src/components/ImportMindmap.vue`:152 · [过长] title：导入已有的思维导图（JSON / Markdown / OPML / XMind / FreeMind / PlantUML） → **导入**
 - [ ] `frontend/src/components/ImportMindmap.vue`:193 · [过长] 已导入「…」（{格式}，{图型}），有 N 条提示： → **已导入，N 条提示**
-- [ ] `frontend/src/components/ImportMindmap.vue`:217 · [说明机制] 导入的内容算未保存的修改，点保存才会写进库。 → **导入后需保存**
+- [ ] `frontend/src/components/ImportMindmap.vue`:217 · [说明机制] 导入的内容算未保存的修改，点保存才会写进库。 → **（删）**
 - [ ] `frontend/src/api/client.ts`:1033 · [过长] 后端没有返回解析结果，请重试。 → **导入失败，请重试**
 
 ## 五、右抽屉（节点详情 / 检查与建议 / 改动记录 / 成员 / 译文 / 别名 / 知识库）
@@ -209,11 +209,11 @@
 
 - [ ] `frontend/src/views/AppView.vue`:270 · [说明机制] 这个节点没有生成详情，上面是你以前写的备注 → **以下为你的备注**
 - [ ] `frontend/src/views/AppView.vue`:271 · [过长] 这个节点只有标题，没有正文。 → **无正文**
-- [ ] `frontend/src/views/AppView.vue`:1751 · [说明机制] 一级分支定的颜色整支沿用；下级选「默认」表示继承上级。 → **下级默认继承上级**
-- [ ] `frontend/src/views/AppView.vue`:1768 · [说明机制] placeholder：写你自己的备忘；这里的字不会被重新生成覆盖 → **我的备注**
+- [ ] `frontend/src/views/AppView.vue`:1751 · [说明机制] 一级分支定的颜色整支沿用；下级选「默认」表示继承上级。 → **下级默认继承上级属性**
+- [ ] `frontend/src/views/AppView.vue`:1768 · [说明机制] placeholder：写你自己的备忘；这里的字不会被重新生成覆盖 → **写下你的备注…**
 - [ ] `frontend/src/views/AppView.vue`:1739 · [说明机制] title：一个 emoji；清空表示去掉图标 → **节点图标**
-- [ ] `frontend/src/views/AppView.vue`:1840 · [过长] 这个节点没有原文引用。 → **无原文引用**
-- [ ] `frontend/src/views/AppView.vue`:1929 · [过长] 这个节点没有附加关系。 → **无附加关系**
+- [ ] `frontend/src/views/AppView.vue`:1840 · [过长] 这个节点没有原文引用。 → **该节点无原文引用**
+- [ ] `frontend/src/views/AppView.vue`:1929 · [过长] 这个节点没有附加关系。 → **该节点无附加关系**
 - [ ] `frontend/src/views/AppView.vue`:1959 · [过长] placeholder：边上的文字：是 / 否 / 驳回 → **连线文字**
 
 ### 5.2 引用覆盖率与"没有引用是不是问题"
@@ -229,7 +229,7 @@
 ### 5.3 附加关系（流程图）
 
 - [ ] `frontend/src/views/AppView.vue`:410 · [说明机制] 阶段之间的附加关系已到上限（200 条），请先删掉一些。 → **附加关系已达上限**
-- [ ] `frontend/src/views/AppView.vue`:413 · [说明机制] 选一个终点节点，再点「连一条关系」。 → **请选终点节点**
+- [ ] `frontend/src/views/AppView.vue`:413 · [说明机制] 选一个终点节点，再点「连一条关系」。 → **请选择终点节点**
 - [ ] `frontend/src/views/AppView.vue`:416 · [说明机制] 关系只画连线，不会改变节点位置。 → **仅画连线**
 
 ### 5.4 展开这一支
@@ -252,11 +252,11 @@
 - [ ] `frontend/src/views/AppView.vue`:2349 · [说明机制] 材料正文随库保存；上一步生成时没用到的文件不会出现在这里。 → **仅列出本次用到的材料**
 - [ ] `frontend/src/views/AppView.vue`:774 · [免责] 删掉之后那些节点会显示「来源原文不可用」，且无法恢复。确定删除？ → **删除后无法恢复**
 - [ ] `frontend/src/views/AppView.vue`:788 · [说明机制] 已删除「…」，原来有 N 张导图引用它——那些节点的引用现在显示「来源原文不可用」。 → **已删除，N 处引用失效**
-- [ ] `frontend/src/views/AppView.vue`:796 · [免责] 这份材料刚被更多导图引用。删掉之后那些引用会失效，且无法恢复。仍然删除？ → **引用会增加，确认删除？**
+- [ ] `frontend/src/views/AppView.vue`:796 · [免责] 这份材料刚被更多导图引用。删掉之后那些引用会失效，且无法恢复。仍然删除？ → **多引用材料，确认删除？**
 
 ### 5.6 实体别名
 
-- [ ] `frontend/src/views/AppView.vue`:2363 · [说明机制] 别名表示「这两个名字可能指同一个东西」（左 → 右是"别名 → 主名"）。可先核对候选出处再添加；猜错了删掉那一条，实体与证据边都不受影响。 → **别名 = 同一实体的不同叫法**
+- [ ] `frontend/src/views/AppView.vue`:2363 · [说明机制] 别名表示「这两个名字可能指同一个东西」（左 → 右是"别名 → 主名"）。可先核对候选出处再添加；猜错了删掉那一条，实体与证据边都不受影响。 → **（删）**
 - [ ] `frontend/src/views/AppView.vue`:2372 · [说明机制] 图存储没有启用（缺 MINDMAP_NEO4J_PASSWORD），这一层暂时不可用。 → **功能未启用**
 - [ ] `frontend/src/views/AppView.vue`:2375 · [教操作] 还没有别名。可在上方查找候选，核对并确认后结果会出现在这里。 → **暂无别名**
 - [ ] `frontend/src/views/AppView.vue`:870 · [说明机制] 清空全部别名？实体与证据边不受影响，但合并结果会全部消失，只能重跑实体消解恢复（重跑会按同一批阈值重新猜一遍）。 → **确认清空全部别名？**
@@ -267,7 +267,7 @@
 - [ ] `frontend/src/components/AliasResolver.vue`:163 · [过长] 找到 N 对建议；请选择要添加的别名。 → **找到 N 对建议**
 - [ ] `frontend/src/components/AliasResolver.vue`:165 · [免责] 每一对都经过直接比较，但仍是算法推测；摘录仅说明名字出自材料，不能证明两者为同一实体。 → **算法推测，请逐对核对**
 - [ ] `frontend/src/components/AliasResolver.vue`:166 · [免责] 没有图谱出处时最多回查最近 100 份材料的前 5 万字；找不到不等于材料中不存在。 → **未找到出处**
-- [ ] `frontend/src/components/AliasResolver.vue`:169 · [过长] 全选有出处的候选 → **全选**
+- [ ] `frontend/src/components/AliasResolver.vue`:169 · [过长] 全选有出处的候选 → **全选候选**
 - [ ] `frontend/src/components/AliasResolver.vue`:181 · [说明机制] ⚠ {提示}：两个名字可能指不同的事物，合并后它们会共用一条查询路径。 → **两者可能不是同一事物**
 - [ ] `frontend/src/components/AliasResolver.vue`:200 · [说明机制] 撤回会删除这一对名称当前的全部别名边（包括此后新加的同名边），不会删除材料或证据边。 → **只撤销别名，不动材料**
 
@@ -308,7 +308,7 @@
 
 ### 5.9 成员（`MapMembers.vue`）
 
-- [ ] `frontend/src/components/MapMembers.vue`:60 · [括号补充] 能看见这张图（别人本来也看得见），不能改 → **可查看，不可改**
+- [ ] `frontend/src/components/MapMembers.vue`:60 · [括号补充] 能看见这张图（别人本来也看得见），不能改 → **只读**
 - [ ] `frontend/src/components/MapMembers.vue`:61 · [说明机制] 能改这张图的内容——两个人各改一次从这里开始 → **可编辑**
 - [ ] `frontend/src/components/MapMembers.vue`:183 · [说明机制] 这张图还没保存过。保存之后才能给别人授权——成员挂在导图 id 上。 → **保存后才能授权**
 - [ ] `frontend/src/components/MapMembers.vue`:242 · [说明机制] 加一个已注册的账号 → **输入账号名**
@@ -324,7 +324,7 @@
 - [ ] `frontend/src/components/MapTranslate.vue`:207 · [过长] 正在与翻译服务交互… → **翻译中…**
 - [ ] `frontend/src/components/MapTranslate.vue`:219 · [过长] 译文 {语言}：共 N 个节点，已译 M，没译 K，原文已改 J。术语表 N 条。 → **已译 M / 共 N**
 - [ ] `frontend/src/components/MapTranslate.vue`:235 · [说明机制] 这份译文是照着版本 {v} 的内容读出来的，现在这一版是 {w}，而且本地有未保存的改动。下面的「原文已改」是那一刻的结论——未保存的改动不在后端的判定里，先保存再点「重新读一次」。 → **数据已过期，请重新读取**
-- [ ] `frontend/src/components/MapTranslate.vue`:251 · [说明机制] 译文不会跟着原文自动更新：改了原文，旧译文会被标成「原文已改」，要不要重译由你决定。 → **译文不会自动更新**
+- [ ] `frontend/src/components/MapTranslate.vue`:251 · [说明机制] 译文不会跟着原文自动更新：改了原文，旧译文会被标成「原文已改」，要不要重译由你决定。 → **（删）**
 - [ ] `frontend/src/components/MapTranslate.vue`:276 · [说明机制] title：只重译这一条（后端 node_ids=[这一个]） → **重译这一条**
 - [ ] `frontend/src/components/MapTranslate.vue`:316 · [教操作] 这条语向下还没有译文。点「翻译」译一次——没改过的条目以后会被跳过。 → **暂无译文**
 - [ ] `frontend/src/components/MapTranslate.vue`:325 · [说明机制] title：连没过期的也重译一遍：模型调用次数 = 当前节点数 / 每批条数，是这里最贵的一个动作 → **强制全部重译（较贵）**
@@ -408,14 +408,14 @@
 
 ## 七、模型设置 / 偏好 / 其他弹层
 
-### 7.1 模型设置（`SettingsPanel.vue` / `stores/settings.ts`）
+### 7.1 模型设置（`SettingsPanel.vue` / `stores/settings.ts`）（这部分不需要改，现在已经改过了）
 
 - [ ] `frontend/src/components/SettingsPanel.vue`:426 · [说明机制] 当前正在使用免费体验额度，无法配置模型。注册账号后即可配置自己的模型与密钥。 → **注册后可配置模型**
 - [ ] `frontend/src/components/SettingsPanel.vue`:434 · [括号补充] 服务地址（OpenAI 兼容） → **服务地址**
-- [ ] `frontend/src/components/SettingsPanel.vue`:452 · [说明机制] 只支持 OpenAI 兼容格式：实际请求的是「地址 + /chat/completions」，所以填到 /v1 那一层即可。各家原生协议（Gemini、Anthropic Messages、部分国产厂商的自有 API）填进来会连不通。 → **仅支持 OpenAI 兼容接口**
+- [ ] `frontend/src/components/SettingsPanel.vue`:452 · [说明机制] 只支持 OpenAI 兼容格式：实际请求的是「地址 + /chat/completions」，所以填到 /v1 那一层即可。各家原生协议（Gemini、Anthropic Messages、部分国产厂商的自有 API）填进来会连不通。 → **请求格式：<服务地址> + /chat/completions**
 - [ ] `frontend/src/components/SettingsPanel.vue`:478 · [过长] 留空＝不改动已保存的密钥。 → **留空不改**
 - [ ] `frontend/src/components/SettingsPanel.vue`:499 · [说明机制] 你换过服务地址，而库里那把密钥是为旧地址保存的。确认新地址可信之后，把密钥重新粘贴一次即可。 → **地址已变更，请重填密钥**
-- [ ] `frontend/src/components/SettingsPanel.vue`:530 · [括号补充] placeholder：留空＝自动（deepseek 端点用 deepseek-reasoner） → **留空自动**
+- [ ] `frontend/src/components/SettingsPanel.vue`:530 · [括号补充] placeholder：留空＝自动（deepseek 端点用 deepseek-reasoner） → **（删，已弃用）**
 - [ ] `frontend/src/components/SettingsPanel.vue`:562 · [说明机制] title：编辑档位列表（改值、清空一格即删） → **编辑档位**
 - [ ] `frontend/src/components/SettingsPanel.vue`:589 · [括号补充] placeholder：档位值（原样发给供应商；清空一格 = 删除该档位） → **档位值**
 - [ ] `frontend/src/components/SettingsPanel.vue`:593 · [说明机制] 列表就是下拉的选项，也是发给供应商的档位参数值。全清空 = 恢复默认五档。 → **空列表恢复默认**

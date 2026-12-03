@@ -65,10 +65,10 @@
 
 ### `backend/app/generation/service.py`
 
-- [ ] `backend/app/generation/service.py` :1022 · [教操作] 「请在后端环境变量中配置模型地址、密钥和模型名称，或在页面右上角的「模型设置」里填写」 → **改成「模型还没配置好」**
+- [ ] `backend/app/generation/service.py` :1022 · [教操作] 「请在后端环境变量中配置模型地址、密钥和模型名称，或在页面右上角的「模型设置」里填写」 → **改成「模型配置不正确」**
 - [ ] `backend/app/generation/service.py` :688 · [过长] 「材料约 {chars} 字，估算 {tokens} token，超过模型上下文上限 {limit}。请精简后重试，或分成多次生成。」 → **改成「材料太长，超出模型上限」**
 - [ ] `backend/app/generation/service.py` :1360 · [运维口吻] 「模型服务返回 HTTP {code}，请检查服务配置」 → **改成「模型服务暂时不可用」**
-- [ ] `backend/app/generation/service.py` :1364 · [过长] 「模型返回内容不是符合约定的导图 JSON，请重试」 → **改成「结果格式不对，请重试」**
+- [ ] `backend/app/generation/service.py` :1364 · [过长] 「模型返回内容不是符合约定的导图 JSON，请重试」 → **改成「模型返回格式不对，请重试」**
 - [ ] `backend/app/generation/service.py` :1591 · [运维口吻] 「{failure}，请检查服务配置」 → **去掉「请检查服务配置」**
 - [ ] `backend/app/generation/service.py` :1593 · [说明机制] 「这个模型地址上没有可用的免费模型」 → **改成「当前没有可用的免费模型」**
 - [ ] `backend/app/generation/service.py` :987 · [过长] 「模型输出撞上长度上限被截断，结果不完整，请重试」 → **改成「输出被截断，请重试」**
@@ -89,7 +89,7 @@
 ### `backend/app/agent/router.py`
 
 - [ ] `backend/app/agent/router.py` :405 · [教操作] 「今天的免费生成次数用完了。明天会恢复；也可以到右上角的「模型设置」里填自己的密钥，填了就不再受这个限制。」 → **删掉「右上角」那半句**
-- [ ] `backend/app/agent/router.py` :446 · [说明机制] 「这次生成（同一个 run_id）已经在跑了，重复提交不会再开一次。等它结束，或到页面上读取它的结果。」 → **改成「这次生成还在跑，请稍等」**（别报 run_id）
+- [ ] `backend/app/agent/router.py` :446 · [说明机制] 「这次生成（同一个 run_id）已经在跑了，重复提交不会再开一次。等它结束，或到页面上读取它的结果。」 → **改成「请等待这次生成结束」**（别报 run_id）
 - [ ] `backend/app/agent/router.py` :429 · [说明机制] 「这次生成已经不在等待里了。换一个新的运行重新生成一次即可。」 → **改成「这次生成已结束，请重新开始」**
 - [ ] `backend/app/agent/router.py` :95 · [leak内部] `{"code":"invalid_request","message":"新建导图时不应带 snapshot"}` → **改成「新建时不需要当前快照」**
 - [ ] `backend/app/agent/router.py` :100 · [leak内部] `{"code":"invalid_request","message":"{intent} 必须带上当前导图快照"}` → **改成「修改导图需要先打开一张图」**
