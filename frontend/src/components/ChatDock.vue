@@ -280,7 +280,7 @@ const intentButton = computed(() => {
 const intentPlaceholder = computed(() => {
   // 欢迎页的占位文案是**邀请**，不是工作页那种"发消息或写一个主题…"的指令：
   // 这一屏没有上一条消息可"发"，也没有既有的图要"改"。
-  if (props.minimal && intentState.value === 'create') return '把你想弄清楚的事写在这儿…';
+  if (props.minimal && intentState.value === 'create') return '写一个感兴趣的主题…';
   if (intentState.value === 'create') return '发消息或写一个主题…';
   if (intentState.value === 'edit-all') return '说说你想怎么改';
   return selectionCount.value === 1 ? '改选中的这个节点…' : `改选中的这 ${selectionCount.value} 个节点…`;
@@ -347,7 +347,7 @@ const selectionLabel = computed(
  */
 const intentHint = computed(() => {
   if (runBlocked.value) {
-    return store.agentRunning ? '正在跑，等这一次结束。' : '正在生成，等这一次跑完再改。';
+    return store.agentRunning ? '正在运行…' : '正在生成，等这一次跑完再改。';
   }
   // 材料那道闸门对**改图**同样成立（见 `canSubmit`）：灰按钮的 tooltip 必须说原因，
   // 否则改图时鼠标停上去得到的还是按钮名。
@@ -357,18 +357,18 @@ const intentHint = computed(() => {
     // **粘贴进来的正文没有文件名**，`materialTitle` 从它身上抽不出主题，所以
     // 「不写主题」这条路在这一支上走不通——后端 `AgentRunRequest.goal` 是
     // `min_length=1`，空 goal 会在开流之前被 422 拒掉。
-    return '正文已经当材料了，但它没有标题：写一句主题才能生成（比如「会议纪要」）。';
+    return '材料无标题，请写主题';
   }
   if (intentState.value === 'create') {
     if (typed.value) return '生成导图';
     if (materialTopicChoice.value.topic) {
-      return `没写主题：用材料标题「${materialTopicChoice.value.topic}」当中心主题。`;
+      return '用材料标题当主题';
     }
     return materialTopicChoice.value.reason
-      ? `${materialTopicChoice.value.reason}——写一个主题，或者换一份标题像样的材料。`
+      ? '请写主题或换材料'
       : '写一个主题，或者添加材料。';
   }
-  if (intentState.value === 'edit-all') return '先在画布上选中节点，或直接描述要改哪里。';
+  if (intentState.value === 'edit-all') return '请选中节点或描述改动';
   return selectionCount.value === 1
     ? '优先改这个节点及其子分支。'
     : `优先改这 ${selectionCount.value} 个节点及其子分支。`;
@@ -649,11 +649,11 @@ const detailLabel = computed(() => {
 });
 
 const detailTitle = computed(() => {
-  if (diagnostics.value > 0) return `打开右侧抽屉：${diagnostics.value} 条诊断逐条列出`;
+  if (diagnostics.value > 0) return `查看 ${diagnostics.value} 条诊断`;
   if (structureAlert.value > 0) {
-    return '打开右侧抽屉：结构检查的建议与诊断逐条列出';
+    return '查看建议与诊断';
   }
-  return '打开右侧抽屉：改动清单、结构检查、生成中的预览';
+  return '查看详情';
 });
 
 /**
@@ -767,9 +767,8 @@ const resumableText = computed(() => {
   // 上他载入之后直接改就是一棵能用的树——两者下一步完全不同。
   // `node_count` 用 `!= null` 判而不是真值判：0 个节点是**合法**的（检查点落在裁剪
   // 之后、恰好一棵空树），`run.node_count ?` 会把它悄悄吞成"没存下节点"。
-  const count = run.node_count != null ? `，已保存 ${run.node_count} 个节点` : '';
   const what = run.checkpointed_at
-    ? `上次${when}生成在写说明之前断了，结构还在${count}`
+    ? '上次生成中断，结构已留'
     : run.status === 'cancelled'
       ? `上次${when}那次生成被中断了，已经生成的部分还留着`
       : run.partial === true
@@ -837,7 +836,7 @@ watch(
 const statusText = computed(() => {
   switch (statusKind.value) {
     case 'conflict':
-      return '生成期间你改过这张图：两棵树都还在，选一个';
+      return '生成期间被人为修改，选一份保留';
     case 'running': {
       const parts = [runningVerb.value];
       // 业务进度（`stageText`）优先：写了"正在给 33 个节点写说明"就说明模型跑到
@@ -860,12 +859,11 @@ const statusText = computed(() => {
       const summary = store.generatedSummary;
       if (!summary) return '';
       const nodes = summary.nodes ? `${summary.nodes} 个节点` : '';
-      const changes = summary.changes == null ? '' : `，改了 ${summary.changes} 处`;
       // 两处结论共用**一个**提示位：状态行只有一行，两段同时挂上去就是一句读不完的
       // 话。生成链自己的诊断优先（"这次产出不完整"更紧急），没有它才轮到结构检查。
       const hint = diagnosticsHint(diagnostics.value) || structureLine.value;
       const tail = hint ? ` · ${hint}` : '';
-      return `已落到画布${nodes ? `（${nodes}${changes}）` : changes}${tail} · 还没保存`;
+      return `已生成${nodes ? ` ${nodes}` : ''}${tail} · 未保存`;
     }
     default:
       return '';
@@ -1412,10 +1410,10 @@ defineExpose({
           >
             <span class="min-w-0 flex-1">
               <template v-if="pastedMaterial.link">
-                这个链接已经读成材料，主题框里说要它做什么。
+                已转为材料，请写主题
               </template>
               <template v-else>
-                这段正文（{{ pastedMaterial.chars }} 字）已经放进材料，主题框里说要它做什么。
+                已转为材料，请写主题
               </template>
             </span>
             <button
@@ -1453,7 +1451,7 @@ defineExpose({
                   id="thinking-model"
                   :value="options.thinkingModel"
                   :disabled="runBlocked"
-                  title="按这种方式拆解主题"
+                  title="拆解方式"
                   class="min-w-0 flex-1 rounded-control border border-line-strong px-1 py-1 text-2xs outline-none focus:border-accent-deep disabled:opacity-50"
                   @change="options.chooseThinking(($event.target as HTMLSelectElement).value)"
                 >
@@ -1462,8 +1460,8 @@ defineExpose({
               </div>
               <div class="flex items-center justify-between gap-2 text-2xs">
                 <p class="leading-tight text-ink-mute">
-                  按这种方式拆解主题
-                  <span v-if="options.prefilled.thinking" class="text-accent-deep">（来自偏好：{{ options.thinkingLabel }}）</span>
+                  拆解方式
+                  <span v-if="options.prefilled.thinking" class="text-accent-deep">*来自偏好</span>
                 </p>
                 <label class="flex shrink-0 items-center gap-1 text-ink-mute">
                   <input
@@ -1472,7 +1470,7 @@ defineExpose({
                     :disabled="runBlocked"
                     data-test="sticky-thinking"
                   />
-                  以后都这样
+                  记为默认
                 </label>
               </div>
               <div class="flex items-center gap-1.5 text-2xs text-ink-mute">
@@ -1491,7 +1489,7 @@ defineExpose({
               <div class="flex items-center justify-between gap-2 text-2xs">
                 <p class="leading-tight text-ink-mute">
                   {{ options.diagramHint }}
-                  <span v-if="options.prefilled.diagram" class="text-accent-deep">（来自偏好：{{ options.diagramLabel }}）</span>
+                  <span v-if="options.prefilled.diagram" class="text-accent-deep">*来自偏好</span>
                 </p>
                 <label class="flex shrink-0 items-center gap-1 text-ink-mute">
                   <input
@@ -1500,7 +1498,7 @@ defineExpose({
                     :disabled="runBlocked"
                     data-test="sticky-diagram"
                   />
-                  以后都这样
+                  记为默认
                 </label>
               </div>
             </div>
@@ -1641,7 +1639,7 @@ defineExpose({
                 class="composer-pill"
                 :aria-expanded="optionsOpen"
                 :disabled="runBlocked"
-                title="选拆解方式与图型"
+                title="拆解与图型"
                 @click="optionsOpen = !optionsOpen"
               >
                 <SlidersHorizontal :size="13" :stroke-width="1.9" aria-hidden="true" />
@@ -1669,8 +1667,8 @@ defineExpose({
                 :class="structureAlert > 0 ? 'is-warn' : ''"
                 :disabled="runBlocked || structure.busy"
                 :title="structureAlert > 0
-                  ? `有 ${structureAlert} 处值得看一眼，打开右侧逐条看`
-                  : '检查结构、引用与可改进处，只读'"
+                  ? `${structureAlert} 处待核查结构`
+                  : '结构检查（只读）'"
                 @click="runStructureCheck"
               >
                 <ListChecks :size="13" :stroke-width="1.9" aria-hidden="true" />

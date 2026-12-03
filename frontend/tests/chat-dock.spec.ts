@@ -420,7 +420,7 @@ describe('底部对话框的状态机', () => {
     await wrapper.vm.$nextTick();
 
     // 结果先落一条状态行：用户要看得见"已落到画布"
-    expect(wrapper.get('[data-test="run-status"]').text()).toContain('已落到画布');
+    expect(wrapper.get('[data-test="run-status"]').text()).toContain('已生成 2 个节点');
     expect(dockFaded(wrapper)).toBe(false);
 
     vi.advanceTimersByTime(2100);
@@ -561,7 +561,7 @@ describe('底部对话框的状态机', () => {
     await wrapper.vm.$nextTick();
 
     // 两条同时在场：状态行说这一次，提示说上一次。
-    expect(wrapper.get('[data-test="run-status"]').text()).toContain('已落到画布');
+    expect(wrapper.get('[data-test="run-status"]').text()).toContain('已生成 2 个节点');
     const notice = wrapper.get('[data-test="resumable-notice"]');
     expect(notice.text()).toContain('还没保存');
     expect(notice.text()).toContain('上一张图');
@@ -607,8 +607,8 @@ describe('底部对话框的状态机', () => {
 
     const notice = wrapper.get('[data-test="resumable-notice"]').text();
     // 结构是完整的，缺的只是说明——说成"只完成了一部分"会让用户以为要重跑。
-    expect(notice).toContain('结构还在');
-    expect(notice).toContain('37 个节点');
+    expect(notice).toContain('结构已留');
+    expect(notice).not.toContain('个节点');
     expect(notice).not.toContain('只完成了一部分');
     expect(notice).not.toContain('被中断');
   });
@@ -628,7 +628,8 @@ describe('底部对话框的状态机', () => {
     // 0 是合法读数（检查点落在裁剪之后、恰好空树）。`node_count ? ...` 会把它当成
     // 「没存下节点」，于是用户看到一句"结构还在"，却不知道结构是空的。
     const notice = wrapper.get('[data-test="resumable-notice"]').text();
-    expect(notice).toContain('0 个节点');
+    expect(notice).toContain('结构已留');
+    expect(notice).not.toContain('个节点');
   });
 
   it('检查点上多一个「补齐说明」，别的形态没有', async () => {
@@ -885,8 +886,8 @@ describe('粘贴正文：长正文直接进材料', () => {
     expect((wrapper.get('textarea#intent').element as HTMLTextAreaElement).value).toBe('');
 
     const notice = wrapper.get('[data-test="paste-material"]');
-    expect(notice.text()).toContain(`${body.length} 字`);
-    expect(notice.text()).toContain('已经放进材料');
+    expect(notice.text()).toContain('已转为材料');
+    expect(notice.text()).toContain('请写主题');
   });
 
   it('「放回输入框」把正文退回主题框，并撤掉那份材料', async () => {
@@ -968,8 +969,8 @@ describe('主题空着时，界面要说清差什么才能点', () => {
     const title = submit!.attributes('title') ?? '';
     // 这句是修复前那句反话："不写就用材料标题当中心主题"——照它做，按钮点不下去。
     expect(title).not.toContain('不写就用材料标题');
-    expect(title).toContain('没有标题');
-    expect(title).toContain('写一句主题');
+    expect(title).toContain('材料无标题，请写主题');
+    expect(title).toBe('材料无标题，请写主题');
   });
 
   it('写一句主题之后按钮就可用，版面上仍然没有说明行', async () => {

@@ -92,7 +92,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', closeOnEscape));
             type="button"
             data-test="message-compose"
             class="rounded-md border border-slate-300 px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-50"
-            title="把底部对话框叫回来"
+            title="继续对话"
             @click="emit('compose')"
           >继续说一句</button>
           <button
@@ -105,7 +105,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', closeOnEscape));
       </header>
       <div ref="listRef" class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 py-2">
         <p v-if="!chat.messages.length" class="text-xs leading-relaxed text-slate-400">
-          还没有消息。写一个主题生成之后，对话会按时间记在这里。
+          暂无消息
         </p>
         <article
           v-for="message in chat.messages"
@@ -126,7 +126,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', closeOnEscape));
               class="rounded bg-slate-100 px-1 text-slate-500"
               data-test="message-model"
             >{{ traceOf(message) }}</span>
-            <span v-else-if="message.role === 'ai'" class="text-slate-400">（模型名未上报）</span>
+            <span v-else-if="message.role === 'ai'" class="text-slate-400">模型名未知</span>
           </div>
           <p
             class="whitespace-pre-wrap break-words rounded-xl px-2.5 py-1.5 text-xs leading-relaxed"
@@ -139,7 +139,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', closeOnEscape));
             type="button"
             data-test="message-reuse"
             class="self-start text-[11px] text-slate-500 underline decoration-slate-300 underline-offset-2 hover:text-slate-900"
-            title="把这句填回对话框，改完再发一次"
+            title="改这句后重发"
             @click="emit('reuse', message.text)"
           >改这句</button>
           <!-- 思考过程全文：`<details>` 折叠，不占时间线的垂直空间。 -->

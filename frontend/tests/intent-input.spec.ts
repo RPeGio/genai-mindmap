@@ -149,7 +149,7 @@ describe('三态文案与按钮', () => {
     expect(wrapper.find('#thinking-model').exists()).toBe(false);
     expect(wrapper.find('#diagram-type').exists()).toBe(false);
     // 这句话不再占版面上的一行（用户把那些说明整批删了），改挂在灰按钮的 `:title` 上。
-    expect(submitButton(wrapper).attributes('title')).toContain('先在画布上选中节点');
+    expect(submitButton(wrapper).attributes('title')).toContain('请选中节点或描述改动');
   });
 
   it('有图 · 选了 3 个节点：徽标、placeholder、按钮都跟着数走', async () => {
@@ -307,8 +307,8 @@ describe('只给材料的场景', () => {
     await wrapper.vm.$nextTick();
 
     // 「材料的标题是通用词」这件事仍然要说，只是不再占一行版面：挂到按钮的 `:title`。
-    expect(submitButton(wrapper).attributes('title')).toContain('材料标题「未命名」是通用词');
-    expect(submitButton(wrapper).attributes('title')).toContain('写一个主题');
+    expect(submitButton(wrapper).attributes('title')).toContain('请写主题或换材料');
+    expect(submitButton(wrapper).attributes('title')).toContain('换材料');
     expect(submitButton(wrapper).attributes('disabled')).toBeDefined();
 
     await submitButton(wrapper).trigger('click');
@@ -325,7 +325,7 @@ describe('只给材料的场景', () => {
     useSourcesStore().addText('一段很长的材料正文');
     await wrapper.vm.$nextTick();
 
-    expect(submitButton(wrapper).attributes('title')).toContain('粘贴的材料没有标题');
+    expect(submitButton(wrapper).attributes('title')).toContain('请写主题或换材料');
     expect(submitButton(wrapper).attributes('disabled')).toBeDefined();
   });
 
