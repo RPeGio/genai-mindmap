@@ -570,12 +570,20 @@ def test_the_new_frames_are_no_ops_without_a_channel():
 
 
 def _graph_stub(monkeypatch, *, configured: bool = True, available: bool = True,
-                count: int = 0) -> None:
-    """把图存储换成最便宜的替身：连接在、查实体数给 `count`。"""
+                count: int = 0, cooldown: float = 0.0) -> None:
+    """把图存储换成最便宜的替身：连接在、查实体数给 `count`、熔断读 `cooldown`。
+
+    `cooldown` 是**熔断状态**（`graph_store.cooldown_remaining()`），它与
+    `available` 是同一件事的两种读法（`available() == cooldown_remaining() <= 0`），
+    但入图那一步只用得着它：`scoped_entity_count` 把"库坏了"折成 0，前后两次
+    `cooldown_remaining()` 的差是唯一能把"刚连不上"与"图里真没有"分开的信号。
+    """
     monkeypatch.setattr(agent_tools.graph_store, "configured", lambda: configured)
     monkeypatch.setattr(agent_tools.graph_store, "available", lambda: available)
     monkeypatch.setattr(agent_tools.graph_store, "scoped_entity_count",
                         lambda scope=None: count)
+    monkeypatch.setattr(agent_tools.graph_store, "cooldown_remaining",
+                        lambda: cooldown)
 
 
 def _ingest_stub(monkeypatch, *, fail: bool = False) -> None:
@@ -675,6 +683,7 @@ def test_ingest_end_frame_is_zero_when_everything_fails(monkeypatch):
 
 
 def test_ingest_skip_frame_when_everything_is_already_ingested(monkeypatch):
+    """全都入过了：**只有结束帧**，没有"正在把 0 份…"那句自相矛盾的开始帧。"""
     monkeypatch.setenv(agent_tools.GRAPH_INGEST_ENV, "1")
     _graph_stub(monkeypatch, count=1)
     _ingest_stub(monkeypatch)
@@ -689,6 +698,106 @@ def test_ingest_skip_frame_when_everything_is_already_ingested(monkeypatch):
 
     assert result is not None
     assert _stages(frames) == [
-        (agent_tools.GRAPH_INGEST_STAGE, "正在把 1 份检索材料收进图谱…", None),
         (agent_tools.GRAPH_INGEST_STAGE, "1 份检索材料都已在图谱里，这次跳过", 0),
     ]
+
+
+def test_ingest_frames_are_absent_when_the_breaker_is_open(monkeypatch):
+    """熔断冷却里：一帧都不发，理由由诊断说。"""
+    monkeypatch.setenv(agent_tools.GRAPH_INGEST_ENV, "1")
+    _graph_stub(monkeypatch, available=False, cooldown=25.0)
+    _ingest_stub(monkeypatch)
+    frames, emit = _collector()
+    ctx = RunContext(
+        request=AgentRunRequest(goal=TOPIC, intent="create",
+                                budget=RunBudget(max_model_calls=20, max_tool_calls=5,
+                                                 max_seconds=60.0, max_output_tokens=4096)),
+        emit=emit)
+
+    assert _run_ingest(ctx, _web_material()) is None
+    assert frames == []
+
+
+def test_ingest_frames_are_absent_when_material_has_an_outline(monkeypatch):
+    """第五道闸（材料自带目录）：入图的产物没人读，一帧都不发。"""
+    monkeypatch.setenv(agent_tools.GRAPH_INGEST_ENV, "1")
+    _graph_stub(monkeypatch)
+    _ingest_stub(monkeypatch)
+    monkeypatch.setattr(agent_tools, "_outline_entries", lambda sources: ["一章"])
+    frames, emit = _collector()
+    ctx = RunContext(
+        request=AgentRunRequest(goal=TOPIC, intent="create",
+                                budget=RunBudget(max_model_calls=20, max_tool_calls=5,
+                                                 max_seconds=60.0, max_output_tokens=4096)),
+        emit=emit)
+
+    assert _run_ingest(ctx, _web_material()) is None
+    assert frames == []
+
+
+def test_ingest_frames_are_absent_when_the_query_trips_the_breaker(monkeypatch):
+    """查询把熔断点亮 = 刚连不上：不能先发一句"正在收进图谱…"再悄悄放弃。
+
+    这是开始帧必须排在查询**之后**的原因：`scoped_entity_count` 把"库坏了"折成 0，
+    帧先发的话，用户看到的是"正在把 1 份材料收进图谱…"，然后什么都没有。
+    """
+    monkeypatch.setenv(agent_tools.GRAPH_INGEST_ENV, "1")
+    state = {"cooldown": 0.0}
+    monkeypatch.setattr(agent_tools.graph_store, "configured", lambda: True)
+    monkeypatch.setattr(agent_tools.graph_store, "available", lambda: True)
+    monkeypatch.setattr(agent_tools.graph_store, "cooldown_remaining",
+                        lambda: state["cooldown"])
+
+    def trip(scope=None):
+        state["cooldown"] = agent_tools.graph_store.FAILURE_COOLDOWN_SECONDS
+        return 0
+
+    monkeypatch.setattr(agent_tools.graph_store, "scoped_entity_count", trip)
+    _ingest_stub(monkeypatch)
+    frames, emit = _collector()
+    ctx = RunContext(
+        request=AgentRunRequest(goal=TOPIC, intent="create",
+                                budget=RunBudget(max_model_calls=20, max_tool_calls=5,
+                                                 max_seconds=60.0, max_output_tokens=4096)),
+        emit=emit)
+
+    assert _run_ingest(ctx, _web_material()) is None
+    assert frames == []
+
+
+def test_ingest_treats_an_unreadable_prefs_store_as_a_skip_not_a_crash(monkeypatch):
+    """偏好库读不到：跳过这一步，理由记 `prefs_unreadable`（不是"你关掉了"）。"""
+    monkeypatch.setenv(agent_tools.GRAPH_INGEST_ENV, "1")
+    _graph_stub(monkeypatch)
+    _ingest_stub(monkeypatch)
+
+    def boom():
+        raise RuntimeError("库挂了")
+
+    monkeypatch.setattr(agent_tools.prefs, "graph_ingest_enabled", boom)
+    frames, emit = _collector()
+    ctx = RunContext(
+        request=AgentRunRequest(goal=TOPIC, intent="create",
+                                budget=RunBudget(max_model_calls=20, max_tool_calls=5,
+                                                 max_seconds=60.0, max_output_tokens=4096)),
+        emit=emit)
+    skip: list[str] = []
+
+    result = _run(agent_tools._ingest_external_graph(
+        [_web_material()], ctx=ctx, skip_sink=skip))
+
+    assert result is None
+    assert frames == []
+    # 故障要留痕：这一条会被换成 `GRAPH_INGEST_UNAVAILABLE` 的 warn 诊断，
+    # 否则"库坏了"与"他自己关掉了"在界面上长得一样。
+    assert skip == [agent_tools.GRAPH_SKIP_PREFS]
+
+
+def test_graph_ingest_deploy_flag_is_read_from_the_environment(monkeypatch):
+    """`/api/health` 那一半：部署闸只读环境变量，不碰偏好库。"""
+    monkeypatch.delenv(agent_tools.GRAPH_INGEST_ENV, raising=False)
+    assert agent_tools.graph_ingest_deploy_enabled() is False
+    monkeypatch.setenv(agent_tools.GRAPH_INGEST_ENV, "1")
+    assert agent_tools.graph_ingest_deploy_enabled() is True
+    monkeypatch.setenv(agent_tools.GRAPH_INGEST_ENV, "0")
+    assert agent_tools.graph_ingest_deploy_enabled() is False

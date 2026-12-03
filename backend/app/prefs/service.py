@@ -610,6 +610,10 @@ def graph_ingest_enabled() -> bool:
     汇合——那里是唯一做与运算的地方。默认开的理由也相同：部署方开了这个开关，
     就是替这台机器的用户选了"入图的十几秒换骨架像材料"；不设偏好的人没有表达过
     "不想入图"，替他们默认关等于再替他们做一次决定。
+
+    **注意与 `agent.tools.graph_ingest_enabled` 同名不同义**：那个是两半取与之后的
+    结论（部署关着时它一定返回 False），这个名字只代表**用户这一半**。读代码时看
+    清 import 的是哪一个——"偏好允许"与"这一步会做"是两件事。
     """
     row = get(GRAPH_INGEST_KEY)
     return row is None or row.value != "false"

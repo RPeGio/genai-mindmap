@@ -165,6 +165,16 @@ export const usePrefsStore = defineStore('prefs', () => {
    */
   const graphIngestEnabled = computed(() => value(GRAPH_INGEST_PREF_KEY) !== 'false');
 
+  /**
+   * 这一次**真的会入图**没有：部署方开着（或还不知道）、自己也开着。
+   *
+   * 只给"点亮/不点亮那颗胶囊"用，不拿去决定请求带不带偏好——那件事后端有唯一
+   * 判据（`graph_ingest_off_reason`），前端再判一次只会多一个会分叉的真相。
+   */
+  const graphIngestAvailable = computed(
+    () => graphIngestDeployEnabled.value !== false && graphIngestEnabled.value,
+  );
+
   /** 拉全部偏好与建议。**用 `Promise.allSettled`**：建议挂了不该让面板整块空。 */
   async function load(): Promise<void> {
     loading.value = true;
@@ -235,6 +245,22 @@ export const usePrefsStore = defineStore('prefs', () => {
     return save(item.key, item.value, 'suggestion_accepted');
   }
 
+  /**
+   * **部署方**开没开图谱入图（`/api/health` 的 `graph_ingest`）。
+   *
+   * `null` = 还没读到（首帧、旧后端、探针替身）。三态而不是布尔：这一项拿不到时
+   * 既不能说"开着"也不能说"没开"——说"没开"会把一次真实的开启画成灰的，而那是
+   * 用户唯一能看出"这功能在不在"的地方。
+   *
+   * 它不参与"我这次要不要入图"的裁决（那是后端 `graph_ingest_off_reason` 的事），
+   * 只负责**把话说准**：部署闸关着时，偏好开着也什么都不发生，界面上得说出来。
+   */
+  const graphIngestDeployEnabled = ref<boolean | null>(null);
+
+  function setGraphIngestDeployEnabled(next: boolean | null): void {
+    graphIngestDeployEnabled.value = next;
+  }
+
   return {
     items,
     notes,
@@ -245,6 +271,9 @@ export const usePrefsStore = defineStore('prefs', () => {
     error,
     externalSearchEnabled,
     graphIngestEnabled,
+    graphIngestDeployEnabled,
+    graphIngestAvailable,
+    setGraphIngestDeployEnabled,
     load,
     save,
     remove,

@@ -220,19 +220,33 @@ async function toggleExternalSearch(next: boolean, event: Event): Promise<void> 
  * 才有这一步），所以"智能搜索关着"是排在开关之前的一个态——否则用户关了搜索、
  * 开着图谱，看到的却是"会入图"。
  */
-type GraphState = { kind: 'edit' | 'search-off' | 'off' | 'on'; line: string };
+type GraphState = {
+  kind: 'edit' | 'no-search' | 'search-off' | 'deploy-off' | 'off' | 'on';
+  line: string;
+};
 
 const graphIngestState = computed<GraphState>(() => {
   if (intentState.value !== 'create') {
     return { kind: 'edit', line: '这次是改图，不入图' };
   }
+  if (materialLongEnough.value) {
+    // 排在开关之前，与 `externalSearchState` 同一条次序：材料够长时这一轮根本
+    // 不做外部检索，入图也就没有任何材料可吃——说"已关闭"会把原因指到开关上。
+    return { kind: 'no-search', line: '材料够长，这次不联网检索，也就没有材料可入图' };
+  }
   if (!prefs.externalSearchEnabled) {
     return { kind: 'search-off', line: '「智能搜索」关着时没有材料可入图' };
+  }
+  if (prefs.graphIngestDeployEnabled === false) {
+    // 部署闸（`MINDMAP_GRAPH_INGEST`）关着：偏好开着也什么都不发生。这一句必须
+    // 存在——原来是把它画成"已开启"，用户勾着绿色、等十几秒、什么也没多出来。
+    // 点亮与否读 `graphIngestAvailable`，与这句话是同一个判据。
+    return { kind: 'deploy-off', line: '这台机器没有开图谱：勾上也不会入图（由部署方控制）' };
   }
   if (!prefs.graphIngestEnabled) {
     return { kind: 'off', line: '已关闭：检索材料不进图谱' };
   }
-  return { kind: 'on', line: '检索材料会收进图谱（约 15 秒），骨架更能贴着材料' };
+  return { kind: 'on', line: '检索材料会收进图谱（约 17 秒），骨架更能贴着材料' };
 });
 
 const graphIngestHint = computed(() => graphIngestState.value.line);
@@ -1492,12 +1506,15 @@ defineExpose({
                 「图谱」：同样是写偏好的开关，判据压在联网检索之下——入图吃的材料
                 来自外部检索，搜索关着时这一步根本不会跑（见 `graphIngestState`）。
                 部署方在环境变量里关掉 `MINDMAP_GRAPH_INGEST` 时它也改不动任何东西，
-                那一层由后端裁决，界面上如实显示偏好值。
+                那一层由后端裁决（`/api/health` 的 `graph_ingest`），界面上如实说明。
+                所以"点亮"读的是 `graphIngestAvailable`（两半取与），不是偏好本身：
+                原来读偏好，部署闸关着时它是一颗绿色的"已开启"，而用户勾着它等十几秒
+                什么也没多出来——那是这条界面里最坏的一种谎。
               -->
               <label
                 class="composer-pill"
                 data-test="graph-ingest-pill"
-                :aria-pressed="prefs.graphIngestEnabled"
+                :aria-pressed="prefs.graphIngestAvailable"
                 :title="graphIngestHint"
               >
                 <input

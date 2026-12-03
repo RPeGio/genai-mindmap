@@ -647,9 +647,10 @@ SKELETON_STAGE = "skeleton"
 BRANCH_RETRIEVAL_STAGE = "branch_retrieval"
 STRUCTURE_STAGE = "structure"
 
-# 入图那一对的 `stage` 标识。它与上面三个同族：一次完整的等待（每份材料约 20 次
-# LLM 调用 + 逐块写 Neo4j），没有它界面就是静默多等十几秒。开始帧在五道闸**之后**
-# 发——闸拦下的那几种"没做"与加帧之前逐字节相同，一帧都不多。
+# 入图那一对的 `stage` 标识。形状与上面几个同族（开始一帧、结束一帧带数量），但有
+# 两处刻意的不同：开始帧在五道闸**之后**发（闸拦下的那几种"没做"与加帧之前逐字节
+# 相同，一帧都不多）；结束帧的 `count` 是**实体数**，不是材料份数或块数——"3 份材料
+# 抽进 0 个实体"与"还没结束"必须分得开，所以那一帧是 `count=0` 而不是不带这个键。
 GRAPH_INGEST_STAGE = "graph_ingest"
 
 # 一条引文的上限。与 `SourceRef.quote` 的 `max_length=300` 同源（那边是硬边界）：
@@ -2813,7 +2814,7 @@ def _walk_slots(
 
 
 async def _emit_grow(
-    ctx: RunContext,
+    ctx: "RunContext | None",
     seen: set[tuple[tuple[int, ...] | None, str]],
     path: tuple[int, ...] | None,
     label: str,
@@ -2829,8 +2830,10 @@ async def _emit_grow(
     被 `_keep_new_slots` 丢掉，预览里也不该出现两遍。
 
     通道为 None 时直接返回 —— 这条路上工具的行为必须与加生长事件之前逐字相同。
+    与 `_emit_stage` 一样接受 `ctx=None`：两处的判空只该有一种写法，各写一份迟早
+    有一处写反（`ctx.emit` 在 None 上会 AttributeError）。
     """
-    emit = ctx.emit
+    emit = ctx.emit if ctx is not None else None
     if emit is None:
         return
     key = (path, label)
@@ -8975,18 +8978,40 @@ GRAPH_INGEST_CONCURRENCY = 3
 LLM 调用，并发越多越容易撞限流，而多等一轮比 429 之后全体重试便宜。"""
 
 
+def graph_ingest_deploy_enabled() -> bool:
+    """**部署方这一半**：`MINDMAP_GRAPH_INGEST` 开着没有（默认关）。不读偏好。
+
+    单独暴露它是因为界面上要说得清"点了有没有用"：偏好开着、部署闸关着时，
+    用户勾了那个开关也什么都不发生。`/api/health` 把它原样带出去，前端据此把
+    「图谱」胶囊画成"这台机器没开"而不是"你已经开了"。
+    """
+    return os.getenv(GRAPH_INGEST_ENV, "").strip().lower() in _GRAPH_INGEST_TRUTHY
+
+
 def graph_ingest_off_reason() -> str:
-    """这次为什么没入图：`"deploy"` / `"user"` / `""`（开着）。
+    """这次为什么没入图：`"deploy"` / `"user"` / `"prefs"` / `""`（开着）。
 
     两个条件是与关系、次序写死在这里，全仓只有这一处——与
     `external_knowledge_off_reason()` 同一个形状、同一条理由：环境变量关着是
     **部署方的事实**（`MINDMAP_GRAPH_INGEST` 缺省，界面上那个开关推翻不了），
     偏好关着才是**用户自己的选择**。反过来（先看偏好）在"部署没开、用户开了"
     时会让用户对着一个永远不生效的开关，而开关上显示着"开"。
+
+    第三档 `"prefs"` 是**读不到偏好**：这张表存在 SQLite/PG 里，库抖动、表没建、
+    迁移中间态都会让 `prefs.get()` 抛。它是"这一步的加分项"的开关，读不到时
+    唯一正确的处置是**跳过这一步**——把异常放出去会让整次生成失败，也就是让
+    "少一次入图"的代价升级成"拿不到图"。诊断里必须与 `"user"` 分开报（一个是
+    他自己的选择，一个是我们的库坏了，见 `_graph_ingest_skip_diagnostic`）。
     """
-    if os.getenv(GRAPH_INGEST_ENV, "").strip().lower() not in _GRAPH_INGEST_TRUTHY:
+    if not graph_ingest_deploy_enabled():
         return "deploy"
-    if not prefs.graph_ingest_enabled():
+    try:
+        allowed = prefs.graph_ingest_enabled()
+    except Exception as exc:  # noqa: BLE001 — 偏好库不可用不该废掉整次生成
+        logger.warning("图谱入图偏好读不到，这次跳过入图：%s：%s",
+                       type(exc).__name__, str(exc)[:160])
+        return GRAPH_SKIP_PREFS
+    if not allowed:
         return "user"
     return ""
 
@@ -9029,7 +9054,10 @@ async def _ingest_external_graph(
     五道闸按代价从低到高排，前四道与 `_graph_outline` 同构（它们问的是同一个部署
     问题），第五道是**这一档独有的、也是最重要的**：
 
-      0. `graph_ingest_enabled()` 为假（默认）→ None，一次查询都不发；
+      0. 开关关着 → None，一次查询都不发。注意这里**不是**"默认关"：部署方的
+         `MINDMAP_GRAPH_INGEST` 未设 = 关（默认），用户偏好未设 = 开（默认），
+         两者**取与**，次序与理由都写在 `graph_ingest_off_reason()` 一处。
+         偏好库读不到也走这一道（`"prefs"`），但那是故障、会进诊断；
       1. 没有材料 → None；
       2. `configured()` 为假（没配密码）→ None，**不发起任何连接**；
       3. `available()` 为假（刚连失败、冷却中）→ None，同样不连——库不在时把
@@ -9052,8 +9080,16 @@ async def _ingest_external_graph(
     `skip_sink` 是**给用户看的那句话的出口**：跳过时把原因（`GRAPH_SKIP_*`）追加进去，
     由调用点转成诊断。出参而不是返回值，是因为 `None` 的语义已经被"没做"占住了
     （开关关 / 没材料 / 图不可用 / 有目录，四种都返回 None，而它们对用户是四件事）。
+    第五种是 `"prefs"`（偏好库读不到，见 `graph_ingest_off_reason`）：它是**故障**，
+    所以会进 `skip_sink`，由诊断说"这不是你的设置"。
     """
-    if not graph_ingest_enabled() or not sources:
+    off = graph_ingest_off_reason()
+    if off or not sources:
+        if sources and off == GRAPH_SKIP_PREFS:
+            # 偏好库读不到是**故障**，不是用户的选择：静默跳过会让"库坏了"与
+            # "他自己关掉了"在界面上长得一样。其余两种（部署关 / 用户关）照旧
+            # 一个字都不报——那是配置，不是异常。
+            _note_graph_skip(skip_sink, GRAPH_SKIP_PREFS)
         return None
     if not graph_store.configured():
         _note_graph_skip(skip_sink, GRAPH_SKIP_UNCONFIGURED)
@@ -9071,9 +9107,22 @@ async def _ingest_external_graph(
     # 开始帧放在五道闸**之后**：闸拦下的那几种"没做"与加帧之前逐字节相同，
     # 一帧都不多发。这一步最长能到每份材料 ~20 次 LLM 调用，界面在这十几秒里
     # 除了这一对帧什么都没有。
-    await _emit_stage(ctx, GRAPH_INGEST_STAGE,
-                      f"正在把 {len(sources)} 份检索材料收进图谱…")
-    pending = _graph_ingest_pending(sources)
+    #
+    # 但"还有几份要入图"这个查询必须挪到开始帧**之前**：`_graph_ingest_pending`
+    # 走的是 `scoped_entity_count` → 一次同步的 Neo4j 往返（连接 + 鉴权 + Cypher），
+    # 直接压在事件循环上。帧先发、查询在后，意味着"正在把 3 份收进图谱…"要等这条
+    # 查询回来才真的出去——AuraDB Free 冷启动时那几秒里界面是空的，而帧的用途恰恰
+    # 是"十几秒的静默里有个交代"。查询回来再发帧，用户看到的第一句话就已经是
+    # 真实进度；连不上时也能在发帧之前判出"熔断刚亮"，把冷却原因交给诊断。
+    cooling_before = graph_store.cooldown_remaining()
+    pending = await asyncio.to_thread(_graph_ingest_pending, list(sources))
+    if cooling_before <= 0 < graph_store.cooldown_remaining():
+        # 这次查询把熔断点亮了 = 刚刚连不上。与 `_graph_outline_attempt` 同一个判据
+        # （那里用 `cooldown_remaining() > 0` 反推"连不上"）：`scoped_entity_count`
+        # 把"库坏了"折成 0，熔断状态是唯一能把它与"图里真没有"分开的信号。
+        # 不发开始帧——这一趟什么都没做，与加帧之前逐字节相同。
+        _note_graph_skip(skip_sink, GRAPH_SKIP_UNREACHABLE)
+        return None
     stats: dict[str, Any] = {
         "materials": len(sources), "skipped": len(sources) - len(pending),
         "chunks": 0, "entities": 0, "edges": 0, "failed": 0, "aborted": False,
@@ -9082,10 +9131,16 @@ async def _ingest_external_graph(
     if not pending:
         # 全都入过了：这不是"没做"，是"做过"。返回统计而不是 None，诊断里那一行
         # 才有得说（"3 份材料已在图里，跳过"），否则用户看到的是一片沉默。
+        #
+        # 这一支**只发结束帧**：开始帧会写成"正在把 0 份检索材料收进图谱…"，
+        # 而下一秒紧接着就是"都已在图谱里"——用户白看一句自相矛盾的进度。
         logger.info("检索材料入图：%d 份都已在图里，跳过（零成本）", len(sources))
         await _emit_stage(ctx, GRAPH_INGEST_STAGE,
                           f"{len(sources)} 份检索材料都已在图谱里，这次跳过", count=0)
         return stats
+
+    await _emit_stage(ctx, GRAPH_INGEST_STAGE,
+                      f"正在把 {len(pending)} 份检索材料收进图谱…")
 
     started = time.perf_counter()
     semaphore = asyncio.Semaphore(GRAPH_INGEST_CONCURRENCY)
@@ -9333,6 +9388,13 @@ GRAPH_SKIP_UNREACHABLE = "unreachable"
 GRAPH_SKIP_COOLING = "cooling"
 GRAPH_SKIP_TOO_FEW = "too_few_entities"
 GRAPH_SKIP_HAS_OUTLINE = "has_outline"
+GRAPH_SKIP_PREFS = "prefs_unreadable"
+"""偏好库读不到。
+
+它不是"用户关掉了"（那是 `"user"`，界面上本来就有那个开关，不需要再说一句），
+而是**我们这一侧坏了**：表不存在、连接断、迁移中间态。两者在诊断上必须分开报——
+否则用户会去翻自己的设置，而那里什么都没错。
+"""
 
 _GRAPH_NOTICES: set[str] = set()
 """这个进程里已经报过的 `(code: reason)`。
@@ -9432,6 +9494,13 @@ def _graph_ingest_skip_diagnostic(reason: str) -> Diagnostic | None:
         level, code = DiagnosticLevel.info, "GRAPH_INGEST_UNAVAILABLE"
         message = (f"检索材料没有入图：这台机器没有配 {graph_store.PASSWORD_ENV}，"
                    f"{GRAPH_INGEST_ENV} 开着也不会做——图谱那一整条路都不走。")
+    elif reason == GRAPH_SKIP_PREFS:
+        # 这条与 `"user"` 的区别全在这句话里：`"user"` 根本不进这个函数（他自己关的，
+        # 不需要再说），而这一条要说清"不是你关的、也不是没配图"。
+        level, code = DiagnosticLevel.warn, "GRAPH_INGEST_UNAVAILABLE"
+        message = ("检索材料没有入图：这次的图谱入图开关读不到（偏好库不可用），"
+                   "已跳过——这不是你的设置，重新生成一次通常就恢复了；"
+                   "如果连续出现，看日志里那条 `图谱入图偏好读不到`。")
     else:
         uri, _database = graph_store.endpoint()
         level, code = DiagnosticLevel.warn, "GRAPH_INGEST_UNAVAILABLE"

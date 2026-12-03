@@ -1280,7 +1280,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Health */
+        /**
+         * Health
+         * @description 存活 + 版本 + **部署方开没开图谱入图**。
+         *
+         *     第三个字段是给界面的：用户偏好里那个开关只代表他那一半，部署闸关着时勾它
+         *     什么都不会发生。原先这个信息只活在后端环境变量里，前端只能把胶囊画成"已开启"
+         *     ——用户看到绿色、等了十几秒、什么也没多出来。带出来之后前端就有一个可复算的
+         *     判据，而不是各自猜一遍。
+         */
         get: operations["health_api_health_get"];
         put?: never;
         post?: never;
@@ -2227,6 +2235,15 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** HealthResponse */
+        HealthResponse: {
+            /** Status */
+            status: string;
+            /** Version */
+            version: string;
+            /** Graph Ingest */
+            graph_ingest: boolean;
         };
         /** ImportResponse */
         ImportResponse: {
@@ -5850,7 +5867,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["HealthResponse"];
                 };
             };
         };
