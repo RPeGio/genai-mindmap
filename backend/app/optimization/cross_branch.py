@@ -153,9 +153,12 @@ def duplicate_diagnostics(root: Node) -> list[Diagnostic]:
     汇总一条而不是逐对报：库里那张图是 3 个说法各写 2 遍 = 6 个节点，逐对报会把
     面板刷满（与 `MISSING_DETAIL` 同一条取舍）。
 
-    **message 逐字冻结**：它原来写在 `agent/tools.py::_generate` 里，有诊断码就有
-    下游（`AgentPanel` 渲染、`data["diagnostics"]`、用例断言），搬家时这段文案跟着
-    搬，一个字都不改。
+    **message 与 `agent/tools.py` 里那一处保持一致**：它原来写在
+    `agent/tools.py::_generate` 里，有诊断码就有下游（`AgentPanel` 渲染、
+    `data["diagnostics"]`、用例断言），搬家时这段文案跟着搬。文案审计
+    （`docs/COPY-AUDIT-BACKEND.md`）把它压成一句短话——"几处重复"是用户要知道的
+    事实，"各写了 3/3 遍"是内部计数，两处必须一起改，否则同一个 code 会说出两句
+    不同的话。
     """
     duplicates = cross_branch_duplicates(root)
     if not duplicates:
@@ -163,13 +166,7 @@ def duplicate_diagnostics(root: Node) -> list[Diagnostic]:
     return [Diagnostic(
         level=DiagnosticLevel.warn, code="CROSS_BRANCH_DUPLICATE",
         message=(
-            f"{sum(len(places) for _, places in duplicates)} 个节点跨分支重复"
-            f"（{len(duplicates)} 个说法各写了 "
-            f"{'/'.join(str(len(places)) for _, places in duplicates[:3])} 遍）："
-            + "；".join(
-                f"「{label}」（{'、'.join(places)}）" for label, places in duplicates[:5]
-            )
-            + ("…" if len(duplicates) > 5 else "")
-            + "。重复的节点没有被删——要保留哪一处由你决定。"
+            f"{sum(len(places) for _, places in duplicates)} 处内容重复，"
+            "等你决定保留哪处"
         ),
     )]
