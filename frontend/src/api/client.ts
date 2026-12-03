@@ -121,6 +121,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export interface Health {
   status: string;
   version: string;
+  /**
+   * **部署方**开没开图谱入图（`MINDMAP_GRAPH_INGEST`）。
+   *
+   * 与用户偏好里那条 `graph_ingest.enabled` 是两半：偏好开着、这一项是 `false`
+   * 时，勾了开关也什么都不会发生。缺失（旧后端 / 测试替身）按"不知道"处理——
+   * 不知道时不要把开关画成"没开"，那会把一次真实的开启说成没开。
+   */
+  graph_ingest?: boolean;
 }
 
 export function getHealth(): Promise<Health> {
