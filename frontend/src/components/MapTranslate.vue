@@ -34,6 +34,18 @@ import { useMindMapStore } from '../stores/mindmap';
 const store = useMindMapStore();
 
 /**
+ * 本机导图（游客/离线保存的那张）：id 以 `local-` 开头，服务端没有它的译文。
+ *
+ * 用户反馈：右抽屉四块拿着本机 id 去问服务端，全被 404 打成红字「导图不存在」。
+ * 所以"本机图"要和"未保存（无 id）"分开判：两者都不该发请求，但要说的话不一样——
+ * 未保存是"先保存再来翻译"，本机图是"本机图没有译文"（保存到账号也不会回头补）。
+ */
+const isLocalMap = computed(() => store.mapId?.startsWith('local-') === true);
+
+/** 这一块在这张图上没有服务端数据可读：未保存与本机图都算。 */
+const noServerData = computed(() => !store.mapId || isLocalMap.value);
+
+/**
  * 语言标签：**镜像后端 `contracts/translate.py::LANG_LABELS`**。
  *
  * 值域不重复声明——`Record<TargetLang, string>` 里的 `TargetLang` 取自生成类型
@@ -95,19 +107,6 @@ const shownRest = computed(
   () => (restOpen.value ? restRows.value : restRows.value.slice(0, REST_LIMIT)),
 );
 
-/** 语言检测的分布（免费端点）。判不出（`und`）单独说，不混进任何一种语言。 */
-const detected = computed(() => {
-  const guesses = store.languageGuesses;
-  if (!guesses.length) return '';
-  const counts = new Map<string, number>();
-  for (const guess of guesses) {
-    counts.set(guess.lang, (counts.get(guess.lang) ?? 0) + 1);
-  }
-  return [...counts.entries()]
-    .map(([code, count]) => `${code === 'und' ? '判不出' : LANG_LABELS[code as TargetLang] ?? code} ${count}`)
-    .join(' · ');
-});
-
 /** 当前语向的显示名：后端回过就用它，否则用本地那张表。 */
 const langLabel = computed(() => summary.value?.langLabel ?? LANG_LABELS[lang.value]);
 
@@ -122,32 +121,32 @@ function syncOpen(event: Event): void {
   const next = (event.target as HTMLDetailsElement).open;
   if (next === open.value) return;
   open.value = next;
-  if (next && !summary.value && store.mapId) void store.loadTranslations(lang.value);
+  // 本机图不发请求：拿 `local-` id 去读只换回 404「导图不存在」，那看着像故障。
+  if (next && !summary.value && !noServerData.value) void store.loadTranslations(lang.value);
 }
 
 function changeLang(event: Event): void {
   lang.value = (event.target as HTMLSelectElement).value as TargetLang;
-  // 收起状态下只记住选择，不发请求（理由见文件头）。
-  if (open.value) void store.loadTranslations(lang.value);
+  // 收起状态下只记住选择，不发请求（理由见文件头）；本机图同样只记选择。
+  if (open.value && !noServerData.value) void store.loadTranslations(lang.value);
 }
 
 /** 「翻译」：幂等的一次（没过期的跳过）。 */
 function runTranslate(): void {
+  if (noServerData.value) return;
   void store.translate({ lang: lang.value });
 }
 
 /** 「全部重译」：连没过期的也重来一遍——这是花钱最多的那个动作，标题里写明。 */
 function forceTranslate(): void {
+  if (noServerData.value) return;
   void store.translate({ lang: lang.value, force: true });
 }
 
 /** 「重译这一条」：`node_ids: [id]`，后端只翻这一条。 */
 function retranslate(id: string): void {
+  if (noServerData.value) return;
   void store.translate({ lang: lang.value, nodeIds: [id] });
-}
-
-function checkLanguages(): void {
-  void store.loadLanguages();
 }
 </script>
 
@@ -174,8 +173,9 @@ function checkLanguages(): void {
     </summary>
 
     <div class="fold-body flex flex-col gap-2">
-      <p v-if="!store.mapId" data-test="translate-unsaved" class="leading-relaxed text-ink-mute">
-        这张图还没保存过。译文挂在导图 id 上——先保存，再来翻译。
+      <p v-if="noServerData" data-test="translate-unsaved" class="leading-relaxed text-ink-mute">
+        <template v-if="isLocalMap">本机导图没有译文。</template>
+        <template v-else>这张图还没保存过。译文挂在导图 id 上——先保存，再来翻译。</template>
       </p>
 
       <template v-else>
@@ -236,10 +236,14 @@ function checkLanguages(): void {
           现在这一版是 {{ store.translationSnapshotLag.currentVersion }}<span
             v-if="store.translationSnapshotLag.unsaved"
           >，而且本地有未保存的改动</span>。下面的「原文已改」是那一刻的结论——
+          <!--
+            原来这里让用户点「重新读一次」那颗按钮。那颗按钮是开发期残留，已删；
+            这句话改成说清现状（为什么这一刻的结论不算现在的），不发操作指令。
+          -->
           <span v-if="store.translationSnapshotLag.unsaved">
-            未保存的改动不在后端的判定里，先保存再点「重新读一次」
+            未保存的改动不在后端的判定里
           </span>
-          <span v-else>点「重新读一次」按现在的内容重算</span>。
+          <span v-else>切一次语言会按现在的内容重算</span>。
         </p>
 
         <!--
@@ -316,6 +320,11 @@ function checkLanguages(): void {
           这条语向下还没有译文。点「翻译」译一次——没改过的条目以后会被跳过。
         </p>
 
+        <!--
+          这里原来有三颗按钮：全部重译 / 重新读一次 / 看一眼语言。后两颗是开发期留下的
+          调试入口（重拉快照、逐节点语言检测），用户和同事都没印象，已删。只留最贵的
+          那颗「全部重译」——它是用户真正需要的那一个动作。
+        -->
         <div class="flex flex-wrap items-center gap-2 pt-1">
           <button
             type="button"
@@ -327,31 +336,7 @@ function checkLanguages(): void {
           >
             全部重译
           </button>
-          <button
-            type="button"
-            data-test="translate-reload"
-            class="rounded border border-line-strong px-2 py-1 text-[11px] text-ink-soft hover:bg-hover disabled:opacity-40"
-            :disabled="store.translateBusy"
-            title="按后端现在的内容重新算一次 stale（读时算，所以只有重读才知道现在是什么样）"
-            @click="store.loadTranslations(lang)"
-          >
-            重新读一次
-          </button>
-          <button
-            type="button"
-            data-test="translate-check-langs"
-            class="rounded border border-line-strong px-2 py-1 text-[11px] text-ink-soft hover:bg-hover disabled:opacity-40"
-            :disabled="store.translateBusy"
-            title="逐节点语言检测：不花钱、不落库（纯码点统计）"
-            @click="checkLanguages"
-          >
-            看一眼语言
-          </button>
         </div>
-
-        <p v-if="detected" data-test="translate-detected" class="text-[11px] text-ink-mute">
-          检测结果：{{ detected }}
-        </p>
       </template>
     </div>
   </details>

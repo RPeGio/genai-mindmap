@@ -3665,7 +3665,7 @@ export interface components {
              * @default right
              * @enum {string}
              */
-            direction: "right" | "left" | "both";
+            direction: "right" | "left" | "both" | "down";
         };
         /**
          * TranslateFailure

@@ -78,8 +78,9 @@ MAX_TOKENS_ENV = "MINDMAP_LLM_MAX_TOKENS"
 
 # 走免费档时 `max_tokens` 的下限。实测（`docs/FREE-MODELS.md`）：两个免费模型在
 # `max_tokens=1400` 下会把全部额度花在 thinking 上，正文一个字都没写就
-# `finish_reason=length`；4000 时正常出 JSON。这个数只在 `resolve()` 标了
-# `reasoning_effort` 时才生效，自配端点不受影响。
+# `finish_reason=length`；4000 时正常出 JSON。夹与不夹看的是 `resolved.free_tier`，
+# **不是有没有档位**：目录里没给档位的免费模型（请求里没有那个键）同样会把额度
+# 烧在思考上。自配端点不受影响。
 FREE_MIN_OUTPUT_TOKENS = 4000
 
 # 走免费档时 `max_tokens` 的**上限**。只设下限是错的，而且错得很贵：调用方
@@ -1562,7 +1563,10 @@ async def chat_async(
         order += [(record.id, record.effort)
                   for record in free_models.candidates(base, tried={model})]
     else:
-        order = [(model, None)]
+        # 付费档也带上档位（与 `agent/provider.py` 同一处口径）：设置面板里那个
+        # 「思考强度」是用户对这一轮的表态，不该只在免费档生效。空档位仍是 `None`，
+        # 那表示没人在面板里挑过——`if effort:` 之后请求体与加这行之前逐字节一致。
+        order = [(model, resolved.reasoning_effort)]
     failure: GenerationError | None = None
     for index, (candidate, effort) in enumerate(order):
         if index:

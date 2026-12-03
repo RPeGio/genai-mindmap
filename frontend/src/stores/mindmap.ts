@@ -756,9 +756,9 @@ export interface RunOptions {
   /**
    * 「这一次」走不走推理模型（镜像后端 `AgentRunRequest.deep_thinking`）。
    *
-   * 与 `prefsApplied` 一样只由界面那层填：它是**这一次的开关**，不是设置——用户
-   * 会在"随便出一张"和"这段逻辑要拆准"之间来回切，写死进 store 就变成了一个没有
-   * 出口的全局状态。缺省 `false`，发出去的请求与加它之前逐字节相同。
+   * 由界面那层填，值来自模型设置里的「思考强度」（`off` = 关）。**总是发**：
+   * 缺省 `false` 会被后端读成"关"，与界面上那颗默认亮着的按钮相反，所以调用方
+   * 必须把两个取值都明确传出来（见 `runGeneration` 里拼请求体那一段）。
    */
   deepThinking?: boolean;
   /**
@@ -5391,9 +5391,13 @@ export const useMindMapStore = defineStore('mindmap', () => {
       // 空数组不发：老后端对多出来的字段是 `extra="forbid"`，而"这次一条偏好都没用上"
       // 与"这个字段不存在"对读的人来说是同一件事。
       if (options.prefsApplied?.length) body.prefs_applied = [...options.prefsApplied];
-      // 「深度思考」只在**勾上**时才发字段：`false` 与"没有这个字段"对后端是同一件
-      // 事，而省略让一次普通生成与加这个开关之前的请求逐字节相同。
-      if (options.deepThinking) body.deep_thinking = true;
+      // 「深度思考」**总是发**，不再"只在勾上时发"。
+      //
+      // 原因不是省事，而是默认值换了位置：它现在是设置面板里那个「思考强度」的
+      // 一个面（关＝`off`），而"没设过档位"按开处理。省略字段时后端拿到的是
+      // `deep_thinking=False`——那是"关"，与界面显示的开相反。字段在这里从
+      // "这一次想多要"变成"这一次要不要"，就必须把两个取值都说出来。
+      body.deep_thinking = options.deepThinking === true;
 
       await runAgentStream(body, event => {
         // 被取消或被新请求接管的旧流：一帧都不许再改界面状态，

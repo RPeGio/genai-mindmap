@@ -19,6 +19,8 @@ import NodeToolbar from '../components/NodeToolbar.vue';
 import SettingsPanel from '../components/SettingsPanel.vue';
 import SourceContextDrawer from '../components/SourceContextDrawer.vue';
 import StructureCheck from '../components/StructureCheck.vue';
+import ToastStack, { type ToastItem } from '../components/ToastStack.vue';
+import type { DockMetrics } from '../components/dock-clearance';
 import { SOURCE_LABELS } from '../sources/input';
 import { ApiError, clearAliases as clearAllAliasesRequest, deleteAlias as deleteAliasRequest, deleteLibrarySource, exportFilename, exportLabel, exportMindMap, getHealth, listAliases, listLibrary, readLibrarySource, type ExportFormat } from '../api/client';
 import type { AliasEntry, LibraryEntry, LibrarySource } from '../api/types';
@@ -58,18 +60,14 @@ function goAuth(): void {
   void router?.push({ name: 'auth' });
 }
 
-/**
- * 顶栏的品牌块：回欢迎页。
+/*
+ * 顶栏的品牌块**不是**入口。
  *
- * 只对**已登录**的用户有意义（游客本来就在欢迎页上，点它什么也不会发生，
- * 但那也无害）；对已登录的人，这是"退出这张图、回到开始那一屏"的常规做法——
- * 为这个专门造一颗按钮，等于在顶栏加第二次"新对话"。
- *
- * 与 `goAuth` 同一条 `router?.` 的理由：测试里挂 `AppView` 不装路由。
+ * 它曾经点一下就回欢迎页。撤掉的理由是它把"我点错了"变贵了：回到欢迎页等于
+ * 丢掉当前这张图的视图状态（视口、选中的节点、抽屉开合），而用户点它的动机
+ * 多半只是"看看左上角是什么"。真要走开，顶栏已经有「新对话」，抽屉里还有
+ * 一列历史——两个都是显式的、说清后果的入口。
  */
-function goHome(): void {
-  void router?.push({ name: 'welcome' });
-}
 
 async function signOut(): Promise<void> {
   identityOpen.value = false;
@@ -180,22 +178,41 @@ const noCiteNote = computed(() =>
 const copied = ref('');
 
 /**
- * 屏幕底部的短暂提示。
+ * 左下角的堆叠式短暂提示（展示在 `components/ToastStack.vue` 里）。
  *
  * 导出的结果原来只写进左侧来源面板的 `store.status` 小字里，位置在折叠区下方，
  * 失败时看上去就是"点了没反应"（用户实测：控制台 422，界面无提示）。成功和失败
- * 都要能一眼看到，所以单独开一条浮层，四秒后自动消失。
+ * 都要能一眼看到，所以单独开一条提示，几秒后自动消失。
  *
  * `action` 是给"刚清掉的东西"用的撤销入口（「新对话」清材料那一句）：只写"已清空
  * 3 份材料"而不给回去的路，等于让用户确认一次损失再目送它消失。带动作的提示停
  * 8 秒——比纯通知久，因为他可能正在读那句"清掉了什么"。
+ *
+ * ## 为什么是数组 + 每条约一个计时器
+ *
+ * 同时发生两件事是常态（导出一份图、紧接着偏好写失败）：单值那个 `notice` 会让后
+ * 一条直接盖掉前一条，用户刚看清的那句就没了。改成数组后每条排一列，各自按自己的
+ * 时长走。`noticeId` 只增不减——`id` 既是 `v-for` 的 key（删中间一条时其余的不重挂，
+ * 动画与 DOM 身份才稳），也是回来看"这一条是不是已经被撤掉了"的凭据。
+ *
+ * ## 计时逻辑一字未改
+ *
+ * 错误 6 秒 / 成功 3 秒 / 带撤销 8 秒。换了展示位置不该顺手改行为：这三档是"这句话
+ * 要多长时间读完"量出来的，与它出现在哪个角无关。
  */
-const notice = ref<{
-  kind: 'ok' | 'error';
-  text: string;
-  action?: { label: string; run: () => void };
-} | null>(null);
-let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+const notices = ref<ToastItem[]>([]);
+let noticeId = 0;
+const noticeTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+/** 从列表里摘掉一条，并取消它那个还没到点的计时器。 */
+function dismissNotice(id: number): void {
+  const timer = noticeTimers.get(id);
+  if (timer) {
+    clearTimeout(timer);
+    noticeTimers.delete(id);
+  }
+  notices.value = notices.value.filter(item => item.id !== id);
+}
 
 /** 后端自报的版本号（线上是 tag，本机是 dev）；拉不到就是空串。 */
 const appVersion = ref('');
@@ -217,13 +234,23 @@ function flash(
   text: string,
   action?: { label: string; run: () => void },
 ): void {
-  if (noticeTimer) clearTimeout(noticeTimer);
-  notice.value = { kind, text, action };
+  const id = ++noticeId;
+  notices.value = [...notices.value, { id, kind, text, action }];
+  // 三档时长与改版前逐字一致（见上面那段注释）：换位置不改"这句话要读多久"。
   const ms = action ? 8000 : kind === 'error' ? 6000 : 3000;
-  noticeTimer = setTimeout(() => {
-    notice.value = null;
-    noticeTimer = null;
-  }, ms);
+  noticeTimers.set(id, setTimeout(() => dismissNotice(id), ms));
+}
+
+/**
+ * 撤销按钮：先把动作跑掉，再撤下这条提示。
+ *
+ * 顺序不能反：`run()` 里是"把材料与草稿放回去"，它跑完这条提示说的"已清空"才真的
+ * 成了过去式。先撤提示再跑动作，一旦 `run()` 抛错，用户看到的是一句已经消失的承诺。
+ */
+function runNoticeAction(id: number): void {
+  const item = notices.value.find(entry => entry.id === id);
+  dismissNotice(id);
+  item?.action?.run();
 }
 
 // 开发期示例：只在 dev 服务器下按需加载，生产构建里这段会被整体去掉。
@@ -1058,7 +1085,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown);
   window.removeEventListener('beforeunload', onBeforeUnload);
   // 计时器必须跟着组件走：它是**展示**用的，没有组件可展示时继续跑只是泄漏。
-  if (noticeTimer) clearTimeout(noticeTimer);
+  // 现在是每条约一个，整张表一起清——漏掉一个就是一条永不触发却还占着闭包的定时器。
+  noticeTimers.forEach(timer => clearTimeout(timer));
+  noticeTimers.clear();
   // 常驻通道更要关：一条 SSE 是**服务端**的一根连接（`channel` 里每图最多 64 条），
   // 页面卸载了还留着它，等于让"打开的标签页数"成为服务端的一笔账。
   store.stopLive();
@@ -1159,6 +1188,35 @@ function toggleSide(): void {
  * `absolute` 铺满 `main` 的左右两侧，同时开会把画布夹成一条），所以左抽屉开时
  * 直接把右抽屉那份位移也占上——工具条让位与缩放让位是同一件事。
  */
+/**
+ * 坞（`ChatDock`）这一刻在屏幕上占了哪一块，由坞自己量完报上来（`@dock`）。
+ *
+ * ## 为什么不是"坞有多高"
+ *
+ * 坞是**底部居中**的 760 卡片：1440 宽时它只占 `340..1100`，右下角缩放条在
+ * `1256..1368`——两块在屏幕上不相交，缩放条**不该**被抬。而窄屏（1028）下卡片铺到
+ * `134..894`、缩放条落在 `844..956`，两块真的叠在一起，不抬就被盖住。
+ *
+ * 只报高度（上一版的做法）只能让消费方"无条件抬"，于是宽屏下缩放条与提示条悬在
+ * 画布中段、底下空着一大片。所以这里报的是**卡片的左右缘 + 让位量**，由两处角落浮层
+ * 各自量自己的位置、判"撞没撞上"（见 `components/dock-clearance.ts`）。
+ *
+ * 不做成"猜一个高度"：卡片的实际高度取决于内容（材料芯片、提示、选项浮层），写死
+ * 任何一个数字都会在别的状态下错。
+ */
+const dockMetrics = ref<DockMetrics | null>(null);
+
+/** 坞报上来的位置：只在工作页的坞上接（欢迎页是 `inline`，自己报 `null`）。 */
+function onDock(metrics: DockMetrics | null): void {
+  dockMetrics.value = metrics
+    ? {
+      clearance: Math.max(0, Math.round(metrics.clearance)),
+      left: Math.round(metrics.left),
+      right: Math.round(metrics.right),
+    }
+    : null;
+}
+
 const canvasShift = computed(() => {
   const shift = sideOpen.value
     ? 'calc(var(--side-panel-width) + var(--side-panel-gap))'
@@ -1166,7 +1224,10 @@ const canvasShift = computed(() => {
   const drawer = historyOpen.value
     ? 'var(--history-drawer-width)'
     : '0px';
-  return { '--composer-shift': shift, '--drawer-shift': drawer };
+  return {
+    '--composer-shift': shift,
+    '--drawer-shift': drawer,
+  };
 });
 
 function closeSide(): void {
@@ -1424,12 +1485,11 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
 
           字标在 1280 以下收起、标记留下：宽屏上它回答"我在哪"，窄屏上那 44px 该让给
           图名——顶栏里图名是主语、字标是背景。
+
+          它是静态的：不是按钮、没有 hover、不可聚焦。理由见 `goHome` 原位那段注释。
         -->
-        <button
-          type="button"
-          class="mr-1 flex shrink-0 items-center gap-2 rounded-control text-sm font-semibold tracking-[-0.01em] text-ink hover:bg-hover"
-          title="回到首页"
-          @click="goHome"
+        <span
+          class="mr-1 flex shrink-0 items-center gap-2 text-sm font-semibold tracking-[-0.01em] text-ink"
         >
           <img
             :src="'/brand/logo-512.png'"
@@ -1440,7 +1500,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             aria-hidden="true"
           >
           <span class="hidden min-[1280px]:inline">思维导图</span>
-        </button>
+        </span>
         <button
           type="button"
           data-test="history-toggle"
@@ -1580,7 +1640,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
       <section class="relative min-w-0 flex-1" :style="canvasShift">
         <!-- 画布工具（撤销/重做、视档、朝向、缩放）全在 `MindMapCanvas` 里：
              它们改的都是画布自己的取景与结构，放在画布外面就得往回传事件。 -->
-        <MindMapCanvas @toggle-side="toggleSide" />
+        <MindMapCanvas :dock="dockMetrics" @toggle-side="toggleSide" />
 
         <!--
           选中节点旁浮出的工具条（`[改][展开][删][色]`）。它读画布 DOM 定位，
@@ -1592,7 +1652,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
           底部对话框。**生成中**收成一条细进度、**生成完**淡出，只剩画布 + 悬浮球；
           失败 / 有草稿 / 画布还空着时留着（判据在 `ChatDock.shouldKeep`）。
         -->
-        <ChatDock ref="dock" @detail="openAgentDetail" @submit="onIntentSubmitted" />
+        <ChatDock ref="dock" @detail="openAgentDetail" @submit="onIntentSubmitted" @dock="onDock" />
 
         <!-- 右下角悬浮球：未读角标 + 消息时间线（生成完对话框消失之后的信息出口）。
              `@compose` 把对话框叫回来——那是淡出之后"再说一句"的入口。 -->
@@ -1704,7 +1764,13 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             走的是与生成同一条 `/api/agent/runs/stream`（intent=expand），
             结果同样直接落画布——版本检查与冲突裁决一步都没少。
           -->
-          <section class="flex flex-col gap-1" aria-label="展开这一支">
+          <!--
+            抽屉里的每一块都要自己带左右内边距：`.app-drawer-body` 不统一加，
+            因为它的子块一半自带 16px（`.node-path` / `.node-title` / `.node-detail`
+            / `.refs` / 备注框），另一半是模板里直接写的 `<section>`。只给后者补
+            `px-4`，前者不动——统一在父级加会把它们推成 32px。
+          -->
+          <section class="flex flex-col gap-1 px-4" aria-label="展开这一支">
             <button
               type="button"
               class="rounded-md border border-line-strong px-3 py-1.5 text-xs text-ink-soft hover:bg-hover disabled:opacity-40 disabled:hover:bg-transparent"
@@ -1723,7 +1789,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             色值在 CSS 变量里（`styles.css`），换主题只改那一处。
             图标是**一个 emoji**：前端没有图标库，为一个纯装饰字段新增依赖不划算。
           -->
-          <section class="flex flex-col gap-1" aria-label="节点样式">
+          <section class="flex flex-col gap-1 px-4" aria-label="节点样式">
             <h3 class="text-xs font-medium text-ink-mute">样式</h3>
             <div class="flex items-center gap-2">
               <select
@@ -1872,7 +1938,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
           -->
           <section
             v-if="showEdgeSection"
-            class="flex flex-col gap-2 border-t border-line pt-3"
+            class="flex flex-col gap-2 border-t border-line px-4 pt-3"
             aria-label="附加关系"
           >
             <h3 class="text-xs font-medium text-ink-mute">
@@ -1986,7 +2052,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
           -->
           <section
             v-if="showRelationSection"
-            class="flex flex-col gap-2 border-t border-line pt-3"
+            class="flex flex-col gap-2 border-t border-line px-4 pt-3"
             aria-label="跨分支关系"
           >
             <h3 class="text-xs font-medium text-ink-mute">
@@ -2171,34 +2237,29 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
     <SettingsPanel v-if="settingsOpen" @close="settingsOpen = false" />
 
     <!--
-      导出等一次性操作的结果浮层；错误停 6 秒，成功 3 秒，带撤销的那条 8 秒。
+      一次性操作的结果：左下角一列，新的在最下面、旧的被顶上去（见 `ToastStack.vue`）。
+      错误停 6 秒，成功 3 秒，带撤销的那条 8 秒——三档时长与原来一致，只是换了位置。
 
-      **贴着顶栏下沿，不贴底部**：组合器的落点是"视口底部 16px、水平居中"，
-      提示条放底部会正压在输入框与它的按钮上——那正是这一版最不能挡的一块。
+      **为什么不再贴顶栏、也不再需要窄屏那条补丁**：提示条原来水平居中放在顶栏下沿，
+      390 宽时画布工具条从 x=8 铺到 x=332，居中的提示条会压在它上面（实测遮住九颗里
+      的七颗），于是曾给它加过"窄屏落在工具行下方 92px"的补丁。左下角是空的：工具条
+      在顶部、组合器在底部居中，这一角谁都不占。
 
-      横向位置分两档。宽屏（≥900）居中：顶栏下那条横带是空的，画布工具条在
-      左上角只有 36px 高，碰不到居中的这条。窄屏不能这样——390 宽时工具条从
-      x=8 铺到 x=332，居中的提示条会整块压在它上面，实测遮住九颗里的七颗
-      （含「适应宽度」与四颗展开）；靠右也还剩五颗。所以窄屏改成**落在工具行
-      下方**：让开那一条，代价只是一条空画布上的提示条位置低 90px。
+      `:lift` 是组合器的实际高度（右下角缩放条用同一份数）：左下角"没人占"这句话在
+      窄屏下不成立——1028 宽时卡片从 x=134 铺到 x=894，提示从 x=16 铺到 x=376，两者
+      水平重叠，于是提示整条压在卡片最下面那行开关上（真机截图里「深度思考 / 智能
+      搜索 / 检查与建议」只剩上半截）。
+
+      `:inset` 是左抽屉的宽度：抽屉铺满高度的覆盖层，提示又正好落在它下半截
+      （1028 宽实测提示 16..376、抽屉 0..320，「本机空间 0 / 3.5 M」被压住），
+      所以抽屉开着时整列右移一格。窄屏那档抽屉是全屏宽，组件里会忽略这个值。
     -->
-    <div
-      v-if="notice"
-      data-test="notice"
-      class="fixed left-1/2 top-[calc(var(--topbar-h)+8px)] z-(--z-toast) flex max-w-[90vw] -translate-x-1/2 items-center gap-3 rounded-control px-4 py-2 text-sm shadow-panel max-[899px]:top-[calc(var(--topbar-h)+92px)]"
-      :class="notice.kind === 'error' ? 'bg-[var(--color-danger)] text-white' : 'bg-[var(--color-ink)] text-white'"
-      :role="notice.kind === 'error' ? 'alert' : 'status'"
-      aria-live="polite"
-    >
-      <span class="min-w-0">{{ notice.text }}</span>
-      <button
-        v-if="notice.action"
-        type="button"
-        data-test="notice-action"
-        class="shrink-0 rounded border border-white/40 px-2 py-0.5 text-xs hover:bg-white/10"
-        @click="notice.action?.run(); notice = null"
-      >{{ notice.action.label }}</button>
-    </div>
+    <ToastStack
+      :items="notices"
+      :dock="dockMetrics"
+      :inset="historyOpen ? 'var(--history-drawer-width)' : '0px'"
+      @action="runNoticeAction"
+    />
 
     <!--
       引用原文抽屉：点引用 → 看那句 → 看上下文（定位到 `start/end` 并高亮）。

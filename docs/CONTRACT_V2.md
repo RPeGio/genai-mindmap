@@ -86,7 +86,14 @@ class Theme(BaseModel):
     preset: Literal["default", "slate", "forest", "sunset", "mono"] = "default"
     accent: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")  # 覆盖主色
     font: Literal["system", "serif", "mono"] = "system"
-    direction: Literal["right", "left", "both"] = "right"                     # 双向仅导图布局
+    # 树往哪边长：界面那个四选一控件就是它。
+    #
+    # `down` 在这里有第二份表示（第一份是 `layout == "vertical"`），不是冗余笔误：
+    # `layout` 是单值的，而"用户摆过坐标"也占它一档（`manual`，`pos` 的准入门）。
+    # 「一张向下的图 + 拖了一个节点」于是装不进 `layout` —— 它只能让给 `manual`，
+    # 方向就丢了，界面回落成"向右"。所以方向另存一份在这个不与坐标争位的字段里。
+    # 旧记录只有 `layout == "vertical"` 时仍然读作 down，行为不变。
+    direction: Literal["right", "left", "both", "down"] = "right"             # 双向仅导图布局
 
 
 class LayoutKind(str, Enum):

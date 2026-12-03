@@ -44,6 +44,14 @@ const store = useMindMapStore();
 const sources = useSourcesStore();
 const check = useStructureStore();
 
+/**
+ * 本机导图（游客/离线保存的那张）：id 以 `local-` 开头。
+ *
+ * 用户反馈：右抽屉四块在本机图上都去问服务端，被 404 打成一片红字「导图不存在」。
+ * 这一块同理不发请求，只留一句话说明；与「还没检查过」是两种状态，不能混用同一句。
+ */
+const isLocalMap = computed(() => store.mapId?.startsWith('local-') === true);
+
 /** info 那一段展开没有。默认收起——理由见文件头。 */
 const hintsOpen = ref(false);
 
@@ -125,7 +133,7 @@ function readableEvidence(evidence: string): string {
 }
 
 /**
- * 标题行那句摘要。**没有发现时是空串**：正文那一行已经在说「没有发现问题。」，
+ * 标题行那句摘要。**没有发现时是空串**：正文那一行已经在说「没有发现问题」，
  * 标题上再说一遍就成了同一个面板里说两次同一句话。
  */
 const summary = computed(() => {
@@ -142,6 +150,8 @@ const summary = computed(() => {
  * 最重，其余（诊断/建议/可自动修复）都是"可以看一眼"。
  */
 const diagState = computed<'warn' | 'error' | null>(() => {
+  // 本机图不看服务端结论：标题也不染上一张图留下的颜色。
+  if (isLocalMap.value) return null;
   if (check.error) return 'error';
   if (attention.value.length || check.visibleSuggestions.length || check.repairableCount > 0) return 'warn';
   return null;
@@ -176,6 +186,8 @@ const panelOpen = ref(false);
 
 /** 跑一趟检查与建议（入口在标题行上，见模板里的 `.stop.prevent`）。 */
 function run(): void {
+  // 本机导图不发请求：它没有服务端身份，也不做结构检查（见 `isLocalMap`）。
+  if (isLocalMap.value) return;
   void check.runFull(sources.readySources);
 }
 
@@ -198,16 +210,32 @@ function dismiss(key: string): void {
  * 它存在的唯一理由是把"一条都没有"与"根本没跑"分开——link 是唯一可能一条建议都不给
  * 的类型（要挑目标、逐目标一次模型调用），没有这句话时，用户看到空列表面板会以为功能
  * 又没接上。
+ *
+ * 话必须短：用户反馈原来是后端 `detail` 原文（「补关系这一层问过了：模型认为这几处现在
+ * 挂得都对。」），又长又像说明书——「这一层」「问过了」「模型认为」讲的都是过程，用户
+ * 只想知道"关系有没有问题"。所以已知状态在界面这一侧换成短句，后端原文不动（它还有别的
+ * 消费者，也留作排查依据）；未知状态没有等价短句，仍念 `detail`，不猜。
  */
+const LINK_NOTE: Record<string, string> = {
+  already_best: '关系都挂得对',
+  no_targets: '这张图没有可补关系的分点',
+  no_choices: '这几处没有别的挂法',
+  no_candidates: '这次没有可用的挂法',
+  model_failed: '模型这次没给结果，稍后再检查',
+  failed: '这部分出错了，其余建议不受影响',
+  disabled: '补关系没启用',
+};
+
 const linkNote = computed(() => {
   const status = check.linkStatus;
   if (!status || status.status === 'ok') return '';
-  return status.detail || '补关系这一层这次没有产出。';
+  return LINK_NOTE[status.status] ?? status.detail;
 });
 
 /** 有没有任何可显示的东西。空面板不渲染——抽屉里多一块"什么都没有"只是噪音。 */
 const visible = computed(
-  () => check.busy || check.neverRun || check.ran || !!check.error || attention.value.length > 0
+  () => isLocalMap.value || check.busy || check.neverRun || check.ran || !!check.error
+    || attention.value.length > 0
     || hints.value.length > 0 || check.visibleSuggestions.length > 0,
 );
 
@@ -270,7 +298,7 @@ function repair(): void {
   >
     <summary>
       <span>检查与建议</span>
-      <span v-if="check.ran && summary" data-test="structure-summary" class="fold-count">
+      <span v-if="!isLocalMap && check.ran && summary" data-test="structure-summary" class="fold-count">
         · {{ summary }}
       </span>
       <!--
@@ -279,6 +307,7 @@ function repair(): void {
         还会把这块展开/收起一次，看起来像"点了没反应却抖了一下"。
       -->
       <button
+        v-if="!isLocalMap"
         type="button"
         data-test="structure-run"
         class="ml-auto shrink-0 rounded border border-line-strong px-2 py-0.5 text-[11px] text-ink-soft hover:bg-hover disabled:opacity-40"
@@ -288,12 +317,20 @@ function repair(): void {
     </summary>
 
     <div class="fold-body">
+    <p v-if="isLocalMap" data-test="structure-empty" class="leading-relaxed text-ink-mute">
+      本机导图不做结构检查。
+    </p>
+    <!--
+      本机图只留上一句：下面那些块读的是 `check` 里的上一张图的结论，本机图上不该
+      露面。用 `<template>` 包一层不产生新元素，布局与没有它时一样。
+    -->
+    <template v-if="!isLocalMap">
     <p v-if="check.neverRun" data-test="structure-empty" class="leading-relaxed text-ink-mute">
       还没检查过。点「检查与建议」跑一次。
     </p>
     <p v-else-if="check.ran && !attention.length && !hints.length && !check.visibleSuggestions.length"
       data-test="structure-clean" class="leading-relaxed text-ink-mute">
-      没有发现问题。
+      没有发现问题
     </p>
 
     <!-- 过期：报告说的已经不是眼前这张图。说出来比悄悄重跑好——用户改掉了那个
@@ -457,13 +494,13 @@ function repair(): void {
     >{{ suggestionsOpen ? '收起建议' : `展开全部 ${check.visibleSuggestions.length} 条建议（还有 ${hiddenSuggestions} 条）` }}</button>
 
     <!-- 「补关系」这一层：跑了但没给建议时，说清是哪一环停的（见 `linkNote`）。
-         前缀按需加：后端 `detail` 常常自己就以「补关系这一层…」开头，固定加前缀会得到
-         「补关系：补关系这一层问过了：…」这种同一句话说两遍。 -->
+         不再加「补关系：」前缀：短句本身已经把自己说清（「关系都挂得对」），
+         兜底走 `detail` 时后端原文也常以「补关系这一层…」开头，加前缀只会重复。 -->
     <p
       v-if="linkNote"
       data-test="link-note"
       class="text-[11px] leading-relaxed text-ink-mute"
-    >{{ linkNote.startsWith('补关系') ? linkNote : `补关系：${linkNote}` }}</p>
+    >{{ linkNote }}</p>
 
     <!--
       诊断：warn / error 直接铺开（默认上限 6 条，其余给一条出路）。
@@ -584,6 +621,7 @@ function repair(): void {
       :aria-pressed="showCodes"
       @click="showCodes = !showCodes"
     >{{ showCodes ? '隐藏原码' : '显示原码' }}</button>
+    </template>
     </div>
   </details>
 </template>

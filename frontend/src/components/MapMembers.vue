@@ -49,6 +49,18 @@ const acting = ref(false);
 
 const mapId = computed(() => mindmap.mapId);
 
+/**
+ * 本机导图（游客/离线保存的那张）：id 以 `local-` 开头，服务端根本没有这条记录。
+ *
+ * 用户反馈：右抽屉四块拿本机 id 去问服务端，全被 404 打成红字「导图不存在」。
+ * 所以"本机图"必须和"未保存（无 id）"分开判——两者都不该发请求，但要说的话不一样：
+ * 未保存是"还没保存"，本机图是"保存到了本机、但成员名单在服务端，这里没有"。
+ */
+const isLocalMap = computed(() => mapId.value?.startsWith('local-') === true);
+
+/** 这一块在这张图上没有服务端数据可读：未保存与本机图都算。 */
+const noServerData = computed(() => !mapId.value || isLocalMap.value);
+
 const ROLE_LABELS: Record<MemberRole, string> = {
   read: '可读',
   write: '可写',
@@ -75,7 +87,9 @@ function removable(ownerId: string, isOwner: boolean | undefined): boolean {
 
 async function load(): Promise<void> {
   const id = mapId.value;
-  if (!id) {
+  // 未保存与本机图都短路：本机 id 送到服务端只会换回 404「导图不存在」，
+  // 而那对用户毫无用处——它看着像故障，其实只是这张图不属于服务端的成员名单。
+  if (!id || isLocalMap.value) {
     view.value = null;
     return;
   }
@@ -121,7 +135,7 @@ watch(mapId, id => {
 async function grant(): Promise<void> {
   const id = mapId.value;
   const name = username.value.trim();
-  if (!id || !name || acting.value) return;
+  if (!id || isLocalMap.value || !name || acting.value) return;
   acting.value = true;
   error.value = '';
   try {
@@ -138,7 +152,7 @@ async function grant(): Promise<void> {
 
 async function revoke(ownerId: string): Promise<void> {
   const id = mapId.value;
-  if (!id || acting.value) return;
+  if (!id || isLocalMap.value || acting.value) return;
   acting.value = true;
   error.value = '';
   try {
@@ -179,8 +193,9 @@ function labelOf(name: string | null | undefined, isOwner: boolean | undefined,
     </summary>
 
     <div class="fold-body flex flex-col gap-2">
-      <p v-if="!mapId" data-test="members-unsaved" class="leading-relaxed text-ink-mute">
-        这张图还没保存过。保存之后才能给别人授权——成员挂在导图 id 上。
+      <p v-if="noServerData" data-test="members-unsaved" class="leading-relaxed text-ink-mute">
+        <template v-if="isLocalMap">本机导图不参与成员授权。保存到账号后才可以。</template>
+        <template v-else>这张图还没保存过。保存之后才能给别人授权——成员挂在导图 id 上。</template>
       </p>
 
       <template v-else>

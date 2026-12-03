@@ -593,6 +593,41 @@ def test_chat_async_keeps_the_body_byte_identical_without_the_free_tier(
     assert sent[1]["max_tokens"] == 65536
 
 
+def test_chat_async_sends_the_saved_effort_on_a_paid_plan(monkeypatch, llm_env):
+    """付费档也要发档位：面板里那个「思考强度」不该只在免费档生效。
+
+    加这行之前，付费档的候选序列写死 `(model, None)`——用户把档位从 `low` 调到
+    `high`、界面上也确实存进了库（`GET` 看得见），而发出去的请求体里一个字都没有。
+    "存了但不生效"是比"没有这个设置"更糟的一种：它有一份看得见的成功回执。
+    """
+    store.save(reasoning_effort="high")
+    sent = _capture_chat(monkeypatch)
+
+    asyncio.run(chat_async("sys", "user"))
+
+    assert sent[0]["model"] == "vendor/paid-model"
+    assert sent[0]["reasoning_effort"] == "high"
+    # 档位与免费档的两个 token 夹子无关：夹不夹看的是 `free_tier`。
+    assert sent[0]["max_tokens"] != generation_service.FREE_MAX_OUTPUT_TOKENS
+
+
+def test_the_provider_sends_the_saved_effort_on_a_paid_plan(monkeypatch, llm_env):
+    """同上，provider 那条出口（agent 的工具循环走这里）。"""
+    store.save(reasoning_effort="medium")
+    client = _FakeClient([200], [_completion_body("vendor/paid-model")])
+    monkeypatch.setattr(
+        provider_module.httpx, "AsyncClient", lambda **kwargs: client)
+
+    provider = provider_module.OpenAICompatibleProvider()
+    from app.agent.contracts import RunBudget
+
+    asyncio.run(provider.complete_tools(
+        [{"role": "user", "content": "hi"}], [], budget=RunBudget()))
+
+    assert client.bodies_sent[0]["model"] == "vendor/paid-model"
+    assert client.bodies_sent[0]["reasoning_effort"] == "medium"
+
+
 def test_the_free_tier_ceiling_reaches_the_budget_arithmetic(monkeypatch, llm_env):
     """上限不只在"发请求那一刻"生效：按上限反推容量的地方也要跟着降。
 

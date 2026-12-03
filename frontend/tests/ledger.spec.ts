@@ -269,6 +269,43 @@ describe('账本：这张图改过什么', () => {
     expect(api.getEditHealth).not.toHaveBeenCalled();
   });
 
+  /**
+   * 本机导图（`local-` id）与"未保存"是两件事：前者已经存下来了，只是存在本机。
+   *
+   * 用户反馈：右抽屉四块在本机图上全是「导图不存在」的红字——三条账本请求拿本机 id
+   * 去问服务端，答回来就是 404。这条钉住"一个请求都不发"，且那句话说的是"记录只在
+   * 线上导图上"，不是"从第一次保存开始记"（那张图早就保存过了）。
+   */
+  it('本机导图不发请求，也不说"从第一次保存开始记"', async () => {
+    wire();
+    pinia = createPinia();
+    setActivePinia(pinia);
+    useMindMapStore().mapId = 'local-7ab21c';
+    const wrapper = mount(EditLedger, { global: { plugins: [pinia] } });
+    await wrapper.get('[data-test="edit-ledger-toggle"]').trigger('click');
+    await flushPromises();
+
+    const note = wrapper.get('[data-test="edit-ledger-unsaved"]');
+    expect(note.text()).toBe('本机导图的过程记录只在线上导图上。');
+    expect(api.listEditEvents).not.toHaveBeenCalled();
+    expect(api.getEditSummary).not.toHaveBeenCalled();
+    expect(api.getEditHealth).not.toHaveBeenCalled();
+  });
+
+  /** 换到本机图：上一张线上图的账本必须撤掉，不能留着让人以为那是这张图的。 */
+  it('从线上图换到本机图：不发请求，也不留上一张的记录', async () => {
+    wire();
+    const { wrapper, mindmap, ledger } = await openLedger();
+    expect(ledger.lines).toHaveLength(5);
+
+    mindmap.mapId = 'local-3de8b1';
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="edit-ledger-unsaved"]').text())
+      .toBe('本机导图的过程记录只在线上导图上。');
+    expect(wrapper.findAll('[data-test="edit-ledger-row"]')).toHaveLength(0);
+  });
+
   it('收起时不发请求；有未保存改动时明说那些改动还不在账本里', async () => {
     wire();
     pinia = createPinia();

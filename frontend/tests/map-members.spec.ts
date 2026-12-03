@@ -196,4 +196,26 @@ describe('成员面板', () => {
     expect(calls.get).toBe(0);
     expect(wrapper.find('[data-test="members-unsaved"]').exists()).toBe(true);
   });
+
+  /**
+   * 本机导图（`local-` id）是**另一种**"没有服务端记录"，不能与未保存共用一句话。
+   *
+   * 用户反馈：游客保存的图在右抽屉里四块全是红字「导图不存在」——那些请求拿本机 id
+   * 去问服务端，答回来就是 404。所以这里钉两件事：**一个请求都不发**，以及那句话
+   * 说的是"本机图不参与授权"，不是"还没保存"（后者会让用户以为点了保存就好了）。
+   */
+  it('本机导图不发请求，也不说"还没保存"', async () => {
+    const calls = stubFetch(roster('manage'));
+    const { wrapper } = mountPanel('local-0f3c9a');
+
+    await wrapper.get('[data-test="members-toggle"]').trigger('click');
+    await flushPromises();
+
+    expect(calls.get).toBe(0);
+    const note = wrapper.get('[data-test="members-unsaved"]');
+    expect(note.text()).toBe('本机导图不参与成员授权。保存到账号后才可以。');
+    expect(note.text()).not.toContain('这张图还没保存过');
+    // 授权表单与名单都不该出现：它们读的是服务端那份名单。
+    expect(wrapper.find('[data-test="members-form"]').exists()).toBe(false);
+  });
 });

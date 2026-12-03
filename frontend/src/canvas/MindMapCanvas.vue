@@ -4,6 +4,8 @@ import { VueFlow, useVueFlow } from '@vue-flow/core';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { useMindMapStore, type MovePreview } from '../stores/mindmap';
+import type { DockMetrics } from '../components/dock-clearance';
+import { useCornerLayout } from '../components/dock-clearance';
 import { boxesOfNodes, chooseViewMode, visibleIds } from './clarity';
 import { CANVAS_SHELL_ID, focusCanvasShell } from './canvas-focus';
 import { INTENT_DELAY_MS, openIntentAllowed } from './intent-gesture';
@@ -510,6 +512,28 @@ function zoomReset(): void {
  * 「详情」：右侧那一栏的开合归 `AppView` 管（抽屉里也有它的内容），所以只往上抛。
  */
 const emit = defineEmits<{ (e: 'toggle-side'): void }>();
+
+/**
+ * 底部坞这一刻占了哪一块（来自 `ChatDock` 的量，见 `components/dock-clearance.ts`）。
+ *
+ * 右下角那条缩放要用它判断**要不要抬**：坞是底部居中的 760 卡片，1440 宽时它只占
+ * 中间一段，缩放条在它右边、两块根本不相交——那时抬起来就是"飘在半空"。而窄屏下
+ * 两者横向重叠，不抬就会被卡片整块盖住。所以传进来的是整块矩形，不是"坞有多高"。
+ */
+const props2 = defineProps<{ dock?: DockMetrics | null }>();
+const zoomRef = ref<HTMLElement | null>(null);
+const zoomLayout = useCornerLayout(
+  zoomRef,
+  computed(() => props2.dock ?? null),
+  'right',
+);
+const zoomStyle = computed(() => {
+  const { lift, maxWidth } = zoomLayout.value;
+  return {
+    '--composer-lift': `${lift}px`,
+    ...(maxWidth === null ? {} : { maxWidth: `${maxWidth}px` }),
+  };
+});
 
 /**
  * 朝向四颗。**只有图标，没有文字**——它们改的是"这张图往哪边长"，四颗共用同一个
@@ -1453,7 +1477,14 @@ onBeforeUnmount(() => {
 
       百分比取 `viewport.zoom`，自己记一个数会和滚轮 / 双指 / 适配对不上。
     -->
-    <div v-if="store.nodeCount > 0" class="app-zoom" role="group" aria-label="缩放">
+    <div
+      v-if="store.nodeCount > 0"
+      ref="zoomRef"
+      class="app-zoom"
+      :style="zoomStyle"
+      role="group"
+      aria-label="缩放"
+    >
       <button type="button" class="app-tool" title="缩小" aria-label="缩小" @click="zoomBy('out')">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /></svg>
       </button>

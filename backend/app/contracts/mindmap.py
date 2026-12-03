@@ -642,7 +642,19 @@ class Theme(BaseModel):
     preset: Literal["default", "slate", "forest", "sunset", "mono"] = "default"
     accent: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
     font: Literal["system", "serif", "mono"] = "system"
-    direction: Literal["right", "left", "both"] = "right"
+    # 树往哪边长。四档与界面那个四选一控件一一对应。
+    #
+    # **为什么 `down` 也在这里**（它曾经只由 `layout == "vertical"` 表达）：
+    # `layout` 是单值的，而"手动摆过"也是它的一档（`manual`，`pos` 的准入门）。
+    # 于是「一张向下的图 + 用户拖了一个节点」这两个事实无法同时成立——`layout`
+    # 必须让给 `manual`，那个"向下"就被抹掉了，界面回落成"向右"。真机复现：
+    # 任何一张 `down` 的图，开自由摆放拖一个节点松手，整棵树立刻横向重排。
+    #
+    # 所以把"往哪边长"收进 `theme.direction` 这个**不与坐标争位**的字段：
+    # `layout` 继续管排布引擎（tree / vertical / manual / …），`direction` 管方向。
+    # 两者在 `down` 上是冗余的（`layout == "vertical"` 仍读作 down，旧记录不变），
+    # 而 `layout == "manual"` 时只有 `direction` 说得出方向——那一档就是这次修的。
+    direction: Literal["right", "left", "both", "down"] = "right"
 
 
 class LayoutKind(str, Enum):

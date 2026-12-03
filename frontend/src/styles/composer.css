@@ -304,15 +304,13 @@
 }
 
 .composer-note,
-.composer-hint,
-.composer-inline-hint {
+.composer-hint {
   animation: composer-row-in 180ms ease-out;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .composer-note,
-  .composer-hint,
-  .composer-inline-hint {
+  .composer-hint {
     animation-duration: 1ms;
   }
 }
@@ -542,26 +540,12 @@
 .composer-pill.order-2 { order: 2; }
 .composer-pill.order-3 { order: 3; }
 
-/* 胶囊右侧那句短说明（"已开启联网"）。它挤，所以允许省略号；内容重复时由实现删掉，
- * 不留空位。 */
-.composer-inline-hint {
-  order: 4;
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-  padding: 0 2px;
-  font-size: var(--text-2xs);
-  line-height: 1.3;
-  color: var(--color-ink-mute);
-  text-align: right;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 /* —— 提示行：夹在输入区与按钮行之间 ——
  * 位置是硬约束：**必须在按钮行之上**。放到按钮行之下，工作页的按钮就会比欢迎页
- * 高出一个提示行的高度，切页那一下按钮会往上跳一下。 */
+ * 高出一个提示行的高度，切页那一下按钮会往上跳一下。
+ *
+ * 现在这一行**只在运行中出现**（进度）。空闲态的说明文字被整批删掉了，`is-warn`
+ * 与 `is-error` 两档仍留着：状态行（`.composer-note`）与提示行共用这套色。 */
 .composer-hint {
   margin: 0;
   padding: 2px 12px 4px;
@@ -756,10 +740,6 @@
   }
 
   .composer-pill .pill-lbl {
-    display: none;
-  }
-
-  .composer-inline-hint {
     display: none;
   }
 }

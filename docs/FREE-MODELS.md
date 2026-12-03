@@ -19,8 +19,9 @@
 升级之后如果默认改走免费档，行为会静默变成**又慢又受每日次数限制**——而界面上只会
 出现一个不认识的模型名。所以：
 
-- 关着的时候，请求体与加这个功能之前**逐字节相同**（没有 `reasoning_effort` 这个键，
-  `max_tokens` 也不会被抬高）；
+- 关着的时候，请求体与加这个功能之前**逐字节相同**（免费档那条路不发
+  `reasoning_effort`；付费档只有在设置面板里挑过档位时才发，没挑过就不带这个键，
+  见 §4），`max_tokens` 也不会被抬高；
 - 打开之后，只影响**借用部署方配置的人**（自己没填密钥的那些）。
 
 ## 2. API 事实（2026-11-23 Command Code 实测；2026-11-28 换 OpenCode 后实测）
@@ -207,7 +208,9 @@ refs=0) ≈ 151` tok/节点（说明不带引用，只有正文），40 个约 6
 还有一倍以上余量。
 
 两条模型出口（`chat_async` 与 `provider._attempt`）都要夹，`FREE_MAX_OUTPUT_TOKENS`
-和 `FREE_MIN_OUTPUT_TOKENS` 一样只在 `resolve()` 标了 `reasoning_effort` 时生效。
+和 `FREE_MIN_OUTPUT_TOKENS` 一样，夹与不夹看的是 `resolved.free_tier`
+（`model_source == SOURCE_FREE`），**不是有没有 `reasoning_effort`**——目录里没给
+档位的免费模型（请求体里没有那个键）同样会把额度烧在思考上。自配端点不夹。
 
 ## 4.6 生成预算 `max_seconds` 按免费档的实测调到了 1800
 

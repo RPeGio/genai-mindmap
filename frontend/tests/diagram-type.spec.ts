@@ -7,6 +7,7 @@ import type { DiagramTypeChoice, MindMapContent, Source } from '../src/api/types
 import { useMindMapStore } from '../src/stores/mindmap';
 import { THINKING_MODEL_OPTIONS } from '../src/stores/options';
 import { isPrefsRequest, prefsReply } from './helpers/prefs-stub';
+import { isSettingsRequest, settingsReply } from './helpers/settings-stub';
 
 /**
  * 「拆解方式」与「图型」从界面到请求体，以及"选了之后到底改了什么"那一行说明。
@@ -54,6 +55,8 @@ function stubFetch(reply: () => Response) {
     // 偏好那两个请求是挂载时的背景动作（生成面板要带着偏好预填），不属于这里
     // 被测的"选了图型之后请求体长什么样"，所以不进 calls。
     if (isPrefsRequest(url)) return prefsReply(url);
+    // 同理：「深度思考」那颗按钮挂载时要读设置里的思考档位。
+    if (isSettingsRequest(url)) return settingsReply(url, init);
     if (url.endsWith('/health')) {
       // 挂载时探一次版本号。它是背景请求，和"点这个入口发出了什么"无关。
       return new Response(JSON.stringify({ status: 'ok', version: 'test' }), {

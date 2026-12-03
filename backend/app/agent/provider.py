@@ -168,7 +168,15 @@ class OpenAICompatibleProvider:
             plan += [(record.id, record.effort) for record in _free_models.candidates(
                 base, tried=self._tried | {resolved.model})]
         else:
-            plan = [(_model_for(base, resolved.model, self.deep_thinking), None)]
+            # 付费档也带上档位：设置面板里那个「思考强度」是**用户对这一次的明确表态**，
+            # 只在免费档生效等于把它变成了"只有一种部署形态下有用"的旋钮——用户把档位
+            # 从 `low` 调到 `high`、按钮亮着，请求里却一个字都没变。
+            #
+            # 空档位仍是 `None`：那表示没人在面板里挑过，走服务商默认。所以"没挑过"的
+            # 部署发出去的请求体与加这行之前逐字节一致（`_attempt` 里 `if reasoning_effort`
+            # 才加那个键）。
+            plan = [(_model_for(base, resolved.model, self.deep_thinking),
+                     resolved.reasoning_effort)]
 
         # 输入侧的物理边界。放在发请求之前、且只算一次：它只与消息和工具定义有关，
         # 与用哪个模型无关，换模型重试不必重算。

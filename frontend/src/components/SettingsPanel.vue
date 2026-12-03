@@ -46,15 +46,14 @@ const authStore = useAuthStore();
 /** 面板是覆盖式浮层：`fixed` 挂在最上面，不参与主区 flex，开合不改变画布宽度。 */
 const emit = defineEmits<{ close: [] }>();
 
-/** 表单三个可编辑字段 + 深度模型。初值来自"当前生效值"（可能来自环境变量）。 */
+/** 表单三个可编辑字段。初值来自"当前生效值"（可能来自环境变量）。 */
 const baseUrl = ref('');
 const apiKey = ref('');
 const model = ref('');
-const deepModel = ref('');
 /** 登录用户挑的思考档位；空串 = 沿用服务商默认（不发键）。 */
 const reasoningEffort = ref('');
 /** 打开面板时的快照，用来算"改了哪几个字段"。 */
-const initial = ref({ base_url: '', model: '', deep_model: '', reasoning_effort: '' });
+const initial = ref({ base_url: '', model: '', reasoning_effort: '' });
 
 /**
  * 档位编辑态：`effortDraft` 是编辑中的列表副本（空格子 = 删除该档位）。
@@ -140,7 +139,6 @@ const dirty = computed(() => {
   if (guestOnly.value) return body;
   if (baseUrl.value.trim() !== start.base_url) body.base_url = baseUrl.value.trim();
   if (model.value.trim() !== start.model) body.model = model.value.trim();
-  if (deepModel.value.trim() !== start.deep_model) body.deep_model = deepModel.value.trim();
   if (reasoningEffort.value !== start.reasoning_effort) {
     body.reasoning_effort = reasoningEffort.value;
   }
@@ -150,7 +148,7 @@ const dirty = computed(() => {
 
 /** 有没有实质改动。判据不含 `clear_api_key` 这个恒定键。 */
 const changeCount = computed(
-  () => ['base_url', 'api_key', 'model', 'deep_model', 'reasoning_effort']
+  () => ['base_url', 'api_key', 'model', 'reasoning_effort']
     .filter((key) => key in dirty.value).length,
 );
 
@@ -162,14 +160,12 @@ const incomplete = computed(() => view.value?.configured !== true);
 function fillFrom(next: typeof view.value): void {
   baseUrl.value = next?.base_url ?? '';
   model.value = next?.model ?? '';
-  deepModel.value = next?.deep_model ?? '';
   // 档位：`null` = 后端这次本来就不发键，界面上按"沿用默认"（空串）显示。
   reasoningEffort.value = next?.reasoning_effort ?? '';
   apiKey.value = '';
   initial.value = {
     base_url: baseUrl.value.trim(),
     model: model.value.trim(),
-    deep_model: deepModel.value.trim(),
     reasoning_effort: reasoningEffort.value,
   };
   // 载入的新视图就是编辑基准：编辑态若还开着（保存成功会走到这里），一起收掉，
@@ -253,9 +249,13 @@ async function clearKey(): Promise<void> {
 /**
  * 把上面填的这份存成**全站共享配置**（只有部署方看得到这个按钮）。
  *
- * 语义是整个覆盖，不是合并："共享配置 = 这一份"。所以四项都带上——`base_url` /
- * `model` / `deep_model` 用当前表单值（空串就是清掉），密钥只有用户真打了才带
+ * 语义是整个覆盖，不是合并："共享配置 = 这一份"。所以这里有的两项都带上——
+ * `base_url` / `model` 用当前表单值（空串就是清掉），密钥只有用户真打了才带
  * （空串在后端是"不改"，所以没打字时共享那份的密钥原样留着）。
+ *
+ * 面板上已经不再提供「深度思考用的模型名」这个输入，所以这里也不发 `deep_model`：
+ * 后端对省略字段的语义是"不改"，库里若还留着旧值就保持原样，不用一个界面上看不见
+ * 的表单值把它覆盖掉。
  *
  * 为什么不给所有人一个"保存到哪一行"的单选：绝大多数人只有自己那一份，多一个选择
  * 只会让他们犹豫；而写共享行是部署时才做一次的动作。
@@ -266,7 +266,6 @@ async function saveAsInstance(): Promise<void> {
     scope: 'instance',
     base_url: baseUrl.value.trim(),
     model: model.value.trim(),
-    deep_model: deepModel.value.trim(),
   };
   // 部署方在共享行上挑的档位也一起存（空串 = 不发键）。目录没给档位时下拉不显示、
   // `reasoningEffort` 保持快照值，存什么都不会变。
@@ -282,6 +281,43 @@ const resultTone = computed(() => {
   if (!result) return '';
   return result.ok ? 'text-emerald-700' : 'text-rose-700';
 });
+
+/**
+ * 测试结论的展示文本。
+ *
+ * 后端那句话是给排障的人写的（「服务端原话：…」）；面板上读它的是用户，所以只把
+ * 内部口吻换掉，**内容一个字不删**——那段正文正是判断"密钥、地址还是模型名错了"
+ * 的唯一线索。
+ */
+const resultMessage = computed(
+  () => (settingsStore.result?.message ?? '').replace(/服务端原话/g, '服务端说明'),
+);
+
+/**
+ * 状态码最多出现一次。
+ *
+ * 后端常见形态是句子里已经写了「HTTP 400」，模板外面再补一遍就成了
+ * 「…（HTTP 400）。（HTTP 400）」。重复的那个不提供任何新信息，只是噪音。
+ */
+const resultStatusSuffix = computed(() => {
+  const result = settingsStore.result;
+  if (!result?.status) return '';
+  if (resultMessage.value.includes(`HTTP ${result.status}`)) return '';
+  return `（HTTP ${result.status}）`;
+});
+
+/**
+ * `updated_at` 是带 `Z` 的 ISO 串（UTC）。直接摆出来的话用户要自己在脑子里换算
+ * 时区，所以按**本地时区**格式化成 `YYYY-MM-DD HH:mm`；解析不了就原样显示——
+ * 显示一个瞎猜的时间比显示原始串更坏。
+ */
+function formatSavedAt(value: string): string {
+  const when = new Date(value);
+  if (Number.isNaN(when.getTime())) return value;
+  const pad = (part: number) => String(part).padStart(2, '0');
+  return `${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())} `
+    + `${pad(when.getHours())}:${pad(when.getMinutes())}`;
+}
 
 /** 面板根节点，给焦点圈定用。 */
 const panel = ref<HTMLElement | null>(null);
@@ -361,9 +397,7 @@ function trapFocus(event: KeyboardEvent): void {
       <header class="mb-3 flex items-start justify-between gap-2">
         <div>
           <h2 class="text-base font-semibold text-slate-900">模型设置</h2>
-          <p class="mt-0.5 text-xs text-slate-500">
-            改完立即生效，不用重启后端。留空的字段表示"不改"。
-          </p>
+          <p class="mt-0.5 text-xs text-slate-500">改完即生效。</p>
         </div>
         <button
           type="button"
@@ -431,7 +465,7 @@ function trapFocus(event: KeyboardEvent): void {
       <div class="flex flex-col gap-3">
         <label class="flex flex-col gap-1">
           <span class="flex items-baseline justify-between gap-2">
-            <span class="text-xs font-medium text-slate-600">服务地址（OpenAI 兼容）</span>
+            <span class="text-xs font-medium text-slate-600">服务地址（兼容 OpenAI 格式）</span>
             <span class="text-[11px] text-slate-400">{{ settingSourceLabel(view?.base_url_source ?? 'unset') }}</span>
           </span>
           <input
@@ -445,14 +479,10 @@ function trapFocus(event: KeyboardEvent): void {
             placeholder="https://api.deepseek.com/v1"
             class="rounded-md border border-slate-300 px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-slate-500"
           />
-          <!-- 这句是给"填了另一家原生 API"的人看的：不做 provider 下拉就意味着用户
-               可以填任意地址，而生成侧只会一种协议。不写这一句，非 OpenAI 兼容的
-               服务会以"模型返回的不是合法的 Chat Completions 响应"的形式炸在生成
-               阶段——那句话不指向地址这一行。 -->
+          <!-- 一句话说清地址该填到哪一层：填到 /v1 那一层，实际请求的是它 + 
+               `/chat/completions`。 -->
           <span class="text-[11px] leading-relaxed text-slate-500" data-test="settings-base-url-hint">
-            只支持 OpenAI 兼容格式：实际请求的是「地址 + <code class="text-slate-600">/chat/completions</code>」，
-            所以填到 <code class="text-slate-600">/v1</code> 那一层即可。各家原生协议（Gemini、Anthropic Messages、
-            部分国产厂商的自有 API）填进来会连不通。
+            请求格式：<code class="text-slate-600">&lt;服务地址&gt; + /chat/completions</code>
           </span>
         </label>
 
@@ -474,10 +504,9 @@ function trapFocus(event: KeyboardEvent): void {
             :placeholder="apiKeyPlaceholder(view)"
             class="rounded-md border border-slate-300 px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-slate-500"
           />
-          <span class="flex items-center justify-between gap-2">
-            <span class="text-[11px] text-slate-400">留空＝不改动已保存的密钥。</span>
+          <!-- 「清除已保存的密钥」这个按钮本身就说明了留空的含义，不再多写一行说明。 -->
+          <span v-if="canClearKey" class="flex items-center justify-end">
             <button
-              v-if="canClearKey"
               type="button"
               data-test="settings-clear-key"
               class="rounded border border-rose-200 px-2 py-0.5 text-[11px] text-rose-700 hover:bg-rose-50 disabled:opacity-40"
@@ -501,10 +530,7 @@ function trapFocus(event: KeyboardEvent): void {
         </label>
 
         <label class="flex flex-col gap-1">
-          <span class="flex items-baseline justify-between gap-2">
-            <span class="text-xs font-medium text-slate-600">模型名</span>
-            <span class="text-[11px] text-slate-400">{{ settingSourceLabel(view?.model_source ?? 'unset') }}</span>
-          </span>
+          <span class="text-xs font-medium text-slate-600">模型名</span>
           <input
             v-model="model"
             type="text"
@@ -514,29 +540,6 @@ function trapFocus(event: KeyboardEvent): void {
             placeholder="deepseek-chat"
             class="rounded-md border border-slate-300 px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-slate-500"
           />
-        </label>
-
-        <label class="flex flex-col gap-1">
-          <span class="flex items-baseline justify-between gap-2">
-            <span class="text-xs font-medium text-slate-600">深度思考用的模型名（可选）</span>
-            <span class="text-[11px] text-slate-400">{{ settingSourceLabel(view?.deep_model_source ?? 'unset') }}</span>
-          </span>
-          <input
-            v-model="deepModel"
-            type="text"
-            autocomplete="off"
-            spellcheck="false"
-            data-test="settings-deep-model"
-            placeholder="留空＝自动（deepseek 端点用 deepseek-reasoner）"
-            class="rounded-md border border-slate-300 px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-slate-500"
-          />
-          <!--
-            勾了「深度思考」时**实际会发出去**的名字。它可能就是自动选的那个，
-            用户不看这一行会以为自己的设置没生效。
-          -->
-          <span v-if="view?.deep_model_effective" class="text-[11px] text-slate-400">
-            实际会发：<code data-test="settings-deep-effective">{{ view.deep_model_effective }}</code>
-          </span>
         </label>
 
         <!--
@@ -609,7 +612,7 @@ function trapFocus(event: KeyboardEvent): void {
             该模型没有公开档位信息，沿用服务商默认。
           </p>
           <span v-if="!editingEfforts && effortOptions.length > 0" class="text-[11px] text-slate-400">
-            思考越多越慢也越费。生成时实际用的是「当前使用的模型」那一个档位。
+            思考强度过高可能导致生成时间大幅变长，建议 low。
           </span>
         </div>
       </div>
@@ -637,7 +640,7 @@ function trapFocus(event: KeyboardEvent): void {
           </span>
         </div>
         <p class="mt-1 text-[11px] leading-relaxed text-slate-500">
-          游客、以及还没填自己密钥的账号，生成时用这一份。填好之后点下面那个按钮把它存成共享配置。
+          游客与还没配自己模型的账号，生成时用这一份。填好后点下面的按钮保存。
         </p>
         <dl class="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[11px] text-slate-600">
           <dt class="text-slate-400">地址</dt>
@@ -676,23 +679,21 @@ function trapFocus(event: KeyboardEvent): void {
         <span v-if="incomplete" class="text-[11px] text-slate-400">三项填齐后才是"已配置"状态。</span>
       </div>
 
-      <!-- 测试结论：成功绿、失败红。`status` 是**对端**的 HTTP 码，便于对照服务商文档。 -->
+      <!-- 测试结论：成功绿、失败红。`status` 是**对端**的 HTTP 码，便于对照服务商文档；
+           后端那句话里已经写了状态码时不再补一遍。 -->
       <p
         v-if="settingsStore.result"
         data-test="settings-result"
         class="mt-3 rounded-md px-2 py-1.5 text-xs leading-relaxed"
         :class="[resultTone, settingsStore.result.ok ? 'bg-emerald-50' : 'bg-rose-50']"
       >
-        {{ settingsStore.result.message }}
-        <span v-if="settingsStore.result.status" class="text-[11px] opacity-70">（HTTP {{ settingsStore.result.status }}）</span>
+        {{ resultMessage }}
+        <span v-if="resultStatusSuffix" class="text-[11px] opacity-70">{{ resultStatusSuffix }}</span>
       </p>
 
       <footer class="mt-4 border-t border-slate-100 pt-2 text-[11px] leading-relaxed text-slate-400">
-        <!-- 这里只留"存了会怎样"，不留变量名清单。四个 MINDMAP_* 的名字是部署方
-             要的东西，面板上的用户要的是"填了会不会被 .env 顶掉"。清的语义（回到
-             .env 那套）必须说，否则用户会以为清空 = 不填。 -->
-        <p>这里填的优先于服务器上的配置；某一项清空就回到服务器那份。</p>
-        <p v-if="view?.updated_at" class="mt-1">上次保存：{{ view.updated_at }}</p>
+        <p>留空则用服务器默认配置。</p>
+        <p v-if="view?.updated_at" class="mt-1" data-test="settings-updated-at">上次保存：{{ formatSavedAt(view.updated_at) }}</p>
       </footer>
     </section>
   </div>
