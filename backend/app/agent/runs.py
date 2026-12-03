@@ -109,7 +109,7 @@ def _active_ids() -> tuple[str, ...]:
 #: 断掉的那条连接早就没有读者了。
 ABANDONED_FAILURE = {
     "code": "run_abandoned",
-    "message": "上一轮生成没有跑完就断了（进程或连接中断），留下的是它当时已经生成的结构。",
+    "message": "上一轮没跑完，已保留已生成的部分",
 }
 
 #: 时间格式与 `mindmaps` / `library_*` 完全一致（SQLite 的 `%f` 是毫秒）。
