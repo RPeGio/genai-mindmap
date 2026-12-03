@@ -66,6 +66,18 @@ describe('步骤行：把事件折成"此刻在做哪一步"', () => {
     expect(step.detail).toBe('正在定一级分支…');
   });
 
+  it('入图那一步显示"图谱构建"，结束帧的实体数进说明', () => {
+    const step = feed([
+      GENERATE,
+      ev({ type: 'stage', seq: 3, stage: 'graph_ingest', detail: '正在把 3 份检索材料收进图谱…' }),
+      ev({ type: 'stage', seq: 4, stage: 'graph_ingest', detail: '已收进图谱：8 个实体 / 6 条关系', count: 8 }),
+    ]);
+
+    expect(step.label).toBe('图谱构建');
+    expect(step.detail).toBe('已收进图谱：8 个实体 / 6 条关系');
+    expect(step.settled).toBe(true);
+  });
+
   it('不认识的阶段标识保留步骤名，只换说明；缺说明时用标识本身', () => {
     const step = feed([
       GENERATE,

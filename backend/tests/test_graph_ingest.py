@@ -54,9 +54,11 @@ from app.agent.tools import (
     _intake,
     build_registry,
     graph_ingest_enabled,
+    graph_ingest_off_reason,
 )
 from app.contracts.source import Source, SourceKind
 from app.knowledge import graph_ingest, graph_store
+from app.prefs import service as prefs
 
 TOPIC = "城市雨污分流改造"
 
@@ -202,6 +204,35 @@ def test_switch_reads_truthy_values(monkeypatch, value):
 def test_switch_reads_falsy_values(monkeypatch, value):
     monkeypatch.setenv(GRAPH_INGEST_ENV, value)
     assert graph_ingest_enabled() is False
+
+
+def test_deploy_gate_beats_the_user_pref(monkeypatch):
+    """部署方关着时，界面上那个开关改不动任何东西。
+
+    次序钉在 `graph_ingest_off_reason` 里（与 `external_knowledge_off_reason`
+    同一条规矩）：环境变量关着是部署方的事实，偏好翻不动它——否则"运维关了、
+    界面上显示开"就是最难的排障题。
+    """
+    monkeypatch.setenv(GRAPH_INGEST_ENV, "0")
+    prefs.set(prefs.GRAPH_INGEST_KEY, "true")
+    try:
+        assert graph_ingest_enabled() is False
+        assert graph_ingest_off_reason() == "deploy"
+    finally:
+        prefs.delete(prefs.GRAPH_INGEST_KEY)
+
+
+def test_user_pref_turns_it_off_only_when_deploy_allows(monkeypatch):
+    monkeypatch.setenv(GRAPH_INGEST_ENV, "1")
+    prefs.set(prefs.GRAPH_INGEST_KEY, "false")
+    try:
+        assert graph_ingest_enabled() is False
+        assert graph_ingest_off_reason() == "user"
+    finally:
+        prefs.delete(prefs.GRAPH_INGEST_KEY)
+    # 没有这条偏好 = 开（默认），与前端 store 的初值同一个口径
+    assert graph_ingest_enabled() is True
+    assert graph_ingest_off_reason() == ""
 
 
 # ---------------------------------------------------------------- 2. 四道闸：一步都不多发

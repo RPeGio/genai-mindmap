@@ -9,6 +9,7 @@ from app.auth.gate import GateMiddleware
 from app.auth.identity import IdentityMiddleware
 from app.auth.router import router as auth_router
 from app.core.errors import register_error_handlers
+from app.contracts.health import HealthResponse
 from app.export.router import router as export_router
 from app.importing.router import router as import_router
 from app.ingestion.router import router as ingestion_router
@@ -131,6 +132,19 @@ app.include_router(translate_router, prefix="/api")
 # 阶段轨迹由 agent 的 `stage` 事件覆盖。留两条平行出口只会让同一件事有两处真相。
 
 
-@app.get("/api/health", tags=["基础服务"])
-def health():
-    return {"status": "ok", "version": app.version}
+@app.get("/api/health", tags=["基础服务"], response_model=HealthResponse)
+def health() -> HealthResponse:
+    """存活 + 版本 + **部署方开没开图谱入图**。
+
+    第三个字段是给界面的：用户偏好里那个开关只代表他那一半，部署闸关着时勾它
+    什么都不会发生。原先这个信息只活在后端环境变量里，前端只能把胶囊画成"已开启"
+    ——用户看到绿色、等了十几秒、什么也没多出来。带出来之后前端就有一个可复算的
+    判据，而不是各自猜一遍。
+    """
+    # 延迟导入：`tools` 是 7000+ 行的重模块，健康检查是每次部署/探针都要打的那条
+    # 路径，启动期不该为了一个布尔值把它整棵 import 树拉起来。
+    from app.agent.tools import graph_ingest_deploy_enabled
+
+    return HealthResponse(
+        status="ok", version=app.version,
+        graph_ingest=graph_ingest_deploy_enabled())

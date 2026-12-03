@@ -1068,9 +1068,16 @@ async function loadVersion() {
   try {
     // 有些测试替身会回一个不带 version 的对象，这里统一收敛成字符串：
     // 徽章是装潢，不能因为字段缺失把整个页面带崩。
-    appVersion.value = String((await getHealth())?.version ?? '');
+    const health = await getHealth();
+    appVersion.value = String(health?.version ?? '');
+    // 部署闸（`MINDMAP_GRAPH_INGEST`）也是这一次拿到的：界面上那颗「图谱」胶囊
+    // 得说得清"点了有没有用"。`undefined`（旧后端 / 替身）保持 `null`——"不知道"
+    // 不能画成"没开"，那会把一次真实的开启说成灰的。
+    prefs.setGraphIngestDeployEnabled(
+      typeof health?.graph_ingest === 'boolean' ? health.graph_ingest : null);
   } catch {
     appVersion.value = '';
+    prefs.setGraphIngestDeployEnabled(null);
   }
 }
 
