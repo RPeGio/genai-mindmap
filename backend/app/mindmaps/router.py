@@ -251,9 +251,7 @@ async def map_events(map_id: str):
     slot = channel.attach(map_id)
     if slot is None:
         raise AppError(code="live_too_many",
-                       message="这张图的实时连接已经占满（同一张图最多 "
-                               f"{channel.MAX_SUBSCRIBERS_PER_MAP} 条）。关掉一些标签页"
-                               "再试；保存与刷新不受影响。",
+                       message="同时打开的人太多，请稍后再试",
                        status=429)
     return StreamingResponse(
         channel.changes(map_id, version=record.version, slot=slot),
@@ -289,9 +287,7 @@ def update_map(map_id: str, body: UpdateRequest):
         # 403 而不是 404：这张图你**看得见**（读是共享的），所以假装它不存在只会让人
         # 以为自己的图丢了。文案给出两条真实可行的下一步——**让有权的人加你**（第 ② 环
         # 之后这条第一次成立），或者另存为一份自己的。
-        _deny(outcome.verdict, message="这张导图你没有改的权限。可以让创建者（或有管理"
-                                       "权限的人）在「成员」里把你加成「可写」，或者用"
-                                       "「另存为」新建一份自己的。")
+        _deny(outcome.verdict, message="你没有改的权限，可以另存为")
     if outcome.verdict == "conflict":
         # 内容没落库，事件也就无处归属：一起拒。重试一次两者都补上，
         # 不会出现"事件已写、内容被拒"这种统计漂移。
@@ -331,8 +327,7 @@ def delete_map(map_id: str):
     if result in ("missing", "forbidden"):
         # 403 而不是 404，与 `update_map` 逐字同一条理由：这张图你**看得见**（读是
         # 共享的），所以"假装它不存在"只会让人以为自己的图丢了。
-        _deny(result, message="这张导图你没有删的权限。删除只有创建者与「可管理」成员能做；"
-                              "想留住它的内容，可以先「导出」或「另存为」一份再离开。")
+        _deny(result, message="你没有删的权限")
     # 204 不写 body：删掉的东西没有可回报的形状，返回 `{"deleted": true}` 只会让
     # 前端多一种"成功但字段为假"的可能。
     #
@@ -384,8 +379,7 @@ def grant_member(map_id: str, body: MemberGrant):
     user = auth_store.find_user(body.username)
     if user is None:
         raise AppError(code="member_unknown_user",
-                       message=f"没有叫「{body.username}」的账号。成员只能授权给已注册的"
-                               "用户；让他先注册，再回来加。",
+                       message="没有这个账号",
                        status=404)
     result = repository.grant_member(map_id, f"user:{user.id}", body.role,
                                      allow_unowned=_deployer())
@@ -393,13 +387,12 @@ def grant_member(map_id: str, body: MemberGrant):
         # 400 而不是 409：这不是"状态冲突"，是这条请求本身没有意义（创建者是隐式
         # manage，落一行进去会造出第二个真相）。
         raise AppError(code="member_is_owner",
-                       message="创建者本来就是「可管理」，不需要再加一次。要换人管这张图，"
-                               "该做的是「转让」，那是另一件事。",
+                       message="创建者已可管理",
                        status=400)
     if result == "bad_role":
         # 契约层的 `Literal` 已经挡了（422），这一支是给"绕过 HTTP 直接调库层"的调用方
         # 留的自证——真走到这里说明有人绕过了契约。
-        raise AppError(code="member_bad_role", message="角色只能是 read / write / manage。",
+        raise AppError(code="member_bad_role", message="角色只能是可读/可写/可管理",
                        status=400)
     if result != "granted":
         _deny(result, message="这张导图你没有管成员的权限。成员只有创建者与「可管理」"
@@ -419,8 +412,7 @@ def revoke_member(map_id: str, member_owner: str):
     result = repository.revoke_member(map_id, member_owner, allow_unowned=_deployer())
     if result == "is_owner":
         raise AppError(code="member_is_owner",
-                       message="创建者的「可管理」来自这张图归谁，收不掉。要换人管这张图，"
-                               "该做的是「转让」。",
+                       message="创建者的权限收不掉，请用转让",
                        status=400)
     if result == "absent":
         # 与 `delete_map` 第二次返回 404 同一个取向：重复撤回是调用方弄错了（界面没

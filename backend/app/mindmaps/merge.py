@@ -322,8 +322,7 @@ def _apply_removals(working: MindMapContent, base_index: dict[str, _Entry],
         if theirs_new:
             ledger.side_effect(
                 "orphan",
-                f"你删掉了「{target.label}」，而对方刚在它下面新增了 {len(theirs_new)} 个节点；"
-                "那几处在树上没法同时成立（父没了），一并被删掉了。",
+                f"对方新增的 {len(theirs_new)} 个节点随父节点一起删掉了",
                 node_id=node_id, lost="、".join(sorted(theirs_new)))
         if touched:
             ledger.side_effect(
@@ -380,8 +379,7 @@ def _apply_fields(working: MindMapContent, base_index: dict[str, _Entry],
             else:
                 ledger.keep(
                     "field",
-                    f"「{mine_entry.node.label}」的 {name} 两边都改了：保留你这一处"
-                    "（本次保存是后写者），对方那一处记在这里。",
+                    f"「{mine_entry.node.label}」两边都改了，保留你这一处",
                     node_id=node_id, field=name, kept=ours, lost=theirs)
 
 
@@ -445,15 +443,13 @@ def _apply_insertions(working: MindMapContent, base_index: dict[str, _Entry],
             continue
         if node_id in server_ids:
             ledger.lose("structure",
-                        f"对方先建了一个 id 也是 {node_id} 的节点；同一个 id 不覆盖"
-                        "（一棵树上两个节点共用一个 id 是坏数据），你这一处没能落地。",
+                        "对方先建了同名节点",
                         node_id=node_id, lost=entry.node.label)
             continue
         parent = _find(working.root, entry.parent_id)
         if parent is None:
             ledger.lose("orphan",
-                        f"你的新节点「{entry.node.label}」挂在 {entry.parent_id} 下面，"
-                        "而那个父节点已经被删掉了；这一支在树上没有位置。",
+                        "你的新节点挂的上级已经删了",
                         node_id=node_id, lost=entry.node.label)
             continue
         anchor = _anchor_before(mine_index, entry, working)
@@ -496,8 +492,7 @@ def _apply_moves(working: MindMapContent, base_index: dict[str, _Entry],
         if current_parent.id != base_entry.parent_id:
             ledger.lose(
                 "move",
-                f"你把「{mine_entry.node.label}」搬到了 {mine_entry.parent_id}，对方把它"
-                f"搬到了 {current_parent.id}；保留对方那一处（你要的话再拖一次即可）。",
+                "你们把它搬到了不同地方，保留对方那一处",
                 node_id=node_id, field="children",
                 kept=current_parent.id, lost=mine_entry.parent_id)
             continue
@@ -576,8 +571,7 @@ def _apply_order(working: MindMapContent, base_index: dict[str, _Entry],
         if server_common != base_common:
             ledger.lose(
                 "order",
-                f"「{mine_entry.node.label}」的孩子顺序两边都动过；保留对方那一份顺序"
-                "（顺序冲突在界面上看不出来，保守的一边赢）。",
+                f"「{mine_entry.node.label}」的孩子顺序两边都动过；保留对方那一份顺序",
                 node_id=parent_id, field="children",
                 kept=[child.id for child in target.children], lost=mine_order)
             continue
@@ -606,13 +600,13 @@ def _apply_edges(working: MindMapContent, base: MindMapContent, mine: MindMapCon
             continue
         if any(current.id == edge_id for current in working.edges):
             ledger.lose("edge",
-                        f"边 {edge_id} 的 id 已经被对方用了；这一条没能落地。",
+                        "这条连线没能落地",
                         node_id=edge_id, lost=f"{edge.source}→{edge.target}")
             continue
         if (_find(working.root, edge.source) is None
                 or _find(working.root, edge.target) is None):
             ledger.lose("edge",
-                        f"边 {edge_id} 的端点已经被删掉了；这一条没能落地。",
+                        "这条连线没能落地",
                         node_id=edge_id, lost=f"{edge.source}→{edge.target}")
             continue
         working.edges.append(edge.model_copy(deep=True))
@@ -661,12 +655,12 @@ def _apply_relations(working: MindMapContent, base: MindMapContent, mine: MindMa
         if relation_id in base_by_id:
             continue
         if any(current.id == relation_id for current in working.relations):
-            ledger.lose("relation", f"关系 {relation_id} 的 id 已经被对方用了；这一条没能落地。",
+            ledger.lose("relation", "这条关系没能落地",
                         node_id=relation_id, lost=relation.label or relation_id)
             continue
         if (_find(working.root, relation.source) is None
                 or _find(working.root, relation.target) is None):
-            ledger.lose("relation", f"关系 {relation_id} 的端点已经被删掉了；这一条没能落地。",
+            ledger.lose("relation", "这条关系没能落地",
                         node_id=relation_id, lost=relation.label or relation_id)
             continue
         working.relations.append(relation.model_copy(deep=True))
@@ -775,8 +769,7 @@ def _apply_top(working: MindMapContent, base: MindMapContent, mine: MindMapConte
         working.source_usage = merged_usage
         ledger.side_effect(
             "top",
-            f"来源摘要取了两边的并集（多带进 {added} 条）：节点上的引用必须能指回一份"
-            "来源，所以这一项不能按字段覆盖。",
+            "来源摘要取了两边的并集",
             field="source_usage", kept=[item.source_id for item in merged_usage],
             lost=None)
 
@@ -801,16 +794,14 @@ def _settle_layout(content: MindMapContent, ledger: _Ledger) -> None:
         content.layout = LayoutKind.tree
         ledger.side_effect(
             "top",
-            "合并之后没有任何节点带坐标了（唯一被摆过的那一格被删掉），布局档位从"
-            "manual 收回 tree——否则这张图会过不了契约校验。",
+            "合并之后没有任何节点带坐标了，布局已改回自动布局。",
             field="layout", kept="tree", lost="manual")
     elif content.layout is not LayoutKind.manual and has_position:
         previous = content.layout.value
         content.layout = LayoutKind.manual
         ledger.side_effect(
             "top",
-            "合并之后树里有节点带坐标，布局档位提到 manual——否则那些格子会被当成"
-            "自动算出来的，下次换布局就丢了。",
+            "合并之后树里有节点带坐标，布局已改为手动布局。",
             field="layout", kept="manual", lost=previous)
 
 
@@ -841,9 +832,7 @@ def merge_tree(base: MindMapContent, mine: MindMapContent, server: MindMapConten
     """
     for name, content in (("base", base), ("mine", mine), ("server", server)):
         if not isinstance(content, MindMapContent):
-            raise MergeFailed(
-                f"只有树形状的导图能自动合并（{name} 是 {type(content).__name__}）；"
-                "鱼骨与流程的合并规则不同，本轮不合并。")
+            raise MergeFailed("只有思维导图能自动合并")
 
     working = server.model_copy(deep=True)
     base_index = _index(base.root)
@@ -869,7 +858,7 @@ def merge_tree(base: MindMapContent, mine: MindMapContent, server: MindMapConten
     except ValidationError as exc:
         details = "；".join(error["msg"] for error in exc.errors()[:3])
         logger.error("合并结果过不了契约校验，退回人肉三选：%s", details, exc_info=True)
-        raise MergeFailed(f"合并结果不合法：{details}") from exc
+        raise MergeFailed("合并结果不合法") from exc
 
     conflicts = ledger.conflicts
     truncated = max(0, len(conflicts) - MAX_CONFLICTS_REPORTED)
