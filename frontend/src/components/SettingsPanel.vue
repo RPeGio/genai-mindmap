@@ -4,7 +4,7 @@ import { computed, nextTick, onMounted, ref } from 'vue';
 import type { SaveModelSettingsRequest, TestModelSettingsRequest } from '../api/types';
 import { useAuthStore } from '../stores/auth';
 import {
-  SETTING_SOURCE_FREE,
+  SETTING_SOURCE_PUBLIC,
   SETTING_SOURCE_UNBOUND,
   apiKeyPlaceholder,
   settingSourceLabel,
@@ -88,12 +88,19 @@ const view = computed(() => settingsStore.settings);
  */
 const guestOnly = computed(() => authStore.kind === 'guest');
 
-/** 免费档：档位是目录替这个模型选好的，界面只显示，不提供编辑。 */
-const isFreeTier = computed(() => view.value?.model_source === SETTING_SOURCE_FREE);
+/**
+ * 免费模式：这次生成借的是**本站的公共密钥**（`api_key_source === 'public'`）。
+ *
+ * 判据只用密钥来源这一条。早先判 `model_source === 'free'`，但那个来源已废除——
+ * 后端不再做"免费模型发现/替换"，借用者的模型名与思考强度都钉死为本站共享配置，
+ * `model_source` 不会再出现 `'free'`（按旧判据写，这一整块免费档 UI 会全部失灵）。
+ * 界面上只显示、不提供编辑：档位是共享配置钉死的。
+ */
+const isFreeTier = computed(() => view.value?.api_key_source === SETTING_SOURCE_PUBLIC);
 
 /**
  * 下拉的选项就是后端 `GET` 给的 `reasoning_effort_options`：非免费档是用户自己
- * 管的那份（没自定义过 = 内置默认五档），免费档是模型目录（只读）。
+ * 管的那份（没自定义过 = 内置默认五档），免费档是共享配置钉死的那份（只读）。
  * 空数组 = 界面不显示下拉（别自己编）。
  */
 const effortOptions = computed(() => view.value?.reasoning_effort_options ?? []);
@@ -531,6 +538,11 @@ function trapFocus(event: KeyboardEvent): void {
 
         <label class="flex flex-col gap-1">
           <span class="text-xs font-medium text-slate-600">模型名</span>
+          <!--
+            免费模式下置为 disabled：框里显示的是共享配置钉死的模型名，改它不会生效
+            （后端对借用者忽略 model）。不禁用的话用户会以为自己改成了——这个"保存了
+            却没生效"被当成 bug 报过。非免费模式一个属性都不加。
+          -->
           <input
             v-model="model"
             type="text"
@@ -538,8 +550,17 @@ function trapFocus(event: KeyboardEvent): void {
             spellcheck="false"
             data-test="settings-model"
             placeholder="deepseek-chat"
+            :disabled="isFreeTier"
             class="rounded-md border border-slate-300 px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-slate-500"
           />
+          <!-- 免费模式说明：框里那个名字是共享配置的，不是用户自己存的那份被盖住了。 -->
+          <span
+            v-if="isFreeTier"
+            data-test="settings-model-free-hint"
+            class="text-[11px] leading-relaxed text-slate-500"
+          >
+            借用本站共享配置，模型名与思考强度由共享配置决定；填自己的密钥后即可用自己的模型。
+          </span>
         </label>
 
         <!--
@@ -552,7 +573,7 @@ function trapFocus(event: KeyboardEvent): void {
           <span
             data-test="settings-effort-free"
             class="rounded-md border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs text-slate-700"
-          >免费模型自动{{ view?.reasoning_effort ? `：${view.reasoning_effort}` : '（沿用服务商默认）' }}</span>
+          >免费模式：跟随本站共享配置{{ view?.reasoning_effort ? `：${view.reasoning_effort}` : '' }}</span>
         </label>
         <div v-else class="flex flex-col gap-1">
           <span class="flex items-baseline justify-between gap-2">
