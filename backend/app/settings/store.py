@@ -879,18 +879,18 @@ def _check_base_url(text: str) -> str:
         # 只填了 `/chat/completions`：剥完是空串，那是"没填地址"，不是"清掉覆盖"。
         raise SettingsError(
             "settings_base_url_invalid",
-            "模型地址只填了 /chat/completions，前面还差主机名，例如 https://api.deepseek.com/v1。",
+            "模型地址只填了 /chat/completions，前面还差主机名。",
             status=400)
     if len(value) > MAX_URL_CHARS:
         raise SettingsError(
             "settings_base_url_invalid",
-            f"模型地址最多 {MAX_URL_CHARS} 个字符。", status=400)
+            "地址太长", status=400)
     if not value.startswith(("https://", "http://")):
         # 与 `_config()` 的校验同一句话：配置面板里写错一个协议头，用户看到的
         # 必须是"地址要 http(s) 开头"，而不是等到生成时报"模型服务不可用"。
         raise SettingsError(
             "settings_base_url_invalid",
-            "模型地址要以 https:// 或 http:// 开头，例如 https://api.deepseek.com/v1。",
+            "模型地址要以 https:// 或 http:// 开头。",
             status=400)
     return value
 
@@ -916,7 +916,7 @@ def _read_strict_for_save(owner: str) -> Ready:
         # base_url 与密钥一起写成空串，还回 200「保存成功」。
         raise SettingsError(
             "settings_db_unavailable",
-            "读不到配置表，这次没有保存（继续下去会把你已存的值写成空）。请过几秒重试。",
+            "没能保存，请重试",
             status=503) from exc
     return Ready() if row is None else row
 
@@ -1010,7 +1010,7 @@ def save(
         # 赢，下一次就会有人在这里丢掉一把刚填好的密钥。宁可 400。
         raise SettingsError(
             "settings_clear_conflict",
-            "不能同时提交新密钥和「清除密钥」；请只留一个。", status=400)
+            "只能选一项", status=400)
 
     owner = _owner_for_write(scope)
     current = _read_strict_for_save(owner)
@@ -1063,8 +1063,7 @@ def save(
     if next_effort and next_effort not in allowed_efforts:
         raise SettingsError(
             "settings_effort_invalid",
-            "这个思考强度不在档位列表里；把列表改成包含它，"
-            "或从下拉的选项里挑一个。",
+            "这个档位不存在",
             status=400)
 
     # 密钥的锚点。三种情形，对应三件不同的事，与上面 `next_key` 那三段一一对应：
@@ -1124,7 +1123,7 @@ def save(
             # 只能显示一句通用错误——而这条路上最可能发生的事恰恰是"过几秒就好了"。
             raise SettingsError(
                 "settings_db_unavailable",
-                "配置表正被占用，这次没有保存。请过几秒重试。",
+                "没能保存，请重试",
                 status=503) from exc
         # 写完立刻作废：这个功能的整个卖点是"保存即生效"，TTL 只能兜跨进程，
         # 不能给同进程的正常路径加延迟。

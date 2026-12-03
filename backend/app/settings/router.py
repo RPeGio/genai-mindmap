@@ -328,8 +328,7 @@ def save_model_settings(body: SaveModelSettingsRequest) -> SaveModelSettingsResp
         # 拼错了字段——后者会让用户去检查一个没错的东西。
         raise store.SettingsError(
             "settings_forbidden",
-            "全站共享的模型配置只有部署方（这台机器上第一个注册的账号）能改。"
-            "你自己的密钥请直接保存，会存在你自己名下。",
+            "只有部署方能改共享配置",
             status=403)
     before = store.resolve().base_url
     resolved, changed = store.save(
@@ -416,8 +415,7 @@ async def test_model_settings(
         # 地址。也不该默默用新地址加旧密钥去试：那正是这套绑定要禁止的事。
         raise store.SettingsError(
             "settings_key_unbound",
-            "地址换过了，而库里那把密钥是为旧地址保存的。确认新地址可信之后，"
-            "重新粘贴一次密钥再测试连接。",
+            "地址变了，请重新填密钥",
             status=400)
     if not base_url or not api_key or not model:
         _raise_incomplete()
@@ -437,9 +435,7 @@ async def test_model_settings(
         if not bound or bound != store.host_of(base_url):
             raise store.SettingsError(
                 "settings_key_unbound",
-                "已保存的密钥只会发往它当初保存时的那台地址。这次要测的地址不是它"
-                "（或无法确认它属于哪台），请把密钥一起重新粘贴一次；要测已保存的"
-                "配置，把地址那一栏清空。",
+                "请重新粘贴一次密钥",
                 status=400)
     if api_key in (store.mask_api_key(resolved.api_key),
                    store.mask_api_key(store.saved().api_key)):
@@ -448,8 +444,7 @@ async def test_model_settings(
         # 与 `save()` 里那条判据同一个理由：打码值不是密钥，任何一次都不能当密钥用。
         raise store.SettingsError(
             "settings_api_key_masked",
-            "提交的是打码后的密钥（形如 …abcd），不是密钥本身；"
-            "要测连接请重新粘贴完整的值，或者留空直接用已保存的那把。",
+            "请粘贴完整密钥",
             status=400)
     # 地址不合法要在**发请求之前**说成 400，而不是让 `probe()` 返回一句
     # `ok=false` 的结论。两种情况都想拦，但给人的信号不同：400 是"这个地址不许
@@ -480,7 +475,7 @@ def _notice_for(before: str, after: str) -> str | None:
     """
     if not before or before == after:
         return None
-    return "地址改了。之前那次「测试连接」的结论对新地址不成立，建议现在点一次「测试连接」。"
+    return "地址变了，建议重新测试"
 
 
 def _raise_incomplete() -> None:

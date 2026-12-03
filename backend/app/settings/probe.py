@@ -130,8 +130,7 @@ def _refuse(base_url: str) -> str | None:
 
     # --- 规则 1：元数据地址，开关也不放行 ---------------------------------
     if host in _METADATA_HOSTS:
-        return (f"不允许把模型地址指向云平台的元数据服务（{host}）。"
-                f"那里没有模型，只有临时凭证。")
+        return "这个地址不允许"
 
     private = host in {"localhost", "::1"} or host.endswith(".local")
     if not private:
@@ -151,13 +150,11 @@ def _refuse(base_url: str) -> str | None:
         if _allow_private():
             return None
         where = "本机" if host in {"localhost", "::1"} or host.endswith(".local") else "内网 / 保留地址"
-        return (f"不允许把模型地址指向{where}（{host}）。"
-                f"确实要连本机或内网模型的话，在后端环境变量里设 {ALLOW_PRIVATE_ENV}=1。")
+        return (f"不允许把模型地址指向{where}（{host}）。")
 
     # --- 规则 3：公网必须 https -------------------------------------------
     if parts.scheme != "https":
-        return ("公网地址必须用 https://。http:// 会把密钥明文发出去，"
-                "中间任何一跳都能读到它。")
+        return "公网地址必须用 https"
     return None
 
 
@@ -194,18 +191,16 @@ def _body_snippet(response: httpx.Response) -> str:
 
 
 def _message_for_status(status: int, snippet: str) -> str:
-    """状态码 → 一句能指导下一步的话。原话附在后面，不吞掉。"""
-    tail = f"（服务端原话：{snippet}）" if snippet else ""
+    """状态码 → 一句能指导下一步的话。上游响应体原文不再附在后面。"""
     if status in (401, 403):
-        return f"密钥被拒绝（HTTP {status}），请检查密钥是否正确、是否有该模型的权限。{tail}"
+        return "密钥不对或无权限"
     if status == 404:
-        return (f"地址或模型名不对（HTTP 404）。检查地址是否包含 /v1，"
-                f"以及模型名是否是这个端点认识的。{tail}")
+        return "地址或模型名不对"
     if status == 429:
-        return f"被限流了（HTTP 429），地址与密钥是通的，稍后再试。{tail}"
+        return "太频繁了，稍后再试"
     if status >= 500:
-        return f"模型服务自己出错了（HTTP {status}），地址与密钥大概率是通的。{tail}"
-    return f"模型服务返回 HTTP {status}。{tail}"
+        return "模型服务出错了"
+    return f"模型服务返回 HTTP {status}。"
 
 
 def _client() -> httpx.AsyncClient:
@@ -250,10 +245,10 @@ async def probe(base_url: str, api_key: str, model: str) -> ProbeResult:
             ok=False, model=model,
             message=f"连接超时（{TIMEOUT_SECONDS:.0f} 秒没有响应），请检查地址是否可达。",
             latency_ms=int((time.monotonic() - started) * 1000))
-    except (httpx.RequestError, httpx.InvalidURL, OSError) as exc:
+    except (httpx.RequestError, httpx.InvalidURL, OSError):
         return ProbeResult(
             ok=False, model=model,
-            message=f"连不上这个地址：{type(exc).__name__}。请检查地址与网络。",
+            message="连不上这个地址",
             latency_ms=int((time.monotonic() - started) * 1000))
 
     latency = int((time.monotonic() - started) * 1000)
@@ -270,13 +265,11 @@ async def probe(base_url: str, api_key: str, model: str) -> ProbeResult:
         choices = payload.get("choices") or []
     except (ValueError, json.JSONDecodeError, AttributeError):
         return ProbeResult(ok=False, model=model, status=200,
-                           message="服务返回 200，但正文不是 JSON——这个地址返回的不是 "
-                                   "OpenAI 兼容格式（少了 /v1 是常见原因）。",
+                           message="这个地址不是模型接口",
                            latency_ms=latency)
     if not choices:
         return ProbeResult(ok=False, model=model, status=200,
-                           message="服务返回 200，但没有 choices——这个地址返回的不是完整的 "
-                                   "OpenAI 兼容格式，也可能是模型名不被这个端点认识。",
+                           message="返回内容不像模型接口",
                            latency_ms=latency)
 
     served = payload.get("model") if isinstance(payload, dict) else None

@@ -73,8 +73,7 @@ def _require(map_id: str, *, write: bool) -> None:
     if not write:
         return
     if not repository.may_write(map_id, allow_unowned=_deployer()):
-        _deny("这张导图你没有改的权限，翻译与术语表都算改它的内容。可以让创建者"
-              "（或有管理权限的人）在「成员」里把你加成「可写」。")
+        _deny("你没有改的权限")
 
 
 @router.get("/{map_id}/languages", response_model=list[LanguageGuess])
