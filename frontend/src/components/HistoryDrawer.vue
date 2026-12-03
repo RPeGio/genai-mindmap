@@ -3,7 +3,6 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 
 import { Trash2, X } from '@lucide/vue';
 
-import AuthPanel from './AuthPanel.vue';
 import ImportMindmap from './ImportMindmap.vue';
 import PrefsPanel from './PrefsPanel.vue';
 import { exportLabel, type ExportFormat } from '../api/client';
@@ -58,17 +57,6 @@ const auth = useAuthStore();
 
 const prefsOpen = ref(false);
 const prefsWrap = ref<HTMLElement | null>(null);
-
-/**
- * 账号那一折的标题：说**现在是什么状态**，不是"账号"两个字再问一遍。
- *
- * 游客态这里写"登录后导图存到自己名下"——它是这一折唯一能给出的下一步；
- * 账号态写名字，读者一眼知道展开后能退出登录。
- */
-const authHint = computed(() => {
-  if (auth.isSignedIn) return auth.label;
-  return '登录后导图存到自己名下';
-});
 
 /**
  * 列表项的第二行。
@@ -399,20 +387,13 @@ function onExportChange(event: Event): void {
       </div>
 
       <!--
-        账号：收成一折。low 频率的动作常驻展开时，一屏 320 宽里那行"登录后导图
-           保存到自己名下"会和历史上两段抢注意力，而用户此刻要做的是打开一张图。
+        账号那一折删掉了（这里原来是 `<details class="account-fold">` 包着 `AuthPanel`）。
 
-           标签要留着。上面那段虽然也叫「账号」，但那是**列表分段**（"我存了哪几张"），
-           这一折是**身份**（"这张图存到谁名下"）——两件事，只是撞了名字。之前把标签
-           去掉试着去重，结果这一行只剩一句没有主语的句子，看着像一段说明文字而不是
-           能点开的东西；可点性在这里比去重重要。 -->
-      <details class="account-fold">
-        <summary>
-          <span class="fold-label">账号</span>
-          <span class="truncate">{{ authHint }}</span>
-        </summary>
-        <AuthPanel />
-      </details>
+        为了让"这张图存到谁名下"有个常驻入口，上一版把一整个登录/注册表单塞进了
+        320 宽的左抽屉：游客打开抽屉想看的是"我有哪些图"，却先看到姓名、密码、两颗
+        按钮。而登录本来就有两条正路——顶栏那颗「登录」（→ `/auth` 整页），以及
+        已登录者点名字弹出的「退出登录」。抽屉里这一折是第三条，也是最挤的一条。
+      -->
     </div>
 
     <!--

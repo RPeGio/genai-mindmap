@@ -242,19 +242,21 @@ describe('☰ 抽屉：原来那些按钮一件不少', () => {
     expect(options.join('|')).toContain('JSON');
   });
 
-  it('账号区在抽屉里，默认就是一个可用的游客状态', async () => {
+  it('账号入口只在顶栏：抽屉里不再塞一整张登录表单', async () => {
     stubFetch();
     const wrapper = mountApp();
     await wrapper.get('[data-test="history-toggle"]').trigger('click');
     await flushPromises();
 
     const drawer = wrapper.get('[data-test="history-drawer"]');
-    // 账号是低频动作，放进顶栏会把最常用的那三件挤走（见 §瘦顶栏）。
-    expect(wrapper.get('header').find('[data-test="auth-panel"]').exists()).toBe(false);
-    expect(drawer.find('[data-test="auth-panel"]').exists()).toBe(true);
-    // 游客是正常状态：有登录入口，但没有任何"请先登录才能用"的硬闸。
-    expect(drawer.find('[data-test="auth-username"]').exists()).toBe(true);
-    expect(drawer.get('[data-test="auth-submit"]').text()).toBe('登录');
+    // 抽屉里曾经有一折 `<details class="account-fold">` 包着整张 `AuthPanel`：
+    // 320 宽里放姓名、密码、两颗按钮，游客想看的是"我有哪些图"。删掉之后登录只剩
+    // 两条正路——顶栏那颗「登录」（→ `/auth` 整页）与已登录者点名字弹的「退出登录」。
+    expect(drawer.find('[data-test="auth-panel"]').exists()).toBe(false);
+    expect(drawer.find('[data-test="auth-username"]').exists()).toBe(false);
+    // 顶栏那颗「登录」不在这条用例的射程里：它挂在 `kind !== 'anonymous'` 上，而这份
+    // stub 没接 `/auth/me`，身份是"未识别"，整块不渲染（`AppView.vue` 身份三态那条
+    // 注释）。要钉它得另写一条接住 `/auth/me` 的用例。
   });
 
   it('抽屉里的「演示示例」真的能打开预置图列表', async () => {

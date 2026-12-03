@@ -69,10 +69,10 @@ function mountDrawer() {
       nodeCount: 0,
       sideOpen: false,
     },
-    // 三个子组件各自会发请求；这一块只关心历史列表那一截。
+    // 两个子组件各自会发请求；这一块只关心历史列表那一截。
     global: {
       plugins: [pinia],
-      stubs: { AuthPanel: true, PrefsPanel: true, ImportMindmap: true },
+      stubs: { PrefsPanel: true, ImportMindmap: true },
     },
   });
 }
