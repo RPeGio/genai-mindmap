@@ -35,6 +35,7 @@ BACKEND = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND))
 
 from app.contracts.source import Source, SourceKind  # noqa: E402
+from app.ingestion.service import parse_text  # noqa: E402
 from app.knowledge import graph_extract, graph_ingest, graph_store, library  # noqa: E402
 
 DOCS = ["AGENT_PLAN.md", "PLAN.md", "ARCHITECTURE.md", "RAG-DECISIONS.md"]
@@ -110,16 +111,26 @@ def _reset_graph() -> int:
 
 
 def _doc_sources() -> list[Source]:
+    """四份 docs 走**与评测同一条解析路径**（`parse_text`）。
+
+    这一条是本脚本最容易错的地方，而且错了从读数上看不出来：`evaluate_retrieval.
+    _read_text` 用 `parse_text`（会 `strip()` 首尾空白），这里如果直接
+    `path.read_text()`，同一份正文会算出**不同的 `content_hash`**，于是
+    `library.ingest` 建出**第二行**——图边上的 `source_id` 指向建图那一行，而评测
+    的 `id_map` 只有评测那一行，两边永远对不上。症状是"图证据一条都不落标注区间"，
+    而丢证据只记 `logger.debug`，光看读数以为是"图没用"。
+
+    2026-11-30 实测到过：库里 `PLAN.md` 两行（59397 与 59396 字，差的就是结尾那个
+    换行），图命中 20 条全部指向前者，评测全部认后者。
+    """
     sources = []
     for name in DOCS:
         path = DOCS_DIR / name
         if not path.exists():
             print(f"跳过（不存在）：{path}")
             continue
-        text = path.read_text(encoding="utf-8")
-        sources.append(Source(
-            kind=SourceKind.markdown, filename=name, text=text, status="parsed",
-        ))
+        source = parse_text(path.read_text(encoding="utf-8"), kind=SourceKind.markdown)
+        sources.append(source.model_copy(update={"filename": name}))
     return sources
 
 

@@ -24,7 +24,12 @@ import pytest
 
 from app.contracts.mindmap import FlowContent, MindMapContent
 from app.contracts.translate import GlossaryTerm, TranslateRequest
-from app.generation.service import GenerationError
+from app.generation.service import (
+    FreeQuotaExhausted,
+    GenerationError,
+    ModelNotConfigured,
+    SalvagedOutput,
+)
 from app.mindmaps import repository
 from app.translate import glossary as glossary_module
 from app.translate import service, store
@@ -232,12 +237,13 @@ def test_batch_failure_does_not_kill_the_run(monkeypatch):
                           for item in payload["items"]]}
 
     monkeypatch.setattr(service, "chat_async", flaky)
-    monkeypatch.setattr(service, "BATCH_SIZE", 1)
+    monkeypatch.setattr(service, "BATCH_MAX_ITEMS", 1)
     record = repository.create_map(_tree("甲", "乙"), owner="user:t1")
     report = _run(record.id, TranslateRequest(lang="en"))
     assert report.batches == 3, "根 + 两个分支，每批一个"
     assert report.translated == 2
     assert len(report.failures) == 1
+    assert report.retries == 0, "一条一批失败没有可缩小的余地，折半不该发生"
     assert set(store.load_translations(record.id, "en")) == {"n0", "n1"}
 
 
@@ -293,3 +299,130 @@ def test_missing_map_raises_lookup():
         _run("nope", TranslateRequest(lang="en"))
     with pytest.raises(LookupError):
         service.view("nope", "en")
+
+
+# ---------------------------------------------------------------------------
+# 切批按字数、撞上限折半：这一组钉的是"121 节点的图只译成 81 条、再点还是 81"
+# ---------------------------------------------------------------------------
+
+
+def _candidates(count: int, chars: int) -> list:
+    """`count` 条候选，每条正文 `chars` 个字（标题只占一个字，正文是字数的主体）。"""
+    return [service._Candidate(node_id=f"x{index}", label="标", detail="字" * chars,
+                               source_hash="h", source_lang="zh", confidence=1.0)
+            for index in range(count)]
+
+
+def test_batches_are_cut_by_characters_not_by_count():
+    """**判据是输入字数**：12 条 × 501 字在 2000 字的闸下只能切出 3 条一批。
+
+    按条数切（旧版 `BATCH_SIZE=40`）会把 5055 字的那个真实批次当一批发出去，输出
+    撞 4096 token 被硬切、整批作废——这正是 121 条只落 81 条的那一堵墙。
+    """
+    pieces = service.split_batches(_candidates(12, 500))
+    assert [len(piece) for piece in pieces] == [3, 3, 3, 3], "2000 字 / 501 字 = 3 条一批"
+    assert sum(len(piece) for piece in pieces) == 12, "一条都不许丢"
+
+
+def test_a_single_long_node_gets_its_own_batch():
+    """单条就超闸时它独占一批：一条节点不能劈开，而塞进任何一批都只会拖累那一批。"""
+    pieces = service.split_batches(_candidates(2, service.BATCH_MAX_CHARS + 100))
+    assert [len(piece) for piece in pieces] == [1, 1]
+
+
+def test_count_cap_still_guards_short_titles():
+    """字数闸之外还有条数护栏：全是九字标题时一批不许塞成几百条。"""
+    pieces = service.split_batches(_candidates(service.BATCH_MAX_ITEMS + 5, 8))
+    assert [len(piece) for piece in pieces] == [service.BATCH_MAX_ITEMS, 5]
+
+
+def test_truncation_halves_the_batch_until_it_fits(monkeypatch):
+    """**这条是那个缺陷的反面**：撞上限不再整批作废，而是折半重来，直到装得下。
+
+    替身模拟的正是真实那堵墙——"一批超过 6 条，输出就撞 `max_tokens` 被切"。
+    旧实现下这 12 条会整批失败（译 0 条），而用户再点一次还是同一批、还是失败。
+    """
+    wall = 6
+    seen: list[int] = []
+
+    async def wall_chat(system: str, user: str, **_kwargs) -> dict:
+        payload = json.loads(user.split("\n\n")[-1])
+        items = payload["items"]
+        seen.append(len(items))
+        if len(items) > wall:
+            raise GenerationError("模型输出撞上长度上限被截断，结果不完整，请重试")
+        return {"items": [{"id": item["id"], "label": "EN::" + item["label"],
+                           "detail": None if item["detail"] is None else "EN::" + item["detail"]}
+                          for item in items]}
+
+    monkeypatch.setattr(service, "chat_async", wall_chat)
+    record = repository.create_map(_tree(*[f"标题{index}" for index in range(11)]),
+                                  owner="user:t1")
+    report = _run(record.id, TranslateRequest(lang="en"))
+    assert report.translated == 12, "根 + 11 个分支，一条都不许少"
+    assert report.failures == []
+    assert report.retries == 1, "12 条劈成 6+6 就装下了"
+    assert max(seen) == 12 and min(seen) == 6
+    assert len(store.load_translations(record.id, "en")) == 12
+
+
+def test_one_node_still_hitting_the_wall_is_the_only_real_failure(monkeypatch):
+    """**最小到 1 条还失败**才是真失败——那时确实没有更小的单位了，要让人看见。"""
+
+    async def always_fails(system: str, user: str, **_kwargs) -> dict:
+        raise GenerationError("上游 503")
+
+    monkeypatch.setattr(service, "chat_async", always_fails)
+    record = repository.create_map(_tree("甲"), owner="user:t1")
+    report = _run(record.id, TranslateRequest(lang="en"))
+    assert (report.translated, report.retries) == (0, 1), "2 条 → 1+1，只折半一次"
+    assert sorted(report.failures[0].node_ids + report.failures[1].node_ids) == ["n0", "r"]
+    assert report.calls == 3, "2 条那次 + 两条各一次"
+
+
+def test_configuration_errors_do_not_halve(monkeypatch):
+    """模型没配：折半只会把一次失败变成六次白等。判类型，不判文案。"""
+    calls: list[int] = []
+
+    async def unconfigured(system: str, user: str, **_kwargs) -> dict:
+        calls.append(1)
+        raise ModelNotConfigured("没有配置模型密钥")
+
+    monkeypatch.setattr(service, "chat_async", unconfigured)
+    record = repository.create_map(_tree("甲", "乙", "丙"), owner="user:t1")
+    report = _run(record.id, TranslateRequest(lang="en"))
+    assert len(calls) == 1, "一批整体记失败，不折半"
+    assert report.retries == 0
+    assert len(report.failures) == 1
+    assert len(report.failures[0].node_ids) == 4
+
+
+def test_free_quota_exhausted_does_not_halve(monkeypatch):
+    async def exhausted(system: str, user: str, **_kwargs) -> dict:
+        raise FreeQuotaExhausted("免费额度用完了", retry_after=3600)
+
+    monkeypatch.setattr(service, "chat_async", exhausted)
+    record = repository.create_map(_tree("甲"), owner="user:t1")
+    report = _run(record.id, TranslateRequest(lang="en"))
+    assert (report.calls, report.retries, len(report.failures)) == (1, 0, 1)
+
+
+def test_partial_output_keeps_what_arrived_and_retries_the_rest(monkeypatch):
+    """输出被截断但回收出了前几条：**已回收的照落**，剩下那一半再折半重来。"""
+    calls: list[int] = []
+
+    async def half_output(system: str, user: str, **_kwargs) -> dict:
+        payload = json.loads(user.split("\n\n")[-1])
+        calls.append(len(payload["items"]))
+        keep = payload["items"] if len(payload["items"]) <= 1 else payload["items"][:1]
+        return SalvagedOutput({"items": [
+            {"id": item["id"], "label": "EN::" + item["label"],
+             "detail": None if item["detail"] is None else "EN::" + item["detail"]}
+            for item in keep]})
+
+    monkeypatch.setattr(service, "chat_async", half_output)
+    record = repository.create_map(_tree("甲"), owner="user:t1")
+    report = _run(record.id, TranslateRequest(lang="en"))
+    assert report.translated == 2, "2 条那条给出第一条，剩下 1 条再来一次"
+    assert report.failures == [], "截断后的尾巴不算失败：它只是还没译"
+    assert calls == [2, 1]

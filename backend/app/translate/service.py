@@ -30,6 +30,28 @@
 **刻意不做长度比校验**（译文比原文长三倍就告警那种）：它在短标题上分不出"好的
 意译"与"模型改写"——中文十二字译成英文明明经常要二十几个字母。一条会响却不可判的
 告警，唯一的效果是训练人忽略告警。
+
+## 批为什么按**字数**切，以及撞上限时为什么**折半**而不是作废
+
+按条数切是这一件最贵的一个错：契约允许 `label` 200 字、`detail` 400 字，于是"一批
+40 条"可以是 40 × 9 字，也可以是 40 × 126 字。后者真跑过——121 节点的图，第三次
+撞 `finish_reason=length`，那 40 条整批作废，落成 81/121。更糟的是**再点一次还是
+81**：`todo` 只剩那 40 条，按同样的条数切出来仍是同样一批，撞的是同一堵墙。用户
+点一百次也没用。
+
+所以有两道闸，方向不同：
+
+1. **输入侧按字数切**（`BATCH_MAX_CHARS`）：一批的 `label` + `detail` 码点数封顶。
+   输出 token 与输入字数是近似线性的（中文→英文约 1.6 token/字），字数封住，输出
+   就落回 `BATCH_MAX_TOKENS` 之内。条数上限（`BATCH_MAX_ITEMS`）留着，但它只是
+   "别在全是九字标题的图上把一批塞成几百条"的护栏。
+2. **撞上限时折半重来**（`_shrinkable`）：真撞上了就把这一批劈成两半，各自再试，
+   直到一条一批。**最小到 1 条还撞上限才是真失败**——那时确实没有更小的单位了，
+   记 `TranslateFailure` 让用户看见。
+
+折半只对"这一次输入装不下 / 没跑通"的错误做：模型没配（`ModelNotConfigured`）、
+免费额度用完（`FreeQuotaExhausted`）折半只会把一次失败变成六次白等，直接把整批记
+失败。判据写在 `_shrinkable` 里，不靠错误文案。
 """
 from __future__ import annotations
 
@@ -37,6 +59,7 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import AsyncIterator
 from typing import Any
 
 from app.agent.shapes import iter_nodes
@@ -48,11 +71,18 @@ from app.contracts.translate import (
     LanguageGuess,
     NodeTranslation,
     TranslateFailure,
+    TranslateFrame,
+    TranslateItem,
     TranslateReport,
     TranslateRequest,
     TranslationView,
 )
-from app.generation.service import GenerationError, chat_async
+from app.generation.service import (
+    FreeQuotaExhausted,
+    GenerationError,
+    ModelNotConfigured,
+    chat_async,
+)
 from app.mindmaps import repository as map_repository
 from app.translate import detect as detect_module
 from app.translate import glossary as glossary_module
@@ -60,13 +90,20 @@ from app.translate import store
 
 logger = logging.getLogger(__name__)
 
-#: 一次调用翻多少个节点。40 是**输出侧**的容量：每行是一条短标题（契约上限 200 字），
-#: 40 条在 4096 个输出 token 里放得下还留了余量。更大的批会在长图上撞
-#: `finish_reason=length`，而那一次的产出会整批作废——批长与重试代价成正比。
-BATCH_SIZE = 40
+#: 一批的**条数**上限。它只是护栏，不是切批的判据（判据是字数，见下一条）：
+#: 一张全是九字短标题的图上，40 条一批正好；而一张正文两百字的图上，字数的闸先落下。
+BATCH_MAX_ITEMS = 40
 
-#: 一批的输出上限。与 `BATCH_SIZE` 一起定的：40 条短标题的译文远到不了这个数，留着
-#: 余量是因为 `detail`（≤400 字）也在里面。
+#: 一批的**输入字数**上限（`label` + `detail` 的码点数合计）。**这才是切批的判据**。
+#:
+#: 这个数是量出来的，不是拍的。121 节点那张图的未译部分实测 40 条 / 5055 字（均 126
+#: 字），按条数切出来的一批撞 `BATCH_MAX_TOKENS` 被硬切、整批作废。中文译成英文的
+#: 输出大致是 1.6 token/字，2000 字 ≈ 3200 token，给 4096 留两成余量；同一批的条数
+#: 仍是 12–16 条（这张图的尺度），一次往返没有变慢。
+BATCH_MAX_CHARS = 2000
+
+#: 一批的输出上限。与 `BATCH_MAX_CHARS` 一起定的（见上一条）：字数闸负责让输出装得下，
+#: 这个数只是服务端请求里的上限。
 BATCH_MAX_TOKENS = 4096
 
 #: `detail` 超过这个字数就**只译标题**。判据：这一件做的是**节点级短标题**的翻译
@@ -243,8 +280,148 @@ def _check_batch(
     return rows, failures, glossary_missed, rewritten
 
 
-async def translate_map(map_id: str, request: TranslateRequest) -> TranslateReport:
-    """把这张图译成 `request.lang`。**写库要 `write` 档**（见 `router.translate_map`）。"""
+def _batch_chars(item: _Candidate) -> int:
+    """这一条占多少"输入字数"。`detail` 为 `None` 时只算标题。
+
+    不含 JSON 骨架与 id：它们是常数级的（每条约 20 个字符，且 id 很短），算进去
+    只会让闸门随 id 命名漂移。
+    """
+    return len(item["label"]) + len(item["detail"] or "")
+
+
+def split_batches(todo: list[_Candidate]) -> list[list[_Candidate]]:
+    """按**字数**切批：`(待译条目, 切出来的批)`。这是这一件最贵的一处判据。
+
+    两道闸：`BATCH_MAX_CHARS`（输入字数，主判据）与 `BATCH_MAX_ITEMS`（条数护栏）。
+    单条就超过字数闸时它**独占一批**——一条节点不能劈开，而把它塞进任何一批都只会
+    让那一批撞上限。
+
+    顺序即 `iter_nodes` 的顺序（根 → 分支），于是流式推送时画布**从上往下**逐条变
+    英文，而不是随机跳。
+    """
+    chunks: list[list[_Candidate]] = []
+    current: list[_Candidate] = []
+    width = 0
+    for item in todo:
+        size = _batch_chars(item)
+        if current and (width + size > BATCH_MAX_CHARS or len(current) >= BATCH_MAX_ITEMS):
+            chunks.append(current)
+            current, width = [], 0
+        current.append(item)
+        width += size
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _shrinkable(error: GenerationError) -> bool:
+    """这个错误"把批次变小一点"有没有用。
+
+    有用的那一类都长一个样：这一次的输入或输出没装下（撞 `max_tokens` 被切、响应
+    过大、超时、JSON 被切断）。没用的那一类是**配置与额度**——模型名不对、密钥没
+    配、免费额度用完了，劈成一条一批仍然会得到同一个失败，而 40 条劈到底要白等
+    六轮。判据按类型，不按文案（文案会改，类型不会）。
+    """
+    return not isinstance(error, (ModelNotConfigured, FreeQuotaExhausted))
+
+
+def _row_items(rows: list[dict[str, Any]]) -> list[TranslateItem]:
+    """落库的那些行 → 流里的一条。**只给库里有、且刚写进去的那三条字段。**"""
+    return [TranslateItem(node_id=row["node_id"], label=row["label"], detail=row["detail"])
+            for row in rows]
+
+
+async def _translate_batch(
+    batch: list[_Candidate],
+    request: TranslateRequest,
+    terms: list[GlossaryTerm],
+    lang_label: str,
+    report: TranslateReport,
+) -> AsyncIterator[list[dict[str, Any]]]:
+    """译一批，**撞上限就折半重来**；每落库一批产出一次那批的行。
+
+    折半的终止条件是"一条一批还失败"：那时确实没有更小的单位了，记 failure 让人
+    看得见。这条判据是"用户点一百次也没用"那个缺陷的反面——上一版的作废是**整批**
+    作废，而 todo 只剩那 40 条时切出来仍是同样一批，撞的是同一堵墙。
+    """
+    report.calls += 1
+    prompt = _batch_prompt(batch, request, terms, lang_label)
+    try:
+        raw = await chat_async(SYSTEM_PROMPT, prompt, max_tokens=BATCH_MAX_TOKENS)
+    except GenerationError as error:
+        node_ids = [item["node_id"] for item in batch]
+        if len(batch) > 1 and _shrinkable(error):
+            report.retries += 1
+            half = len(batch) // 2
+            logger.warning(
+                "翻译撞上限，折半重来：map_id=%s lang=%s 第 %d 批 %d 条 → %d + %d：%s",
+                report.map_id, request.lang, report.batches,
+                len(batch), half, len(batch) - half, error)
+            for part in (batch[:half], batch[half:]):
+                async for rows in _translate_batch(part, request, terms, lang_label, report):
+                    yield rows
+            return
+        # 一条一批也没成：这是真失败。别的批不连坐（一张大图撞上一次超时就把整轮
+        # 作废，用户会以为"翻译坏了"，而其实只有一批没成；失败的那批下一轮仍是 missing）。
+        logger.warning("翻译批次失败：map_id=%s lang=%s 第 %d 批 %d 条：%s",
+                       report.map_id, request.lang, report.batches, len(batch), error)
+        report.failures.append(TranslateFailure(node_ids=node_ids, reason=str(error)))
+        return
+
+    rows, failures, missed, rewritten = _check_batch(batch, raw, terms)
+    if rows:
+        report.translated += await asyncio.to_thread(
+            store.save_translations, report.map_id, request.lang, rows)
+    for term in missed:
+        if term not in report.glossary_missed:
+            report.glossary_missed.append(term)
+    for token in rewritten:
+        if token not in report.rewritten_tokens:
+            report.rewritten_tokens.append(token)
+    if rows:
+        yield rows
+
+    if getattr(raw, "partial", False) and len(batch) > 1:
+        # 输出被长度上限切过、但回收出了前几条：**已回收的照落**，剩下那一半再折半
+        # 重来。不记 failure——这一批的失败形态是"还没译完"，不是"模型没给"。
+        got = {row["node_id"] for row in rows}
+        left = [item for item in batch if item["node_id"] not in got]
+        if left and len(left) < len(batch):
+            report.retries += 1
+            logger.warning("翻译输出被截断，已回收 %d 条，剩下的 %d 条折半重来：map_id=%s",
+                           len(got), len(left), report.map_id)
+            # 只剩一条时不再"折半"（`left[:0]` 会发出一个空批次）：直接重试它。
+            parts = [left] if len(left) == 1 else [left[:len(left) // 2], left[len(left) // 2:]]
+            for part in parts:
+                async for inner in _translate_batch(part, request, terms, lang_label, report):
+                    yield inner
+            return
+    report.failures.extend(failures)
+
+
+async def _translate_pieces(
+    pieces: list[list[_Candidate]],
+    request: TranslateRequest,
+    terms: list[GlossaryTerm],
+    lang_label: str,
+    report: TranslateReport,
+) -> AsyncIterator[list[dict[str, Any]]]:
+    """逐批译完这一轮选中的全部条目，每落库一批产出一次那批的行。
+
+    **同步接口与流式接口走的都是它**：两条路各写一份分批/重试的结果，是同一次翻译
+    在"点一下等 40 秒"与"看着它一条条变"两种界面下有不同的成败——其中一种会静默
+    漏掉撞上限的那批。
+    """
+    for batch in pieces:
+        report.batches += 1
+        async for rows in _translate_batch(batch, request, terms, lang_label, report):
+            yield rows
+
+
+async def _prepare(
+    map_id: str, request: TranslateRequest,
+) -> tuple[int, list[list[_Candidate]], TranslateReport, list[GlossaryTerm], str]:
+    """读库、选条目、切批：返回 `(节点总数, 批, 回执, 术语表, 语言名)`。"""
     record = await asyncio.to_thread(map_repository.get_map, map_id)
     if record is None:
         raise LookupError("导图不存在")
@@ -255,40 +432,108 @@ async def translate_map(map_id: str, request: TranslateRequest) -> TranslateRepo
     report = TranslateReport(map_id=map_id, lang=request.lang, lang_label=lang_label,
                              considered=len(todo) + skipped, skipped=skipped,
                              glossary_used=len(terms), detail_deferred=deferred)
-    for start in range(0, len(todo), BATCH_SIZE):
-        batch = todo[start:start + BATCH_SIZE]
-        report.batches += 1
-        report.calls += 1
-        prompt = _batch_prompt(batch, request, terms, lang_label)
-        try:
-            raw = await chat_async(SYSTEM_PROMPT, prompt, max_tokens=BATCH_MAX_TOKENS)
-        except GenerationError as error:
-            # 一批失败不连坐其它批：一张大图撞上一次超时就把整轮作废，用户会以为
-            # "翻译坏了"，而其实只有一批没成。失败的那批下一轮仍是 missing。
-            logger.warning("翻译批次失败：map_id=%s lang=%s 第 %d 批：%s",
-                           map_id, request.lang, report.batches, error)
-            report.failures.append(TranslateFailure(
-                node_ids=[item["node_id"] for item in batch], reason=str(error)))
-            continue
-        rows, failures, missed, rewritten = _check_batch(batch, raw, terms)
-        if rows:
-            report.translated += await asyncio.to_thread(
-                store.save_translations, map_id, request.lang, rows)
-        report.failures.extend(failures)
-        for term in missed:
-            if term not in report.glossary_missed:
-                report.glossary_missed.append(term)
-        for token in rewritten:
-            if token not in report.rewritten_tokens:
-                report.rewritten_tokens.append(token)
-    if report.translated:
-        # 译完广播一帧版本号会让所有客户端重新 `GET` 一次整棵树——而树没有变
-        # （译文是旁路数据，不进 `content`）。所以这里**刻意不广播**：那条通道
-        # 的语义是"这张图的内容变了"，用它来通知译文更新等于让每个客户端白读一次。
-        logger.info("翻译落地：map_id=%s lang=%s 译 %d 条 / 跳 %d 条 / 术语漏用 %d 条",
-                    map_id, request.lang, report.translated, skipped,
-                    len(report.glossary_missed))
+    return len(list(iter_nodes(record.content))), split_batches(todo), report, terms, lang_label
+
+
+async def translate_map(map_id: str, request: TranslateRequest) -> TranslateReport:
+    """把这张图译成 `request.lang`，译完一次性回执。**写库要 `write` 档**。
+
+    它现在只是 `_translate_pieces` 的一个"不要增量"的消费者：分批、折半重试、落库
+    全在同一条实现里，与流式那条一字不差（见 `stream_map`）。
+    """
+    _total, pieces, report, terms, lang_label = await _prepare(map_id, request)
+    async for _rows in _translate_pieces(pieces, request, terms, lang_label, report):
+        pass
+    _log_done(report)
     return report
+
+
+def _frame(seq: int, frame: TranslateFrame) -> str:
+    """一帧 SSE。形状与 `agent/runs/stream` 逐字节同源：`data: {json}\\n\\n`。
+
+    空行是帧边界，前端 `readSse` 按它切；不写它就是"一个 200 的响应，界面上一条
+    都不动"。
+    """
+    payload = frame.model_dump(mode="json")
+    payload["seq"] = seq
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def _log_done(report: TranslateReport) -> None:
+    """译完的日志。**刻意不广播版本号**：译文是旁路数据，不进 `content`；用那条
+    "这张图的内容变了"的通道通知译文更新，等于让每个客户端白读一次整棵树。"""
+    if report.translated:
+        logger.info(
+            "翻译落地：map_id=%s lang=%s 译 %d 条 / 跳 %d 条 / 批 %d / 调用 %d / "
+            "折半 %d / 术语漏用 %d 条",
+            report.map_id, report.lang, report.translated, report.skipped,
+            report.batches, report.calls, report.retries, len(report.glossary_missed))
+
+
+async def stream_map(map_id: str, request: TranslateRequest) -> AsyncIterator[str]:
+    """把这张图译成 `request.lang`，**每落库一批就推一帧**。
+
+    ## 为什么是 SSE 而不是轮询
+
+    轮询最便宜（零后端改动），但"逐步呈现"要的粒度是**每一条**，而轮询给的粒度是
+    它的间隔：一张 121 节点的图，2000 字一批约 3 批、每批 12–16 条，轮询只会看到
+    "0 → 16 → 32 → 全好"三次跳变，且每跳一次都要重读全表。SSE 的基础设施这个仓库
+    已经有了（`agent/runs/stream` 与协作通道共用同一份帧解析），这里只是多一条流。
+
+    ## 失败时已经画上去的那半张图
+
+    逐条推 = 中途失败时画布上是"一半英文一半中文"。**这个状态保留**，不回滚：已经
+    落库的那些是真译文（`save_translations` 一批一个事务，写进去的就是完整的几条），
+    回滚等于把用户已经看见的东西再抹掉一次；而"还剩几条没译"在 `done` 帧与下一次
+    `GET` 里都读得出来，界面只需要说实话。
+    """
+    seq = 0
+    try:
+        total, pieces, report, terms, lang_label = await _prepare(map_id, request)
+    except LookupError:
+        # 路由层已经 404 过了；走到这里说明图在开流的那一刻被删了。
+        yield _frame(0, TranslateFrame(
+            seq=0, type="error", map_id=map_id, lang=request.lang,
+            message="导图不存在"))
+        return
+    seq += 1
+    yield _frame(seq, TranslateFrame(
+        seq=seq, type="start", map_id=map_id, lang=request.lang, lang_label=lang_label,
+        total=total, considered=report.considered, skipped=report.skipped))
+    done = 0
+    try:
+        async for rows in _translate_pieces(pieces, request, terms, lang_label, report):
+            if not rows:
+                continue
+            done += len(rows)
+            seq += 1
+            yield _frame(seq, TranslateFrame(
+                seq=seq, type="batch", map_id=map_id, lang=request.lang,
+                lang_label=lang_label, total=total, considered=report.considered,
+                skipped=report.skipped, done=done, retries=report.retries,
+                items=_row_items(rows)))
+    except Exception as error:  # noqa: BLE001 — 流内的任何异常都得变成一帧，否则前端只看到断线
+        logger.exception("翻译流出错：map_id=%s lang=%s", map_id, request.lang)
+        seq += 1
+        yield _frame(seq, TranslateFrame(
+            seq=seq, type="error", map_id=map_id, lang=request.lang,
+            lang_label=lang_label, total=total, considered=report.considered,
+            done=done, retries=report.retries, report=report,
+            message=str(error) or "翻译中断"))
+        return
+    _log_done(report)
+    # `stale` / `missing` 只有读一次全貌才知道（读时算）。放在 `done` 帧里回，
+    # 而不是让前端拿"我收到了几条"去减。
+    try:
+        snapshot = await asyncio.to_thread(view, map_id, request.lang)
+        stale, missing = snapshot.stale, snapshot.missing
+    except LookupError:
+        stale, missing = 0, 0
+    seq += 1
+    yield _frame(seq, TranslateFrame(
+        seq=seq, type="done", map_id=map_id, lang=request.lang, lang_label=lang_label,
+        total=total, considered=report.considered, skipped=report.skipped, done=done,
+        retries=report.retries, stale=stale, missing=missing, report=report))
 
 
 def view(map_id: str, lang: str) -> TranslationView:
@@ -328,11 +573,15 @@ def glossary_view(map_id: str, lang: str) -> GlossaryView:
 
 
 __all__ = [
-    "BATCH_SIZE",
+    "BATCH_MAX_CHARS",
+    "BATCH_MAX_ITEMS",
+    "BATCH_MAX_TOKENS",
     "DETAIL_LIMIT",
     "SYSTEM_PROMPT",
     "glossary_view",
     "guesses",
+    "split_batches",
+    "stream_map",
     "translate_map",
     "view",
 ]

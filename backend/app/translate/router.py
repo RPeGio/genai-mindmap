@@ -1,13 +1,18 @@
 """翻译的 HTTP 面：检测 / 译文 / 术语表。
 
-## 四条路径，两档权限
+## 五条路径，两档权限
 
 | 路径 | 做什么 | 权限 |
 |---|---|---|
 | `GET  /mindmaps/{id}/languages` | 逐节点语言检测（不落库、不调模型） | 存在即可 |
 | `GET  /mindmaps/{id}/translations` | 这张图的译文全貌（含 stale / missing） | 存在即可 |
-| `POST /mindmaps/{id}/translations` | 译一次（花钱的那条） | `write` |
+| `POST /mindmaps/{id}/translations` | 译一次（花钱的那条），译完一次性回执 | `write` |
+| `POST /mindmaps/{id}/translations/stream` | 同一件事的**流式**版：每译完一批推一帧 | `write` |
 | `GET/PUT /mindmaps/{id}/glossary` | 术语表（整体替换） | 读存在即可 / 写 `write` |
+
+**两条 POST 是同一件工作的两个出口**：分批、折半重试、校验、落库全在
+`service._translate_pieces` 里，区别只在"要不要每批回一帧"。留着同步那条不是兼容
+包袱——它是"跑批 / 脚本 / 回归"用的形状（一个响应 = 一份回执），而界面走流式那条。
 
 **读共享、写要 `write`**，这一条不是随手定的：它与单图读的口径一致（`GET
 /mindmaps/{id}` 不判归属，列表才判），而写译文的语义是"这张图在英文里怎么写"——
@@ -25,6 +30,7 @@ import logging
 from typing import NoReturn
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import StreamingResponse
 
 from app.contracts.translate import (
     GlossaryRequest,
@@ -120,6 +126,39 @@ async def translate_map(map_id: str, body: TranslateRequest):
         return await service.translate_map(map_id, body)
     except LookupError:
         raise HTTPException(status_code=404, detail="导图不存在") from None
+
+
+@router.post("/{map_id}/translations/stream",
+             responses={200: {"content": {"text/event-stream": {}}}})
+async def translate_map_stream(map_id: str, body: TranslateRequest):
+    """译一次，**边译边推**：每落库一批推一帧 `{seq, type:"batch", items:[…], done, total}`。
+
+    ## 为什么权限在开流之前判
+
+    SSE 一旦开始，HTTP 状态码就固定是 200 了——403 写在流里只会变成一帧前端要自己
+    解析的"失败"，而任何一段不解析它的客户端都会把"没有权限"显示成"正在翻译"。
+    所以 `_require(write=True)` 必须在 `StreamingResponse` 之前抛（与 `runs/stream`
+    对 422 / 429 的处理同一条理由）。
+
+    ## 帧格式
+
+    `data: {json}\n\n`，`type` ∈ `start` / `batch` / `done` / `error`，字段见
+    `contracts/translate.py::TranslateFrame`。前端用 `api/client.ts` 的 `postSse`
+    读它——与生成流、协作通道同一份切帧实现（不写第二份：两份帧解析器的漂移会
+    表现为"同样的网络条件下只有一条流偶发丢帧"）。
+    """
+    _require(map_id, write=True)
+    return StreamingResponse(
+        service.stream_map(map_id, body),
+        media_type="text/event-stream",
+        headers={
+            # 与 `mindmaps/router.py::map_events` 同一组头：一条被缓存的 SSE 会让
+            # 客户端再也收不到第二帧，而表现是"连上了但不更新"。
+            "Cache-Control": "no-cache",
+            # nginx 看到它才关掉自己的缓冲（`proxy_buffering off` 是第二道保险）。
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/{map_id}/glossary", response_model=GlossaryView)

@@ -833,11 +833,24 @@ def _note(ledger: _Ledger, conflict_count: int, truncated: int) -> str:
 
 
 def merge_tree(base: MindMapContent, mine: MindMapContent, server: MindMapContent, *,
-               base_version: int, server_version: int) -> tuple[MindMapContent, MergeReport]:
+               base_version: int, server_version: int,
+               sink: list[MergeConflict] | None = None,
+               ) -> tuple[MindMapContent, MergeReport]:
     """三方合并。返回（合并后的树, 回执）。
 
     三个入参**都不被修改**：`working` 是 `server` 的深拷贝，`mine` / `base` 只读。
     调用方还拿着它们（`mine` 要用来算事件、`base` 是库里的快照）。
+
+    ## `sink`：为什么回执截断之后还要另外交出一份
+
+    `MergeReport.conflicts` 被截到 `MAX_CONFLICTS_REPORTED`（200），那是**给界面**的
+    上界：一次合并几千条，屏幕上没人读得完。但"被覆盖的人"这条投递不能截——如果
+    只把前 200 条落库，第 201 条被覆盖的那个人**永远收不到任何东西**，而那正是这一
+    整套机制要消灭的那个形状。
+
+    所以传进来的列表拿的是**全部** `ledger.conflicts`，与回执里那份是两个读者：
+    回执给触发合并的人，`sink` 给所有被覆盖的人（`repository.update_map` 落库用）。
+    默认 `None` 时行为与加这个参数之前逐字节相同。
     """
     for name, content in (("base", base), ("mine", mine), ("server", server)):
         if not isinstance(content, MindMapContent):
@@ -872,6 +885,9 @@ def merge_tree(base: MindMapContent, mine: MindMapContent, server: MindMapConten
         raise MergeFailed(f"合并结果不合法：{details}") from exc
 
     conflicts = ledger.conflicts
+    if sink is not None:
+        # **在截断之前**交出去：投递的读者与回执的读者不是同一批人，见 docstring。
+        sink.extend(conflicts)
     truncated = max(0, len(conflicts) - MAX_CONFLICTS_REPORTED)
     report = MergeReport(
         base_version=base_version,

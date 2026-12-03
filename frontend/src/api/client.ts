@@ -26,6 +26,7 @@ import type {
   MapRecord,
   MapMembers,
   MemberGrant,
+  MergeConflictFeed,
   MindMapContent,
   DiagramContent,
   ModelSettings,
@@ -42,7 +43,7 @@ import type {
   TargetLang,
   TestModelSettingsRequest,
   TestModelSettingsResponse,
-  TranslateReport,
+  TranslateFrame,
   TranslationView,
   WhoAmI,
 } from './types';
@@ -312,6 +313,32 @@ export function listEditEvents(id: string, limit = 50): Promise<EditEventRow[]> 
 export function getEditHealth(): Promise<EditHealth> {
   return request<EditHealth>('/mindmaps/edits/health');
 }
+
+/**
+ * **跟我有关**的那些合并冲突（`docs/SCOPE.md` §3.1.9）。
+ *
+ * ## 它补的那件事
+ *
+ * 一次自动合并的回执（`MergeReport`）挂在**触发那次合并的保存**上。三人改同一字段时，
+ * 第一个保存者拿到的是 `200 + merge: null`（普通覆盖，他以为成功了），他的值随后被
+ * 第二、第三个人覆盖，而那两条 kept/lost 记录寄给了覆盖他的人——**被覆盖的人永远
+ * 收不到自己的那一份**。从那个人的视角：他改成功了，然后它变了，而没人告诉他为什么。
+ *
+ * 这条请求把"谁该知道"与"谁触发了合并"分开：服务端按 `lost_by` / `kept_by` 过滤，
+ * 于是每个人都只拿到**关于自己的**那部分，且 `role` 说清是"被覆盖"还是"覆盖了别人"。
+ *
+ * ## `since` = "我已经知道到哪一版"
+ *
+ * 传 `version` 而不是时间戳：版本号在这张图上是单调的，而时间戳在同一秒的两次保存上
+ * 会撞。它不是服务端的已读标记——刷新页面之后从 0 重来，重说一遍是可接受的（它不假，
+ * 也不挡任何操作），而做一张每人每图的已读表只为省掉一次重复提示，不值得。
+ */
+export function listMapConflicts(id: string, since = 0): Promise<MergeConflictFeed> {
+  return request<MergeConflictFeed>(
+    `/mindmaps/${encodeURIComponent(id)}/conflicts?since=${encodeURIComponent(since)}`,
+  );
+}
+
 
 // ---- SSE：生成流与协作通道共用同一份帧读取 ----
 
@@ -712,7 +739,7 @@ export async function uploadDocument(
   file: File,
   signal?: AbortSignal,
   timeoutMs: number = UPLOAD_TIMEOUT_MS,
-): Promise<Source> {
+): Promise<CreateTextSourceResponse> {
   const form = new FormData();
   form.append('file', file);
 
@@ -747,7 +774,10 @@ export async function uploadDocument(
     // 契约里解析失败一定走 422；拿到空壳说明后端出了问题，别把 undefined 传给下一步。
     throw new ApiError(response.status, 'empty_source', '后端没有返回解析结果，请重试。');
   }
-  return body.source;
+  // **整个应答而不是只 `source`**：带图 PDF 会多出 `attachments`（它内嵌的那些图，
+  // 各自是一份独立的图片材料）。只把 `source` 传出去，那几张图就永远进不了生成请求
+  // 的 `sources`——后端会认为节点上的配图引用指向本次输入之外的东西。
+  return body;
 }
 
 /**
@@ -1118,28 +1148,45 @@ export function getMapTranslations(
 }
 
 /**
- * 译一次（**花钱的那条**）。幂等：没过期的译文不会被重译，`force` 才重来一遍。
+ * 译一次，**边译边回调**：每落库一批就来一帧 `batch`，画布可以一条条变。
  *
- * `node_ids` 只给一条时就是「重译这一条」——后端实测读数「译 1 / 跳 79 / 一次调用」，
- * 比"整图重译"便宜两个数量级，这也是界面上必须给单条入口的原因。
+ * ## 为什么界面上只有这一条写路径
  *
- * 空数组与"不给"**不是一回事**：后端 `node_ids=None` 才是"这张图的全部节点"，而 `[]`
- * 是一个选空了子集（后端会 considered=0，什么都不做）。所以空数组按"不给"处理，
- * 少一种会让人困惑的中间状态。
+ * 后端有两条同源出口：`POST …/translations`（一个请求 = 一份完整回执，跑批/脚本用）
+ * 与 `POST …/translations/stream`（逐批推帧）。**界面前端只接后者**：一次性那条要
+ * 等 36–60 秒，而这 40 秒里用户不知道发生了什么。同步那条因此没有 client 函数——
+ * 一个"存在但谁也不调"的导出函数，正是 `scripts/find_unwired.mjs` 要报的形状；
+ * 留一条语义更弱的旁路只会让人以为它还有别的用。
+ *
+ * ## 为什么是 SSE（`postSse`）而不是轮询
+ *
+ * 要的粒度是**每一条**。轮询最便宜（零后端改动），但它给的粒度是轮询间隔：一张 121
+ * 节点的图，按字数切出来的批是 10–17 条，轮询只会看到"0 → 17 → 30 → 40"三次跳变，
+ * 每跳一次还要重读整张译文表。而这条流的帧解析器仓库里已经有了（生成流与协作通道
+ * 共用 `readSse`），多一条流不新增任何解析代码。
+ *
+ * ## 为什么不选 WebSocket
+ *
+ * 协作那条通道只推版本号，为翻译单开一条 WebSocket 要造第二套鉴权、重连与帧格式——
+ * 换来的表达力在这里一条都用不上（不需要双向、不需要二进制）。
+ *
+ * `signal` 是唯一的收尾入口：换图 / 重新点翻译 / 卸载时调用方 `abort()` 它。
  */
-export function translateMap(
+export function translateMapStream(
   mapId: string,
   body: { lang: TargetLang; node_ids?: readonly string[]; force?: boolean },
-): Promise<TranslateReport> {
+  onFrame: (frame: TranslateFrame) => void,
+  signal?: AbortSignal,
+): Promise<void> {
   const payload: { lang: TargetLang; node_ids?: string[]; force: boolean } = {
     lang: body.lang,
-    // `force` 显式发布尔而不是省略：省略也能工作，但"这一次要不要连没过期的也重来"
-    // 是一件必须由调用方表态的事，写出来的 false 比一个缺字段更容易在请求体里读。
     force: body.force === true,
   };
   if (body.node_ids && body.node_ids.length > 0) payload.node_ids = [...body.node_ids];
-  return request<TranslateReport>(`/mindmaps/${encodeURIComponent(mapId)}/translations`, {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
+  return postSse<TranslateFrame>(
+    `${BASE}/mindmaps/${encodeURIComponent(mapId)}/translations/stream`,
+    payload,
+    onFrame,
+    signal,
+  );
 }
