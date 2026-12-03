@@ -178,7 +178,7 @@ function setColor(value: string): void {
         type="button"
         data-test="node-action-edit"
         class="rounded px-2 py-1 text-[11px] text-slate-700 hover:bg-slate-100"
-        title="让 AI 改这个节点（对话框会重新出现并预填这一句）"
+        title="让 AI 改这个节点"
         @click="edit"
       >改</button>
       <button
@@ -186,7 +186,7 @@ function setColor(value: string): void {
         data-test="node-action-expand"
         class="rounded px-2 py-1 text-[11px] text-slate-700 hover:bg-slate-100 disabled:opacity-40"
         :disabled="store.agentRunning || selected?.node.expandable === 'no'"
-        title="展开这一支，补 3 个子节点"
+        title="展开这一支"
         @click="expand"
       >展开</button>
       <button
@@ -215,7 +215,7 @@ function setColor(value: string): void {
       <button
         type="button"
         class="h-4 w-4 rounded-full border border-slate-300 bg-white text-[9px] leading-none text-slate-500"
-        title="默认（继承上级）"
+        title="默认"
         @click="setColor('')"
       >–</button>
       <button

@@ -1303,7 +1303,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
       translations.value = next;
       translationView.value = view;
       translationLang.value = view.lang;
-      status.value = `已切到${view.lang_label}：还有 ${view.missing} 条没译、${view.stale} 条原文已改。`;
+      status.value = `已切到${view.lang_label}`;
       return true;
     } catch (error) {
       translateError.value = error instanceof ApiError ? error.message : '读取译文失败。';
@@ -1367,10 +1367,8 @@ export const useMindMapStore = defineStore('mindmap', () => {
       translateReport.value = report;
       // 单条重译时也一样重读：这一次可能刚好把最后一条 stale 清掉了，摘要要跟着变。
       await loadTranslations(report.lang);
-      const scope = input.nodeIds && input.nodeIds.length === 1 ? '这一条' : '整张图';
       status.value = report.translated > 0
-        ? `已译${scope}：译了 ${report.translated} 条、跳过 ${report.skipped} 条`
-          + `（${report.calls} 次模型调用）。`
+        ? `已译 ${report.translated} 条`
         : `这次没有可译的内容：${report.considered} 条里 ${report.skipped} 条已经是`
           + `${report.lang_label}或还没过期。`;
       return report;
@@ -1688,7 +1686,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
       }
       if (!detail.candidate) {
         resumableRun.value = null;
-        status.value = '上次的生成没有留下可用的内容。';
+        status.value = '上次结果不可用';
         return false;
       }
       agentEvents.value = [];
@@ -1720,7 +1718,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
           {
             kind: 'diagnostic',
             code: 'CHECKPOINT',
-            message: '这份结果是在写说明之前保住的结构，节点说明还没生成；结构可以照常用。',
+            message: '结构已保留，说明未生成',
           },
         ]);
       }
@@ -1792,7 +1790,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
   function ignoreResumable(): void {
     resumableRun.value = null;
     resumableSettled = true;
-    status.value = '不再提示上次那次生成。它的结果还在服务端，刷新页面可以再看到。';
+    status.value = '已忽略本次提示';
   }
 
   /**
@@ -4141,7 +4139,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
     savedAt.value = record.updated_at;
     dirty.value = false;
     mode.value = 'saved';
-    status.value = `已保存，版本 ${record.version}。`;
+    status.value = '已保存';
   }
 
   /**
@@ -4287,7 +4285,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
       }
       if (error instanceof ApiError && error.status === 409) {
         conflict.value = { message: error.message };
-        status.value = '这张导图已被别人改过，本地修改还没保存。';
+        status.value = '图已被他人修改';
         return 'conflict';
       }
       // 403 只可能来自一件事：这张图不是你创建的（门禁有身份就能过，所以不是登录问题）。
@@ -4301,7 +4299,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
       // 一个用户会反复点的动作，所以这一档必须说清"刷新页面"而不是"重试"：
       // 原样重发还是会 401，而刷新一下就会领到新的游客身份。
       if (error instanceof ApiError && error.status === 401) {
-        status.value = '这一页的身份过期了：刷新页面后重新打开这张图再保存。';
+        status.value = '身份过期，请刷新';
         return 'failed';
       }
       status.value = error instanceof ApiError ? error.message : '保存失败，请重试。';
@@ -4435,8 +4433,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
     if (dirty.value || saving.value || busy.value || agentRunning.value) {
       // 不换画布，但**必须说出来**：不说的话，用户在他下一次保存报出合并回执之前
       // 完全不知道对方动过——而那条回执里可能出现他没想到的冲突。
-      status.value = `另一个人刚保存了这张图（版本 ${change.version}）。你手上有未保存的`
-        + '改动，保存时会自动合并。';
+      status.value = '他人已保存，将自动合并';
       return;
     }
     await syncFromChannel();
@@ -4462,7 +4459,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
       loadMap(record.content, record);
       liveSeen.value = record.version;
       // `loadMap` 会把 status 改成"已打开导图"——覆盖它，否则那次同步在界面上看不出来。
-      status.value = `已同步到最新版本 ${record.version}（另一个人在这之前保存过）。`;
+      status.value = `已同步到版本 ${record.version}`;
     } catch (error) {
       status.value = error instanceof ApiError ? error.message : '同步最新内容失败。';
     }
@@ -4572,12 +4569,10 @@ export const useMindMapStore = defineStore('mindmap', () => {
       if (error instanceof LocalQuotaError) {
         // 说清"要腾多少"而不是"保存失败"：用户手上只有一个能动的旋钮——
         // 删掉一张旧的。那句数字就是让他知道要删几张。
-        status.value = `本机空间不够了：这张图要 ${Math.ceil(error.need / 1000)} 千字符，`
-          + `已用 ${Math.ceil(error.used / 1000)} / ${Math.ceil(error.budget / 1000)} 千。`
-          + '删掉几张旧图再存。';
+        status.value = '本机空间不足';
         return 'failed';
       }
-      status.value = '本机保存失败：浏览器不允许写本地存储。';
+      status.value = '本机保存失败';
       return 'failed';
     }
     saving.value = false;
@@ -4603,7 +4598,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
     if (!record) {
       deleteLocalMap(id);
       refreshLocalMaps();
-      status.value = '这张图在本机上已经找不到了（可能被清理过），已从列表里移除。';
+      status.value = '本机记录已丢失';
       return;
     }
     loadMap(record.content, { id: record.id, version: record.version, updated_at: record.updated_at });
@@ -5023,8 +5018,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
   function setDirection(next: Direction) {
     if (!content.value) return;
     if (!isTree(content.value)) {
-      status.value = `${containerNoun(kindOf(content.value))}的排布是固定的：`
-        + '鱼骨的主骨横贯、流程的阶段自上而下，换朝向只对思维导图有效。';
+      status.value = '该图型不支持换向';
       return;
     }
     if (direction.value === next) return;
@@ -5242,7 +5236,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
       agentErrorRetryAfter.value = 0;
       agentWarnings.value = [];
       clearAgentPreview();
-      status.value = '请在画布右上角的输入框里写下主题或要改什么；「导图标题」那个框只改名字，不会重新生成。';
+      status.value = '请在上方输入框写主题';
       return;
     }
     if (intent !== 'create' && !content.value) {
@@ -5254,8 +5248,8 @@ export const useMindMapStore = defineStore('mindmap', () => {
     // 拦在这里给一句能读懂的话，好过让用户等一轮之后收到一条后端校验错误。
     if (intent !== 'create' && content.value && !isTree(content.value)) {
       status.value = kindOf(content.value) === 'fishbone'
-        ? '鱼骨图还不能让模型改：后端目前只接受树形状的快照，这一步等它放宽之后才能用。'
-        : '流程图还不能让模型改：后端目前只接受树形状的快照，这一步等它放宽之后才能用。';
+        ? '鱼骨图暂不支持 AI 修改'
+        : '流程图暂不支持 AI 修改';
       return;
     }
 
@@ -5732,7 +5726,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
       return 'conflict';
     }
     if (editingId.value !== null || titleDraft.value !== null) {
-      status.value = '请先提交或取消正在编辑的内容，再让模型改这张图。';
+      status.value = '请先结束编辑';
       // 手打了一半的标题不能丢：同样走裁决，用户还能选"保留我的"。
       conflictDraft.value = { next, meta };
       return 'conflict';
@@ -5743,7 +5737,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
       draft.value = null;
       resetDraftOps();
       conflictDraft.value = null;
-      status.value = `生成结果不合法，没有落进画布：${invalid}`;
+      status.value = '生成结果无效';
       return 'invalid';
     }
 
@@ -5845,7 +5839,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
       ? null
       : (selectedId.value ?? generationSelection.value[0] ?? null);
     status.value = finishStatus(mode.value === 'demo'
-      ? '已落到画布（演示导图，固定结构，不是 AI 生成）'
+      ? '已载入预置示例图'
       : '模型的结果已落到画布');
     // 等保存成功再上报 `applied_at`：它的语义是"这份结果被存下来了"，正是
     // "下次进页面还要不要提醒"的判据（见 `runs.pending`）。

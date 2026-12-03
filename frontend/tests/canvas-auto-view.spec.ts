@@ -140,9 +140,9 @@ describe('生成后自动选档', () => {
     const wrapper = await mountWith(longTree());
     expect(wrapper.get('[data-test="view-mode-width"]').attributes('aria-pressed')).toBe('true');
     const hint = wrapper.get('[data-test="view-clipped"]');
-    expect(hint.text()).toContain('拖动可平移');
+    expect(hint.text()).toContain('视野外');
     // 42 个节点、0.857 倍下高度只看得见约一半 —— 视野外的数量必须是真的。
-    const match = hint.text().match(/还有 (\d+) 个节点在视野外/);
+    const match = hint.text().match(/视野外 (\d+) 个/);
     expect(match).not.toBeNull();
     const offscreen = Number(match![1]);
     expect(offscreen).toBeGreaterThan(0);

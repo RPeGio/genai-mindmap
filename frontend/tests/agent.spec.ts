@@ -201,8 +201,8 @@ describe('agent 运行', () => {
     expect(calls).toHaveLength(0);
     // 提示必须指出是哪个框：用户把主题写进「导图标题」时，只说"请输入主题"
     // 会让他以为系统坏了。合并之后那个框在画布右上角，提示也得跟着搬家。
-    expect(store.status).toContain('右上角');
-    expect(store.status).toContain('导图标题');
+    expect(store.status).toContain('请在上方输入框写主题');
+    expect(store.status).toBe('请在上方输入框写主题');
   });
 
   it('没有导图时不允许 edit', async () => {
@@ -598,7 +598,7 @@ describe('生成落地', () => {
 
     expect(store.content?.root.label).toBe('原图');
     expect(store.generatedSummary).toBeNull();
-    expect(store.status).toContain('不合法');
+    expect(store.status).toContain('生成结果无效');
   });
 
   it('生成中取消：画布一点没变', async () => {

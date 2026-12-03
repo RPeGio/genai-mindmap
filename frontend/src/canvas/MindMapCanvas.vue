@@ -1148,7 +1148,7 @@ onBeforeUnmount(() => {
     :id="CANVAS_SHELL_ID"
     ref="shell"
     tabindex="0"
-    aria-label="导图画布（选中节点后 Tab 加子节点、Enter 加兄弟节点、Delete 删除、F2 改名；双击空白处加节点）"
+    aria-label="导图画布"
     class="relative h-full w-full outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-300"
     @dblclick="onShellDoubleClick"
   >
@@ -1296,7 +1296,7 @@ onBeforeUnmount(() => {
         <path d="M15 22h6v-12h8M21 22v12h8" stroke-linecap="round" />
       </svg>
       <p class="text-sm font-medium text-ink-soft">这张图还是空的</p>
-      <p class="text-2xs text-ink-mute">在下方写下主题，或者上传材料</p>
+      <p class="text-2xs text-ink-mute">写主题或上传材料</p>
     </div>
     <p
       v-else-if="store.nodeCount === 0 && store.busy"
@@ -1345,7 +1345,7 @@ onBeforeUnmount(() => {
           class="app-tool app-tool--label"
           aria-label="适应宽度"
           :aria-pressed="viewMode === 'fit-width'"
-          title="保证节点文字不小于 12 像素；装不下的部分拖动平移查看"
+          title="显示比例"
           @click="setView('fit-width')"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4v16" /><path d="M21 4v16" /><path d="M6 12h12" /><path d="m8.5 9.5-2.5 2.5 2.5 2.5" /><path d="M15.5 9.5 18 12l-2.5 2.5" /></svg>
@@ -1357,7 +1357,7 @@ onBeforeUnmount(() => {
           class="app-tool app-tool--label"
           aria-label="全图"
           :aria-pressed="viewMode === 'fit-all'"
-          title="整张图塞进视口（节点多时字会很小）"
+          title="适应视口"
           @click="setView('fit-all')"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8V5a2 2 0 0 1 2-2h3" /><path d="M16 3h3a2 2 0 0 1 2 2v3" /><path d="M21 16v3a2 2 0 0 1-2 2h-3" /><path d="M8 21H5a2 2 0 0 1-2-2v-3" /><rect x="9" y="9" width="6" height="6" rx="1" /></svg>
@@ -1396,7 +1396,7 @@ onBeforeUnmount(() => {
           class="app-tool app-tool--label"
           :aria-pressed="store.freeLayout"
           aria-label="自由摆放"
-          title="自由摆放：开启后拖动节点是移动位置（坐标随图保存，别人打开看到同一格）；关闭后拖动是改父子关系"
+          title="自由摆放"
           @pointerdown.stop
           @click="store.setFreeLayout(!store.freeLayout)"
         >
@@ -1435,7 +1435,7 @@ onBeforeUnmount(() => {
             type="button"
             data-test="view-expand-all"
             class="act"
-            title="一个节点都不收起（重新载入这张图会回到上限以内）"
+            title="全部展开"
             @click="setFolded(true)"
           >全部展开</button>
           <button
@@ -1467,7 +1467,7 @@ onBeforeUnmount(() => {
         v-if="clipped && viewMode === 'fit-width'"
         data-test="view-clipped"
         class="app-viewrow app-viewrow--hint"
-      >只显示了一部分 · 拖动可平移<template v-if="offscreen > 0">（还有 {{ offscreen }} 个节点在视野外）</template></div>
+      >视野外 {{ offscreen }} 个</div>
     </div>
 
     <!--

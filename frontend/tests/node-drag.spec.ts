@@ -261,8 +261,8 @@ describe('落点合法性：四档合法 + 六种拒绝', () => {
     expect(tooDeep.code).toBe('too-deep');
     // 报的是**拖完之后整棵树的深度**（10），不是"被拖节点的层号"（9）：用户要看懂
     // 的是"这一支太长了"，而"第 9 层"听起来只差一层。
-    expect(tooDeep.reason).toContain('10 层');
-    expect(tooDeep.reason).toContain('8 层');
+    expect(tooDeep.reason).toContain('超出层数上限');
+    expect(tooDeep.reason).toBe('超出层数上限');
 
     // 同一支挂到第 6 层下面（`d5`）：x 在第 7 层、x1 在第 8 层，正好到上限，必须放行。
     const ok = planDrop(deep, { draggedId: 'x', targetId: 'd5', zone: 'child' });

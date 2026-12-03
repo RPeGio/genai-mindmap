@@ -333,7 +333,7 @@ describe('「改这张图」认选区', () => {
     await wrapper.vm.$nextTick();
 
     expect(wrapper.get(SUBMIT).attributes('title'))
-      .toContain('先在画布上选中节点，或直接描述要改哪里');
+      .toContain('请选中节点或描述改动');
     expect(wrapper.find('[data-test="intent-hint"]').exists()).toBe(false);
   });
 

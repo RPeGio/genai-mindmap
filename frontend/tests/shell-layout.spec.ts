@@ -301,8 +301,8 @@ describe('画布底部那一行', () => {
     await wrapper.vm.$nextTick();
 
     const text = wrapper.get(STATUS).text();
-    expect(text).toContain('已落到画布');
-    expect(text).toContain('还没保存');
+    expect(text).toContain('已生成 2 个节点');
+    expect(text).toContain('未保存');
     expect(wrapper.find('[data-test="run-status-undo"]').exists()).toBe(true);
   });
 
@@ -340,7 +340,7 @@ describe('画布底部那一行', () => {
     };
     await wrapper.vm.$nextTick();
 
-    expect(wrapper.get(STATUS).text()).toContain('两棵树都还在');
+    expect(wrapper.get(STATUS).text()).toContain('生成期间被人为修改');
     const keep = wrapper.get('[data-test="run-status-keep"]');
     expect(keep.text()).toBe('保留我的');
 

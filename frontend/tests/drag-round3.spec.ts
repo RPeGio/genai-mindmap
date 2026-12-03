@@ -106,14 +106,14 @@ describe('拖动作用域：容器内放开、跨容器拒绝', () => {
     const reason = moveScopeProblem(flow(), 'f1', 'g1');
     expect(reason).toBeTruthy();
     expect(reason).toContain('阶段');
-    expect(reason).toContain('悬空');
+    expect(reason).toContain('步骤不能跨阶段拖动');
   });
 
   it('流程图：阶段入口（容器根）不能当落点，也不能被拖走', () => {
     // 拿它当落点 = 想把它塞进另一个阶段，那是换归属。
-    expect(moveScopeProblem(flow(), 'f1', 'g0')).toContain('不能当落点');
+    expect(moveScopeProblem(flow(), 'f1', 'g0')).toContain('阶段不能作为落点');
     // 拖它本身 = 换阶段次序，那是流程语义。
-    expect(moveScopeProblem(flow(), 'g0', 'f1')).toContain('不能移动');
+    expect(moveScopeProblem(flow(), 'g0', 'f1')).toContain('不可移动');
   });
 
   it('鱼骨：同一根骨上的原因可以互相拖', () => {
@@ -123,8 +123,7 @@ describe('拖动作用域：容器内放开、跨容器拒绝', () => {
   it('鱼骨：跨骨拒，理由说的是"类别是这张图的骨架"', () => {
     const reason = moveScopeProblem(fish(), 'p1', 'm1');
     expect(reason).toBeTruthy();
-    expect(reason).toContain('骨');
-    expect(reason).toContain('骨架');
+    expect(reason).toContain('类别不能手动拖动');
   });
 
   it('节点不存在时放行给 `planDrop` 去说（它那句文案更准：可能刚被删掉）', () => {
@@ -168,7 +167,7 @@ describe('流程图的拖动：容器内重排真的落进 content', () => {
     expect(result.code).toBe('cross-container');
     expect(JSON.stringify(store.content)).toBe(before);
     expect(store.undoDepth).toBe(0);
-    expect(store.status).toContain('悬空');
+    expect(store.status).toContain('步骤不能跨阶段拖动');
   });
 });
 
@@ -192,7 +191,7 @@ describe('鱼骨图的拖动：同骨内重排 / 跨骨拒绝', () => {
     expect(result.ok).toBe(false);
     expect(result.code).toBe('cross-container');
     expect(JSON.stringify(store.content)).toBe(before);
-    expect(store.status).toContain('骨架');
+    expect(store.status).toContain('类别不能手动拖动');
   });
 
   it('容器根拖不动（与 `draggable` 那道 gate 同一条判据的兜底）', () => {
@@ -288,7 +287,7 @@ describe('旋转：朝向只对树有效，对鱼骨/流程图是"说一句"而�
     store.setDirection('left');
     expect(JSON.stringify(store.content)).toBe(before);
     expect(store.undoDepth).toBe(0);
-    expect(store.status).toContain('固定的');
+    expect(store.status).toContain('该图型不支持换向');
     // 画布的朝向读的仍是内容里的派生值，一个像素都没动。
     expect(store.direction).toBe('right');
   });
@@ -301,7 +300,7 @@ describe('旋转：朝向只对树有效，对鱼骨/流程图是"说一句"而�
     store.setDirection('down');
     expect(JSON.stringify(store.content)).toBe(before);
     expect(store.undoDepth).toBe(0);
-    expect(store.status).toContain('固定的');
+    expect(store.status).toContain('该图型不支持换向');
   });
 
   it('拖动的方位换算用**布局自己报的**朝向：鱼骨恒为 right，与那张图上的 theme 无关', () => {

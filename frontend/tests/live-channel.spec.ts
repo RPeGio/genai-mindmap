@@ -192,7 +192,7 @@ describe('常驻通道：收到"变了"之后画布自己变', () => {
 
     server = record(2, '对方改的');
     streams[0].push({ map_id: 'map-1', version: 2, kind: 'saved' });
-    await waitFor(() => store.status.includes('另一个人刚保存'), '提示对方保存过');
+    await waitFor(() => store.status.includes('他人已保存'), '提示对方保存过');
 
     // 画布还是我这份：对方那一版要等我保存时按第 ③ 环的路径并进来。
     expect((store.content as MindMapContent).root.label).toBe('示例');

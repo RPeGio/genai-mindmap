@@ -73,7 +73,7 @@ const title = computed(() => {
 });
 
 /** 提示语：这个框吃的是"意图"，不是"标题"。两者混起来用户会在这里打一个新标题。 */
-const placeholder = computed(() => `说说「${title.value}」要怎么改…`);
+const placeholder = computed(() => '描述要改什么');
 
 const spot = ref<{ x: number; y: number } | null>(null);
 

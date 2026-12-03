@@ -288,7 +288,7 @@ describe('保存', () => {
 
     await expect(store.save()).resolves.toBe('saved');
     expect(store.dirty).toBe(false);
-    expect(store.status).toBe('已保存，版本 1。');
+    expect(store.status).toBe('已保存');
   });
 
   it('另存为新导图期间继续编辑，同样保留脏标记', async () => {

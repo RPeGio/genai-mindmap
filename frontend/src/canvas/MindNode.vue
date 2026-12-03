@@ -561,7 +561,7 @@ onBeforeUnmount(() => {
       type="button"
       data-test="node-refs"
       class="nodrag absolute -right-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full border border-slate-300 bg-white px-1 text-[10px] font-medium leading-none text-slate-600 shadow-sm hover:border-slate-900 hover:bg-slate-900 hover:text-white"
-      :title="`${data.refs ?? 0} 处来源引用（点击查看）`"
+      :title="`${data.refs ?? 0} 处引用`"
       :aria-label="`查看这 ${data.refs ?? 0} 处来源引用`"
       @mousedown.stop
       @click.stop="emit('openRefs')"
@@ -595,7 +595,7 @@ onBeforeUnmount(() => {
       type="button"
       data-test="node-folded"
       class="absolute -bottom-2 right-0 flex h-5 items-center justify-center rounded-full border border-slate-400 bg-white px-1.5 text-[10px] font-medium leading-none text-slate-700 shadow-sm hover:border-slate-900 hover:bg-slate-900 hover:text-white"
-      :title="`还有 ${data.hiddenChildren} 个子节点没显示（这一支还有 ${data.hiddenSubtree ?? data.hiddenChildren} 个节点没画）`"
+      :title="`展开 ${data.hiddenChildren} 个`"
       :aria-label="`展开：还有 ${data.hiddenChildren} 个子节点没显示，这一支共 ${data.hiddenSubtree ?? data.hiddenChildren} 个节点没画`"
       @click.stop="emit('toggleFold')"
       @focusin.stop
@@ -606,7 +606,7 @@ onBeforeUnmount(() => {
       data-test="node-collapse"
       class="absolute -bottom-2 right-0 flex h-5 w-5 items-center justify-center rounded-full border border-slate-300 bg-white text-[10px] font-medium leading-none text-slate-500 shadow-sm transition-opacity hover:border-slate-900 hover:bg-slate-900 hover:text-white focus:opacity-100"
       :class="collapsePinned || selected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'"
-      :title="`叠起这 ${data.visibleChildren} 个子节点（数据不动，只是这一屏不画）`"
+      :title="`收起 ${data.visibleChildren} 个`"
       :aria-label="`叠起这 ${data.visibleChildren} 个子节点`"
       @click.stop="emit('collapse')"
       @focusin.stop
@@ -644,7 +644,7 @@ onBeforeUnmount(() => {
       type="button"
       data-test="node-branch-digest"
       class="absolute -top-2 left-0 flex h-5 max-w-[11.5rem] items-center gap-1 rounded-full bg-slate-900/90 px-2 text-[10px] font-medium leading-none text-white shadow-sm hover:bg-slate-700"
-      :title="`这一支还没显示 ${data.branchHidden} 个节点，点一下全部展开；这一支讲的是「${data.branchDigest}」`"
+      :title="`展开这一支`"
       :aria-label="`展开这一支：还没显示 ${data.branchHidden} 个节点，这一支讲的是${data.branchDigest}`"
       @click.stop="emit('expandBranch')"
       @focusin.stop
@@ -674,9 +674,9 @@ onBeforeUnmount(() => {
           {{ data.body }}
         </p>
         <p v-if="hasMore" class="mt-2 text-xs text-slate-400">
-          <span v-if="data.bodySource === 'detail'">节点上只显示标题，这里是生成时写的详情</span>
-          <span v-else-if="data.bodySource === 'note'">节点上只显示标题，这里是你的备注</span>
-          <span v-else>节点上只显示前 24 个字，完整内容见此处或右侧详情面板</span>
+          <span v-if="data.bodySource === 'detail'">模型生成的详情</span>
+          <span v-else-if="data.bodySource === 'note'">你的备注</span>
+          <span v-else>完整内容见详情</span>
         </p>
       </div>
     </Teleport>
