@@ -60,6 +60,12 @@ MINDMAP_SOFFICE_CMD="C:\Program Files\LibreOffice\program\soffice.exe"   # Windo
 | `MINDMAP_NLI_MIN_FREE_MB` | `300` | 可用内存低于此值就不加载模型（仅 Linux 可检测） |
 | `MINDMAP_LIBRARY_SEARCH` | `1` | 生成时要不要从本地知识库捞材料。**线上按演示口径置 `0`**（纯展示，等记忆模块落地再开）；它不影响 `GET /api/knowledge/library` 只读入口 |
 | `MINDMAP_LIBRARY_REMEMBER` | `1` | 生成时把用到的材料收进知识库（只认 `"0"` 为关）。与上面那个开关独立 |
+| `MINDMAP_NEO4J_URI` / `_USER` / `_PASSWORD` / `_DATABASE` | `bolt://127.0.0.1:7687` / `neo4j` / 空 / `neo4j` | **Neo4j 图存储的连接**，四个里只看密码判"用不用图"（`graph_store.configured()`）：不填密码就整条图路不走，本机零新增常驻。托管实例（AuraDB）用 `neo4j+s://<实例id>.databases.neo4j.io`——`neo4j+s` 是带 TLS 的路由方案，驱动按 scheme 自己选，代码不用改；库名用默认的 `neo4j`。开关组合见第 13 节 |
+| `MINDMAP_GRAPH_OUTLINE` | `1`（开） | 材料抽不出章节目录时，用图谱里的概念清单定骨架。**唯一默认开的图开关**，唯一有实测收益的出口（骨架忠实度 0% → 27.5%，`docs/GRAPH-OUTLINE.md`）；没配 Neo4j 时静默不生效，只留一条 `GRAPH_SKIP_*` 诊断 |
+| `MINDMAP_GRAPH_INGEST` | 空（关） | 生成时把检索回来的材料抽进图谱——图的数据来源。要连接那一行 + `MINDMAP_GRAPH_EXTRACTION=1` 才真的抽；用户可以在「我的偏好」里单独关掉 |
+| `MINDMAP_GRAPH_EXTRACTION` | 空（关） | 实体关系抽取的总开关：每份材料约 20 次 LLM 调用。不开它，入图只会切块不写实体（日志如实记账）；不开入图它就没有消费者，两个一起开才有意义 |
+| `MINDMAP_GRAPH_SEARCH` | 空（关） | 图谱接进检索融合。**实测零收益（主指标逐位相同），保持关**，判词见 `docs/DELIVERY-STATUS.md` §2.4 |
+| `MINDMAP_GRAPH_SKELETON` | 空（关） | 图谱两段式骨架（骨架那次调用整个换成图谱，不调模型）。A/B 没转正（覆盖率没上去、detail 掉一半，`docs/GRAPH-TWO-PASS.md`），保持关 |
 | `MINDMAP_EXTERNAL_PROXY` | `http://127.0.0.1:7897`（代码兜底值；`deploy/install.sh` 的首装模板写 `none`） | **只给外部检索用**的代理（维基、arXiv、OpenAlex、Crossref、百科）。不设时会兜底猜本机 Clash 端口，在服务器上那是错的——表现是五个源全部连不上、上层只看到"没搜到外部资料"，所以走兜底时日志会告警一次。**首装模板默认写 `none`（直连）而不是留空**：直连只丢维基一条，其余四个源照常可用；留空则是把"丢一条"换成"全挂"。设 `none` / `off` / `direct` 表示显式直连。**不要用 `HTTP_PROXY`/`HTTPS_PROXY` 代替它**：那两只会被其余 9 处 httpx 客户端读走，把模型调用、ASR、视觉提取、embedding、rerank 一起塞进代理。见第 11.5 节 |
 | `MINDMAP_DEEPSEEK_TOOLS_PROXY` | `none` | DeepSeek 那两个外部检索接口的代理，**与上面那条反向**：默认直连。实测它们要直连才通，塞进代理等于让它永远失败 |
 | `MINDMAP_SETTINGS_ALLOW_PRIVATE` | 空（关） | 允不允许把模型地址指向本机 / 内网。关着时"测试连接"与生成都会拒（`probe._refuse()`），因为**这个面能用已存密钥当内网探针**。要连 Ollama / LM Studio / 同机自建端点就设 `1`；它同时放开本机与内网，没有更细的粒度。**云元数据地址（`169.254.169.254`、`metadata.google.internal`、`100.100.100.200` 等）这个开关也打不开**——那里没有模型，只有临时凭证 |
@@ -756,3 +762,57 @@ gh workflow run deploy.yml -f version=v0.5.0
 | `genai-cd-apply: command not found` | 没跑过带 `cd-apply.sh` 的新版 `install.sh`，先手工跑一次 |
 | 自检报版本不一致 | 服务没重启成功：`systemctl status genai-mindmap`、`journalctl -u genai-mindmap -n 50`，常见原因是 `/etc/genai-mindmap/env` 里 `MINDMAP_VERSION` 没被覆盖（旧 `install.sh` 不认 `--version`） |
 | 前端换了但页面还是旧的 | `dist.prev` 说明替换发生了；检查 nginx 的 `root` 是否指向 `/opt/genai-mindmap/frontend/dist`，以及 `restorecon` 是否执行（SELinux 开着时上下文不对会 403） |
+
+## 13. 图谱（可选，默认关）
+
+知识图谱整条链在代码里是完整的：材料 → 切块 → LLM 抽实体与关系（`knowledge/graph_extract`）→
+落 Neo4j（`knowledge/graph_store`，2026-11-12 起是 Neo4j/Cypher）→ 生成时两处消费：
+
+- **第三档骨架**（`MINDMAP_GRAPH_OUTLINE`，默认开）：材料抽不出章节目录时，把图里的
+  概念清单放进骨架那次调用。这是唯一有实测收益的出口——A/B 里骨架忠实度
+  **0%（0/24）→ 27.5%（6/23）**，见 `docs/GRAPH-OUTLINE.md`。
+- **入图**（`MINDMAP_GRAPH_INGEST` + `MINDMAP_GRAPH_EXTRACTION`）：生成时把检索回来
+  的材料抽进图，让下一次同类主题的第三档有东西可读。这是图的数据来源，默认关。
+- **检索融合**（`MINDMAP_GRAPH_SEARCH`）与**图谱两段式**（`MINDMAP_GRAPH_SKELETON`）：
+  实测零收益 / A/B 未转正，**保持关**。判词见 `docs/DELIVERY-STATUS.md` §2.4 与
+  `docs/GRAPH-TWO-PASS.md`。
+
+### 13.1 开图谱的步骤（AuraDB）
+
+1. 建 AuraDB 实例（Free 档够用：预期图规模是千级实体）。记下 URI（形如
+   `neo4j+s://<实例id>.databases.neo4j.io`）与密码；库名用默认的 `neo4j`。
+   `neo4j+s` 自带 TLS 与路由，`graph_store._driver` 直接把 URI 交给官方驱动，代码不用改。
+2. `/etc/genai-mindmap/env` 加四个 `MINDMAP_NEO4J_*` 连接项，再加
+   `MINDMAP_GRAPH_INGEST=1` 与 `MINDMAP_GRAPH_EXTRACTION=1`，`systemctl restart genai-mindmap`。
+3. 灌存量：`python backend/scripts/ingest_graph_corpus.py --report data/graph-ingest-report.json`。
+   幂等（实体 `UNIQUE(name,type)`、边 `UNIQUE(src,dst,relation,source_id,chunk_start)`），
+   重复跑安全；`--reset` 先清空整张图。库里现存的材料与 docs 语料都会进图。
+4. 验证：无材料主题生成一次。Agent 面板的诊断里应出现 `GRAPH_INGEST_*`
+   （"这次把 N 份检索材料抽进了图谱…"）；抽不出目录的检索材料，骨架的一级分支应
+   是材料原词而不是"背景 / 现状"这类模板词（`GRAPH_OUTLINE_USED` 诊断会说明用了图谱）。
+5. 回滚：env 里删掉那六行重启即可。没配密码时读写两条路都静默跳过，行为与没有
+   这段功能时逐字节相同（有用例钉着），不需要改代码或清数据。
+
+### 13.2 成本与运行形态
+
+- **延迟**：入图只在"检索回来的材料没有章节目录"时触发（有目录时第三档根本不会被
+  问到，入图产物无人消费，五道闸直接拦下）。触发时每份材料约 20 次 LLM 调用、
+  最多 6 块/份、3 份并发，实测一次 ≈ 17.5 秒。界面上有 `graph_ingest` 阶段帧
+  （步骤行显示"图谱构建：…"），用户可以在「我的偏好」里单独关掉
+  （`graph_ingest.enabled`，默认开；部署方在环境变量里关掉时偏好改不动它）。
+- **内存**：Neo4j 放外部实例（AuraDB）时本机**零新增常驻**，第 5 节的 2C2G 内存账
+  不受影响。要装本机 Neo4j 另算：最小配置（heap 256 MB + page cache 128 MB）也要
+  450–600 MB 常驻，与本地 ASR（554 MB）在这个 1870 MiB 的机器上只能留一个。
+- **AuraDB 免费实例闲置会暂停**：暂停后的第一次连接要几十秒唤醒，期间生成会因
+  冷却闸（`graph_store.available()`）跳过图谱并留 `GRAPH_SKIP_COOLING` 诊断，
+  唤醒完成后自动恢复，不需要重启后端。
+- **网络**：`neo4j+s` 走 443/TLS，出网受限的 ECS 要放行 `*.databases.neo4j.io`。
+  Neo4j 驱动**不走** `MINDMAP_EXTERNAL_PROXY`——那一行只管外部检索的 HTTP 客户端；
+  驱动的 TLS 连接由 Bolt 协议自己建立。连接/查询超时都是秒级常量
+  （`graph_store` 模块 docstring），一次连不上冷却几秒，不会挂住生成。
+
+### 13.3 明确不承诺的
+
+`docs/DELIVERY-STATUS.md` §2.4 的判词继续有效：不能写"图检索提升召回"（主指标
+逐位相同）、不能写"图嵌入"（无 TransE / Node2Vec）、不能写"图参与节点层级优化"。
+开图谱买到的是"材料没有目录时，骨架像材料"，不是"检索更准"。
