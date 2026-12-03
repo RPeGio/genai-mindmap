@@ -158,12 +158,6 @@ SWITCHES = ("MINDMAP_HYBRID_SEARCH", "MINDMAP_QUERY_EXPANSION", "MINDMAP_PARENT_
             # 按支摊（默认）。清空与置 0 效果相同，但置 0 更明确：宿主机上留着
             # `MINDMAP_NODE_POOL=1` 时，`test_branch_budget` 里那两条对照会一起变绿。
             "MINDMAP_NODE_POOL",
-            # 免费档（`generation/free_models.ENABLED_ENV`）。**置 0**：它默认关，
-            # 而打开之后 `resolve()` 会把模型名换成 `:free` 那个、并给请求体加
-            # `reasoning_effort`——既有那几百条断言钉的都是"模型名来自配置"，
-            # 在这里清空等于让它们全部走部署方那把钥匙的免费档。
-            # 需要它的用例自己 `setenv(..., "1")` 并替换 `free_models` 的缓存。
-            "MINDMAP_FREE_TIER",
             # 按分数取数（`tools.KEEP_BY_SCORE_ENV`）。**置 0**：线上默认开，而
             # 几百条既有生成用例钉的是"每支 3 条"那个条文（它们按 user 里
             # "第 N 支「标题」的检索结果"分组造引用，条数变了引用位置就变）。
@@ -297,13 +291,11 @@ def fresh_db(_test_schema):
     from app.db.conn import Conn
     from app.db.pool import get_pool
     from app.db.schema import clear_all
-    from app.generation import free_models
     from app.knowledge import shelf
     from app.settings import store as settings_store
 
     settings_store._CACHE.clear()
     settings_store._WRITES = 0
-    free_models._CACHE.clear()
     shelf._cited_cache = None
 
     conn = Conn(get_pool().getconn(), get_pool())

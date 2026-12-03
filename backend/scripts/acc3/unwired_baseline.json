@@ -30,7 +30,7 @@
       "reason": "测试隔离专用（docstring 明写『只给测试用』）：清掉 max_tokens 的学习值。",
       "evidence": [
         "backend/tests/test_budget.py",
-        "backend/tests/test_free_models.py"
+        "backend/tests/test_borrowed_config.py"
       ]
     },
     "is_detail_only_prompt": {

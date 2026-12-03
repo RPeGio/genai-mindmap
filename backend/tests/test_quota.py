@@ -33,7 +33,7 @@ from app.contracts.mindmap import MindMapContent
 from app.core.errors import register_error_handlers
 from app.db.conn import Connection
 from app.db.errors import DatabaseError
-from app.generation import free_models, quota
+from app.generation import quota
 from app.generation.service import GenerationError
 from app.settings import store
 from app.settings.router import router as settings_router
@@ -67,10 +67,8 @@ def _clean():
     一开始就 429——那种失败会表现得像"偶尔 429"。
     """
     quota.clear_all()
-    free_models.reset()
     yield
     quota.clear_all()
-    free_models.reset()
 
 
 def _db() -> Connection:
@@ -309,31 +307,20 @@ def test_no_public_key_leaves_the_borrowed_key_alone(monkeypatch):
     assert resolved.api_key_source == store.SOURCE_ENV
 
 
-def test_the_public_key_takes_the_free_tier_with_it(monkeypatch):
-    """公共密钥**就是**给免费模型用的：来源是 `public`，模型名照样换成免费的。"""
+def test_the_public_key_marks_the_source_but_keeps_the_configured_model(monkeypatch):
+    """公共密钥把来源标成 `public`，模型与档位跟公共配置走（2026-12-03 起）。
+
+    "免费模型发现/替换"已废除（`docs/FREE-MODELS.md` 顶部）：借公共 key 的人
+    不再被换成目录里现问的免费模型，而是钉死到部署方配的模型上——公共 key 只
+    认识部署方那台端点的模型名，照用户填的发出去就是 404。判据与取法见
+    `store.resolve()` 的钉死段。
+    """
     _enable(monkeypatch)
     _llm_env(monkeypatch)
-    monkeypatch.setenv(free_models.ENABLED_ENV, "1")
-    base = "https://api.commandcode.ai/provider/v1"
-    with free_models._LOCK:
-        free_models._CACHE[base] = (10**9, [
-            # 免费档候选现在是"每模型一条记录"（档位跟着模型走），不再是一串名字。
-            free_models.FreeModel("recursive/flint-v1.0:free",
-                                  free_models.FALLBACK_EFFORT, 262144),
-        ])
     resolved = store.resolve()
-    assert resolved.model == "recursive/flint-v1.0:free"
-    assert resolved.model_source == store.SOURCE_FREE
-    assert resolved.reasoning_effort == free_models.FALLBACK_EFFORT
-    assert resolved.free_tier is True
-
-
-def test_the_free_model_list_is_asked_for_with_the_public_key(monkeypatch):
-    _enable(monkeypatch)
-    _llm_env(monkeypatch)
-    base, key = store.free_tier_endpoint()
-    assert base == "https://api.commandcode.ai/provider/v1"
-    assert key == PUBLIC_KEY
+    assert resolved.api_key_source == store.SOURCE_PUBLIC
+    assert resolved.model == "vendor/paid-model"
+    assert resolved.model_source == store.SOURCE_ENV
 
 
 # ---------------------------------------------------------------- 4. 闸的位置

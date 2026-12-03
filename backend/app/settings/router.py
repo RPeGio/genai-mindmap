@@ -166,12 +166,11 @@ class ModelSettings(BaseModel):
     #: 演示模式，配好了也不会调模型"。**只读**，面板改不动它。
     llm_mode: str
     #: 这次生成会发出去的思考档位；`null` = 不发这个键（走服务商默认）。
-    #: 免费档时它来自目录（每模型各自），用户自己挑的走自己那行。
+    #: 自己配了密钥的人发他自己挑的那档；借公共配置的人发部署方挑的那档。
     reasoning_effort: str | None = None
     #: 思考强度的全部可选档位。**用户自己管的那份**：自己那行存过
     #: `effort_options` 就用它（编辑态里改过任何一档就是这份），没存过就是内置
-    #: 默认五档（`off/low/medium/high/max`）。免费档例外——那份模型不是用户配的，
-    #: 档位仍来自目录、面板只读。
+    #: 默认五档（`off/low/medium/high/max`）。
     reasoning_effort_options: list[str] = []
     #: 三项（地址 / 密钥 / 模型名）齐了没有。判据与 `_config()` 一致。
     configured: bool
@@ -235,18 +234,12 @@ def _view(resolved: store.Resolved, *, updated_at: str | None) -> ModelSettings:
 def _effort_options(resolved: store.Resolved) -> tuple[str, ...]:
     """面板"思考强度"下拉的选项：**用户自己管的那份列表**。
 
-    免费档例外：那份模型不是用户配的（游客只读，改不了），档位仍来自目录——
-    目录没给档位信息时返回空，面板显示"免费模型自动"。其余一切来源都走
-    自己那行存的 `effort_options`，没存过就是 `DEFAULT_EFFORT_OPTIONS` 五档。
-    函数内 import 与 store 侧同一个理由（`free_models` 会调回 settings，
-    顶层互相 import 有环的风险）。
+    自己那行存过 `effort_options` 就用它（编辑态里改过任何一档就是这份），
+    没存过就是 `DEFAULT_EFFORT_OPTIONS` 五档。借公共配置（`api_key_source ==
+    "public"`）的人看到的也是这份：下拉是编辑自己那行用的底稿，他存了什么
+    就编辑什么——只是生成时档位跟着部署方的配置走（`store.resolve()` 钉死），
+    面板据此不再显示"免费模型自动"这类只读态。
     """
-    from app.generation import free_models
-
-    if resolved.free_tier:
-        if not resolved.model:
-            return ()
-        return free_models.options_for(resolved.base_url, resolved.model)
     return store.saved().effort_options or store.DEFAULT_EFFORT_OPTIONS
 
 

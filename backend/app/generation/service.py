@@ -34,7 +34,6 @@ from app.contracts.mindmap import (
     is_external_image_ref,
 )
 from app.contracts.source import Source, SourceKind, SourceUsage
-from app.generation import free_models
 from app.generation.budget import INITIAL_MAX_DEPTH, INITIAL_MAX_NODES
 from app.optimization.source_refs import EvidenceSpan, verify_source_refs
 # 模型配置的唯一读取处（库里保存的 ＞ 环境变量）。`_config()` 与 `_model_for()`
@@ -75,32 +74,6 @@ MAX_OUTPUT_TOKENS = 65536
 
 # 覆盖上面那个默认值的环境变量。
 MAX_TOKENS_ENV = "MINDMAP_LLM_MAX_TOKENS"
-
-# 走免费档时 `max_tokens` 的下限。实测（`docs/FREE-MODELS.md`）：两个免费模型在
-# `max_tokens=1400` 下会把全部额度花在 thinking 上，正文一个字都没写就
-# `finish_reason=length`；4000 时正常出 JSON。夹与不夹看的是 `resolved.free_tier`，
-# **不是有没有档位**：目录里没给档位的免费模型（请求里没有那个键）同样会把额度
-# 烧在思考上。自配端点不受影响。
-FREE_MIN_OUTPUT_TOKENS = 4000
-
-# 走免费档时 `max_tokens` 的**上限**。只设下限是错的，而且错得很贵：调用方
-# （`_max_tokens()` / `RunBudget.max_output_tokens`）要的是 65536，`max(65536, 4000)`
-# 还是 65536，于是免费模型被允许吐 6.5 万 token——它不会真吐完，而是**按额度大小
-# 决定思考多久**。同一份提示词只改 `max_tokens`（`recursive/flint-v1.0:free`，本地实测）：
-#
-#   cap=4000  → 19.9 秒，reasoning 508，正文 604 字
-#   cap=16000 → 36.3 秒，reasoning 1262，正文 1912 字
-#   cap=65536 → 87.7 秒，reasoning 2123，正文 1941 字
-#
-# 正文到了 1900 字左右就不再增长，多出来的额度全花在思考上。整条生成链的差距是
-# 549.9 秒（不限上限）对 359.6 秒（限 16000）；而同样一档付费的 glm-5.3-flash
-# 只要 103.5 秒，且它对 `max_tokens` 不敏感（4000 与 65536 都是 9–10 秒）。
-#
-# 为什么是 16000 而不是 4000：一次结构调用实测要 1723–2712 字正文 + 最多 2052 的
-# reasoning，4000 会把它截断（`finish_reason=length`），截断的树要靠 `_clip_tree`
-# 回收，代价是节点变少、用户看到一张缺分支的图。16000 在"够写完"与"不要它多想"
-# 之间取得平衡，仍低于 `max_tokens_cap()`，所以不会发出一个必然 400 的值。
-FREE_MAX_OUTPUT_TOKENS = 16000
 
 # 服务端在 400 里自报的上限（进程内学习值）。`None` = 还没学到任何东西。
 # 一旦学到就一直是它与配置值取小：同一进程里的每一个出口（生成、展开、agent
@@ -168,32 +141,13 @@ def max_tokens_cap() -> int:
     三个出口都要用这一个函数：`chat_async`（工具内的生成/展开）、
     `provider.complete_tools`（agent 轮次），以及任何将来新增的模型调用。
     各写一处 `min(...)` 的结果，是三条路上限慢慢分叉，而分叉的表现只是
-    "某条路径偶尔 400"。
-
-    **注意它不含免费档的 16000**：那个上限只在真正发请求时由
-    `chat_async` / `provider._attempt` 夹（因为只对免费档生效、要读一次
-    `resolve()`）。按这个数反推"这次装得下几个节点"的地方要另外过
-    `apply_free_tier_ceiling()`，否则算出来的容量会比真实容量大好几倍。
+    "某条路径偶尔 400"。按这个数反推"这次装得下几个节点"的地方
+    （`agent.tools._max_tokens`）也用它——发请求的与做规划的必须同值。
     """
     cap = configured_max_tokens()
     if _LEARNED_MAX_TOKENS is not None:
         cap = min(cap, _LEARNED_MAX_TOKENS)
     return cap
-
-
-def apply_free_tier_ceiling(cap: int) -> int:
-    """按免费档上限再夹一次 `cap`，不在免费档时原样返回。
-
-    给"用上限反推容量"的调用方用（`agent.tools._max_tokens` 与它下游的
-    `_nodes_per_call`）：免费档实际只发 16000，按 65536 反解出来的节点数
-    是真实容量的四倍多，照着它规划批次必然被 `finish_reason=length` 截断。
-    """
-    # 判"是不是免费档"用 `free_tier`（`model_source == SOURCE_FREE`），**不是
-    # `reasoning_effort is not None`**——有的免费模型（目录里没给档位的）不发
-    # 那个键，但 token 照样要夹。
-    if not _settings_store.resolve().free_tier:
-        return cap
-    return min(cap, FREE_MAX_OUTPUT_TOKENS)
 
 
 def learn_max_tokens(value: int) -> None:
@@ -577,20 +531,20 @@ class GenerationError(Exception):
 
 
 # 上游说"这个模型此刻不可用"的状态码。与 `agent/provider.py` 同一组：判断的是
-# "换一个模型重发有没有用"，不是措辞。免费档实测会回 429（"Upstream model
-# provider is temporarily unavailable"），网关用 502/503/504 表达同一件事。
+# "换一个模型重发有没有用"，不是措辞。实测 429 会以"Upstream model provider is
+# temporarily unavailable"出现，网关用 502/503/504 表达同一件事。
 #
-# 524 是 Cloudflare 的"源站超时"：免费模型一次响应能跑到 180 秒以上，网关先撑不住
-# （本地实测 `recursive/flint-v1.0:free` 在结构那一步直接回 524）。它对我们与
-# 502/504 是同一件事——这条路不通了，换另一个免费模型往往就通，所以一并算进来。
+# 524 是 Cloudflare 的"源站超时"：慢模型一次响应能跑到 180 秒以上，网关先撑不住
+# （本地实测在结构那一步直接回 524）。它对我们与 502/504 是同一件事——这条路
+# 不通了，重试往往就通，所以一并算进来。
 #
-# 400 不在这里面：它几乎总是请求本身不对（模型名不支持、参数越界），换模型重发
-# 只会把同一个 400 再来一次，还多花一次额度。
+# 400 不在这里面：它几乎总是请求本身不对（模型名不支持、参数越界），重发
+# 只会把同一个 400 再来一次，还多花一次额度。404 同理（模型不存在）。
 UNAVAILABLE_STATUSES = frozenset({429, 502, 503, 504, 524})
 
 
 class _ModelUnavailable(GenerationError):
-    """上游明确说"这个模型暂时不可用"。免费档据此换下一个候选。
+    """上游明确说"这个模型此刻不可用"。
 
     继承 `GenerationError` 是必需的：这两个发请求的出口最终都会被更外层按基类
     捕获，一旦它逃到外面，用户看到的就是"未预期异常"而不是一条可读的失败文案。
@@ -598,12 +552,12 @@ class _ModelUnavailable(GenerationError):
 
 
 class FreeQuotaExhausted(GenerationError):
-    """免费平台的**每日额度**用完了。
+    """公共免费密钥的**每日额度**在上游那个桶里用完了。
 
-    与 `_ModelUnavailable` 必须是两个类型：候选循环只捕后者——它换下一个免费模型
-    重试；而免费额度是**账号级的**（OpenCode 实测：免费档是部署方那把 key 共享
-    一个每日桶，正文写 `FreeUsageLimitError`、限额头 `retry-after` 是到明天的
-    秒数），换十个模型也是同一个桶，再发一次请求就是白花一次等待。
+    与 `_ModelUnavailable` 必须是两个类型：后者是"这个模型此刻不可用"，重试有
+    意义；而免费额度是**密钥级的**（实测：免费额度是同一把 key 共享一个每日桶，
+    正文写 `FreeUsageLimitError`、限额头 `retry-after` 是到明天的秒数），换着
+    姿势重试也是同一个桶，再发一次请求就是白花一次等待。
 
     继承 `GenerationError` 是必需的，理由同上：逃出去就是"未预期异常"。
     """
@@ -623,8 +577,9 @@ def _quota_exhausted_error(response: Any) -> FreeQuotaExhausted | None:
     model provider is temporarily unavailable"）是"换一个模型往往就通"——同一个
     状态码，两种性质，正文是唯一能区分的东西。
 
-    供两条发请求的出口在 `_UNAVAILABLE_STATUSES` 判定**之前**调：先查额度再查
-    可用性，顺序反了部署方的额度就会在十来个候选上各白挨一次 429。
+    供两条发请求的出口在 `_UNAVAILABLE_STATUSES` 判定**之前**调，且**只在
+    `api_key_source == "public"` 的调用上调**（见 `quota_watch_enabled()`）：
+    先查额度再查可用性，顺序反了公共密钥的额度就会在重试上白挨多次 429。
 
     `retry-after` 从响应头取（`FreeUsageLimitError` 实测 68612 秒 ≈ 19.1 小时，
     正是"到明天窗口重置"的量级）；缺省 None。文案**不复述**上游那串推广链接，
@@ -644,6 +599,30 @@ def _quota_exhausted_error(response: Any) -> FreeQuotaExhausted | None:
         except ValueError:
             retry_after = None
     return FreeQuotaExhausted("今日免费体验额度已用完，明天再来，或配置自己的模型继续。", retry_after)
+
+
+# 这次调用要不要认"上游免费额度用完"的正文。**判据只有一个**：
+# `api_key_source == store.SOURCE_PUBLIC`——只有借公共免费密钥的人生成的失败
+# 才该被翻译成"今日免费体验额度已用完"这一句；自己有 key 的人撞上同样形状的
+# 429，那是他与供应商之间的事，照普通失败报。
+#
+# 用 ContextVar 而不是给 `_chat_once` / `_chat_streamed` / `provider._read_*`
+# 加参数：那些函数的签名被一大批按脚本回放的测试替身钉着（三参形状），加一个
+# 参数会让它们全部 `TypeError`，而它们与"额度判定"毫无关系——与
+# `_thinking_sink` 同一个理由。每次调用 `chat_async` / `provider.complete_tools`
+# 都会在入口按当次 `resolved` 重设它，所以不存在"上一次的判定漏到这一次"：
+# 非 public 的调用会显式设成 False。
+_quota_watch: ContextVar[bool] = ContextVar("generation_quota_watch", default=False)
+
+
+def mark_quota_watch(resolved: Any) -> None:
+    """按当次解析结果设置额度判定开关。两个发请求的出口在入口各调一次。"""
+    _quota_watch.set(resolved.api_key_source == _settings_store.SOURCE_PUBLIC)
+
+
+def quota_watch_enabled() -> bool:
+    """这次模型调用是否要认"免费额度用完"的正文（见 `_quota_watch`）。"""
+    return _quota_watch.get()
 
 
 class ModelNotConfigured(GenerationError):
@@ -1007,9 +986,9 @@ def _config_full() -> Any:
     """`resolve()` 的完整结果，缺失时抛 `ModelNotConfigured`。
 
     与 `_config()` 的关系：三元组版本是**绝大多数调用方**要的东西，签名字段是
-    三个字符串，改它会让五个调用点全部跟着动。而免费档多带了两件事
-    （`reasoning_effort`、以及"这次走的是免费模型"这个来源），只有两个发请求的
-    出口需要——所以它们读这一份，其余调用方继续用 `_config()`。
+    三个字符串，改它会让五个调用点全部跟着动。而发请求的两个出口还要多带
+    `reasoning_effort`（以及额度判定要用的 `api_key_source`）——所以它们读
+    这一份，其余调用方继续用 `_config()`。
 
     **校验只在这里写一次**：两处各写一份判据，迟早会出现"面板说配好了、发请求
     说没配"这种分歧（`_configured()` 已经因为同一理由与这里对齐过一次）。
@@ -1223,18 +1202,18 @@ async def _chat_streamed(
                 if response.status_code in UNAVAILABLE_STATUSES:
                     # **先把错误体读进来，再判"是不是免费额度用完"**：流式响应在
                     # 读之前 `.text` 会抛 `ResponseNotRead`（`_quota_exhausted_error`
-                    # 会把它吞成"没有正文"，判据就永远落空）。OpenCode 免费档用完
-                    # 回的就是 429，先按"不可用"处理会让部署方那把 key 在十来个
-                    # 候选上各白挨一次。`_chat_once` / `provider._read_*` 同一处置。
+                    # 会把它吞成"没有正文"，判据就永远落空）。公共免费密钥用完
+                    # 回的就是 429，先按"不可用"处理会让部署方那把 key 在重试上
+                    # 白挨多次。`_chat_once` / `provider._read_*` 同一处置。
                     await response.aread()
-                    exhausted = _quota_exhausted_error(response)
-                    if exhausted is not None:
-                        raise exhausted
+                    if quota_watch_enabled():
+                        exhausted = _quota_exhausted_error(response)
+                        if exhausted is not None:
+                            raise exhausted
                     # 与 `_chat_once` / `provider._attempt` 同一判据：这些码的意思是
-                    # "这个模型此刻不可用"，该立刻交给候选循环换一个。放进下面那条
-                    # `except Exception` 就会被吃成"退回一次性请求"，于是同一个 524
-                    # 要再等一整个往返（免费档实测单次能跑到 180 秒以上）才得到相同的
-                    # 结论——而 524 恰恰是免费档最常撞到的码。
+                    # "这个模型此刻不可用"。放进下面那条 `except Exception` 就会被
+                    # 吃成"退回一次性请求"，于是同一个 524 要再等一整个往返才得到
+                    # 相同的结论。
                     raise _ModelUnavailable(
                         f"模型服务返回 HTTP {response.status_code}")
                 response.raise_for_status()
@@ -1343,15 +1322,16 @@ async def _chat_once(
         return _parse_choice(body, request_body)
     except httpx.HTTPStatusError as exc:
         code = exc.response.status_code
-        # **先查免费额度再查可用性**：OpenCode 免费档用完回的就是 429（正文
-        # `FreeUsageLimitError`），先按"不可用"换候选会把同一个桶再撞十来次。
-        # `_chat_streamed` / `provider._read_*` 同一顺序。
-        exhausted = _quota_exhausted_error(exc.response)
-        if exhausted is not None:
-            raise exhausted from exc
+        # **先查免费额度再查可用性**：公共免费密钥用完回的就是 429（正文
+        # `FreeUsageLimitError`），先按"不可用"处理会丢掉"到明天几点恢复"
+        # 这个界面要用的事实。`_chat_streamed` / `provider._read_*` 同一顺序。
+        if quota_watch_enabled():
+            exhausted = _quota_exhausted_error(exc.response)
+            if exhausted is not None:
+                raise exhausted from exc
         if code in UNAVAILABLE_STATUSES:
-            # 免费档据此换下一个模型；自配端点没有候选，外层会把它变回一条
-            # 普通失败（`chat_async` 的候选序列只有一个元素时直接抛它）。
+            # 上游明确说"这个模型此刻不可用"。交给 `chat_async` 变回一条
+            # 带下一步的普通失败。
             raise _ModelUnavailable(f"模型服务返回 HTTP {code}") from exc
         downgraded = _downgrade_max_tokens(request_body, exc.response)
         if downgraded is not None:
@@ -1496,50 +1476,23 @@ async def chat_async(
 
     `deep_thinking` 走 `_model_for()`——与 `provider.complete_tools` 同一个函数。
     """
-    # 免费档要额外带两样东西，所以这里读完整结果而不是三元组。
+    # 档位要一起发出去，所以这里读完整结果而不是三元组。
     #
-    # 为什么**每次调用都重读**而不是在 run 开始时取一次：免费档的候选会变（上游
-    # 429、免费模型下架），而 `_config_full()` 不缓存，天然给出"此刻最优"的答案。
-    # 一次生成有 5–27 次这种调用，每次多读一行 SQLite 是既有代价（见 `_config()`
-    # 的 docstring），免费档的模型名更新就顺势搭在这条既有路径上。
+    # 为什么**每次调用都重读**而不是在 run 开始时取一次：配置是"改完立即生效"
+    # 的，而 `_config_full()` 不缓存，天然给出"此刻最新"的答案。一次生成有 5–27
+    # 次这种调用，每次多读一行库是既有代价（`saved()` 有读缓存，见 `_config()`
+    # 的 docstring）。
     resolved = _config_full()
     base, key, model = resolved.base_url, resolved.api_key, resolved.model
     # 模型名在工作区里只有这一份判定（理由见 `_model_for` 的注释）：勾了深度思考
     # 时，工具内部的每一次调用都必须和外层工具循环发同一个名字。
-    #
-    # **免费档不走它**：深度思考那一档会换成 `deep_override()` 或
-    # `DEEP_MODEL_FALLBACK` 的名字，而那个模型不在免费名单里——照它发出去就是用
-    # 部署方的钱生成，与"免费额度"这个承诺相反。`provider.complete_tools` 同一判据。
-    # 判"是不是免费档"用 `resolved.free_tier`（`model_source == SOURCE_FREE`），
-    # **别用 `reasoning_effort is not None`**——有的免费模型（目录里没给档位的）
-    # 档位就是 None，那是合法值。
-    if not resolved.free_tier:
-        model = _model_for(base, model, deep_thinking)
+    model = _model_for(base, model, deep_thinking)
     # 输入侧的物理边界，与调用方是谁无关：装不装得进模型窗口由这里统一守，
     # 否则每个出口各守一个数，迟早分叉。
     ensure_input_within_context(user, extra_tokens=estimate_input_tokens(system))
     # 上限在**发请求之前**夹一次：`max_tokens_cap()` 是配置值与服务端学习值的
     # 较小者（见它的 docstring）。放在这里而不是调用方，是因为工具、agent 轮次、
     # 一次性接口都从这里出去——一处夹住，三条出口同值。
-    requested = max_tokens or MAX_OUTPUT_TOKENS
-    if resolved.free_tier:
-        # 免费档的实测代价：`max_tokens=1400` 时两个免费模型都会把 1400 全花在
-        # reasoning 上（`completion_tokens=1400`、`reasoning_tokens=1311`），正文
-        # 一个字都没写就 `finish_reason=length`，56.9 秒白等。所以走免费档时给一个
-        # **下限**：调用方要得更少也抬到 4000，否则等于保证被截断。
-        #
-        # 同样要给**上限**，理由见 `FREE_MAX_OUTPUT_TOKENS`：调用方要 65536 时，
-        # 只抬起下限等于什么都没做，而免费模型会按额度大小决定思考多久——整条链
-        # 从 359.6 秒劣化到 549.9 秒，最后还撞上 `max_seconds`。
-        #
-        # 两个都夹完再走 `max_tokens_cap()`：cap 是服务端真实的上限，它的约束
-        # 优先级更高——不能为了凑够 4000 发出一个一定会 400 的值。
-        #
-        # 夹不夹看的是 free_tier，**不是有没有 effort**：目录里没给档位的免费模型
-        #（effort=None，请求里没有那个键）同样会把 token 烧在思考上——夹住的是
-        # "给思考的预算"，键只是"告诉它按哪档想"。
-        requested = max(requested, FREE_MIN_OUTPUT_TOKENS)
-        requested = min(requested, FREE_MAX_OUTPUT_TOKENS)
     request_body: dict[str, Any] = {
         "model": model,
         "messages": [
@@ -1547,54 +1500,30 @@ async def chat_async(
             {"role": "user", "content": user},
         ],
         "temperature": 0.2,
-        "max_tokens": min(requested, max_tokens_cap()),
+        "max_tokens": min(max_tokens or MAX_OUTPUT_TOKENS, max_tokens_cap()),
     }
+    # 设置面板里那个「思考强度」是用户（或部署方，借公共配置时）对这一轮的表态。
+    # 空档位是 `None`：那表示没人在面板里挑过，走服务商默认——请求体与不发档位
+    # 的部署逐字节一致。
+    if resolved.reasoning_effort:
+        request_body["reasoning_effort"] = resolved.reasoning_effort
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-    # 免费档的候选序列：上游偶发 429（实测同一时刻连发三次也可能全 200），换一个
-    # 免费模型往往就通了。与 `agent/provider.py` 同一策略，只是这条出口没有跨轮的
-    # provider 实例可挂状态，就把"这一次已经试过谁"放在这个函数里。
-    #
-    # 候选带**各自的档位**（`(id, effort)`）：目录说这个模型能 `none` 就发 `none`，
-    # 没给档位就不发这个键。首发那个的档位已经在 `Resolved.reasoning_effort` 里
-    #（`resolve()` 从同一条记录取的），候选序列里的后续模型则从记录现取——resolved
-    # 只有一个模型名，也只有一个档位。
-    if resolved.free_tier:
-        order: list[tuple[str, str | None]] = [(model, resolved.reasoning_effort)]
-        order += [(record.id, record.effort)
-                  for record in free_models.candidates(base, tried={model})]
-    else:
-        # 付费档也带上档位（与 `agent/provider.py` 同一处口径）：设置面板里那个
-        # 「思考强度」是用户对这一轮的表态，不该只在免费档生效。空档位仍是 `None`，
-        # 那表示没人在面板里挑过——`if effort:` 之后请求体与加这行之前逐字节一致。
-        order = [(model, resolved.reasoning_effort)]
-    failure: GenerationError | None = None
-    for index, (candidate, effort) in enumerate(order):
-        if index:
-            logger.warning("免费模型 %s 暂时不可用，换下一个候选：%s", order[index - 1][0], failure)
-        # 首个候选也走 dict 复制：把档位从"改公共体"变成"每个候选自己的体"，
-        # 逐字节结果与之前一致（首个体本来就不含 effort 键）。
-        attempt_body = dict(request_body, model=candidate)
-        if effort:
-            attempt_body["reasoning_effort"] = effort
-        try:
-            # 走不走流式看"有没有人要增量"，两条通道各算一条：写说明那条链没有
-            # 预览解析器（`on_delta is None`），但它是最长的一段（实测 232.8 秒），
-            # 恰恰最需要"它在动"。只按 `on_delta` 判断会让它全程静默。
-            if on_delta is not None or _thinking_sink.get() is not None:
-                streamed = await _chat_streamed(base, attempt_body, headers, on_delta)
-                if streamed is not None:
-                    return streamed
-            return await _chat_once(base, attempt_body, headers)
-        except _ModelUnavailable as exc:
-            failure = exc
-            continue
-    if failure is not None:
-        # 自配端点没有别的候选，这条错误要与加免费档之前逐字一致（"请检查服务
-        # 配置"那句是给部署方的下一步，免费档里的失败则不是配置问题）。
-        if not resolved.free_tier:
-            raise GenerationError(f"{failure}，请检查服务配置") from failure
-        raise GenerationError(str(failure)) from failure
-    raise GenerationError("这个模型地址上没有可用的免费模型")
+    # 额度判定挂在"这次用的是不是公共免费密钥"上（见 `mark_quota_watch`）。
+    mark_quota_watch(resolved)
+    try:
+        # 走不走流式看"有没有人要增量"，两条通道各算一条：写说明那条链没有
+        # 预览解析器（`on_delta is None`），但它是最长的一段（实测 232.8 秒），
+        # 恰恰最需要"它在动"。只按 `on_delta` 判断会让它全程静默。
+        if on_delta is not None or _thinking_sink.get() is not None:
+            streamed = await _chat_streamed(base, request_body, headers, on_delta)
+            if streamed is not None:
+                return streamed
+        return await _chat_once(base, request_body, headers)
+    except _ModelUnavailable as exc:
+        # "这个模型此刻不可用"在没有第二个候选可换时就是一次普通失败。
+        # 这条错误要与候选序列存在时付费档的行为逐字一致："请检查服务配置"
+        # 那句是给部署方的下一步。
+        raise GenerationError(f"{exc}，请检查服务配置") from exc
 
 
 # 占位内容里那句"请你改我"。三种图型共用同一个文案：演示模式下这三个字就是界面
