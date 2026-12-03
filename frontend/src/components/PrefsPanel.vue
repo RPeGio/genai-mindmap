@@ -5,6 +5,7 @@ import {
   BOOLEAN_PREF_KEYS,
   DIAGRAM_PREF_KEY,
   EXTERNAL_SEARCH_PREF_KEY,
+  GRAPH_INGEST_PREF_KEY,
   ICON_PREF_KEY,
   MAX_NOTES,
   NOTE_PREFIX,
@@ -41,6 +42,7 @@ const PREF_KEY_LABELS: Record<string, string> = {
   [THINKING_PREF_KEY]: '默认拆解方式',
   [ICON_PREF_KEY]: '节点图标',
   [EXTERNAL_SEARCH_PREF_KEY]: '联网检索',
+  [GRAPH_INGEST_PREF_KEY]: '图谱构建',
 };
 
 /** 正在编辑的键；空串＝没有在编辑。 */

@@ -8975,14 +8975,33 @@ GRAPH_INGEST_CONCURRENCY = 3
 LLM 调用，并发越多越容易撞限流，而多等一轮比 429 之后全体重试便宜。"""
 
 
-def graph_ingest_enabled() -> bool:
-    """入图那一步是否启用（**默认 `False`**）。
+def graph_ingest_off_reason() -> str:
+    """这次为什么没入图：`"deploy"` / `"user"` / `""`（开着）。
 
-    默认关的理由与 `docs/GRAPH-OUTLINE.md` 那一档相反：那一档是"补一个缺口、不额外
-    花钱"，所以默认开；这一步要为每次生成多付十几秒与一万多 token，所以默认关，
-    由实测（`scripts/measure_graph_ingest.py` 的 A/B）决定要不要翻。
+    两个条件是与关系、次序写死在这里，全仓只有这一处——与
+    `external_knowledge_off_reason()` 同一个形状、同一条理由：环境变量关着是
+    **部署方的事实**（`MINDMAP_GRAPH_INGEST` 缺省，界面上那个开关推翻不了），
+    偏好关着才是**用户自己的选择**。反过来（先看偏好）在"部署没开、用户开了"
+    时会让用户对着一个永远不生效的开关，而开关上显示着"开"。
     """
-    return os.getenv(GRAPH_INGEST_ENV, "").strip().lower() in _GRAPH_INGEST_TRUTHY
+    if os.getenv(GRAPH_INGEST_ENV, "").strip().lower() not in _GRAPH_INGEST_TRUTHY:
+        return "deploy"
+    if not prefs.graph_ingest_enabled():
+        return "user"
+    return ""
+
+
+def graph_ingest_enabled() -> bool:
+    """入图那一步是否启用。**部署方默认关**：`MINDMAP_GRAPH_INGEST` 没配时整个
+    门是死的，界面上那个开关改不动任何东西。
+
+    部署方打开之后默认对所有人开，用户可以在「我的偏好」里单独关
+    （`graph_ingest.enabled`）——他为每次生成多等十几秒换"骨架像材料"，那是他
+    自己的选择。部署方默认关的理由与 `docs/GRAPH-OUTLINE.md` 那一档相反：那一档
+    补的是缺口、不额外花钱，所以默认开；这一步要为每次生成多付十几秒与一万多
+    token，由实测（`scripts/measure_graph_ingest.py` 的 A/B）决定要不要翻。
+    """
+    return not graph_ingest_off_reason()
 
 
 def _graph_ingest_pending(sources: Sequence[Source]) -> list[Source]:

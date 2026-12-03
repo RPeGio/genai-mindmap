@@ -33,6 +33,15 @@ export const ICON_PREF_KEY = 'icon.enabled';
  * 这条偏好改不动任何东西——优先级钉在后端一个函数里。
  */
 export const EXTERNAL_SEARCH_PREF_KEY = 'external_search.enabled';
+/**
+ * 生成时把检索材料收进知识图谱（后端 `tools.graph_ingest_enabled` 是唯一读点）。
+ * 与联网检索同一个形状：偏好是"愿不愿意为每次生成多等十几秒"，跨请求稳定。
+ *
+ * 它也只是半个开关，而且**外层还压着两道**：部署方总闸（`MINDMAP_GRAPH_INGEST`
+ * 缺省时改不动任何东西）与"智能搜索关着时根本没有材料可入"。前者钉在后端，
+ * 后者由组合器那颗胶囊的提示说明。
+ */
+export const GRAPH_INGEST_PREF_KEY = 'graph_ingest.enabled';
 /** C 类自由文本备注的前缀。只有这一类会进提示词。 */
 export const NOTE_PREFIX = 'note.';
 
@@ -40,7 +49,9 @@ export const NOTE_PREFIX = 'note.';
  * 值域是 `true` / `false` 的偏好。面板给它们画勾选框，而不是让人手打这两个单词：
  * 一个开关用文本框编辑，用户只能靠"上次生效"去猜自己有没有打错。
  */
-export const BOOLEAN_PREF_KEYS: readonly string[] = [ICON_PREF_KEY, EXTERNAL_SEARCH_PREF_KEY];
+export const BOOLEAN_PREF_KEYS: readonly string[] = [
+  ICON_PREF_KEY, EXTERNAL_SEARCH_PREF_KEY, GRAPH_INGEST_PREF_KEY,
+];
 
 /** 备注的条数上限，与后端 `service.MAX_NOTES` 同值。这里只用来**先拦一步**并
  *  显示"还剩几条"；权威判定在后端，超了会返回 `pref_limit_exceeded`。 */
@@ -68,6 +79,9 @@ export function prefValueLabel(key: string, value: string): string {
   if (key === ICON_PREF_KEY) return value === 'true' ? '给节点配图标' : '不给节点配图标';
   if (key === EXTERNAL_SEARCH_PREF_KEY) {
     return value === 'true' ? '没材料时先联网搜资料' : '没材料时不联网，直接生成';
+  }
+  if (key === GRAPH_INGEST_PREF_KEY) {
+    return value === 'true' ? '生成时把检索材料收进图谱' : '生成时不收进图谱';
   }
   return value;
 }
@@ -144,6 +158,12 @@ export const usePrefsStore = defineStore('prefs', () => {
    * 这里判"不是明确关"，两种状态的映射只有一处会错。
    */
   const externalSearchEnabled = computed(() => value(EXTERNAL_SEARCH_PREF_KEY) !== 'false');
+
+  /**
+   * 图谱构建开着没有。**没有这条偏好 = 开**，与后端的默认值一致；判法与联网检索
+   * 同一条（"不是明确关"），理由见上。
+   */
+  const graphIngestEnabled = computed(() => value(GRAPH_INGEST_PREF_KEY) !== 'false');
 
   /** 拉全部偏好与建议。**用 `Promise.allSettled`**：建议挂了不该让面板整块空。 */
   async function load(): Promise<void> {
@@ -224,6 +244,7 @@ export const usePrefsStore = defineStore('prefs', () => {
     saving,
     error,
     externalSearchEnabled,
+    graphIngestEnabled,
     load,
     save,
     remove,

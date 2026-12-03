@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
-import { Globe, ListChecks, Paperclip, SlidersHorizontal } from '@lucide/vue';
+import { Globe, ListChecks, Network, Paperclip, SlidersHorizontal } from '@lucide/vue';
 
 import ComposerBox from './composer/ComposerBox.vue';
 import MaterialPanel from './MaterialPanel.vue';
@@ -10,7 +10,7 @@ import { FILE_ACCEPT, mergedCharCount, SHORT_MATERIAL_CHARS, materialTitle, SOUR
 import { INITIAL_STATUS, useMindMapStore } from '../stores/mindmap';
 import { useChatStore } from '../stores/chat';
 import { useGenerationOptions, DIAGRAM_TYPE_OPTIONS, THINKING_MODEL_OPTIONS } from '../stores/options';
-import { usePrefsStore, DIAGRAM_PREF_KEY, EXTERNAL_SEARCH_PREF_KEY, THINKING_PREF_KEY } from '../stores/prefs';
+import { usePrefsStore, DIAGRAM_PREF_KEY, EXTERNAL_SEARCH_PREF_KEY, GRAPH_INGEST_PREF_KEY, THINKING_PREF_KEY } from '../stores/prefs';
 import { useSourcesStore } from '../stores/sources';
 import { useStructureStore } from '../stores/structure';
 import type { DiagramTypeChoice, SourceKind } from '../api/types';
@@ -212,6 +212,37 @@ async function toggleExternalSearch(next: boolean, event: Event): Promise<void> 
 }
 
 /**
+ * 图谱构建这一次会怎么走。判据与文案只有这一份（渲染点是胶囊的 `title`——
+ * 联网检索那句有两处是因为它有"这次生不生效"的区分，图谱没有那个分支），
+ * 与 `externalSearchState` 同一条规矩。
+ *
+ * 它压在联网检索之下：入图吃的材料来自外部检索（`_intake` 里 `external` 非 None
+ * 才有这一步），所以"智能搜索关着"是排在开关之前的一个态——否则用户关了搜索、
+ * 开着图谱，看到的却是"会入图"。
+ */
+type GraphState = { kind: 'edit' | 'search-off' | 'off' | 'on'; line: string };
+
+const graphIngestState = computed<GraphState>(() => {
+  if (intentState.value !== 'create') {
+    return { kind: 'edit', line: '这次是改图，不入图' };
+  }
+  if (!prefs.externalSearchEnabled) {
+    return { kind: 'search-off', line: '「智能搜索」关着时没有材料可入图' };
+  }
+  if (!prefs.graphIngestEnabled) {
+    return { kind: 'off', line: '已关闭：检索材料不进图谱' };
+  }
+  return { kind: 'on', line: '检索材料会收进图谱（约 15 秒），骨架更能贴着材料' };
+});
+
+const graphIngestHint = computed(() => graphIngestState.value.line);
+
+async function toggleGraphIngest(next: boolean, event: Event): Promise<void> {
+  if (await prefs.save(GRAPH_INGEST_PREF_KEY, next ? 'true' : 'false')) return;
+  (event.target as HTMLInputElement).checked = prefs.graphIngestEnabled;
+}
+
+/**
  * 材料缩略块左边那个小徽标的形状：有品牌图标的（图片 / 语音）用遮罩图标，
  * 其余（文本 / 文档 / 网页 / 论文）用两三个字的缩写——给它们各造一个图标，
  * 认起来比字还慢。
@@ -227,11 +258,15 @@ function chipKindClass(kind: SourceKind): string {
   return chipIcon(kind) ? '' : 'is-text';
 }
 
-/** 这一次运行**实际带着哪些偏好**（与 `stores/options.ts` 同一口径，多一条联网检索）。 */
+/** 这一次运行**实际带着哪些偏好**（与 `stores/options.ts` 同一口径，多两条开关）。 */
 function appliedKeys(): string[] {
   const keys = options.appliedKeys();
   if (externalSearchApplies.value && prefs.value(EXTERNAL_SEARCH_PREF_KEY) !== null) {
     keys.push(`${EXTERNAL_SEARCH_PREF_KEY}=${prefs.externalSearchEnabled ? 'true' : 'false'}`);
+  }
+  // 入图压在联网检索之下：检索没走，图谱偏好谈不上"生效"。
+  if (externalSearchApplies.value && prefs.value(GRAPH_INGEST_PREF_KEY) !== null) {
+    keys.push(`${GRAPH_INGEST_PREF_KEY}=${prefs.graphIngestEnabled ? 'true' : 'false'}`);
   }
   return keys;
 }
@@ -1452,6 +1487,29 @@ defineExpose({
                 />
                 <Globe :size="13" :stroke-width="1.9" aria-hidden="true" />
                 <span class="pill-lbl">智能搜索</span>
+              </label>
+              <!--
+                「图谱」：同样是写偏好的开关，判据压在联网检索之下——入图吃的材料
+                来自外部检索，搜索关着时这一步根本不会跑（见 `graphIngestState`）。
+                部署方在环境变量里关掉 `MINDMAP_GRAPH_INGEST` 时它也改不动任何东西，
+                那一层由后端裁决，界面上如实显示偏好值。
+              -->
+              <label
+                class="composer-pill"
+                data-test="graph-ingest-pill"
+                :aria-pressed="prefs.graphIngestEnabled"
+                :title="graphIngestHint"
+              >
+                <input
+                  type="checkbox"
+                  class="sr-only"
+                  :checked="prefs.graphIngestEnabled"
+                  :disabled="runBlocked || prefs.saving === GRAPH_INGEST_PREF_KEY"
+                  data-test="graph-ingest"
+                  @change="toggleGraphIngest(($event.target as HTMLInputElement).checked, $event)"
+                />
+                <Network :size="13" :stroke-width="1.9" aria-hidden="true" />
+                <span class="pill-lbl">图谱</span>
               </label>
               <!--
                 拆解方式与图型的入口。原来这一整行是常驻的 `<details>`，现在收成一颗

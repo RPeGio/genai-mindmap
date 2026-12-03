@@ -77,6 +77,12 @@ ICON_KEY = "icon.enabled"
 #: 这条偏好改不动任何东西。两个条件是与关系，判定写死在一个函数里。
 EXTERNAL_SEARCH_KEY = "external_search.enabled"
 
+#: 生成时把检索回来的材料收进知识图谱（`agent/tools.graph_ingest_enabled` 是唯一
+#: 读点）。同样**只是半个开关**：部署方在环境变量里关掉时（`MINDMAP_GRAPH_INGEST`
+#: 缺省），这条偏好改不动任何东西——判定与联网检索同一个形状，"先判部署、再看
+#: 用户"的次序只写在那一个函数里。
+GRAPH_INGEST_KEY = "graph_ingest.enabled"
+
 #: C 类前缀。`note.1` / `note.2` …… 是自由文本备注，**唯一进 prompt 的东西**。
 NOTE_PREFIX = "note."
 
@@ -198,6 +204,7 @@ _ALLOWED: dict[str, tuple[str, ...]] = {
     THINKING_KEY: _literal_strings(_FIELDS["thinking_model"].annotation),
     ICON_KEY: ("true", "false"),
     EXTERNAL_SEARCH_KEY: ("true", "false"),
+    GRAPH_INGEST_KEY: ("true", "false"),
 }
 
 #: 建议能从 `runs.request` 统计出来的字段：(偏好键, 请求字段)。
@@ -219,6 +226,9 @@ def _label(key: str, value: str) -> str:
         # 措辞刻意说"联网"而不是"外部知识"：用户能判断的是"要不要上网"，"外部
         # 知识"听起来像一个内部功能的开关。
         return "没材料时先联网搜资料" if value == "true" else "没材料时不联网，直接生成"
+    if key == GRAPH_INGEST_KEY:
+        # 同理说"收进图谱"不说"实体关系抽取"：用户能判断的是"图要不要记这些材料"。
+        return "生成时把检索材料收进图谱" if value == "true" else "生成时不收进图谱"
     return value
 
 
@@ -592,6 +602,19 @@ def external_search_enabled() -> bool:
     return row is None or row.value != "false"
 
 
+def graph_ingest_enabled() -> bool:
+    """用户这一侧允不允许生成时把检索材料收进图谱。没有这条偏好 = 允许（默认开）。
+
+    与 `external_search_enabled` 同一个口径：这里只回答用户那一半，部署方的
+    `MINDMAP_GRAPH_INGEST` 是另一半，两边在 `agent.tools.graph_ingest_enabled`
+    汇合——那里是唯一做与运算的地方。默认开的理由也相同：部署方开了这个开关，
+    就是替这台机器的用户选了"入图的十几秒换骨架像材料"；不设偏好的人没有表达过
+    "不想入图"，替他们默认关等于再替他们做一次决定。
+    """
+    row = get(GRAPH_INGEST_KEY)
+    return row is None or row.value != "false"
+
+
 def _recent_choices(field: str, limit: int) -> list[str]:
     """`runs.request[field]` 最近的若干个**非空**值，新的在前。
 
@@ -716,6 +739,7 @@ def prompt_notes() -> tuple[str, int]:
 __all__ = [
     "DIAGRAM_KEY",
     "EXTERNAL_SEARCH_KEY",
+    "GRAPH_INGEST_KEY",
     "ICON_KEY",
     "MAX_NOTES",
     "MAX_NOTE_CHARS",
@@ -731,6 +755,7 @@ __all__ = [
     "clear",
     "delete",
     "external_search_enabled",
+    "graph_ingest_enabled",
     "get",
     "icons_enabled",
     "list_all",
