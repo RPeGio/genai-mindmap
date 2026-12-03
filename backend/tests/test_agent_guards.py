@@ -316,6 +316,11 @@ def test_no_progress_warns_then_stops():
     )
 
     assert "no_progress" in _stages(events)
+    # 这一帧带 `model_facing`：里面那句"到 16 次会停止这次运行"是给模型的止损
+    # 规则，不是产品对用户说的话。没有这个位时它会被步骤行原样念出来。
+    frame = next(event for event in events
+                 if event.type == "stage" and event.stage == "no_progress")
+    assert frame.model_facing is True
     # 这一轮真的产出过树，所以中止帧是 Done（成果保留），不是 Error
     assert events[-1].type == "done"
     assert len(_ends(events)) == NO_PROGRESS_ABORT

@@ -57,6 +57,34 @@ function stubFetch(stream: unknown[] = []) {
   return mock;
 }
 
+/** 一条可以逐帧推动的生成流：要在运行中途看界面状态时用它。 */
+function stubPushableFetch() {
+  const encoder = new TextEncoder();
+  let push: ((frame: unknown) => void) | null = null;
+  let close: (() => void) | null = null;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      push = (frame: unknown) => {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify(frame)}\n\n`));
+      };
+      close = () => controller.close();
+    },
+  });
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (isPrefsRequest(url)) return prefsReply(url);
+    if (isOptimizationRequest(url)) return optimizationReply();
+    if (url.endsWith('/health')) {
+      return { ok: true, status: 200, json: async () => ({ version: 'test' }) } as unknown as Response;
+    }
+    return { ok: true, status: 200, body, json: async () => ({}) } as unknown as Response;
+  }));
+  return {
+    push: (frame: unknown) => push!(frame),
+    close: () => close!(),
+  };
+}
+
 const wrappers: VueWrapper[] = [];
 
 function mountApp(): VueWrapper {
@@ -138,32 +166,46 @@ describe('底部对话框的状态机', () => {
     expect(fetchMock.mock.calls.filter(([input]) => String(input).includes('/agent/runs/stream'))).toHaveLength(0);
   });
 
-  it('模型在思考：细进度下面多一行滚动尾巴', async () => {
-    stubFetch([{ type: 'done', seq: 3, content: TREE, mode: 'model' }]);
+  it('模型在工具里思考：步骤行留着步骤名、显示思考尾巴，提示行的进度不被顶掉', async () => {
+    const stream = stubPushableFetch();
     const wrapper = mountApp();
     const store = useMindMapStore();
-    store.busy = true;
-    store.stageText = '正在给 33 个节点写说明';
-    // 思考帧在流时 `waitedMs` 是 0（store 的 thinking 分支会归零），所以这里模拟
-    // 的正是"正在吐字"的那一刻：有尾巴、没有秒数。
-    store.waitedMs = 0;
-    store.thinkingTail = '这三个节点讲的都是流程里同一处';
+    store.preview(TREE, 'right');
+    const running = store.runGeneration('机器学习', 'edit');
+    await flushPromises();
+
+    stream.push({ type: 'tool_start', seq: 1, call_id: 'c1', name: 'mindmap_generate', args_summary: { topic: '机器学习' } });
+    stream.push({ type: 'stage', seq: 2, stage: 'detail', detail: '正在给 33 个节点写说明…' });
+    // 思考帧在流时 `waitedMs` 是 0（store 的 thinking 分支会归零），所以这正是
+    // "正在吐字"的那一刻：有尾巴、没有秒数。
+    stream.push({ type: 'thinking', seq: 3, text: '这三个节点讲的都是流程里同一处' });
+    await flushPromises();
     await wrapper.vm.$nextTick();
 
     const row = wrapper.get('[data-test="run-status"]');
     // 业务进度还在：它比"它在动"信息量大，不能被顶掉
     expect(row.text()).toContain('正在给 33 个节点写说明');
     expect(row.text()).not.toContain('已等');
-    // 思考尾巴单独一行，只显示尾部文字
-    expect(wrapper.get('[data-test="run-status-thinking"]').text())
+    // 步骤行：步骤名留着，后面是思考尾巴
+    const tab = wrapper.get('.composer-think');
+    expect(tab.get('[data-test="run-status-step"]').text()).toBe('写说明');
+    expect(tab.get('[data-test="run-status-thinking"]').text())
       .toBe('这三个节点讲的都是流程里同一处');
+
+    stream.push({ type: 'done', seq: 4, content: TREE, mode: 'model' });
+    stream.close();
+    await running;
   });
 
-  it('吐完思考又静默：那句"已等 N 秒"还得回来', async () => {
+  it('吐完思考又静默：进度留在提示行，"已等 N 秒"只在步骤行', async () => {
     // 闩锁反例：模型选工具的那一轮（`provider.complete_tools`）不走流式、一个
     // 思考帧都没有。如果"收到过思考帧"被当成永久开关，这一段最长的静默就再也
     // 没有兜底文案，只剩一个还在涨的秒数。这里走真实的帧序列：先来思考帧，再
     // 来一条 waited_ms 很大的心跳。
+    //
+    // 两行口径曾经是反的：提示行丢掉业务进度、换成「模型正在思考，已等 12 秒」，
+    // 步骤行保留进度、追加「已等 12 秒」。同一次静默两种说法，其中一处还把用户
+    // 最想知道的那句（"正在给 33 个节点写说明"）顶掉了。现在提示行只说事实。
     const encoder = new TextEncoder();
     let push: ((frame: unknown) => void) | null = null;
     let close: (() => void) | null = null;
@@ -188,41 +230,125 @@ describe('底部对话框的状态机', () => {
     const wrapper = mountApp();
     const store = useMindMapStore();
     store.preview(TREE, 'right');
-    store.stageText = '正在给 33 个节点写说明';
     const running = store.runGeneration('机器学习', 'edit');
     await flushPromises();
 
-    push!({ type: 'thinking', seq: 1, text: '先看第一个分支' });
+    // 一帧真正的业务进度（`model_facing` 缺席＝给用户看）
+    push!({ type: 'stage', seq: 1, stage: 'detail', detail: '正在给 33 个节点写说明' });
+    push!({ type: 'thinking', seq: 2, text: '先看第一个分支' });
     await flushPromises();
     await wrapper.vm.$nextTick();
     expect(store.thinkingTail).toBe('先看第一个分支');
     expect(store.waitedMs).toBe(0);
     expect(wrapper.get('[data-test="run-status"]').text()).not.toContain('已等');
 
-    // 同一次运行里接着静默 12 秒（心跳把 waited_ms 报上来）：这句兜底必须回来
-    push!({ type: 'heartbeat', seq: 2, waited_ms: 12000 });
+    // 同一次运行里接着静默 12 秒（心跳把 waited_ms 报上来）
+    push!({ type: 'heartbeat', seq: 3, waited_ms: 12000 });
     await flushPromises();
     await wrapper.vm.$nextTick();
     const row = wrapper.get('[data-test="run-status"]');
-    expect(row.text()).toContain('模型正在思考，已等 12 秒');
-    // 切成兜底文案时不再并列阶段文案：它描述的上一个动作已经不成立了
-    expect(row.text()).not.toContain('正在给 33 个节点写说明');
+    // 提示行：只报事实，不出现"已等"，进度照旧
+    expect(row.text()).toContain('正在给 33 个节点写说明');
+    expect(row.text()).not.toContain('已等');
+    // 步骤行：这句唯一的落点
+    expect(wrapper.get('.composer-think [data-test="run-status-thinking"]').text())
+      .toBe('已等 12 秒');
 
-    push!({ type: 'done', seq: 3, content: TREE, mode: 'model' });
+    push!({ type: 'done', seq: 4, content: TREE, mode: 'model' });
     close!();
     await running;
   });
 
-  it('没有思考帧时那一行不出现（老后端不认这个帧也不能空一行出来）', async () => {
-    stubFetch();
+  it('没有思考帧时步骤行也在：显示当前步骤，等久了带上已等秒数', async () => {
+    const stream = stubPushableFetch();
     const wrapper = mountApp();
     const store = useMindMapStore();
-    store.busy = true;
-    store.stageText = '正在定框架';
-    await wrapper.vm.$nextTick();
+    store.preview(TREE, 'right');
+    const running = store.runGeneration('机器学习', 'edit');
+    await flushPromises();
 
-    expect(wrapper.find('[data-test="run-status"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="run-status-thinking"]').exists()).toBe(false);
+    // 「准备」那帧带 `model_facing`：步骤名是"思考中"，原文不上屏
+    stream.push({
+      type: 'stage', seq: 1, stage: '准备', detail: 'edit 意图，9 个工具可用',
+      model_facing: true,
+    });
+    await flushPromises();
+    const tab = wrapper.get('.composer-think');
+    expect(tab.get('[data-test="run-status-step"]').text()).toBe('思考中');
+    expect(tab.text()).not.toContain('个工具可用');
+    // 提示行也不该出现它：判据在帧上，不在组件里的文案正则
+    expect(wrapper.get('[data-test="run-status"]').text()).not.toContain('个工具可用');
+
+    stream.push({ type: 'heartbeat', seq: 2, waited_ms: 12000 });
+    await flushPromises();
+    expect(tab.get('[data-test="run-status-thinking"]').text()).toBe('已等 12 秒');
+
+    stream.push({ type: 'done', seq: 3, content: TREE, mode: 'model' });
+    stream.close();
+    await running;
+  });
+
+  it('no_progress 与 demo 帧也不把内部话术念给用户', async () => {
+    const stream = stubPushableFetch();
+    const wrapper = mountApp();
+    const store = useMindMapStore();
+    store.preview(TREE, 'right');
+    const running = store.runGeneration('机器学习', 'edit');
+    await flushPromises();
+
+    stream.push({
+      type: 'stage', seq: 1, stage: 'no_progress', model_facing: true,
+      detail: '连续 8 次工具调用没有改动导图（本次已调用 12 次），模型可能在原地打转；到 16 次会停止这次运行。',
+    });
+    await flushPromises();
+    expect(wrapper.get('[data-test="run-status"]').text()).not.toContain('16 次');
+    expect(wrapper.get('.composer-think [data-test="run-status-step"]').text()).toBe('思考中');
+
+    stream.push({ type: 'done', seq: 2, content: TREE, mode: 'model' });
+    stream.close();
+    await running;
+  });
+
+  it('工具帧、阶段帧、生长帧依次驱动步骤行；工具结束后回到"思考中"，运行结束整行收起', async () => {
+    const stream = stubPushableFetch();
+    const wrapper = mountApp();
+    const store = useMindMapStore();
+    store.preview(TREE, 'right');
+    const running = store.runGeneration('机器学习', 'edit');
+    await flushPromises();
+
+    const line = () => {
+      const tab = wrapper.get('.composer-think');
+      return {
+        kind: tab.attributes('data-kind'),
+        label: tab.get('[data-test="run-status-step"]').text(),
+        text: tab.get('[data-test="run-status-thinking"]').text(),
+      };
+    };
+
+    stream.push({ type: 'tool_start', seq: 1, call_id: 'c1', name: 'mindmap_generate', args_summary: { topic: '机器学习' } });
+    await flushPromises();
+    expect(line()).toEqual({ kind: 'tool', label: '生成导图', text: '机器学习' });
+
+    stream.push({ type: 'stage', seq: 2, stage: 'skeleton', detail: '正在定一级分支…' });
+    await flushPromises();
+    expect(line()).toEqual({ kind: 'tool', label: '定框架', text: '正在定一级分支…' });
+
+    stream.push({ type: 'stage', seq: 3, stage: 'structure', detail: '正在写整棵树的结构…' });
+    stream.push({ type: 'node_grow', seq: 4, path: null, label: '机器学习', expandable: true });
+    stream.push({ type: 'node_grow', seq: 5, path: [], label: '监督学习', expandable: null });
+    await flushPromises();
+    expect(line()).toEqual({ kind: 'tool', label: '写结构', text: '已写出 2 个' });
+
+    stream.push({ type: 'tool_end', seq: 6, call_id: 'c1', name: 'mindmap_generate', ok: true });
+    await flushPromises();
+    expect(line()).toEqual({ kind: 'thinking', label: '思考中', text: '' });
+
+    stream.push({ type: 'done', seq: 7, content: TREE, mode: 'model' });
+    stream.close();
+    await running;
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('.composer-think').exists()).toBe(false);
   });
 
   it('思考帧真的从流里进 store：拼在尾部、只留最后一截，且不占事件列表', async () => {

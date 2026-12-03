@@ -550,8 +550,9 @@ def _no_progress_frame(
     """警告：连续多次调用没有改变树。
 
     三处都要写，缺一处就有人看不见：`ctx.loop_diagnostics` 是给调用方与用例的
-    结构化记录，日志是给排查的，`StageEvent` 是给用户的（前端那行"现在在干什么"
-    会显示出来——它是唯一能让用户知道"这 30 秒在空转"的通道）。
+    结构化记录，日志是给排查的，`StageEvent` 是给**面板与遥测**的。这一帧带
+    `model_facing=True`：里面那句"到 16 次会停止这次运行"是写给模型看的止损规则，
+    步骤行只把它读成"还在跑"，不念原文（念出来用户只会问"我该做什么"）。
     """
     message = _no_progress_message(no_progress, tool_calls)
     ctx.loop_diagnostics.append(Diagnostic(
@@ -559,7 +560,8 @@ def _no_progress_frame(
         evidence=f"tool_calls={tool_calls},no_progress={no_progress}",
     ))
     _log_failure(ctx, tool_calls, code="NO_PROGRESS", message=message)
-    return StageEvent(seq=next(seq), stage="no_progress", detail=message)
+    return StageEvent(
+        seq=next(seq), stage="no_progress", detail=message, model_facing=True)
 
 
 def _no_progress_stop(
@@ -836,12 +838,14 @@ def _node_grow(payload: dict[str, Any], seq: "itertools.count[int]") -> NodeGrow
 def _stage_frame(payload: dict[str, Any], seq: "itertools.count[int]") -> StageEvent | None:
     """工具上报的阶段帧 → 带 seq 的 `StageEvent`；认不出来就丢掉。
 
-    与 `_node_grow` 同一套规矩，多一条 `count`：
+    与 `_node_grow` 同一套规矩，多两条：
 
       - `stage` 必须是稳定标识（`external_search`），`detail` 是给人看的那句话；
       - `count` 可以缺席（开始帧），给了就必须是非负整数。`0` 是**有效值**
         （"一条都没搜到"是结论），与 None（"还没结束"）不是一回事，所以不能用
-        `count or None` 之类的写法折叠它们。
+        `count or None` 之类的写法折叠它们；
+      - `model_facing` 是布尔或缺席，别的类型整帧丢掉（前端按它决定念不念原文，
+        一个 `"false"` 字符串会被真值判断当成"是说给模型听的"）。
 
     取号同样放在字段校验之后：校验失败的帧不占号，前端"seq 连续"这条判断才不会被
     一串缺号误导成丢帧。
@@ -851,6 +855,7 @@ def _stage_frame(payload: dict[str, Any], seq: "itertools.count[int]") -> StageE
     stage = payload.get("stage")
     detail = payload.get("detail", "")
     count = payload.get("count")
+    model_facing = payload.get("model_facing")
     if not isinstance(stage, str) or not stage or not isinstance(detail, str):
         return None
     # bool 是 int 的子类：`count=True` 会被 pydantic 收成 1，这里先挡掉。
@@ -860,8 +865,12 @@ def _stage_frame(payload: dict[str, Any], seq: "itertools.count[int]") -> StageE
     if count is not None and (
             isinstance(count, bool) or not isinstance(count, int) or count < 0):
         return None
+    if model_facing is not None and not isinstance(model_facing, bool):
+        return None
     try:
-        return StageEvent(seq=next(seq), stage=stage, detail=detail, count=count)
+        return StageEvent(
+            seq=next(seq), stage=stage, detail=detail, count=count,
+            model_facing=model_facing)
     except ValidationError:
         return None
 
@@ -1287,7 +1296,11 @@ async def _loop(
         # 一句"模型这次没有产出导图"。
         ctx.publish_tree(demo)
         demo_seq = itertools.count(first_seq)
-        yield StageEvent(seq=next(demo_seq), stage="demo", detail="演示模式，不调用模型")
+        # `model_facing=True`：这句是给**排障**看的（"为什么没打模型就出图了"），
+        # 不是产品对用户说的话。步骤行照旧显示"思考中"，原文只进面板与日志。
+        yield StageEvent(
+            seq=next(demo_seq), stage="demo", detail="演示模式，不调用模型",
+            model_facing=True)
         yield SnapshotEvent(seq=next(demo_seq), content=demo)
         yield DoneEvent(seq=next(demo_seq), content=demo, usage={}, mode="demo")
         return
@@ -1353,10 +1366,13 @@ async def _loop(
     tree_signature = _tree_signature(ctx)
     no_progress = 0
 
+    # 这一帧的 `detail` 是"意图 + 工具数"，说给排查和模型自己听的；`model_facing`
+    # 让步骤行只把它读成"还在跑"（原文里那句"N 个工具可用"对用户没有意义）。
     yield StageEvent(
         seq=next(seq),
         stage="准备",
         detail=f"{request.intent} 意图，{len(registry.names())} 个工具可用",
+        model_facing=True,
     )
 
     while True:
@@ -1479,7 +1495,11 @@ async def _loop(
                     "请继续用 node_expand 展开它们；如果你判断就该停在这里，直接说明原因。"
                 )
                 messages.append({"role": "user", "content": reminder})
-                yield StageEvent(seq=next(seq), stage="audit_pending", detail=reminder)
+                # `model_facing=True`：这段话是**发给模型的下一轮用户消息**，逐字
+                # 念给用户听会被读成产品在指责他（"请继续用 node_expand 展开它们"）。
+                yield StageEvent(
+                    seq=next(seq), stage="audit_pending", detail=reminder,
+                    model_facing=True)
                 continue
             if completion.finish_reason == "stop":
                 # 模型一句"好的"就收工、一个工具都没调：接口层会正常返回 done，

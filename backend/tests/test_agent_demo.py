@@ -71,6 +71,9 @@ class DemoModeTest(unittest.TestCase):
         self.assertEqual([event.seq for event in events], [1, 2, 3])
         self.assertEqual(events[0].stage, "demo")
         self.assertEqual(events[0].detail, "演示模式，不调用模型")
+        # `model_facing`：这句是排障信息，不是产品对用户说的话。没有这个位时
+        # 前端把它原样念出来，用户会以为"演示模式"是自己触发的一个正常结论。
+        self.assertIs(events[0].model_facing, True)
         # usage 显式给空表：这一路一次模型调用都没有，不该出现任何用量数字。
         self.assertEqual(events[-1].usage, {})
 

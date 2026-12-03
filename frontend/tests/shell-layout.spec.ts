@@ -269,7 +269,10 @@ describe('画布底部那一行', () => {
     expect(wrapper.find('[role="status"]').exists()).toBe(false);
   });
 
-  it('静默 10 秒后阶段文案被替换，不是两句并排', async () => {
+  it('静默 10 秒后这行仍只说事实：阶段文案留在原处，"在等"归步骤行', async () => {
+    // 这行曾经在静默后把阶段文案换成「模型正在思考，已等 12 秒」。同一次静默于是
+    // 有两种说法：这行丢掉业务进度，步骤行保留进度并追加"已等"。现在只剩一个
+    // 落点（步骤行），状态行只报"在做什么 + 跑了多久"。
     stubFetch();
     const wrapper = mountApp();
     const store = useMindMapStore();
@@ -279,8 +282,9 @@ describe('画布底部那一行', () => {
     await wrapper.vm.$nextTick();
 
     const text = wrapper.get(STATUS).text();
-    expect(text).toContain('模型正在思考，已等 12 秒');
-    expect(text).not.toContain('正在定框架');
+    expect(text).toContain('正在定框架');
+    expect(text).not.toContain('模型正在思考');
+    expect(text).not.toContain('已等');
   });
 
   it('完成后变成结果摘要，并留着「回到生成之前」', async () => {

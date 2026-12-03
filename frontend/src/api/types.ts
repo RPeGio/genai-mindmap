@@ -1095,8 +1095,11 @@ export type AgentEvent =
    *
    * `count` 只在"这件事有数量结果"的帧上出现（外部检索的结束帧带命中条数）。
    * 缺席＝还没结束，`0` ＝结束了但一条没找到，两者必须分得开。
+   *
+   * `model_facing` 为真时 `detail` 是**发给模型的话**（排障信息、给我们自己的
+   * 指令），不是产品对用户说的话——步骤行照旧显示"思考中"，不念原文。
    */
-  | { type: 'stage'; seq: number; stage: string; detail?: string; count?: number }
+  | { type: 'stage'; seq: number; stage: string; detail?: string; count?: number; model_facing?: boolean }
   /**
    * 材料入库后的 id 对照表：旧 id → 库里的持久 id。
    *
