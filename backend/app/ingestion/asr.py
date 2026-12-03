@@ -70,7 +70,7 @@ def _api_key() -> str:
     if not key:
         raise AsrError(
             "语音转写未配置：缺少环境变量 DASHSCOPE_API_KEY；"
-            "在阿里云百炼控制台创建后填入，详见 docs/DEPLOY.md 的「语音输入」")
+            "在阿里云百炼控制台创建后填入")
     return key
 
 
@@ -163,21 +163,10 @@ def _recognize_one(wav_bytes: bytes, rate: int, offset_ms: int) -> dict:
         with httpx.Client(timeout=REQUEST_TIMEOUT) as client:
             response = client.post(ENDPOINT, json=payload, headers=headers)
     except httpx.HTTPError as exc:
-        raise AsrError(f"语音识别请求失败：{type(exc).__name__}") from exc
+        raise AsrError("语音识别失败") from exc
 
     if response.status_code != 200:
-        detail = ""
-        try:
-            error = response.json()
-            # code 和 message 都带上：code 是稳定的机器可读标识（比如
-            # AUDIO_DURATION_TOO_LONG），message 是给人看的说明。只留一个
-            # 都会让排查时缺一半信息。
-            code = str(error.get("code") or "").strip()
-            message = str(error.get("message") or "").strip()
-            detail = " ".join(part for part in (code, message) if part)
-        except ValueError:
-            detail = response.text[:120]
-        raise AsrError(f"语音识别失败 HTTP {response.status_code}：{detail}")
+        raise AsrError("语音识别失败")
 
     body = response.json()
     sentence = _parse_sentence(body)

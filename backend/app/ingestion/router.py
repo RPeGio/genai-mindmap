@@ -66,17 +66,14 @@ async def create_file_source(file: UploadFile = File(...)):
     else:
         hint = ""
         if suffix in {".doc", ".ppt", ".xls"}:
-            hint = (f"；这是旧版二进制格式，解析它需要经 LibreOffice 转换，"
-                    f"内存与耗时都是新格式的数倍，请另存为 {suffix}x 后再上传")
+            hint = f"；请另存为 {suffix}x 再上传"
         elif suffix in {".mp3", ".m4a", ".aac", ".amr", ".ogg"}:
-            hint = "；语音目前只接受 WAV，请在浏览器里录制或先转成 16kHz 单声道 WAV"
+            hint = "；语音只接受 WAV"
         elif suffix == ".svg":
-            hint = "；SVG 是矢量描述，模型拿到的是 XML 而不是画面，请导出成 PNG 后再上传"
+            hint = "；请导出成 PNG 再上传"
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"暂不支持的文件类型：{suffix or '未知'}{hint}；"
-                   f"目前支持 "
-                   f"{', '.join(sorted(DOCUMENT_SUFFIXES | AUDIO_SUFFIXES | IMAGE_SUFFIXES))}")
+            detail=f"不支持这种文件类型{hint}")
 
     raw = await file.read(limit + 1)
     if len(raw) > limit:

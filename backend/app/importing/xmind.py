@@ -246,7 +246,7 @@ def _parse_json(text: str) -> RawMap:
         # 少数工具把 topic 直接放在顶层：有 title 或 children 就当主题用。
         root_topic = sheet if ("children" in sheet or "title" in sheet) else None
     if not isinstance(root_topic, dict):
-        raise UnsupportedFormat("content.json 里没有 rootTopic（找不到中心主题）")
+        raise UnsupportedFormat("找不到中心主题")
 
     root, detached, over_cap = _build_from_topics(root_topic)
     hints: list[tuple[str, str]] = []
@@ -318,7 +318,7 @@ def _parse_xml_content(text: str) -> RawMap:
             "应该是 <xmap-content>")
     sheets = children_named(document, "sheet")
     if not sheets:
-        raise ParseFailure("XMind content.xml 里没有 <sheet>（没有画布）")
+        raise ParseFailure("文件里没有画布")
     sheet = sheets[0]
     root_topic = first_child(sheet, "topic")
     if root_topic is None:
@@ -420,7 +420,7 @@ def _from_zip(raw: bytes) -> RawMap:
         return _parse_xml_content(decode_text(_read_member(archive, xml_name)))
     except (KeyError, RuntimeError, zipfile.BadZipFile) as exc:
         # 加密的成员、CRC 对不上的成员都会在这里抛。它们是"文件坏了"，不是"格式不支持"。
-        raise ParseFailure(f"读不出 XMind 的内容表：{exc}") from exc
+        raise ParseFailure("读不出文件内容") from exc
 
 
 def parse(raw: bytes) -> RawMap:

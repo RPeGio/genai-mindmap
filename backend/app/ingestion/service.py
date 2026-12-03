@@ -189,9 +189,7 @@ def _parse_pdf_source(filename: str | None, raw: bytes) -> Source:
     try:
         text_pages, page_count = _parse_pdf(raw)
     except ImportError as exc:  # pragma: no cover - 只在缺依赖的部署上触发
-        raise NotSupportedSource(
-            "PDF 解析需要 pymupdf，当前环境没有安装；请执行 "
-            "pip install pymupdf 后重启服务") from exc
+        raise NotSupportedSource("这份 PDF 暂时解析不了") from exc
     except Exception as exc:  # noqa: BLE001 - pymupdf 的异常类型不稳定
         raise NotSupportedSource(f"PDF 解析失败：{exc}") from exc
 
@@ -200,9 +198,7 @@ def _parse_pdf_source(filename: str | None, raw: bytes) -> Source:
         usable = [page for page in text_pages if page.strip()]
         text = _normalize_markdown("\n\n".join(usable))
         if not text:
-            raise NotSupportedSource(
-                f"{reason}；这份 PDF 也没有文本层可以退回（可能是扫描件），"
-                "请确认模型服务可用后重试")
+            raise NotSupportedSource("这份 PDF 没有可读文字")
         # 文本层里空白的页也要报出来：整份都是扫描页与"中间夹了几页扫描页"
         # 是两种不同的残缺，用户需要知道到底缺哪几页。
         empty = [index + 1 for index, page in enumerate(text_pages) if not page.strip()]

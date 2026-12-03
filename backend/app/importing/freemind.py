@@ -105,7 +105,7 @@ def parse(raw: bytes) -> RawMap:
             "应该是 <map>")
     nodes = children_named(document, "node")
     if not nodes:
-        raise ParseFailure("FreeMind 文件里没有 <node>（没有任何节点）")
+        raise ParseFailure("文件里没有节点")
 
     budget = Budget()
     budget.take()

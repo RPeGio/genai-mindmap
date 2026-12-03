@@ -640,8 +640,7 @@ def _base_warnings(raw: RawMap) -> list[ImportWarning]:
     if raw.over_hard_cap:
         warnings.append(ImportWarning(
             code=HARD_CAP,
-            message=(f"文件超过 {RAW_NODE_HARD_CAP} 个节点，只读取了前 {RAW_NODE_HARD_CAP} 个；"
-                     "剩下的部分没有被解析，导入结果可能缺少靠后的分支"),
+            message=f"文件太大，只读了前 {RAW_NODE_HARD_CAP} 个节点",
         ))
     return warnings
 
@@ -659,24 +658,17 @@ def _limit_warnings(stats: _Survey, tally: _Tally, *, kept_note: str) -> list[Im
         warnings.append(ImportWarning(
             code=TRUNCATED_NODES,
             message=(f"文件共有 {stats.total} 个节点，超过上限 {MAX_TREE_NODES}；"
-                     f"已按层序保留前 {tally.kept} 个，{kept_note}"),
+                     f"已保留前 {tally.kept} 个，{kept_note}"),
         ))
     if stats.max_depth > MAX_TREE_DEPTH:
         warnings.append(ImportWarning(
             code=TRUNCATED_DEPTH,
-            message=(f"文件最深 {stats.max_depth} 层，超过上限 {MAX_TREE_DEPTH} 层；"
-                     f"第 {MAX_TREE_DEPTH + 1} 层及以下的节点已丢弃（共 {stats.total} 个节点里"
-                     "有一部分在这个范围内）"),
+            message=f"层级太深，{MAX_TREE_DEPTH} 层以下已丢弃",
         ))
     if stats.over_children:
-        names = "、".join(f"「{label or '（无标题）'}」（{count} 个）"
-                         for label, count in stats.over_children[:3])
-        more = (f" 等 {len(stats.over_children)} 个节点"
-                if len(stats.over_children) > 3 else "")
         warnings.append(ImportWarning(
             code=TRUNCATED_CHILDREN,
-            message=(f"有子节点超过上限 {MAX_NODE_CHILDREN} 个的节点：{names}{more}；"
-                     f"每个节点只保留前 {MAX_NODE_CHILDREN} 个子节点"),
+            message=f"部分节点子项过多，只保留前 {MAX_NODE_CHILDREN} 个",
         ))
     if tally.clipped_labels:
         warnings.append(ImportWarning(
@@ -687,8 +679,7 @@ def _limit_warnings(stats: _Survey, tally: _Tally, *, kept_note: str) -> list[Im
     if tally.missing_labels:
         warnings.append(ImportWarning(
             code=LABEL_MISSING,
-            message=(f"{tally.missing_labels} 个节点在文件里没有文字，已填为「（无标题）」。"
-                     "节点标题不能为空，空标题会让整份导图存不回去"),
+            message=f"{tally.missing_labels} 个节点在文件里没有文字，已填为「（无标题）」。",
         ))
     if tally.clipped_texts:
         warnings.append(ImportWarning(
@@ -699,8 +690,7 @@ def _limit_warnings(stats: _Survey, tally: _Tally, *, kept_note: str) -> list[Im
     if tally.duplicate_ids:
         warnings.append(ImportWarning(
             code=DUPLICATE_IDS,
-            message=(f"文件里有 {tally.duplicate_ids} 个重复的节点 id；"
-                     "指向同一个 id 的附加关系只连到第一个节点上"),
+            message=f"文件里有 {tally.duplicate_ids} 处重复节点",
         ))
     return warnings
 
@@ -712,17 +702,9 @@ def _refs_warning(raw: RawMap) -> ImportWarning | None:
     images_cleared = raw.counters.get("image", 0)
     if not (refs_cleared or usage_cleared or images_cleared):
         return None
-    parts = []
-    if refs_cleared:
-        parts.append(f"{refs_cleared} 处节点引用")
-    if usage_cleared:
-        parts.append(f"{usage_cleared} 条来源摘要")
-    if images_cleared:
-        parts.append(f"{images_cleared} 张节点配图")
     return ImportWarning(
         code=SOURCE_REFS_CLEARED,
-        message=(f"导入的引用已清空（{'、'.join(parts)}）：外部文件的字符偏移与"
-                 "来源 ID 指向的是别处的原文，带进来会让引用核验整份失败"),
+        message="导入的引用已清空",
     )
 
 
@@ -734,17 +716,15 @@ def _edge_warnings(
     各自说清是哪一层——两份文案里都出现"边"字，不说清就分不出是哪一种。"""
     warnings: list[ImportWarning] = []
     if edge_result.dropped:
-        reasons = "、".join(sorted(set(edge_result.reasons)))
         warnings.append(ImportWarning(
             code=EDGES_DROPPED,
-            message=(f"{edge_result.dropped} 条{what}没有导入（{reasons}）；"
+            message=(f"{edge_result.dropped} 条{what}没导入；"
                      f"其余 {len(edge_result.edges)} 条已保留"),
         ))
     if relations_dropped:
         warnings.append(ImportWarning(
             code=RELATIONS_DROPPED,
-            message=(f"{relations_dropped} 条跨节点关系没有导入（端点找不到或类型不认识）；"
-                     f"其余 {len(relations)} 条已保留"),
+            message=f"{relations_dropped} 条关系没导入，{len(relations)} 条保留",
         ))
     return warnings
 
@@ -784,19 +764,18 @@ def _normalize_tree(raw: RawMap, warnings: list[ImportWarning]) -> MindMapConten
             and not keep_pos:
         warnings.append(ImportWarning(
             code=FIELDS_DROPPED,
-            message="文件声明的是手动布局，但没有任何有效坐标；已按自动布局导入",
+            message="没有坐标，已按自动布局导入",
         ))
     elif raw.layout not in (None, *_LAYOUTS):
         warnings.append(ImportWarning(
             code=FIELDS_DROPPED,
-            message=f"文件里的布局值「{raw.layout}」不认识，已按思维导图布局导入",
+            message="布局值不认识，已按默认布局导入",
         ))
     elif raw.layout in _LAYOUTS and LayoutKind(raw.layout) is not LayoutKind.manual \
             and stats.has_pos:
         warnings.append(ImportWarning(
             code=FIELDS_DROPPED,
-            message="文件里带着节点坐标，但布局不是手动布局；坐标已丢弃"
-                    "（自动布局下它们会被当成用户意图，画出来是一团乱麻）",
+            message="文件里带着节点坐标，但布局不是手动布局；坐标已丢弃",
         ))
     elif stats.has_pos:
         # 文件没写 layout，但每个节点都带坐标。契约不允许"自动布局 + 坐标"，
@@ -822,7 +801,7 @@ def _normalize_tree(raw: RawMap, warnings: list[ImportWarning]) -> MindMapConten
         layout = LayoutKind.tree
         warnings.append(ImportWarning(
             code=FIELDS_DROPPED,
-            message="原来的手动布局坐标都在被裁掉的节点上，已按自动布局导入",
+            message="坐标都在被裁掉的节点上，已按自动布局导入",
         ))
     return MindMapContent(
         title=title,
@@ -841,8 +820,7 @@ def _bone_warnings(tally: _Tally, total: int) -> list[ImportWarning]:
     if tally.dropped_containers:
         warnings.append(ImportWarning(
             code=TRUNCATED_BONES,
-            message=(f"这份鱼骨图有 {total} 根骨，超过上限 {MAX_FISHBONE_BONES} 根；"
-                     f"只导入了前 {MAX_FISHBONE_BONES} 根，后面的骨与它们的内容没有导入"),
+            message=f"骨太多，只导入前 {MAX_FISHBONE_BONES} 根",
         ))
     if tally.clipped_categories:
         warnings.append(ImportWarning(
@@ -859,8 +837,7 @@ def _bone_warnings(tally: _Tally, total: int) -> list[ImportWarning]:
     if tally.duplicate_categories:
         warnings.append(ImportWarning(
             code=CATEGORY_DUPLICATE,
-            message=(f"{tally.duplicate_categories} 根骨的类别与前面的重复，已加上序号"
-                     "（骨的类别必须唯一，否则两根骨在画布上抢同一个位置）"),
+            message=(f"{tally.duplicate_categories} 根骨的类别与前面的重复，已加上序号"),
         ))
     return warnings
 
@@ -893,7 +870,7 @@ def _normalize_fishbone(raw: RawMap, warnings: list[ImportWarning]) -> FishboneC
         problem = title
         warnings.append(ImportWarning(
             code=FIELDS_DROPPED,
-            message="鱼骨图的主骨上没有那句话（problem），已用导图标题代替",
+            message="鱼骨图的主骨上没有那句话，已用导图标题代替",
         ))
     elif problem_clipped:
         warnings.append(ImportWarning(
@@ -1024,8 +1001,7 @@ def _normalize_flow(raw: RawMap, warnings: list[ImportWarning]) -> FlowContent:
     if inner_dropped:
         warnings.append(ImportWarning(
             code=EDGES_DROPPED,
-            message=(f"{inner_dropped} 条阶段内部的附加边没有导入（端点不在本阶段里、"
-                     "是自环或重复）；阶段之间的边不受影响"),
+            message=f"{inner_dropped} 条阶段内连线没导入",
         ))
     refs_warning = _refs_warning(raw)
     if refs_warning is not None:

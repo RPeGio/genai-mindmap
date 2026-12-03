@@ -118,11 +118,9 @@ def _config() -> tuple[str, str, str]:
     # 好让"模型配好了但视觉提取说 demo"有据可查。
     mode = os.getenv(_settings_store.LLM_MODE_ENV, "demo").strip().lower()
     if mode != "model":
-        raise VisionUnavailable(
-            f"当前是 {mode} 模式，不做视觉提取（需要 MINDMAP_LLM_MODE=model）")
+        raise VisionUnavailable("当前模式不做视觉提取")
     if not base or not key or not model:
-        raise VisionUnavailable(
-            "未配置模型地址、密钥或模型名，无法做视觉提取（可在页面「模型设置」里填写）")
+        raise VisionUnavailable("模型没配置，无法识图")
     return base, key, model
 
 
@@ -170,8 +168,7 @@ def _call_vision(image_bytes: bytes, mime: str, prompt: str, label: str) -> str:
             # 连接失败、超时、DNS 错误都在这里。不包一层的话异常会直接冒到
             # 路由层变成 500，用户看到的是"服务器内部错误"，而不是"图片识别
             # 没成功"。PDF 路径有单页兜底看不出来，图片路径没有兜底。
-            raise VisionUnavailable(
-                f"{label}请求失败：{type(exc).__name__}") from exc
+            raise VisionUnavailable("识图失败") from exc
         if resp.status_code != 200:
             raise VisionUnavailable(
                 f"{label}识别失败：HTTP {resp.status_code}")

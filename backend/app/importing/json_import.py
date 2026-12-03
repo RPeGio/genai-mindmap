@@ -249,7 +249,7 @@ def _unwrap(document: object) -> dict:
         raise UnsupportedFormat(
             "JSON 顶层是数组：这不是一份导图。导入需要 MindMapContent（含 root 的对象）")
     if not isinstance(document, dict):
-        raise UnsupportedFormat("JSON 顶层不是对象，读不出导图结构")
+        raise UnsupportedFormat("读不出导图结构")
     inner = document.get("content")
     if isinstance(inner, dict):
         return inner
@@ -277,7 +277,7 @@ def parse(raw: bytes) -> RawMap:
             # 契约 `FlowContent.stages` 是 `min_length=1`：一份没有任何阶段的"流程图"
             # 不是图。报 unsupported 而不是让它在归一化末尾 422——那时用户拿到的
             # 是"导入结果没能通过契约校验"，指不回是哪一部分的问题。
-            raise UnsupportedFormat("这份 JSON 的 stages 是空的：流程图至少需要一个阶段")
+            raise UnsupportedFormat("这份 JSON 的阶段是空的：流程图至少需要一个阶段")
         usage = body.get("source_usage")
         if isinstance(usage, list) and usage:
             counters["source_usage"] = len(usage)

@@ -76,10 +76,10 @@ def parse(raw: bytes) -> RawMap:
 
     bodies = children_named(document, "body")
     if not bodies:
-        raise ParseFailure("OPML 里没有 <body>：这份文件里没有任何大纲")
+        raise ParseFailure("文件里没有大纲")
     outlines = children_named(bodies[0], "outline")
     if not outlines:
-        raise ParseFailure("OPML 的 <body> 里没有任何 <outline>")
+        raise ParseFailure("文件里没有大纲")
 
     tree_outlines = [item for item in outlines if _label(item) != EDGES_SECTION]
     edge_outlines = [item for item in outlines if _label(item) == EDGES_SECTION]
