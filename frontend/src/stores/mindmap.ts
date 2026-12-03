@@ -25,7 +25,9 @@ import { evictCount } from '../mindmap/history-limit';
 import { moveScopeProblem } from '../mindmap/move-scope';
 import { applyOps } from '../mindmap/ops';
 import { buildRefIndex, refCoverage } from '../mindmap/refs';
+import { applyRunStep, initialRunStep } from '../mindmap/run-step';
 import { diagnosticCount, diagnosticsHint } from '../mindmap/run-status';
+import { agentToolLabel, agentToolName } from '../mindmap/tool-labels';
 import {
   canvasEdgesOf,
   canvasStageEdgesOf,
@@ -474,54 +476,10 @@ function withinScope(change: CandidateChange, scope: Set<string>): boolean {
 }
 
 /**
- * agent 工具名 → 用户读得懂的说法。
- *
- * 映射只此一份：面板（要带耗时）与状态行（不带）都从这里取。两处各写一份的话，
- * 同一件事迟早出现两种措辞，用户在两个位置读到不同的词。
+ * 工具名的人话文案。表在 `mindmap/tool-labels.ts`（步骤行的纯函数也要读它），
+ * 这里转出去是为了面板等既有调用方不必改 import。
  */
-const AGENT_TOOL_LABELS: Record<string, { running: string; done: string; name: string }> = {
-  // `name` 是这个动作的短名（"生成导图"），只在没有进度可言的那一行用——
-  // 工具失败时那行写的是「生成导图 未成功」，不能把 `mindmap_generate` 摆给用户。
-  mindmap_generate: { running: '正在定框架', done: '已定好框架', name: '生成导图' },
-  mindmap_generate_deep: { running: '正在分部生成', done: '已分部生成', name: '生成导图' },
-  node_expand: { running: '正在展开分支', done: '已展开分支', name: '展开节点' },
-  rag_query: { running: '正在查资料', done: '已查好资料', name: '查资料' },
-  mindmap_edit: { running: '正在改结构', done: '已改好结构', name: '修改导图' },
-  mindmap_fill_details: { running: '正在补写说明', done: '已补写说明', name: '补写说明' },
-  audit_tree: { running: '正在检查结构', done: '已检查结构', name: '检查结构' },
-  // 四个细粒度工具。`edit` 意图下模型可能连调几次（一次改一处），所以文案要能
-  // 让人看出"它在逐个改"，而不是以为同一件事被重复执行了。
-  add_node: { running: '正在加节点', done: '已加节点', name: '加节点' },
-  update_node: { running: '正在改节点', done: '已改节点', name: '改节点' },
-  remove_node: { running: '正在删节点', done: '已删节点', name: '删节点' },
-  move_node: { running: '正在移动节点', done: '已移动节点', name: '移动节点' },
-  // 两条边工具。文案要让人看出"它在连线"，而不是"它在改结构"——连线不改层级，
-  // 用户盯着画布时看到的是"多了一个箭头"，不是"某个节点换了位置"。
-  add_edge: { running: '正在连关系', done: '已连关系', name: '加连线' },
-  remove_edge: { running: '正在删关系', done: '已删关系', name: '删连线' },
-};
-
-/**
- * 工具进度的人话文案。
- *
- * 未知工具名原样返回，不硬翻：模型新接一个工具时，界面出现英文也比出现一个
- * 编出来的中文词强——至少排查时能直接对上后端日志。
- */
-export function agentToolLabel(name: string, phase: 'running' | 'done'): string {
-  const pair = AGENT_TOOL_LABELS[name];
-  if (!pair) return name;
-  return phase === 'running' ? pair.running : pair.done;
-}
-
-/**
- * 工具的动作短名（"生成导图"），给「…未成功」这类没有进度可言的行用。
- *
- * 与 `agentToolLabel` 同一张表：失败时也不该让 `mindmap_generate` 这种函数名
- * 出现在用户面前。未知工具名仍原样返回，理由同上——不硬编一个中文词。
- */
-export function agentToolName(name: string): string {
-  return AGENT_TOOL_LABELS[name]?.name ?? name;
-}
+export { agentToolLabel, agentToolName } from '../mindmap/tool-labels';
 
 /**
  * 一次 agent 运行里后端报出来的告警。
@@ -1091,6 +1049,11 @@ export const useMindMapStore = defineStore('mindmap', () => {
   // 置真就再也回不来，而模型选择工具的那一轮（`provider.complete_tools`）根本不
   // 走流式、没有思考帧——那一段最长的静默反而永远失去"已等 N 秒"这句兜底。
   // "模型在吐字"这件事由 `waitedMs`（思考帧到达即归零）自己表达，不需要第二个开关。
+  /**
+   * 步骤行的状态：此刻在做哪一步、这一步的说明（规则在 `mindmap/run-step.ts`）。
+   * 与 `stageText` 分开存：那是提示行的业务进度，这一条整轮运行期间都在。
+   */
+  const runStep = ref(initialRunStep());
   const busy = ref(false);
   const selectedId = ref<string | null>(null);
   /**
@@ -5373,6 +5336,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
     // 思考尾巴同理：它描述的是上一个运行正在想的东西，留着就是挂一句已经
     // 与屏幕上这棵树无关的话。
     thinkingTail.value = '';
+    runStep.value = initialRunStep();
     // 上一轮的模型名与思考过程在**这一次开始的那一刻**就作废：它们描述的是另一个
     // 运行。留到这一次的 done 帧才清，中间那段时间面板会挂着一个已经不对的模型名。
     runModel.value = null;
@@ -5450,18 +5414,23 @@ export const useMindMapStore = defineStore('mindmap', () => {
         // 面板被几百条碎片刷满，而每条都不值得单独看一眼。
         if (event.type === 'thinking') {
           thinkingTail.value = (thinkingTail.value + event.text).slice(-THINKING_KEEP);
+          runStep.value = applyRunStep(runStep.value, event);
           // 它与真进度帧一样算"有新内容"，所以 `waitedMs` 也归零——下面那行统一
           // 做了，这里提前 return 会让"已等 N 秒"在模型边想边写的几分钟里一直涨。
           waitedMs.value = 0;
           return;
         }
         agentEvents.value = [...agentEvents.value, event];
+        runStep.value = applyRunStep(runStep.value, event);
         // 真进度帧到了，静默就结束了：等待计时必须跟着归零，否则「已等 25 秒」
         // 会一直挂在状态行上，看起来像卡住了——而那会儿节点已经在长。
         waitedMs.value = 0;
         switch (event.type) {
           case 'stage':
-            stageText.value = event.detail || event.stage;
+            // `model_facing` 的那几句是发给模型的指令与排障信息（「演示模式，不调用
+            // 模型」「到 16 次会停止这次运行」），原样搬到提示行就是把内部话术说给
+            // 用户听。步骤行那边也不念原文，只显示"思考中"。
+            if (!event.model_facing) stageText.value = event.detail || event.stage;
             break;
           case 'sources':
             // 后端刚把材料写进知识库，临时 id 已被换成持久 id。不换的话这张图里
@@ -5612,6 +5581,9 @@ export const useMindMapStore = defineStore('mindmap', () => {
         // 断流/异常退出时同理：这一轮已经结束，别再留着"模型正在思考"。
         waitedMs.value = 0;
         thinkingTail.value = '';
+        // 步骤行是"这一轮此刻在做哪一步"，不是历史：留着它，下一轮从"生成导图"
+        // 起步，或者换图后还挂着上一张图的最后一步。
+        runStep.value = initialRunStep();
       }
     }
   }
@@ -6197,6 +6169,8 @@ export const useMindMapStore = defineStore('mindmap', () => {
     lastReasoning,
     // 模型正在思考的滚动尾巴：界面上固定只显示一行，让用户看见"它在动"
     thinkingTail,
+    // 步骤行的状态：此刻在做哪一步（工具、阶段、思考），规则在 `mindmap/run-step.ts`
+    runStep,
     expanding,
     generating,
     runGeneration,

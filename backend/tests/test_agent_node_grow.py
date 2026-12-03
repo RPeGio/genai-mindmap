@@ -209,7 +209,8 @@ class DeepGrowReportTest(unittest.TestCase):
         with patch("app.agent.tools.chat_async", new=AsyncMock(side_effect=chat)):
             result = _run(build_registry("create_deep").execute(call, ctx))
         self.assertTrue(result.ok, result.content)
-        return frames
+        # 只看生长帧：定框架那一步现在也各有一对 `stage` 帧夹在前后。
+        return [frame for frame in frames if frame["type"] == "node_grow"]
 
     def test_root_frame_is_first_and_uses_null_path(self):
         """根帧的 path 必须是 null：用 [] 就与"挂在根上的分支"撞在一起了。"""

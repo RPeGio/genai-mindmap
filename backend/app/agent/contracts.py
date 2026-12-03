@@ -837,12 +837,20 @@ class StageEvent(_EventBase):
     `count` 只在"这件事有个数量结果"的帧上出现：`external_search` 的结束帧带
     命中条数，开始帧没有这个键（`exclude_none=True` 把它整条抹掉）。`0` 是有效
     值，与"还没结束"必须分得开——"一条都没搜到"是用户要知道的正经结论。
+
+    `model_facing` 标出"这句话是说给模型听的，不是给用户看的"：循环层那几帧
+    （`准备` / `audit_pending` / `no_progress` / `demo`）的 `detail` 是发给模型的
+    指令或排障结论，界面上一字不差地念出来，用户会读成"产品在对我说话"。判据
+    放在**帧上**而不是前端写一张阶段名白名单：白名单是第二份真相，后端每加一个
+    阶段就多一处要记得同步（`no_progress` 与 `demo` 就是这么漏掉的）。缺席＝给
+    用户看，所以老帧与新增的用户可见阶段什么都不用做。
     """
 
     type: Literal["stage"] = "stage"
     stage: str
     detail: str = ""
     count: int | None = Field(default=None, ge=0)
+    model_facing: bool | None = None
 
 
 class ToolStartEvent(_EventBase):
@@ -976,6 +984,10 @@ class ThinkingEvent(_EventBase):
     `THINKING_TAIL_CHARS` 个字符（前端滚动拼接与显示都只取尾部一行）。刻意
     不发全文——几万字思考过程推到浏览器既占带宽，也会诱使人去读它，而读它
     不会让用户更快拿到图。
+
+    工具选择轮还有一种来源：模型这一轮**没有出 reasoning** 时（关掉思考强度的
+    那一档常见），它写在正文里的话也走这一帧——那是这一轮唯一的"它在动"的证据。
+    出过 reasoning 之后正文就不再转，工具内部那些调用（正文是 JSON）一律不转。
     """
 
     type: Literal["thinking"] = "thinking"

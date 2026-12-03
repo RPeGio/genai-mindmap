@@ -9,7 +9,8 @@
      校验通过之后才取号；
   4. 端到端：外部检索真的慢的时候，开始帧**在检索结束之前**就到消费者手里——
      这正是这条功能存在的理由（原先 4–6 秒静默）；结束帧带命中条数；
-  5. 关掉外部检索时一帧都没有（与 `202a7bd` 的行为一致）。
+  5. 关掉外部检索时一帧都没有（与 `202a7bd` 的行为一致）；
+  6. 整树生成里定框架、按支找证据、写结构三段各有一对帧，且夹在各自的调用前后。
 
 全部离线：假 provider 出工具调用、假 `chat_async` 出树、假 `search_external` 出
 命中并可控地慢。真 HTTP 由 `conftest.no_real_http` 拦。
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from typing import Any
 from unittest.mock import patch
@@ -37,7 +39,9 @@ from app.agent.contracts import (
 )
 from app.agent.service import run
 from app.agent.stream import encode_event
+from app.contracts.source import Source, SourceKind
 from app.knowledge import external
+from app.knowledge.service import EvidenceHit
 
 TOPIC = "碳排放交易"
 
@@ -222,8 +226,25 @@ def test_stage_frame_assigns_seq_only_after_validation():
         {"type": "stage", "stage": "x", "count": True}, seq) is None         # bool 不是 count
     assert agent_service._stage_frame(
         {"type": "stage", "stage": "x", "count": -1}, seq) is None           # 负数
+    # `model_facing` 只认真正的布尔：字符串 "false" 是真值，放进去会把给用户看的
+    # 帧标成"说给模型听"，用户就再也看不到这条进度了——而且没人会收到报错。
+    assert agent_service._stage_frame(
+        {"type": "stage", "stage": "x", "model_facing": "false"}, seq) is None
+    assert agent_service._stage_frame(
+        {"type": "stage", "stage": "x", "model_facing": 1}, seq) is None
     event = agent_service._stage_frame({"type": "stage", "stage": "x"}, seq)
     assert isinstance(event, StageEvent) and event.seq == 1
+
+
+def test_stage_frame_carries_model_facing():
+    """`model_facing` 透传到帧上：前端靠这个位决定念不念 `detail`。"""
+    seq = _seq()
+    facing = agent_service._stage_frame(
+        {"type": "stage", "stage": "no_progress", "detail": "…", "model_facing": True}, seq)
+    plain = agent_service._stage_frame({"type": "stage", "stage": "skeleton"}, seq)
+
+    assert isinstance(facing, StageEvent) and facing.model_facing is True
+    assert isinstance(plain, StageEvent) and plain.model_facing is None
 
 
 def test_tool_frame_dispatches_both_kinds():
@@ -246,6 +267,17 @@ def test_stage_frame_is_encoded_on_the_existing_envelope():
     assert payload == {"seq": 1, "type": "stage", "stage": "external_search",
                        "detail": "正在检索外部资料…"}
     assert "count" not in payload
+
+
+def test_model_facing_frame_encodes_the_flag_but_not_an_absent_one():
+    """`model_facing=True` 要进线上帧；缺席时整条键不出现（旧客户端不认它也不炸）。"""
+    facing = json.loads(encode_event(
+        StageEvent(seq=1, stage="no_progress", detail="…", model_facing=True))[6:].strip())
+    plain = json.loads(encode_event(
+        StageEvent(seq=2, stage="skeleton", detail="…"))[6:].strip())
+
+    assert facing["model_facing"] is True
+    assert "model_facing" not in plain
 
 
 # ---------------------------------------------------------------- 4 端到端时序
@@ -310,7 +342,8 @@ def test_start_frame_arrives_before_the_search_finishes(monkeypatch):
             and "count" in stamp[3].model_dump(exclude_none=True)]
 
     assert len(begins) == 1 and len(ends) == 1
-    assert begins[0][3].detail == "正在检索外部资料…"
+    # 开始帧带上这次拿去搜的词
+    assert begins[0][3].detail == "正在检索外部资料：碳排放交易"
     assert ends[0][3].count == 1
     assert ends[0][3].detail == "已找到 1 条外部资料"
     # 开始帧在检索**结束之前**到达，且不晚于检索开始太久（这才是"边等边报"）
@@ -384,4 +417,150 @@ def test_stage_frames_do_not_leak_into_tool_result(monkeypatch, intent):
     assert result.ok
     assert "stage" not in json.dumps(result.data, ensure_ascii=False)
     assert [frame["stage"] for frame in frames if frame["type"] == "stage"] == [
-        "external_search", "external_search"]
+        "external_search", "external_search", "skeleton", "skeleton"]
+
+
+# ---------------------------------------------------------------- 6 整树生成的三段帧
+
+#: 超过短材料门槛（`SHORT_MATERIAL_CHARS`）的一份材料，三节分别对应骨架的三个分支。
+_MATERIAL = (
+    "# 碳排放交易讲义\n\n## 总量控制\n\n" + "总量控制设定排放上限，配额在上限之下分配。" * 8
+    + "\n\n## 配额分配\n\n" + "配额分配有免费发放与拍卖两种基本方式。" * 8
+    + "\n\n## 价格机制\n\n" + "价格机制通过市场交易发现减排的真实成本。" * 8
+)
+_LONG = ("这是一段写到八十个字以上的具体说明：它讲清这个节点是什么、在什么条件下成立，"
+         "并给出可以核对的判断标准，而不是把标题换个说法再重复一遍。")
+
+
+def _material() -> Source:
+    return Source(id="s-ets", kind=SourceKind.document, status="parsed",
+                  filename="讲义.md", text=_MATERIAL)
+
+
+def _generate_tree_once(ctx: RunContext, chat: Any) -> Any:
+    """跑一次整树生成（`mindmap_generate`），模型出口换成 `chat`。"""
+    with patch.object(agent_tools, "chat_async", chat):
+        return _run(agent_tools.build_registry(
+            "create", has_sources=bool(ctx.request.sources),
+            has_library=False).execute(
+            ToolCall(call_id="c-gen", name="mindmap_generate",
+                     arguments={"topic": TOPIC, "branches": 3}), ctx))
+
+
+def _tree_chat(order: list[str]) -> Any:
+    """整树生成的模型替身：骨架三条、结构一棵树、说明按 id 回。
+
+    每次调用往 `order` 里记一笔，用来和帧的到达顺序对齐。
+    """
+    async def chat(system: str, user: str, **kwargs: Any) -> Any:
+        if system.startswith(agent_tools.PLAN_PROMPT):
+            order.append("call:skeleton")
+            return {"branches": ["总量控制", "配额分配", "价格机制"]}
+        if system.startswith(agent_tools.DETAIL_ONLY_PROMPT):
+            order.append("call:detail")
+            return {node_id: _LONG for node_id in re.findall(r"id=(\S+?)｜", user)}
+        order.append("call:structure")
+        return _tree()
+    return chat
+
+
+def _no_expansion(order: list[str]) -> Any:
+    async def expand(sources, titles) -> dict:
+        order.append("call:expand")
+        return {}
+    return expand
+
+
+def _hits_for_two(order: list[str]) -> Any:
+    """按支检索的替身：三支里两支有命中。"""
+    async def retrieve(sources, titles, *, expansions=None):
+        order.append("call:retrieval")
+
+        def hit() -> EvidenceHit:
+            body = sources[0].text
+            return EvidenceHit(source_id=sources[0].id, start=0, end=60, quote=body[:60],
+                               score=1.0, leaf_start=0, leaf_end=60)
+        return [[hit()], None, [hit()]]
+    return retrieve
+
+
+def _stages(frames: list[dict]) -> list[tuple[str, str, int | None]]:
+    return [(frame["stage"], frame["detail"], frame.get("count"))
+            for frame in frames if frame.get("type") == "stage"]
+
+
+def test_generate_brackets_skeleton_retrieval_and_structure(monkeypatch):
+    """定框架、按支找证据、写结构三段各有一对帧，夹在各自的调用前后。
+
+    这三段此前只有心跳：定框架与写结构各是一次完整的模型调用，界面上分不清
+    "在写"与"卡住"。开始帧不带 `count`，结束帧带数量。
+    """
+    order: list[str] = []
+    frames, emit = _collector()
+
+    async def log(payload: dict) -> None:
+        await emit(payload)
+        if payload.get("type") == "stage":
+            order.append(f"frame:{payload['stage']}:{'end' if 'count' in payload else 'start'}")
+
+    material = _material()
+    ctx = RunContext(
+        request=AgentRunRequest(goal=TOPIC, intent="create", sources=[material],
+                                budget=RunBudget(max_model_calls=20, max_tool_calls=5,
+                                                 max_seconds=60.0, max_output_tokens=4096)),
+        emit=log, sources_by_id={material.id: material})
+    # 测试环境默认把"材料整份进提示词"关着（`conftest.full_text_material_off`），
+    # 所以这份材料会走按支检索；检索本身换成替身，这里只看帧。
+    monkeypatch.setattr(agent_tools, "_expand_branches", _no_expansion(order))
+    monkeypatch.setattr(agent_tools, "_retrieve_branches", _hits_for_two(order))
+
+    result = _generate_tree_once(ctx, _tree_chat(order))
+
+    assert result.ok, result.content
+    assert [item for item in _stages(frames) if item[0] != agent_tools.DETAIL_STAGE] == [
+        (agent_tools.SKELETON_STAGE, "正在定一级分支…", None),
+        (agent_tools.SKELETON_STAGE, "已定 3 个一级分支", 3),
+        (agent_tools.BRANCH_RETRIEVAL_STAGE, "正在给 3 个分支找证据…", None),
+        (agent_tools.BRANCH_RETRIEVAL_STAGE, "2/3 个分支找到了证据", 2),
+        (agent_tools.STRUCTURE_STAGE, "正在写整棵树的结构…", None),
+        (agent_tools.STRUCTURE_STAGE, "结构写完，共 4 个节点", 4),
+    ]
+    # 每段的开始帧在它的调用之前、结束帧在调用之后；三段依次排开
+    def pos(mark: str) -> int:
+        return order.index(mark)
+
+    assert pos("frame:skeleton:start") < pos("call:skeleton") < pos("frame:skeleton:end")
+    assert (pos("frame:branch_retrieval:start") < pos("call:retrieval")
+            < pos("frame:branch_retrieval:end"))
+    assert pos("frame:structure:start") < pos("call:structure") < pos("frame:structure:end")
+    assert (pos("frame:skeleton:end") < pos("frame:branch_retrieval:start")
+            < pos("frame:structure:start") < pos("call:detail"))
+
+
+def test_retrieval_frames_are_absent_when_the_material_fits_whole(monkeypatch):
+    """材料整份进提示词时不做按支检索，也就没有这一对帧。"""
+    order: list[str] = []
+    frames, emit = _collector()
+    material = _material()
+    ctx = RunContext(
+        request=AgentRunRequest(goal=TOPIC, intent="create", sources=[material],
+                                budget=RunBudget(max_model_calls=20, max_tool_calls=5,
+                                                 max_seconds=60.0, max_output_tokens=4096)),
+        emit=emit, sources_by_id={material.id: material})
+    # 测试环境默认关着这条路（见 `conftest.full_text_material_off`），这里要它开着。
+    monkeypatch.setattr(agent_tools, "FULL_TEXT_MATERIAL_CHARS", 50_000)
+    monkeypatch.setattr(agent_tools, "_expand_branches", _no_expansion(order))
+    monkeypatch.setattr(agent_tools, "_retrieve_branches", _hits_for_two(order))
+
+    result = _generate_tree_once(ctx, _tree_chat(order))
+
+    assert result.ok, result.content
+    assert [item for item in _stages(frames) if item[0] == agent_tools.BRANCH_RETRIEVAL_STAGE] == []
+    assert "call:retrieval" not in order
+
+
+def test_the_new_frames_are_no_ops_without_a_channel():
+    """没有事件通道时，新加的三段帧一次 `emit` 都不多，生成照常成功。"""
+    result = _generate_tree_once(_ctx(emit=None), _tree_chat([]))
+
+    assert result.ok, result.content

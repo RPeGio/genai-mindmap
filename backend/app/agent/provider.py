@@ -227,7 +227,8 @@ class OpenAICompatibleProvider:
 
         - 没人看（单测、直接调 provider 的脚本）：收整包，与加流式之前逐字节一致。
         - 有人看（`_run_tool` 之外的工具选择轮）：`stream: true` 逐帧读，把
-          `delta.reasoning` 转进思考通道，同时自己拼 `delta.tool_calls` 分片。
+          `delta.reasoning` 转进思考通道（这次请求没有 reasoning 时，正文也转），
+          同时自己拼 `delta.tool_calls` 分片。
 
         为什么不一律走流式：这条路的消费者要的是**完整**的 `tool_calls`，流式拼装
         多一处状态机与一处兜底（服务端不认 `stream` 会直接回整包 JSON），那些代价
@@ -321,6 +322,10 @@ async def _read_stream(
 ) -> Completion | None:
     """`stream: true` 读一遍，边读边把思考推给 `sink`，同时拼 `delta.tool_calls`。
 
+    推给 `sink` 的是 `delta.reasoning`；这次请求一段 reasoning 都没出过时，
+    `delta.content` 也推——有的模型关掉思考强度之后把话写在正文里，那是这一轮
+    唯一能证明"它在动"的东西。正文照旧全部拼进 `message.content`。
+
     返回 None 表示**这次流式尝试不算数**，调用方退回整包读：服务端不认 `stream`
     直接回了整包 JSON、流里没见到任何帧、流被切断（`[DONE]` 与 finish_reason 都
     没见到）、拼出来的工具调用缺 id 或缺函数名。这些都是"预览机制"该
@@ -339,6 +344,8 @@ async def _read_stream(
     usage: dict[str, Any] = {}
     seen_any = False
     ended = False
+    # 这次请求有没有出过 reasoning。出了之后正文不再转给 sink（见循环里那一段）。
+    seen_reasoning = False
     async with client.stream(
         "POST", base + "/chat/completions",
         content=json.dumps(body, ensure_ascii=False).encode("utf-8"),
@@ -374,6 +381,7 @@ async def _read_stream(
             if chunk["usage"]:
                 usage = dict(chunk["usage"])
             if chunk["thought"]:
+                seen_reasoning = True
                 # 与 `chat_async` 同一条纪律：回调自己坏了就关掉它，
                 # 不能让"显示思考"连累这次生成。
                 try:
@@ -382,6 +390,16 @@ async def _read_stream(
                     sink = _no_sink
             if chunk["text"]:
                 text_parts.append(chunk["text"])
+                # 不出 reasoning 的模型（关掉思考强度的那一档）：正文就是它在这一轮
+                # 唯一的产出，也转给 sink，页面上才有"它在动"的证据。只到第一段
+                # reasoning 之前为止——出 reasoning 的模型，正文是答案，不是过程。
+                # 判据取实际表现而不取配置里的档位：端点不认那个键时，档位写着
+                # "开"也照样没有 reasoning。
+                if not seen_reasoning and chunk["text"].strip():
+                    try:
+                        await sink(chunk["text"])
+                    except Exception:  # noqa: BLE001 — 同上
+                        sink = _no_sink
             for piece in chunk["tool_calls"]:
                 _absorb_tool_delta(pending, piece)
             if chunk["reason"] is not None:

@@ -16,6 +16,7 @@ import { useSourcesStore } from '../stores/sources';
 import { useStructureStore } from '../stores/structure';
 import type { DiagramTypeChoice, SourceKind } from '../api/types';
 import { agentDetailVisible, diagnosticCount, diagnosticsHint } from '../mindmap/run-status';
+import { runStepLine } from '../mindmap/run-step';
 import { structureHint } from '../mindmap/diagnostics';
 
 /**
@@ -57,15 +58,6 @@ const emit = defineEmits<{ detail: []; submit: [goal: string]; lift: [px: number
  * 所以这里只换外层的定位类，里面一个字节不变。
  */
 const props = defineProps<{ inline?: boolean; minimal?: boolean }>();
-
-/**
- * 静默多久之后把阶段文案换成「模型正在思考」。
- *
- * 后端只在静默达到 10 秒才发心跳，所以 `waitedMs >= 10` 基本等价于"已经静默 10 秒"。
- * 阈值再写一遍是为了前端自己也站得住：万一别处的实现改成更密的保活帧，这里不会
- * 1 秒就把阶段文案顶掉。
- */
-const SILENT_HINT_SECONDS = 10;
 
 /** 生成成功之后停多久再淡出。2 秒够看清"已落到画布"，又不至于一直挡着画布底部。 */
 const FADE_DELAY_MS = 2000;
@@ -731,18 +723,27 @@ const runningVerb = computed(() => {
 });
 
 /**
- * 后端 `准备` 那一帧的 detail 是 `edit 意图，9 个工具可用`——"意图"和"工具"都是
- * 开发侧的目录，不是用户此刻要知道的事（见 `backend/app/agent/service.py` 的
- * `StageEvent(stage="准备", detail=...)`）。它以前会原样落进提示行，读到的就是
- * 「正在改这张图 · edit 意图，9 个工具可用 · 1 秒」这种腔调。
+ * 提示行的业务进度。
  *
- * 在这里滤掉而不是去改后端：那句话对排查有用，`agent` 面板也一直显示它；
- * 只有**面向用户**的提示行不该出现。其余阶段（"正在给 33 个节点写说明"）照常。
+ * 这里曾经有一条 `/\d+\s*个工具可用/` 的正则，专门滤掉后端 `准备` 帧里那句
+ * `edit 意图，9 个工具可用`。现在那句话带 `model_facing`，store 根本不会把它写进
+ * `stageText`——判据回到**帧上**，组件这边不需要再认一遍文案。第二份判据最坏的
+ * 下场是两边各滤各的：`no_progress` 与 `demo` 就是这样漏到用户眼前的。
  */
-const DEV_STAGE_DETAIL = /\d+\s*个工具可用/;
-const userStageText = computed(() =>
-  DEV_STAGE_DETAIL.test(store.stageText) ? '' : store.stageText,
-);
+const userStageText = computed(() => store.stageText);
+
+/** 卡片上沿那条步骤行此刻显示什么（规则在 `mindmap/run-step.ts`）。 */
+const stepLine = computed(() => runStepLine(store.runStep, store.thinkingTail, store.waitedMs));
+
+/**
+ * 这一刻该不该把步骤行"抽出来"。
+ *
+ * 它比 `stepLine` 多一个 `running`：一轮跑完之后 `store.runStep` 要等 `finally` 才复位，
+ * 这中间标签若还挂着，用户会看到"结束了但还写着思考中"。而**元素本身不随之卸载**——
+ * 标签的收起动画靠 `.composer-think` 去掉 `is-open` 之后那 280ms 的 `translateY`
+ * 过渡，元素一 `v-if` 掉就什么都没了（这是这条动效以前一次都没播过的另一半原因）。
+ */
+const thinkShown = computed(() => (running.value ? stepLine.value : null));
 
 /**
  * 已经跑了多少秒。**只用于状态行**，不写进 store：它是纯展示计时器，放进 store
@@ -777,20 +778,16 @@ const statusText = computed(() => {
       return '生成期间你改过这张图：两棵树都还在，选一个';
     case 'running': {
       const parts = [runningVerb.value];
-      // 判据只有 `waitedMs`（当前静默了多久），**不要**再加"本轮有没有收到过思考
-      // 帧"那种闩锁：`waitedMs` 自己就是静默时长（思考帧到达时 store 会把它归零），
-      // 模型在吐字时这里本来就不成立。反过来，闩锁一旦置真就再也回不来——而模型
-      // 选择工具的那一轮（`provider.complete_tools`）根本不走流式、没有思考帧，
-      // 于是那一段最长静默反而永远失去这句兜底文案。
+      // 业务进度（`stageText`）优先：写了"正在给 33 个节点写说明"就说明模型跑到
+      // 哪一步了，比"它在动"信息量大。秒数是墙钟，照常跟在后面。
       //
-      // 业务进度（`stageText`）优先级仍在最前：写了"正在给 33 个节点写说明"就
-      // 说明模型跑到哪一步了，比"它在想"信息量大。
-      if (store.waitedMs >= SILENT_HINT_SECONDS) {
-        parts.push(`模型正在思考，已等 ${store.waitedMs} 秒`);
-      } else {
-        if (userStageText.value) parts.push(userStageText.value);
-        if (elapsedSec.value > 0) parts.push(`${elapsedSec.value} 秒`);
-      }
+      // 这里**不再**按 `waitedMs` 把阶段文案换成「模型正在思考，已等 N 秒」。
+      // 那句兜底原本有两个落点（提示行与步骤行），两处口径还是相反的：提示行丢掉
+      // 业务进度、换成一句"在等"，而步骤行保留进度、把"已等"追加在后面——同一次
+      // 静默，界面上是两种说法。现在只剩步骤行那一个落点（`run-step.ts` 的
+      // `runStepLine`，静默超过 `SILENT_HINT_SECONDS` 才追加），提示行只说事实。
+      if (userStageText.value) parts.push(userStageText.value);
+      if (elapsedSec.value > 0) parts.push(`${elapsedSec.value} 秒`);
       return parts.join(' · ');
     }
     case 'error':
@@ -1197,30 +1194,35 @@ defineExpose({
           所以它自己高度为 0，不吃卡片的排布。
         -->
         <template #leading>
-          <div v-if="running">
-            <i class="composer-progress" aria-hidden="true"></i>
+          <!--
+            这一层**常驻**（两个子元素都是绝对定位，它自己高度为 0，不吃卡片排布）：
+            只有容器一直挂着，下面那条标签的"顶出来 / 收回去"才有起点和终点可走。
+            包一层 `div` 是因为一个具名插槽只能出现一次。
+          -->
+          <div>
+            <i v-if="running" class="composer-progress" aria-hidden="true"></i>
             <!--
-              思考标签：从卡片上沿**顶出来**，收起时压回卡片背后。
+              步骤行：写的是此刻在做哪一步（思考、哪个工具、哪个阶段）。模型不出
+              reasoning 时它照样有内容，因为步骤名来自工具帧与阶段帧。
 
-              它必须常驻（`v-show` 而不是 `v-if`）。原来写的是 `v-if="store.thinkingTail"`
-              且类里写死 `is-open`——挂载那一刻就是终态，`transform` 从 `translateY(100%+2px)`
-              到 `0` 的那段过渡**一次都没播过**，所以样板里"抽出来"的动效在真页面上
-              根本不存在。常驻之后 `is-open` 由"有没有思考尾巴"驱动，CSS 那 280ms 才
-              有起点和终点可走。
+              **它必须常驻（`v-show` 而不是 `v-if`）**：标签是从卡片上沿"顶出来"的，
+              收起时压回卡片背后（`.composer-think` 的 `clip-path` + panel 的
+              `translateY`）。原来写的是 `v-if` 且类里写死 `is-open`——挂载那一刻就是
+              终态，那段 280ms 过渡一帧都没播过，真页面上根本看不到样板里的抽出/收起。
+              常驻之后 `is-open` 由"这一轮还在跑、且这一帧有内容"驱动，动画才有两端。
 
-              为什么不留一个空壳：它不是空的——`aria-hidden` 下没有可读内容，`pointer-events`
-              为 none，绝对定位不参与布局，而 `v-show` 收起时是 `display:none`，连重排都
-              不产生。真正需要避免的是"老后端不认这个帧时空着一行"，那由 `is-open` 之外
-              的可见性负责：`v-show` 的判据仍然是 `!!store.thinkingTail`。
+              为什么不留一个空壳：它不带可读内容（`aria-hidden`）、不接点击
+              （`pointer-events: none`）、绝对定位不参与布局，收起时 panel 落在被
+              `clip-path` 剪掉的那块区域里，看不见也点不到。
             -->
             <div
-              v-show="!!store.thinkingTail"
-              :class="['composer-think', { 'is-open': !!store.thinkingTail }]"
+              :class="['composer-think', { 'is-open': !!thinkShown }]"
+              :data-kind="thinkShown?.tone"
               aria-hidden="true"
             >
               <div class="panel">
-                <span class="kind">思考中</span>
-                <span class="txt" data-test="run-status-thinking">{{ store.thinkingTail }}</span>
+                <span class="kind" data-test="run-status-step">{{ thinkShown?.label }}</span>
+                <span class="txt" data-test="run-status-thinking">{{ thinkShown?.text }}</span>
                 <i class="caret"></i>
               </div>
             </div>

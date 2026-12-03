@@ -623,3 +623,30 @@ def test_growth_frames_stay_off_when_the_channel_is_none(monkeypatch):
     result = _run(_chat(deltas=deltas), channels=False)
     assert result.ok, result.content
     assert deltas and not any(deltas), "通道为 None 时不该发流式请求"
+
+
+def test_section_slice_end_frame_counts_the_same_denominator_as_the_start(monkeypatch):
+    """开始帧与结束帧的 N 是**同一个 N**（本次要写的章数），`count` 也是它。
+
+    以前结束帧的分子减了 `failed` 与 `skipped`、分母用全章数、`count` 用 `calls`：
+    4 章、1 章跳过时读出来是「已写完 3/4」（"还有一章没写完"），而实际只该写 3 章。
+    三个数各说各的，用户没法从这一行判断"是还差一章，还是已经完了"。
+    """
+    monkeypatch.setenv("MINDMAP_SECTION_SLICE", "1")
+    result, frames = _run(_chat(on_delta_chunks=8), channels=True)
+    assert result.ok, result.content
+
+    stages = [frame for frame in frames if frame.get("type") == "stage"]
+    slice_stages = [frame for frame in stages if frame.get("stage") == "section_slice"]
+    assert len(slice_stages) == 2, slice_stages
+    started, ended = slice_stages
+    total = len(CHAPTERS)
+
+    assert "count" not in started
+    assert f"{total} 章" in started["detail"]
+    # 结束帧：同一个 N、分母与 `count` 一致、分子等于"该写的章数 - 失败的章数"
+    assert ended["count"] == total
+    assert f"/{total} 章的子树" in ended["detail"]
+    assert ended["detail"].startswith(
+        f"已写完 {total - len(result.data['section_slice']['failed_chapters'])}/")
+    assert "model_facing" not in ended

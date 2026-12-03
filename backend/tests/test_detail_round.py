@@ -462,7 +462,8 @@ def test_the_third_call_reports_a_stage_frame():
     result = _run(ctx, _chat([], _tree(), {"root": LONG, "b0": LONG}))
 
     assert result.ok, result.content
-    stages = [frame for frame in frames if frame.get("type") == "stage"]
+    # 只看第三段自己的帧：骨架与结构那两段现在也各有一对
+    stages = [frame for frame in frames if frame.get("stage") == "detail"]
     assert [frame["stage"] for frame in stages] == ["detail", "detail"]
     assert stages[0].get("count") is None and "正在给 10 个节点写说明" in stages[0]["detail"]
     assert stages[1]["count"] == 2
@@ -733,7 +734,7 @@ def test_the_stage_frames_still_report_the_whole_node_count():
                   branches=len(WIDE_BRANCHES))
 
     assert result.ok, result.content
-    stages = [frame for frame in frames if frame.get("type") == "stage"]
+    stages = [frame for frame in frames if frame.get("stage") == "detail"]
     assert [frame["stage"] for frame in stages] == ["detail", "detail"]
     assert stages[0].get("count") is None
     assert "正在给 21 个节点写说明" in stages[0]["detail"]
