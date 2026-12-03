@@ -647,6 +647,11 @@ SKELETON_STAGE = "skeleton"
 BRANCH_RETRIEVAL_STAGE = "branch_retrieval"
 STRUCTURE_STAGE = "structure"
 
+# 入图那一对的 `stage` 标识。它与上面三个同族：一次完整的等待（每份材料约 20 次
+# LLM 调用 + 逐块写 Neo4j），没有它界面就是静默多等十几秒。开始帧在五道闸**之后**
+# 发——闸拦下的那几种"没做"与加帧之前逐字节相同，一帧都不多。
+GRAPH_INGEST_STAGE = "graph_ingest"
+
 # 一条引文的上限。与 `SourceRef.quote` 的 `max_length=300` 同源（那边是硬边界）：
 # 模型偶尔会抄一整段，超过 300 时**截断**而不是整条丢掉——截断留下的是真原文，
 # 丢掉留下的是零引用。提示词里写的也是这个数（`SECTION_SLICE_REF_RULES`）。
@@ -2863,9 +2868,10 @@ async def _emit_stage(
     是过程，两者的界面表现必须不同。
 
     通道为 None 时**一次 await 都不多发**，与加这帧之前逐字相同：没有 SSE 消费者
-    的路径（直接调工具的用例、库内调用）不该因为界面需要而多出任何行为。
+    的路径（直接调工具的用例、库内调用）不该因为界面需要而多出任何行为。`ctx`
+    本身也可以是 None——直接调 `_ingest_external_graph` 的旧调用方就没有它。
     """
-    emit = ctx.emit
+    emit = ctx.emit if ctx is not None else None
     if emit is None:
         return
     payload: dict[str, Any] = {"type": "stage", "stage": stage, "detail": detail}
@@ -7473,7 +7479,7 @@ async def _intake(topic: str, ctx: RunContext) -> _Intake:
     # 只入"这次要用的"：`external` 为 None 说明这次没走检索（有材料或开关关着），
     # 那批材料与图这一档无关，一个字节都不该花在它上面。
     ingest_skip: list[str] = []
-    ingested = (await _ingest_external_graph(sources, skip_sink=ingest_skip)
+    ingested = (await _ingest_external_graph(sources, skip_sink=ingest_skip, ctx=ctx)
                 if external is not None else None)
     full_text_chars = sum(len((source.text or "").strip()) for source in sources)
     full_text = bool(sources) and 0 < full_text_chars <= FULL_TEXT_MATERIAL_CHARS
@@ -8997,6 +9003,7 @@ def _graph_ingest_pending(sources: Sequence[Source]) -> list[Source]:
 
 async def _ingest_external_graph(
     sources: Sequence[Source], *, skip_sink: list[str] | None = None,
+    ctx: "RunContext | None" = None,
 ) -> dict[str, Any] | None:
     """把这次检索回来的材料抽进图；不做时返回 `None`。
 
@@ -9042,6 +9049,11 @@ async def _ingest_external_graph(
         _note_graph_skip(skip_sink, GRAPH_SKIP_HAS_OUTLINE)
         return None
 
+    # 开始帧放在五道闸**之后**：闸拦下的那几种"没做"与加帧之前逐字节相同，
+    # 一帧都不多发。这一步最长能到每份材料 ~20 次 LLM 调用，界面在这十几秒里
+    # 除了这一对帧什么都没有。
+    await _emit_stage(ctx, GRAPH_INGEST_STAGE,
+                      f"正在把 {len(sources)} 份检索材料收进图谱…")
     pending = _graph_ingest_pending(sources)
     stats: dict[str, Any] = {
         "materials": len(sources), "skipped": len(sources) - len(pending),
@@ -9052,6 +9064,8 @@ async def _ingest_external_graph(
         # 全都入过了：这不是"没做"，是"做过"。返回统计而不是 None，诊断里那一行
         # 才有得说（"3 份材料已在图里，跳过"），否则用户看到的是一片沉默。
         logger.info("检索材料入图：%d 份都已在图里，跳过（零成本）", len(sources))
+        await _emit_stage(ctx, GRAPH_INGEST_STAGE,
+                          f"{len(sources)} 份检索材料都已在图谱里，这次跳过", count=0)
         return stats
 
     started = time.perf_counter()
@@ -9085,6 +9099,16 @@ async def _ingest_external_graph(
         stats["failed"] += int(outcome.get("failed") or 0)
         stats["aborted"] = stats["aborted"] or bool(outcome.get("aborted"))
     stats["seconds"] = round(time.perf_counter() - started, 2)
+    # 结束帧与开始帧配对：有实体给数（count=实体数），一份都没进去时 0 是结论
+    # 不是"还没结束"——开始帧不能悬着。哪一种失败的 verdict 由诊断里的
+    # `GRAPH_INGEST_*` 说，帧上只报数。
+    if stats["entities"]:
+        await _emit_stage(ctx, GRAPH_INGEST_STAGE,
+                          f"已收进图谱：{stats['entities']} 个实体 / "
+                          f"{stats['edges']} 条关系", count=stats["entities"])
+    else:
+        await _emit_stage(ctx, GRAPH_INGEST_STAGE,
+                          f"这 {len(pending)} 份材料没能写进图谱", count=0)
 
     logger.info(
         "检索材料入图：%d 份（跳过 %d 份已在图里的）→ %d 块 / 实体 %d / 边 %d / "

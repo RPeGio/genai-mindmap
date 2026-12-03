@@ -54,6 +54,7 @@ export function initialRunStep(): RunStepState {
 /** `stage` 帧的稳定标识 → 步骤名。不在表里的标识保留当前步骤名，只换说明。 */
 const STAGE_LABELS: Record<string, string> = {
   external_search: '联网搜索',
+  graph_ingest: '图谱构建',
   skeleton: '定框架',
   branch_retrieval: '找证据',
   structure: '写结构',

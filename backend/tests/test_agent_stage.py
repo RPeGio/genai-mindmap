@@ -564,3 +564,131 @@ def test_the_new_frames_are_no_ops_without_a_channel():
     result = _generate_tree_once(_ctx(emit=None), _tree_chat([]))
 
     assert result.ok, result.content
+
+
+# ---------------------------------------------------------------- 7 入图那一步的帧
+
+
+def _graph_stub(monkeypatch, *, configured: bool = True, available: bool = True,
+                count: int = 0) -> None:
+    """把图存储换成最便宜的替身：连接在、查实体数给 `count`。"""
+    monkeypatch.setattr(agent_tools.graph_store, "configured", lambda: configured)
+    monkeypatch.setattr(agent_tools.graph_store, "available", lambda: available)
+    monkeypatch.setattr(agent_tools.graph_store, "scoped_entity_count",
+                        lambda scope=None: count)
+
+
+def _ingest_stub(monkeypatch, *, fail: bool = False) -> None:
+    """把 `graph_ingest.ingest_graph` 换成固定产出（或必抛）的替身。"""
+    async def fake(source: Any, *, max_chunks: int = 20, source_id: Any = None) -> dict:
+        if fail:
+            raise OSError("写不进去")
+        return {"chunks": 2, "entities": 5, "edges": 4, "failed": 0, "aborted": False}
+    monkeypatch.setattr(agent_tools.graph_ingest, "ingest_graph", fake)
+
+
+def _web_material() -> Source:
+    """没有章节目录的一份检索材料（`_outline_entries` 抽不出标题，第五道闸放行）。"""
+    return Source(id="s-web", kind=SourceKind.web, status="parsed",
+                  filename="wikipedia: 碳中和",
+                  text="碳中和是一场跨行业的能源与产业结构调整。" * 12)
+
+
+def _run_ingest(ctx: RunContext, material: Source) -> Any:
+    return _run(agent_tools._ingest_external_graph([material], ctx=ctx))
+
+
+def test_ingest_brackets_the_step_with_frames(monkeypatch):
+    """入图一对帧：开始帧在抽取之前，结束帧带实体数。"""
+    monkeypatch.setenv(agent_tools.GRAPH_INGEST_ENV, "1")
+    _graph_stub(monkeypatch)
+    _ingest_stub(monkeypatch)
+    frames, emit = _collector()
+    ctx = RunContext(
+        request=AgentRunRequest(goal=TOPIC, intent="create",
+                                budget=RunBudget(max_model_calls=20, max_tool_calls=5,
+                                                 max_seconds=60.0, max_output_tokens=4096)),
+        emit=emit)
+    material = _web_material()
+
+    result = _run_ingest(ctx, material)
+
+    assert result is not None and result["entities"] == 5
+    assert _stages(frames) == [
+        (agent_tools.GRAPH_INGEST_STAGE, "正在把 1 份检索材料收进图谱…", None),
+        (agent_tools.GRAPH_INGEST_STAGE, "已收进图谱：5 个实体 / 4 条关系", 5),
+    ]
+
+
+def test_ingest_frames_are_absent_when_the_switch_is_off(monkeypatch):
+    monkeypatch.delenv(agent_tools.GRAPH_INGEST_ENV, raising=False)
+    _graph_stub(monkeypatch)
+    _ingest_stub(monkeypatch)
+    frames, emit = _collector()
+    ctx = RunContext(
+        request=AgentRunRequest(goal=TOPIC, intent="create",
+                                budget=RunBudget(max_model_calls=20, max_tool_calls=5,
+                                                 max_seconds=60.0, max_output_tokens=4096)),
+        emit=emit)
+
+    result = _run_ingest(ctx, _web_material())
+
+    assert result is None
+    assert frames == []
+
+
+def test_ingest_frames_are_absent_when_the_graph_is_not_configured(monkeypatch):
+    monkeypatch.setenv(agent_tools.GRAPH_INGEST_ENV, "1")
+    _graph_stub(monkeypatch, configured=False)
+    _ingest_stub(monkeypatch)
+    frames, emit = _collector()
+    ctx = RunContext(
+        request=AgentRunRequest(goal=TOPIC, intent="create",
+                                budget=RunBudget(max_model_calls=20, max_tool_calls=5,
+                                                 max_seconds=60.0, max_output_tokens=4096)),
+        emit=emit)
+
+    result = _run_ingest(ctx, _web_material())
+
+    assert result is None
+    assert frames == []
+
+
+def test_ingest_end_frame_is_zero_when_everything_fails(monkeypatch):
+    """一份都没写进去时 0 是结论：开始帧不能悬着，verdict 由诊断说。"""
+    monkeypatch.setenv(agent_tools.GRAPH_INGEST_ENV, "1")
+    _graph_stub(monkeypatch)
+    _ingest_stub(monkeypatch, fail=True)
+    frames, emit = _collector()
+    ctx = RunContext(
+        request=AgentRunRequest(goal=TOPIC, intent="create",
+                                budget=RunBudget(max_model_calls=20, max_tool_calls=5,
+                                                 max_seconds=60.0, max_output_tokens=4096)),
+        emit=emit)
+
+    result = _run_ingest(ctx, _web_material())
+
+    assert result is not None and result["entities"] == 0 and result["failed"] == 1
+    stages = _stages(frames)
+    assert stages[0] == (agent_tools.GRAPH_INGEST_STAGE, "正在把 1 份检索材料收进图谱…", None)
+    assert stages[1][0] == agent_tools.GRAPH_INGEST_STAGE and stages[1][2] == 0
+
+
+def test_ingest_skip_frame_when_everything_is_already_ingested(monkeypatch):
+    monkeypatch.setenv(agent_tools.GRAPH_INGEST_ENV, "1")
+    _graph_stub(monkeypatch, count=1)
+    _ingest_stub(monkeypatch)
+    frames, emit = _collector()
+    ctx = RunContext(
+        request=AgentRunRequest(goal=TOPIC, intent="create",
+                                budget=RunBudget(max_model_calls=20, max_tool_calls=5,
+                                                 max_seconds=60.0, max_output_tokens=4096)),
+        emit=emit)
+
+    result = _run_ingest(ctx, _web_material())
+
+    assert result is not None
+    assert _stages(frames) == [
+        (agent_tools.GRAPH_INGEST_STAGE, "正在把 1 份检索材料收进图谱…", None),
+        (agent_tools.GRAPH_INGEST_STAGE, "1 份检索材料都已在图谱里，这次跳过", 0),
+    ]
