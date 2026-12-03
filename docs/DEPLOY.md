@@ -60,7 +60,7 @@ MINDMAP_SOFFICE_CMD="C:\Program Files\LibreOffice\program\soffice.exe"   # Windo
 | `MINDMAP_NLI_MIN_FREE_MB` | `300` | 可用内存低于此值就不加载模型（仅 Linux 可检测） |
 | `MINDMAP_LIBRARY_SEARCH` | `1` | 生成时要不要从本地知识库捞材料。**线上按演示口径置 `0`**（纯展示，等记忆模块落地再开）；它不影响 `GET /api/knowledge/library` 只读入口 |
 | `MINDMAP_LIBRARY_REMEMBER` | `1` | 生成时把用到的材料收进知识库（只认 `"0"` 为关）。与上面那个开关独立 |
-| `MINDMAP_NEO4J_URI` / `_USER` / `_PASSWORD` / `_DATABASE` | `bolt://127.0.0.1:7687` / `neo4j` / 空 / `neo4j` | **Neo4j 图存储的连接**，四个里只看密码判"用不用图"（`graph_store.configured()`）：不填密码就整条图路不走，本机零新增常驻。托管实例（AuraDB）用 `neo4j+s://<实例id>.databases.neo4j.io`——`neo4j+s` 是带 TLS 的路由方案，驱动按 scheme 自己选，代码不用改；库名用默认的 `neo4j`。开关组合见第 13 节 |
+| `MINDMAP_NEO4J_URI` / `_USER` / `_PASSWORD` / `_DATABASE` | `bolt://127.0.0.1:7687` / `neo4j` / 空 / `neo4j` | **Neo4j 图存储的连接**，四个里只看密码判"用不用图"（`graph_store.configured()`）：不填密码就整条图路不走，本机零新增常驻。托管实例（AuraDB）用 `neo4j+s://<实例id>.databases.neo4j.io`——`neo4j+s` 是带 TLS 的路由方案，驱动按 scheme 自己选，代码不用改；**AuraDB 的库名不是默认的 `neo4j`**：Free 档库名就是实例 id（与 URI 里那段相同），`_DATABASE` 必须显式设成它。开关组合见第 13 节 |
 | `MINDMAP_GRAPH_OUTLINE` | `1`（开） | 材料抽不出章节目录时，用图谱里的概念清单定骨架。**唯一默认开的图开关**，唯一有实测收益的出口（骨架忠实度 0% → 27.5%，`docs/GRAPH-OUTLINE.md`）；没配 Neo4j 时静默不生效，只留一条 `GRAPH_SKIP_*` 诊断 |
 | `MINDMAP_GRAPH_INGEST` | 空（关） | 生成时把检索回来的材料抽进图谱——图的数据来源。要连接那一行 + `MINDMAP_GRAPH_EXTRACTION=1` 才真的抽；用户可以在「我的偏好」里单独关掉 |
 | `MINDMAP_GRAPH_EXTRACTION` | 空（关） | 实体关系抽取的总开关：每份材料约 20 次 LLM 调用。不开它，入图只会切块不写实体（日志如实记账）；不开入图它就没有消费者，两个一起开才有意义 |
@@ -780,7 +780,8 @@ gh workflow run deploy.yml -f version=v0.5.0
 ### 13.1 开图谱的步骤（AuraDB）
 
 1. 建 AuraDB 实例（Free 档够用：预期图规模是千级实体）。记下 URI（形如
-   `neo4j+s://<实例id>.databases.neo4j.io`）与密码；库名用默认的 `neo4j`。
+   `neo4j+s://<实例id>.databases.neo4j.io`）与密码；**库名就是实例 id**（Free 档
+   固定如此，`_DATABASE` 必须显式设成它，不是 `neo4j`）。用户名也是实例 id。
    `neo4j+s` 自带 TLS 与路由，`graph_store._driver` 直接把 URI 交给官方驱动，代码不用改。
 2. `/etc/genai-mindmap/env` 加四个 `MINDMAP_NEO4J_*` 连接项，再加
    `MINDMAP_GRAPH_INGEST=1` 与 `MINDMAP_GRAPH_EXTRACTION=1`，`systemctl restart genai-mindmap`。
