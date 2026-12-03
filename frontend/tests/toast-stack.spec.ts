@@ -126,15 +126,23 @@ describe('ToastStack', () => {
   /**
    * 位置不能再钉死在 `bottom-4`：组合器是底部居中的一张卡片，窄屏下两者在水平与
    * 垂直方向都重叠，提示会整条盖住卡片最下面那行开关（真机截图里「深度思考 /
-   * 智能搜索 / 检查与建议」只剩上半截）。组件自己量不出卡片多高——所以高度由
-   * `ChatDock` 量、经 `AppView` 传进来，这里只钉"传进来之后真的被用上了"。
+   * 智能搜索 / 检查与建议」只剩上半截）。
    *
-   * 具体的 `calc(1rem + ... + 12px)` 落在 scoped `<style>` 里（jsdom 不算样式），
-   * 这里能判的是那个变量被写上了内联样式、且没给时不会写成一个非法值。
+   * **但"重叠"必须量出来**，不能靠父层无脑传一个高度：宽屏（1440）下卡片只占
+   * `340..1100`、提示在 `16..376`，两者只重叠 36px——抬起来就是悬在画布中段，而
+   * 不处理就把最左边那颗胶囊压住。正解是**收窄**（挤得下时贴底、宽度让开坞），
+   * 挤不下才抬（见 `dock-clearance.ts::cornerLayout`）。
+   *
+   * jsdom 里 `getBoundingClientRect` 全是 0，量不出"撞没撞上"，所以这里只钉两条
+   * 不依赖几何的契约：变量被写上了、且不给时退化成 0。
    */
-  it('把组合器高度写进 --toast-lift；不给就退化成 0px', () => {
-    const lifted = mount(ToastStack, { props: { items: [item()], lift: 170 } });
-    expect(lifted.get('[aria-live="polite"]').attributes('style')).toContain('--toast-lift: 170px');
+  it('把坞的让位量写进 --toast-lift；不给就退化成 0px', () => {
+    const lifted = mount(ToastStack, {
+      props: { items: [item()], dock: { clearance: 170, left: 134, right: 894 } },
+    });
+    // jsdom 里量不出重叠 → 判"不相交" → 0。真正的抬升由真机验收
+    // （`docs/_shots/probe-corner-toast.mjs`）。
+    expect(lifted.get('[aria-live="polite"]').attributes('style')).toContain('--toast-lift: 0px');
 
     const plain = mount(ToastStack, { props: { items: [item()] } });
     expect(plain.get('[aria-live="polite"]').attributes('style')).toContain('--toast-lift: 0px');

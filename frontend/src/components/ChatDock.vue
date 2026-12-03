@@ -4,6 +4,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Globe, ListChecks, Paperclip, SlidersHorizontal } from '@lucide/vue';
 
 import ComposerBox from './composer/ComposerBox.vue';
+import type { DockMetrics } from './dock-clearance';
 import MaterialPanel from './MaterialPanel.vue';
 import VoicePress from './VoicePress.vue';
 import { FILE_ACCEPT, mergedCharCount, SHORT_MATERIAL_CHARS, materialTitle, SOURCE_LABELS, sourceWarning } from '../sources/input';
@@ -45,7 +46,19 @@ const chat = useChatStore();
 const structure = useStructureStore();
 const settingsStore = useSettingsStore();
 
-const emit = defineEmits<{ detail: []; submit: [goal: string]; lift: [px: number] }>();
+const emit = defineEmits<{
+  detail: [];
+  submit: [goal: string];
+  /**
+   * 坞这一刻在屏幕上的位置：高度让位量 + 卡片左右缘。
+   *
+   * 三个数一起报（而不是只报高度）是因为**要不要让位**与**让多少**是两个问题：
+   * 宽屏下卡片只占中间一段，角落浮层与它不相交，就不该被抬；窄屏下相交了才抬。
+   * 只报高度会让消费方只能无条件抬，宽屏上就成了"飘在半空"。
+   * `null` = 这一刻没有可见的坞（欢迎页、淡出之后）。
+   */
+  dock: [dock: DockMetrics | null];
+}>();
 
 /**
  * 摆放方式。默认 `dock`：贴视口底部、`absolute`（工作页）。
@@ -1065,18 +1078,21 @@ async function onPickMaterials(event: Event): Promise<void> {
 }
 
 /**
- * 卡片实际占多高，报给页面：右下角那条缩放（`.app-zoom`）就贴在画布右下角，
- * 而这张卡片是**底对齐、往上长**的（材料行、状态行、选项浮层都会让它变高）。
- * 坞原来只上报了水平让位（`--composer-shift`，给右抽屉），垂直方向没人管，
- * 窄屏上卡片一长就把 `[- 86% +]` 整块盖住——用户截图里只露出来一小截。
+ * 卡片这一刻占了多大一块，报给页面：右下角那条缩放（`.app-zoom`）与左下角那列提示
+ * （`ToastStack`）都贴在画布底沿，而这张卡片是**底对齐、往上长**的。
  *
- * 报的是**卡片高度 + 它下沿到画布底的间距**（`pb-4` = 16px），因为缩放条是
- * `bottom: 8px` 定位的，要抬到卡片上沿之外得知道这两个数之和。
+ * 报的是三样东西：**高度 + 下沿到画布底的间距**（缩放条要抬到卡片上沿之外，得知道
+ * 两者之和），以及**卡片的左右缘**（决定两个角落浮层到底该不该让）。
+ *
+ * 为什么还要报左右缘：坞是底部居中的 760 卡片，视口一宽它就只占中间一段。1440 下
+ * 缩放条在 `1256..1368`、卡片在 `340..1100`——两者根本不接触，缩放条不该被抬起来。
+ * 只报"高度"就会让宽屏也悬在半空，那正是上一版留下的毛病。
  *
  * `inline`（欢迎页）不报：那一屏的坞在文档流里、不在画布上压着，画布也不存在。
  */
 const card = ref<HTMLElement | null>(null);
 const cardHeight = ref(0);
+const cardBox = ref<{ left: number; right: number } | null>(null);
 let cardObserver: ResizeObserver | null = null;
 
 function measureCard(): void {
@@ -1085,15 +1101,23 @@ function measureCard(): void {
   // `offsetHeight` 而不是 `getBoundingClientRect().height`：后者含 `translate-y-2`
   // 的位移（淡出那 300ms 里会虚高 8px），这里要的是布局高度。
   cardHeight.value = el.offsetHeight;
+  const rect = el.getBoundingClientRect();
+  cardBox.value = { left: rect.left, right: rect.right };
 }
 
 watch(
-  [cardHeight, faded, () => props.inline],
+  [cardHeight, cardBox, faded, () => props.inline],
   () => {
     // 淡出之后卡片`opacity-0 pointer-events-none`，虽然还占着布局，但**看不见**——
-    // 这时候不该再让缩放条为它让位，否则右下角会一直空着一块。
+    // 这时候不该再让角落浮层为它让位，否则右下角会一直空着一块。
     const visible = !props.inline && !faded.value;
-    emit('lift', visible ? cardHeight.value + 16 : 0);
+    const box = cardBox.value;
+    // 量不到左右缘（jsdom 里全是 0）时退化成"不报横向"，让消费方按"不相交"处理。
+    if (!visible || !box || box.right <= box.left) {
+      emit('dock', null);
+      return;
+    }
+    emit('dock', { clearance: cardHeight.value + 16, left: box.left, right: box.right });
   },
   { immediate: true },
 );

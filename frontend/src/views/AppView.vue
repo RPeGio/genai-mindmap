@@ -20,6 +20,7 @@ import SettingsPanel from '../components/SettingsPanel.vue';
 import SourceContextDrawer from '../components/SourceContextDrawer.vue';
 import StructureCheck from '../components/StructureCheck.vue';
 import ToastStack, { type ToastItem } from '../components/ToastStack.vue';
+import type { DockMetrics } from '../components/dock-clearance';
 import { SOURCE_LABELS } from '../sources/input';
 import { ApiError, clearAliases as clearAllAliasesRequest, deleteAlias as deleteAliasRequest, deleteLibrarySource, exportFilename, exportLabel, exportMindMap, getHealth, listAliases, listLibrary, readLibrarySource, type ExportFormat } from '../api/client';
 import type { AliasEntry, LibraryEntry, LibrarySource } from '../api/types';
@@ -1181,20 +1182,32 @@ function toggleSide(): void {
  * 直接把右抽屉那份位移也占上——工具条让位与缩放让位是同一件事。
  */
 /**
- * 坞（`ChatDock`）这一刻占了画布底下多高，单位 px。由坞自己量完报上来（`@lift`）。
+ * 坞（`ChatDock`）这一刻在屏幕上占了哪一块，由坞自己量完报上来（`@dock`）。
  *
- * 它只喂给右下角的缩放条（`.app-zoom` 的 `bottom`）。坞是**底对齐往上长**的：
- * 材料行一出现、状态行一展开、窄屏一换行，它就变高；而缩放条固定在 `bottom: 8px`，
- * 两者在右下角必然打架——窄屏截图里 `[- 86% +]` 只露出一小截，就是被卡片压住了。
+ * ## 为什么不是"坞有多高"
  *
- * 不做成"猜一个高度"：卡片的实际高度取决于内容（材料芯片、提示、选项浮层），
- * 写死任何一个数字都会在别的状态下错。
+ * 坞是**底部居中**的 760 卡片：1440 宽时它只占 `340..1100`，右下角缩放条在
+ * `1256..1368`——两块在屏幕上不相交，缩放条**不该**被抬。而窄屏（1028）下卡片铺到
+ * `134..894`、缩放条落在 `844..956`，两块真的叠在一起，不抬就被盖住。
+ *
+ * 只报高度（上一版的做法）只能让消费方"无条件抬"，于是宽屏下缩放条与提示条悬在
+ * 画布中段、底下空着一大片。所以这里报的是**卡片的左右缘 + 让位量**，由两处角落浮层
+ * 各自量自己的位置、判"撞没撞上"（见 `components/dock-clearance.ts`）。
+ *
+ * 不做成"猜一个高度"：卡片的实际高度取决于内容（材料芯片、提示、选项浮层），写死
+ * 任何一个数字都会在别的状态下错。
  */
-const composerLift = ref(0);
+const dockMetrics = ref<DockMetrics | null>(null);
 
-/** 坞报上来的高度：只在工作页的坞上接（欢迎页是 `inline`，自己报 0）。 */
-function onComposerLift(px: number): void {
-  composerLift.value = Math.max(0, Math.round(px));
+/** 坞报上来的位置：只在工作页的坞上接（欢迎页是 `inline`，自己报 `null`）。 */
+function onDock(metrics: DockMetrics | null): void {
+  dockMetrics.value = metrics
+    ? {
+      clearance: Math.max(0, Math.round(metrics.clearance)),
+      left: Math.round(metrics.left),
+      right: Math.round(metrics.right),
+    }
+    : null;
 }
 
 const canvasShift = computed(() => {
@@ -1207,7 +1220,6 @@ const canvasShift = computed(() => {
   return {
     '--composer-shift': shift,
     '--drawer-shift': drawer,
-    '--composer-lift': `${composerLift.value}px`,
   };
 });
 
@@ -1621,7 +1633,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
       <section class="relative min-w-0 flex-1" :style="canvasShift">
         <!-- 画布工具（撤销/重做、视档、朝向、缩放）全在 `MindMapCanvas` 里：
              它们改的都是画布自己的取景与结构，放在画布外面就得往回传事件。 -->
-        <MindMapCanvas @toggle-side="toggleSide" />
+        <MindMapCanvas :dock="dockMetrics" @toggle-side="toggleSide" />
 
         <!--
           选中节点旁浮出的工具条（`[改][展开][删][色]`）。它读画布 DOM 定位，
@@ -1633,7 +1645,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
           底部对话框。**生成中**收成一条细进度、**生成完**淡出，只剩画布 + 悬浮球；
           失败 / 有草稿 / 画布还空着时留着（判据在 `ChatDock.shouldKeep`）。
         -->
-        <ChatDock ref="dock" @detail="openAgentDetail" @submit="onIntentSubmitted" @lift="onComposerLift" />
+        <ChatDock ref="dock" @detail="openAgentDetail" @submit="onIntentSubmitted" @dock="onDock" />
 
         <!-- 右下角悬浮球：未读角标 + 消息时间线（生成完对话框消失之后的信息出口）。
              `@compose` 把对话框叫回来——那是淡出之后"再说一句"的入口。 -->
@@ -2237,7 +2249,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
     -->
     <ToastStack
       :items="notices"
-      :lift="composerLift"
+      :dock="dockMetrics"
       :inset="historyOpen ? 'var(--history-drawer-width)' : '0px'"
       @action="runNoticeAction"
     />

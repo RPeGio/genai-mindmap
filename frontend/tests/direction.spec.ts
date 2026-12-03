@@ -23,9 +23,20 @@ describe('directionOf', () => {
     expect(directionOf({ ...base(), layout: 'tree', theme: { direction: 'both' } })).toBe('both');
   });
 
-  it('纵向布局优先于 theme.direction', () => {
-    // 纵向时 direction 不参与排版，存着 left 也不该读成"向左"。
-    expect(directionOf({ ...base(), layout: 'vertical', theme: { direction: 'left' } })).toBe('down');
+  it('纵向布局读成向下（旧记录只有 layout，没有 direction）', () => {
+    // 那时 `down` 只由 `layout` 表达，`direction` 被归一成 right。旧记录必须照旧读对。
+    expect(directionOf({ ...base(), layout: 'vertical' })).toBe('down');
+    expect(directionOf({ ...base(), layout: 'vertical', theme: { direction: 'right' } })).toBe('down');
+  });
+
+  it('manual + direction=down 读成向下（拖过节点的纵向图）', () => {
+    // 这条是"拖一下就变回向右"那个 bug 的判据：`layout` 被 `manual` 占走之后，
+    // 方向只剩 `theme.direction` 一个来源，它必须还在。
+    expect(directionOf({ ...base(), layout: 'manual', theme: { direction: 'down' } })).toBe('down');
+  });
+
+  it('manual 没有 direction 时退回向右（旧的手动图没有这个字段）', () => {
+    expect(directionOf({ ...base(), layout: 'manual' })).toBe('right');
   });
 });
 
@@ -37,10 +48,19 @@ describe('withDirection', () => {
     expect(next.theme?.direction).toBe('right');
   });
 
-  it('向下写成 vertical，同时把 direction 归到 right', () => {
+  it('向下同时写进 layout=vertical 与 direction=down', () => {
+    // `direction` 那份不是冗余：`layout` 会在用户拖节点时让给 `manual`，那时方向
+    // 只剩 `direction`。两份都写，才拖得动又不丢方向。
     const next = withDirection({ ...base(), theme: { direction: 'left' } }, 'down');
     expect(next.layout).toBe('vertical');
-    expect(next.theme?.direction).toBe('right');
+    expect(next.theme?.direction).toBe('down');
+  });
+
+  it('manual 图换方向：只改 direction，layout 仍是 manual（坐标的准入门）', () => {
+    // 改 `layout` 会让下一次保存 422（非 manual 不许带 pos），所以这一档只能写 theme。
+    const next = withDirection({ ...base(), layout: 'manual' }, 'left');
+    expect(next.layout).toBe('manual');
+    expect(next.theme?.direction).toBe('left');
   });
 
   it('不改入参：撤销栈拿的是旧快照', () => {

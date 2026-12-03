@@ -7715,7 +7715,8 @@
             "enum": [
               "right",
               "left",
-              "both"
+              "both",
+              "down"
             ],
             "title": "Direction",
             "default": "right"

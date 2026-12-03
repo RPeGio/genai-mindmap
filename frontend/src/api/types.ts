@@ -460,12 +460,20 @@ export interface MindEdge {
 /** 与 `backend/app/contracts/mindmap.py::LayoutKind` 一致。 */
 export type LayoutKind = 'tree' | 'vertical' | 'logic' | 'timeline' | 'fishbone' | 'manual';
 
-/** 与后端 `Theme` 一致。`direction` 只描述横向布局朝哪边。 */
+/**
+ * 与后端 `Theme` 一致。
+ *
+ * `direction` 是**树往哪边长**，四档与界面上那个四选一控件一一对应。它与 `layout`
+ * 有分工：`layout` 管排布引擎（tree / vertical / manual / …），`direction` 管方向。
+ * `down` 在两处是冗余的（`layout == 'vertical'` 也读作 down），但 `layout == 'manual'`
+ * 时只有这里说得出方向——那一档正是"拖了一个节点，整张图变回向右"那个 bug 的修复：
+ * `layout` 被 `manual` 占走之后，方向不能再跟着一起丢。
+ */
 export interface MindMapTheme {
   preset?: 'default' | 'slate' | 'forest' | 'sunset' | 'mono';
   accent?: string | null;
   font?: 'system' | 'serif' | 'mono';
-  direction?: 'right' | 'left' | 'both';
+  direction?: 'right' | 'left' | 'both' | 'down';
 }
 
 /** 与后端 `NodeStyle` 一致。界面不渲染，原样透传。 */
