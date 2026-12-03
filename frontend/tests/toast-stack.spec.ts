@@ -122,4 +122,43 @@ describe('ToastStack', () => {
     expect(style).not.toContain('--color-danger');
     expect(style).not.toContain('--color-ok');
   });
+
+  /**
+   * 位置不能再钉死在 `bottom-4`：组合器是底部居中的一张卡片，窄屏下两者在水平与
+   * 垂直方向都重叠，提示会整条盖住卡片最下面那行开关（真机截图里「深度思考 /
+   * 智能搜索 / 检查与建议」只剩上半截）。组件自己量不出卡片多高——所以高度由
+   * `ChatDock` 量、经 `AppView` 传进来，这里只钉"传进来之后真的被用上了"。
+   *
+   * 具体的 `calc(1rem + ... + 12px)` 落在 scoped `<style>` 里（jsdom 不算样式），
+   * 这里能判的是那个变量被写上了内联样式、且没给时不会写成一个非法值。
+   */
+  it('把组合器高度写进 --toast-lift；不给就退化成 0px', () => {
+    const lifted = mount(ToastStack, { props: { items: [item()], lift: 170 } });
+    expect(lifted.get('[aria-live="polite"]').attributes('style')).toContain('--toast-lift: 170px');
+
+    const plain = mount(ToastStack, { props: { items: [item()] } });
+    expect(plain.get('[aria-live="polite"]').attributes('style')).toContain('--toast-lift: 0px');
+    // 锚点类还在（窄屏边距那条 `max-[899px]:right-3` 依赖同一串类名）。
+    expect(plain.get('[aria-live="polite"]').attributes('class')).toContain('toast-stack');
+  });
+
+  /**
+   * 左抽屉是铺满高度的覆盖层，左下角那列提示正好落在它下半截：1028 宽实测提示
+   * `{l:16, r:376}`、抽屉 `{l:0, r:320}`——「本机空间 0 / 3.5 M」与「管理」被压住。
+   * 所以抽屉开着时父层传一个 `inset`，组件把它写成 `--toast-inset`，由 scoped 样式
+   * 加到 `left` 上（窄屏那一档在 CSS 里忽略它——抽屉是全屏宽，右移等于推到屏幕外）。
+   *
+   * 这里只钉"值被原样写进内联样式"：`calc(1rem + var(--toast-inset))` 那半段在
+   * scoped `<style>` 里，jsdom 不算样式。
+   */
+  it('把左抽屉宽度写进 --toast-inset；不给就退化成 0px', () => {
+    const shifted = mount(ToastStack, {
+      props: { items: [item()], inset: 'var(--history-drawer-width)' },
+    });
+    const style = shifted.get('[aria-live="polite"]').attributes('style') ?? '';
+    expect(style).toContain('--toast-inset: var(--history-drawer-width)');
+
+    const plain = mount(ToastStack, { props: { items: [item()] } });
+    expect(plain.get('[aria-live="polite"]').attributes('style')).toContain('--toast-inset: 0px');
+  });
 });

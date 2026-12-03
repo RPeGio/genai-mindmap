@@ -47,7 +47,35 @@ export interface ToastItem {
 <script setup lang="ts">
 import { computed } from 'vue';
 
-const props = defineProps<{ items: ToastItem[] }>();
+const props = defineProps<{
+  items: ToastItem[];
+  /**
+   * 底部组合器占掉的高度（px）。容器自己被抬这么高。
+   *
+   * **为什么需要这个数**：这条提示锚在左下角，而组合器是**底部居中的一张卡片**。
+   * 窄屏（1028 宽）下卡片从 x=134 铺到 x=894，提示从 x=16 铺到 x=376——两者在
+   * 水平方向就重叠；垂直方向又都贴底，于是提示整块盖住了卡片最下面那一行开关
+   * （「深度思考 / 智能搜索 / 检查与建议」）。真机截图里那一行只剩上半截。
+   *
+   * 写死一个"再往上让 170px"不能修：卡片高度取决于材料芯片、状态行、提示行，
+   * 任何一个状态变了就错。所以由 `ChatDock` 量出真实高度、经 `AppView` 传进来，
+   * 与右下角缩放条用的是同一份数（`--composer-lift`）。
+   */
+  lift?: number;
+  /**
+   * 左侧被抽屉占掉的宽度（CSS 长度，如 `var(--history-drawer-width)`）。
+   *
+   * 左抽屉是**铺满高度的覆盖层**（`inset: 0 auto 0 0`），左下角那列提示正好落在它
+   * 下半截上：1028 宽实测提示 `{l:16, r:376}`、抽屉 `{l:0, r:320}`——「本机空间
+   * 0 / 3.5 M」与右侧那个「管理」被压住（真机截图里只剩上半截）。所以抽屉开着时
+   * 整列右移一个抽屉宽。
+   *
+   * 窄屏（`<899px`）抽屉是整页宽（`width: 100%`），右移等于把提示推出屏幕，那一档
+   * 在 CSS 里忽略这个值：屏幕上本来就没有"没被盖住的地方"，提示浮在最上层即可。
+   */
+  inset?: string;
+}>();
+
 
 /**
  * 动作按钮点下去之后**由父层执行 `run()`、再撤下这条**（父层持有 `run` 和计时器）。
@@ -89,12 +117,21 @@ function toneOf(item: ToastItem): { bar: string; text: string } {
 
     窄屏（`max-[899px]`）把边距收到 12px：390 宽的屏幕上 16px 边距会把可用宽度压到
     358，360 的上限就永远够不到了。
+
+    `bottom` 跟着组合器的高度走（`--toast-lift`，由 `lift` 写进内联样式）：坞是底
+    对齐往上长的，提示若死钉在 `bottom-4`，窄屏下会被压在卡片底下——真机截图里
+    「深度思考 / 智能搜索 / 检查与建议」那一行被整条提示盖住了下半截。多留的 12px
+    在 CSS 里加（`bottom: calc(1rem + var(--toast-lift) + 12px)`），这样窄屏换 12px
+    边距时也只改那一处。
+     `left` 同理：左抽屉开着时整列右移一个抽屉宽（`--toast-inset`，由父层传），
+     否则提示压在抽屉下半截的「本机空间」那一行上。
   -->
   <TransitionGroup
     tag="div"
     name="toast"
     aria-live="polite"
-    class="pointer-events-none fixed bottom-4 left-4 right-4 z-(--z-toast) flex max-w-[min(360px,calc(100%-2rem))] flex-col-reverse gap-2 max-[899px]:bottom-3 max-[899px]:left-3 max-[899px]:right-3"
+    :style="{ '--toast-lift': `${props.lift ?? 0}px`, '--toast-inset': props.inset ?? '0px' }"
+    class="toast-stack pointer-events-none fixed right-4 z-(--z-toast) flex max-w-[min(360px,calc(100%-2rem))] flex-col-reverse gap-2 max-[899px]:right-3"
   >
     <div
       v-for="item in ordered"
@@ -122,6 +159,51 @@ function toneOf(item: ToastItem): { bar: string; text: string } {
   `styles/*.css`（那些文件按"哪一屏"分，而这条提示不属于任何一屏）。
 -->
 <style scoped>
+/*
+  底部锚点：正常 16px 边距，窄屏 12px；再抬过组合器的实际高度（`--toast-lift`），
+  外加 12px 间隙。`bottom` 不写在原子类里是因为它要把两个变长量加在一起，
+  Tailwind 的任意值做不到跨断点改其中一项（见模板注释）。
+
+  `left` 同理：左抽屉开着时它铺满左半边，整列要右移一个抽屉宽（`--toast-inset`）。
+*/
+.toast-stack {
+  left: calc(1rem + var(--toast-inset, 0px));
+  bottom: calc(1rem + var(--toast-lift, 0px) + 12px);
+  transition:
+    bottom 200ms ease,
+    left 200ms ease;
+}
+
+@media (max-width: 899px) {
+  .toast-stack {
+    /* 抽屉在这一档是整页宽（`.app-drawer.app-drawer--left { width: 100% }`），
+       右移会把提示推出屏幕，所以这里把 `--toast-inset` 的结果丢掉。 */
+    left: 0.75rem;
+    bottom: calc(0.75rem + var(--toast-lift, 0px) + 12px);
+  }
+}
+
+/*
+  再窄一档（手机竖屏）：缩放条 `[- 97% +]` 从右边跑过来了，水平方向与提示条撞在
+  一起（390 宽实测：提示 12..370、缩放条 214..326）。缩放条在提示条**下面**，
+  z-index 更低，于是被整条盖住 6 秒。这里是同一个思路：把它让开的距离也算进
+  底部偏移里（缩放条 36px 高 + 8px 间隙 + 12px 留白）。
+
+  断点取 559px：`right: 64px + 缩放条 108px` → 缩放条左缘 = `vw - 172`，与提示条
+  右缘 376 相撞发生在 vw < 548；559 留了一点余量。
+*/
+@media (max-width: 559px) {
+  .toast-stack {
+    bottom: calc(0.75rem + var(--toast-lift, 0px) + 56px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast-stack {
+    transition: none;
+  }
+}
+
 /* 入场：从下方 8px 滑上来 + 淡入。 */
 .toast-enter-from {
   opacity: 0;

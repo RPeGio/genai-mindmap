@@ -2225,8 +2225,22 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
       390 宽时画布工具条从 x=8 铺到 x=332，居中的提示条会压在它上面（实测遮住九颗里
       的七颗），于是曾给它加过"窄屏落在工具行下方 92px"的补丁。左下角是空的：工具条
       在顶部、组合器在底部居中，这一角谁都不占。
+
+      `:lift` 是组合器的实际高度（右下角缩放条用同一份数）：左下角"没人占"这句话在
+      窄屏下不成立——1028 宽时卡片从 x=134 铺到 x=894，提示从 x=16 铺到 x=376，两者
+      水平重叠，于是提示整条压在卡片最下面那行开关上（真机截图里「深度思考 / 智能
+      搜索 / 检查与建议」只剩上半截）。
+
+      `:inset` 是左抽屉的宽度：抽屉铺满高度的覆盖层，提示又正好落在它下半截
+      （1028 宽实测提示 16..376、抽屉 0..320，「本机空间 0 / 3.5 M」被压住），
+      所以抽屉开着时整列右移一格。窄屏那档抽屉是全屏宽，组件里会忽略这个值。
     -->
-    <ToastStack :items="notices" @action="runNoticeAction" />
+    <ToastStack
+      :items="notices"
+      :lift="composerLift"
+      :inset="historyOpen ? 'var(--history-drawer-width)' : '0px'"
+      @action="runNoticeAction"
+    />
 
     <!--
       引用原文抽屉：点引用 → 看那句 → 看上下文（定位到 `start/end` 并高亮）。
