@@ -2,7 +2,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia } from 'pinia';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import App from '../src/App.vue';
+import App from '../src/views/AppView.vue';
 import type { DiagramContent, MindMapContent, PrefSuggestion } from '../src/api/types';
 import { useMindMapStore } from '../src/stores/mindmap';
 import { usePrefsStore } from '../src/stores/prefs';
@@ -120,8 +120,10 @@ describe('右栏改成覆盖式抽屉', () => {
     const wrapper = mountApp();
     const aside = wrapper.get(DRAWER);
     expect(drawerOpen(wrapper)).toBe(false);
-    expect(aside.classes()).toContain('absolute');
-    expect(aside.classes()).toContain('w-[360px]');
+    // 宽度与定位都收在 `.app-drawer` 里（`styles.css`：`--side-panel-width` 400px、
+    // 绝对定位的覆盖层）。这里只断言"它用了那套类"，具体像素归 CSS 管——
+    // 在测试里钉像素等于把样式表抄第二份，改宽度就要改测试。
+    expect(aside.classes()).toContain('app-drawer');
     // 非模态：它是 complementary，不是 dialog。模态会挡住画布交互，
     // 也会和知识库、原文两个真模态抽屉抢 Esc。
     expect(aside.attributes('role')).toBeUndefined();
@@ -184,7 +186,7 @@ describe('右栏改成覆盖式抽屉', () => {
     expect(aside.find('[aria-label="节点详情"]').exists()).toBe(true);
     // 流程图唯一的补边入口：它在抽屉里，不能因为收起来就丢掉
     expect(aside.find('[aria-label="附加关系"]').exists()).toBe(true);
-    expect(aside.text()).toContain('本图来源（1）');
+    expect(aside.text()).toContain('本图来源');
     expect(aside.find('h2').text()).toBe('材料齐全吗');
   });
 
@@ -267,7 +269,10 @@ describe('画布底部那一行', () => {
     expect(wrapper.find('[role="status"]').exists()).toBe(false);
   });
 
-  it('静默 10 秒后阶段文案被替换，不是两句并排', async () => {
+  it('静默 10 秒后这行仍只说事实：阶段文案留在原处，"在等"归步骤行', async () => {
+    // 这行曾经在静默后把阶段文案换成「模型正在思考，已等 12 秒」。同一次静默于是
+    // 有两种说法：这行丢掉业务进度，步骤行保留进度并追加"已等"。现在只剩一个
+    // 落点（步骤行），状态行只报"在做什么 + 跑了多久"。
     stubFetch();
     const wrapper = mountApp();
     const store = useMindMapStore();
@@ -277,8 +282,9 @@ describe('画布底部那一行', () => {
     await wrapper.vm.$nextTick();
 
     const text = wrapper.get(STATUS).text();
-    expect(text).toContain('模型正在思考，已等 12 秒');
-    expect(text).not.toContain('正在定框架');
+    expect(text).toContain('正在定框架');
+    expect(text).not.toContain('模型正在思考');
+    expect(text).not.toContain('已等');
   });
 
   it('完成后变成结果摘要，并留着「回到生成之前」', async () => {

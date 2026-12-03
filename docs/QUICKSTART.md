@@ -32,8 +32,8 @@ PostgreSQL 是三个里最容易被跳过的一个：它以前是 SQLite（一�
 迁到 PG 之后"起服务"多了一个前置。`start-dev.bat` 会替你把库和表都建好，
 但**装 PG 这一步替不了**。
 
-装完 PG 之后，口令如果不是默认的 `postgres`，第 4 步要传 `MINDMAP_PG_DSN`
-（见那一步的说明）。
+装完 PG 之后，如果你的实例不是"官方安装包默认口令 + 5432"，第 4 步要传
+`MINDMAP_PG_DSN`（见那一步的说明）。脚本会自己探测本机在跑的 PG，撞不上才要你指定。
 
 **不想装 PG** 也可以：`docker compose up` 那条路见第 6 节（**未在本机验证**，
 理由写在那一节）。
@@ -100,11 +100,17 @@ backend\scripts\start-dev.bat
 它依次做五件事，**每一件都幂等**（跑第二遍不会坏）：
 
 1. 找 Python（`backend\.venv` 优先，退回到 PATH）
-2. 找 `psql`（PATH 优先，退回到 `C:\Program Files\PostgreSQL\*\bin`——Windows
-   安装包默认不把 bin 加进 PATH，这是最常见的"装了我以为有"）
-3. 定连接串：环境变量 `MINDMAP_PG_DSN` > `backend\.env` > 内置本地约定
-4. **库里没有 `mindmaps` 就建一个**。**表不在这建**——见下一小节
-5. 没有 `backend\.env` 就从 `backend\.env.example` 拷一份，**然后起后端和前端**
+2. 定连接串：环境变量 `MINDMAP_PG_DSN` > `backend\.env` > **自动探测**
+   （挨个试连本机正在跑的 PG）> 内置本地约定
+3. **库里没有 `mindmaps` 就建一个**。**表不在这建**——见下一小节
+4. 没有 `backend\.env` 就从 `backend\.env.example` 拷一份
+5. **起后端，等 `/api/health` 真的返回 200，然后起前端**
+
+第 2、3 步**不需要 `psql`**：探测与建库都走 `psycopg`（Python 驱动），所以
+"装了 PG 但 bin 没进 PATH"不再是一个会让启动失败的前提——Windows 安装包默认就是
+那样。口令也不是写死的：脚本只试几组公开约定（官方安装包的默认口令、本机惯用端口
+的 trust），撞不上会**逐个打印每个候选的失败原因**并请你用 `MINDMAP_PG_DSN` 指定，
+而不是把所有情况都说成"服务没起"。
 
 **怎么知道这步过了**：脚本自己会等 `/api/health` 真的返回 200，并打印
 `后端已就绪（等了 N 秒）`，最后打一张表：
@@ -140,7 +146,7 @@ EXISTS` + `ADD COLUMN IF NOT EXISTS`，都是服务端原子判据），多 work
 
 | 你想的理由 | 实际 |
 |---|---|
-| "后端起来之前，总得有人先把表建好" | 起后端之前脚本只做两件事：psql 探测、建库。**两者都不读表**。没有"表还没建"的时间窗 |
+| "后端起来之前，总得有人先把表建好" | 起后端之前脚本只做两件事：探库、建库。**两者都不读表**。没有"表还没建"的时间窗 |
 | "手工跑一次更快" | 更慢。那条命令是另起一个 python 进程，实测 **20.4 秒**，其中约 20 秒在等它自己打开的连接池关不掉（`couldn't stop thread 'mindmap-worker-N' within 5.0 seconds` ×4）。真正的 DDL 是零点几秒 |
 | "我想把表更新到新版本" | 重启后端就是。加列写在 `app/db/schema.py` 的终态清单里，每次启动补齐 |
 
@@ -236,9 +242,9 @@ docker compose up -d --build
 
 | 现象 | 十有八九是 |
 |---|---|
-| `找不到 PostgreSQL 客户端 psql.exe` | PG 没装，或装在非标准目录。装完重跑第 4 步 |
-| `连不上 PostgreSQL 127.0.0.1:5432` | 服务没起（Windows 服务里找 `postgresql-x64-16`），或口令不是默认值 |
-| `建库失败` | 当前角色没有 CREATEDB 权限。用超级用户 `createdb -U postgres mindmaps` 手工建一次，然后重跑 |
+| `没找到能连的 PostgreSQL` | 本机没有 PG 在跑，或者它在非默认端口/口令上。装一个，或按上一行末尾列出过的候选失败原因设 `MINDMAP_PG_DSN` |
+| `连不上 PostgreSQL 127.0.0.1:5432`／`:55433` | 服务没起（Windows 服务里找 `postgresql-x64-*`），或口令不是它试的那几个约定值 |
+| `建库失败` | 当前角色没有 CREATEDB 权限。用超级用户手工建一次（`psql -U postgres -c "CREATE DATABASE mindmaps"`），然后重跑 |
 | 后端窗口报 `ModuleNotFoundError` | 装依赖时用的 python 与运行时不是同一个（`.venv` 与 PATH 上的 python 混了） |
 | 前端打得开，每个接口 502 | 后端没起来。看 `backend` 那个窗口的第一条报错 |
 | 生成报"没配置模型密钥" | 这是**可读的报错**不是故障：`MINDMAP_LLM_MODE` 不是 demo 而密钥是空的 |

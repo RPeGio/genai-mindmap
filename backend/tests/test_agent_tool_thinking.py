@@ -9,7 +9,8 @@
 
   1. **没人看就不变**：没有消费者时这条出口必须与加流式之前逐字节一致（请求体
      没有 `stream` 键、照样收整包）。这是"别为了一个预览改掉所有直接调用方"。
-  2. **有人看才切流式**：`reasoning` 逐帧转进 sink，正文与工具调用都不受影响。
+  2. **有人看才切流式**：`reasoning` 逐帧转进 sink，正文与工具调用都不受影响；
+     模型这一轮没有出过 `reasoning` 时，正文也转（关掉思考强度的模型只有正文）。
   3. **分片拼装**：`delta.tool_calls` 是按片发的（首片带 id 与函数名，后续片
      只有 arguments 的一段），拼错时坏的不是形状而是**参数内容**。
   4. **兜底**：服务端不认 `stream` 直接回整包 JSON、流里没有可用帧、分片缺 id
@@ -204,6 +205,84 @@ class ConsumerTest(unittest.TestCase):
 
         self.assertEqual(calls, ["第一"])
         self.assertEqual(len(completion.tool_calls), 1)
+
+
+class ContentWithoutReasoningTest(unittest.TestCase):
+    """模型这一轮不出 `reasoning` 时（关掉思考强度的那一档），正文也转进 sink。
+
+    判据是"这次请求有没有出过 reasoning"，不是配置里的档位：出过之后正文就是
+    答案，不再转。
+    """
+
+    def _stream(self, frames: list[dict]) -> tuple[list[str], Any]:
+        seen: list[str] = []
+
+        async def sink(text: str) -> None:
+            seen.append(text)
+
+        recorder = _Recorder([httpx.Response(200, content=_sse(frames))])
+        with patch.dict(os.environ, BASE_ENV), patch.object(
+                provider_module.httpx, "AsyncClient", _client(recorder)):
+            completion = _call_complete_tools(sink)
+        return seen, completion
+
+    def test_content_reaches_the_sink_when_the_model_never_reasons(self):
+        seen, completion = self._stream([
+            {"delta": {"content": "我先查一下"}},
+            {"delta": {"content": "相关资料。"}},
+            {"delta": {"tool_calls": [{"index": 0, "id": "c-1",
+                                       "function": {"name": "think", "arguments": "{}"}}]},
+             "finish_reason": "tool_calls"},
+        ])
+
+        self.assertEqual(seen, ["我先查一下", "相关资料。"])
+        # 转给 sink 之外，正文照旧完整拼进 message
+        self.assertEqual(completion.message["content"], "我先查一下相关资料。")
+
+    def test_content_is_not_forwarded_once_reasoning_has_appeared(self):
+        seen, _ = self._stream([
+            {"delta": {"reasoning": "想一想"}},
+            {"delta": {"content": "这是答案"}},
+        ])
+
+        self.assertEqual(seen, ["想一想"])
+
+    def test_content_before_reasoning_is_forwarded_until_reasoning_starts(self):
+        seen, _ = self._stream([
+            {"delta": {"content": "先说一句"}},
+            {"delta": {"reasoning": "再想一想"}},
+            {"delta": {"content": "后面这句不转"}},
+        ])
+
+        self.assertEqual(seen, ["先说一句", "再想一想"])
+
+    def test_whitespace_only_content_is_not_forwarded(self):
+        seen, _ = self._stream([{"delta": {"content": " \n\n"}}])
+
+        self.assertEqual(seen, [])
+
+    def test_the_run_carries_the_content_in_thinking_frames(self):
+        """端到端：模型只说话、不调工具，页面上看到的是这句话在动。"""
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, content=_sse([
+                {"delta": {"content": "这次不调工具"}},
+                {"finish_reason": "stop"},
+            ]))
+
+        request = AgentRunRequest(
+            goal=TOPIC, intent="create",
+            budget=RunBudget(max_model_calls=1, max_tool_calls=1))
+
+        async def drain():
+            return [event async for event in run(
+                request, provider=provider_module.default_provider())]
+
+        with patch.dict(os.environ, BASE_ENV), patch.object(
+                provider_module.httpx, "AsyncClient", _client(handler)):
+            events = _run_with_timeout(drain())
+
+        thinking = [event for event in events if isinstance(event, ThinkingEvent)]
+        self.assertEqual([frame.text for frame in thinking], ["这次不调工具"])
 
 
 class ToolCallAssemblyTest(unittest.TestCase):

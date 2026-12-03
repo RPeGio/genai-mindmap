@@ -46,12 +46,35 @@ const onlySelected = ref(false);
 const selectedId = computed(() => mindmap.selectedId);
 const mapId = computed(() => mindmap.mapId);
 
-async function toggleOpen(): Promise<void> {
-  open.value = !open.value;
-  if (open.value) await store.load(mapId.value);
+/**
+ * 本机导图（游客/离线保存的那张）：id 以 `local-` 开头，服务端没有它的改动记录。
+ *
+ * 用户反馈：拿本机 id 去读账本，三条请求全 404，界面上就是「导图不存在」。
+ * 本机图与"未保存"都不该发请求，但要说的话不同：未保存是"从第一次保存开始记"，
+ * 本机图是"过程记录只在线上导图上"。
+ */
+const isLocalMap = computed(() => mapId.value?.startsWith('local-') === true);
+
+/** 这一块在这张图上没有服务端数据可读：未保存与本机图都算。 */
+const noServerData = computed(() => !mapId.value || isLocalMap.value);
+
+/**
+ * `<details>` 的原生开合 → 组件状态。
+ *
+ * 数据只在**真展开**时才读（`store.load`）：抽屉常驻，一挂载就问后端等于每次开页面
+ * 都多三个请求。"收起时不发请求"这条判断原来写在按钮的 `toggleOpen` 里，换成
+ * `<details>` 之后必须挂在 `toggle` 上，否则它会随着外壳一起丢掉。
+ */
+async function syncOpen(event: Event): Promise<void> {
+  const next = (event.target as HTMLDetailsElement).open;
+  if (next === open.value) return;
+  open.value = next;
+  // 本机图不发请求：拿 `local-` id 去读只会换回 404「导图不存在」。
+  if (next && !noServerData.value) await store.load(mapId.value);
 }
 
 function reload(): void {
+  if (noServerData.value) return;
   void store.load(mapId.value);
 }
 
@@ -63,7 +86,7 @@ function reload(): void {
  */
 watch(mapId, id => {
   if (id === store.mapId) return;
-  if (open.value && id) {
+  if (open.value && id && !isLocalMap.value) {
     void store.load(id);
     return;
   }
@@ -122,35 +145,39 @@ function hasChildren(count: number): boolean {
 </script>
 
 <template>
-  <section class="text-xs" aria-label="改动记录">
-    <button
-      type="button"
-      data-test="edit-ledger-toggle"
-      class="flex w-full items-start justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-left"
-      :aria-expanded="open"
-      @click="toggleOpen"
-    >
-      <span class="min-w-0 flex-1">
-        <span class="font-medium text-slate-600">改动记录</span>
-        <!--
-          摘要单独一行并截断。放在标题右边那一行里会长到两行——"模型给了 47 个节点 ·
-          图上 6 处改动 · 1 / 2 次生成一字未改"比标题本身长三倍，挤在一起时标题反而
-          被压成一个尾巴。全文在 `title` 里，鼠标放上去能读全。
-        -->
-        <span
-          v-if="store.headline"
-          data-test="edit-ledger-headline"
-          class="mt-0.5 block truncate text-[11px] text-slate-400"
-          :title="store.headline"
-        >· {{ store.headline }}</span>
-      </span>
-      <span class="shrink-0 text-[11px] text-slate-400">{{ open ? '收起' : '展开' }}</span>
-    </button>
+  <!--
+    外壳是样板 07 的 `.fold`：一块折叠 = 一行标题 + 三角。此前面板自己画一个
+    `bg-slate-50` 的描边按钮当标题，四块叠在抽屉底部时就是四条框套框的横条，
+    既不像折叠、又每块都比样板多占十几像素——用户说的"挤在底部没呼吸"就是这个。
+  -->
+  <details
+    class="fold"
+    aria-label="改动记录"
+    :open="open"
+    @toggle="syncOpen"
+  >
+    <summary data-test="edit-ledger-toggle">
+      <span>改动记录</span>
+      <!--
+        摘要跟在标题后面并截断。"模型给了 47 个节点 · 图上 6 处改动 · 1 / 2 次生成一字未改"
+        比标题本身长三倍，不截断会把整行撑成两行。全文在 `title` 里。
+      -->
+      <span
+        v-if="store.headline"
+        data-test="edit-ledger-headline"
+        class="fold-count min-w-0 truncate"
+        :title="store.headline"
+      >· {{ store.headline }}</span>
+    </summary>
 
-    <div v-show="open" class="mt-2 flex flex-col gap-2">
-      <!-- 还没保存过的图：没有 map_id，事件无从归属。说清"从哪一刻开始记"。 -->
-      <p v-if="!mapId" data-test="edit-ledger-unsaved" class="leading-relaxed text-slate-500">
-        这张图还没保存过。改动记录从第一次保存开始记——之前改的不会补记。
+    <div class="fold-body flex flex-col gap-2">
+      <!--
+        没有服务端记录的图：还没保存过（没有 map_id，事件无从归属）或本机导图
+        （`local-` id，记录只在线上图上）。两者都不发请求，但要说清各自的后果。
+      -->
+      <p v-if="noServerData" data-test="edit-ledger-unsaved" class="leading-relaxed text-ink-mute">
+        <template v-if="isLocalMap">本机导图的过程记录只在线上导图上。</template>
+        <template v-else>这张图还没保存过。改动记录从第一次保存开始记——之前改的不会补记。</template>
       </p>
 
       <template v-else>
@@ -274,5 +301,5 @@ function hasChildren(count: number): boolean {
         </template>
       </template>
     </div>
-  </section>
+  </details>
 </template>

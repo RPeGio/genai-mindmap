@@ -640,6 +640,19 @@ DETAIL_STAGE = "detail"
 # 文案由 `detail` 承载，这个标识只用于前端与日志。
 SECTION_SLICE_STAGE = "section_slice"
 
+# 整树生成里另外三段完整等待的 `stage` 帧标识：定一级分支（一次模型调用）、按支
+# 找证据、写整棵树的结构（实测最长的一段）。它们此前只有心跳——界面上分不清"在
+# 写"与"卡住"。帧形状与上面几个相同：开始一帧，结束一帧带数量。
+SKELETON_STAGE = "skeleton"
+BRANCH_RETRIEVAL_STAGE = "branch_retrieval"
+STRUCTURE_STAGE = "structure"
+
+# 入图那一对的 `stage` 标识。形状与上面几个同族（开始一帧、结束一帧带数量），但有
+# 两处刻意的不同：开始帧在五道闸**之后**发（闸拦下的那几种"没做"与加帧之前逐字节
+# 相同，一帧都不多）；结束帧的 `count` 是**实体数**，不是材料份数或块数——"3 份材料
+# 抽进 0 个实体"与"还没结束"必须分得开，所以那一帧是 `count=0` 而不是不带这个键。
+GRAPH_INGEST_STAGE = "graph_ingest"
+
 # 一条引文的上限。与 `SourceRef.quote` 的 `max_length=300` 同源（那边是硬边界）：
 # 模型偶尔会抄一整段，超过 300 时**截断**而不是整条丢掉——截断留下的是真原文，
 # 丢掉留下的是零引用。提示词里写的也是这个数（`SECTION_SLICE_REF_RULES`）。
@@ -2801,7 +2814,7 @@ def _walk_slots(
 
 
 async def _emit_grow(
-    ctx: RunContext,
+    ctx: "RunContext | None",
     seen: set[tuple[tuple[int, ...] | None, str]],
     path: tuple[int, ...] | None,
     label: str,
@@ -2817,8 +2830,10 @@ async def _emit_grow(
     被 `_keep_new_slots` 丢掉，预览里也不该出现两遍。
 
     通道为 None 时直接返回 —— 这条路上工具的行为必须与加生长事件之前逐字相同。
+    与 `_emit_stage` 一样接受 `ctx=None`：两处的判空只该有一种写法，各写一份迟早
+    有一处写反（`ctx.emit` 在 None 上会 AttributeError）。
     """
-    emit = ctx.emit
+    emit = ctx.emit if ctx is not None else None
     if emit is None:
         return
     key = (path, label)
@@ -2856,9 +2871,10 @@ async def _emit_stage(
     是过程，两者的界面表现必须不同。
 
     通道为 None 时**一次 await 都不多发**，与加这帧之前逐字相同：没有 SSE 消费者
-    的路径（直接调工具的用例、库内调用）不该因为界面需要而多出任何行为。
+    的路径（直接调工具的用例、库内调用）不该因为界面需要而多出任何行为。`ctx`
+    本身也可以是 None——直接调 `_ingest_external_graph` 的旧调用方就没有它。
     """
-    emit = ctx.emit
+    emit = ctx.emit if ctx is not None else None
     if emit is None:
         return
     payload: dict[str, Any] = {"type": "stage", "stage": stage, "detail": detail}
@@ -6695,6 +6711,16 @@ def _external_query(topic: str, short_sources: Sequence[Source]) -> str:
     return f"{base} {hint}".strip()
 
 
+def _search_stage_text(query: str) -> str:
+    """外部检索开始那一帧：带上这次拿去搜的词。
+
+    截断与抓取层同一条上限（`QUERY_MAX_CHARS`）——帧上写的是真拿去搜的那几个字，
+    不是截断之前的一整段。没有检索词时退回不带词的那句。
+    """
+    shown = (query or "").strip()[:external_knowledge.QUERY_MAX_CHARS]
+    return f"正在检索外部资料：{shown}" if shown else "正在检索外部资料…"
+
+
 def _external_source_names(sources: Sequence[Source]) -> str:
     """这批来源来自哪几个站，拼成"openalex、wikipedia"。
 
@@ -7445,8 +7471,9 @@ async def _intake(topic: str, ctx: RunContext) -> _Intake:
         # 检索期间界面上什么都不动，看起来像卡死（实测中位 4.3 秒、最坏 20 秒）。
         # 一帧"开始"、一帧"结束"，结束帧**一定带 count**（包括 0）：前端靠
         # "有没有这个字段"区分开始与结束，`0` 与"还没结束"必须分得开。
-        await _emit_stage(ctx, EXTERNAL_SEARCH_STAGE, "正在检索外部资料…")
-        external = await _external_sources(_external_query(topic, short_material), ctx)
+        query = _external_query(topic, short_material)
+        await _emit_stage(ctx, EXTERNAL_SEARCH_STAGE, _search_stage_text(query))
+        external = await _external_sources(query, ctx)
         await _emit_stage(
             ctx, EXTERNAL_SEARCH_STAGE, _external_stage_text(external),
             count=len(external.sources),
@@ -7455,7 +7482,7 @@ async def _intake(topic: str, ctx: RunContext) -> _Intake:
     # 只入"这次要用的"：`external` 为 None 说明这次没走检索（有材料或开关关着），
     # 那批材料与图这一档无关，一个字节都不该花在它上面。
     ingest_skip: list[str] = []
-    ingested = (await _ingest_external_graph(sources, skip_sink=ingest_skip)
+    ingested = (await _ingest_external_graph(sources, skip_sink=ingest_skip, ctx=ctx)
                 if external is not None else None)
     full_text_chars = sum(len((source.text or "").strip()) for source in sources)
     full_text = bool(sources) and 0 < full_text_chars <= FULL_TEXT_MATERIAL_CHARS
@@ -8951,14 +8978,55 @@ GRAPH_INGEST_CONCURRENCY = 3
 LLM 调用，并发越多越容易撞限流，而多等一轮比 429 之后全体重试便宜。"""
 
 
-def graph_ingest_enabled() -> bool:
-    """入图那一步是否启用（**默认 `False`**）。
+def graph_ingest_deploy_enabled() -> bool:
+    """**部署方这一半**：`MINDMAP_GRAPH_INGEST` 开着没有（默认关）。不读偏好。
 
-    默认关的理由与 `docs/GRAPH-OUTLINE.md` 那一档相反：那一档是"补一个缺口、不额外
-    花钱"，所以默认开；这一步要为每次生成多付十几秒与一万多 token，所以默认关，
-    由实测（`scripts/measure_graph_ingest.py` 的 A/B）决定要不要翻。
+    单独暴露它是因为界面上要说得清"点了有没有用"：偏好开着、部署闸关着时，
+    用户勾了那个开关也什么都不发生。`/api/health` 把它原样带出去，前端据此把
+    「图谱」胶囊画成"这台机器没开"而不是"你已经开了"。
     """
     return os.getenv(GRAPH_INGEST_ENV, "").strip().lower() in _GRAPH_INGEST_TRUTHY
+
+
+def graph_ingest_off_reason() -> str:
+    """这次为什么没入图：`"deploy"` / `"user"` / `"prefs"` / `""`（开着）。
+
+    两个条件是与关系、次序写死在这里，全仓只有这一处——与
+    `external_knowledge_off_reason()` 同一个形状、同一条理由：环境变量关着是
+    **部署方的事实**（`MINDMAP_GRAPH_INGEST` 缺省，界面上那个开关推翻不了），
+    偏好关着才是**用户自己的选择**。反过来（先看偏好）在"部署没开、用户开了"
+    时会让用户对着一个永远不生效的开关，而开关上显示着"开"。
+
+    第三档 `"prefs"` 是**读不到偏好**：这张表存在 SQLite/PG 里，库抖动、表没建、
+    迁移中间态都会让 `prefs.get()` 抛。它是"这一步的加分项"的开关，读不到时
+    唯一正确的处置是**跳过这一步**——把异常放出去会让整次生成失败，也就是让
+    "少一次入图"的代价升级成"拿不到图"。诊断里必须与 `"user"` 分开报（一个是
+    他自己的选择，一个是我们的库坏了，见 `_graph_ingest_skip_diagnostic`）。
+    """
+    if not graph_ingest_deploy_enabled():
+        return "deploy"
+    try:
+        allowed = prefs.graph_ingest_enabled()
+    except Exception as exc:  # noqa: BLE001 — 偏好库不可用不该废掉整次生成
+        logger.warning("图谱入图偏好读不到，这次跳过入图：%s：%s",
+                       type(exc).__name__, str(exc)[:160])
+        return GRAPH_SKIP_PREFS
+    if not allowed:
+        return "user"
+    return ""
+
+
+def graph_ingest_enabled() -> bool:
+    """入图那一步是否启用。**部署方默认关**：`MINDMAP_GRAPH_INGEST` 没配时整个
+    门是死的，界面上那个开关改不动任何东西。
+
+    部署方打开之后默认对所有人开，用户可以在「我的偏好」里单独关
+    （`graph_ingest.enabled`）——他为每次生成多等十几秒换"骨架像材料"，那是他
+    自己的选择。部署方默认关的理由与 `docs/GRAPH-OUTLINE.md` 那一档相反：那一档
+    补的是缺口、不额外花钱，所以默认开；这一步要为每次生成多付十几秒与一万多
+    token，由实测（`scripts/measure_graph_ingest.py` 的 A/B）决定要不要翻。
+    """
+    return not graph_ingest_off_reason()
 
 
 def _graph_ingest_pending(sources: Sequence[Source]) -> list[Source]:
@@ -8979,13 +9047,17 @@ def _graph_ingest_pending(sources: Sequence[Source]) -> list[Source]:
 
 async def _ingest_external_graph(
     sources: Sequence[Source], *, skip_sink: list[str] | None = None,
+    ctx: "RunContext | None" = None,
 ) -> dict[str, Any] | None:
     """把这次检索回来的材料抽进图；不做时返回 `None`。
 
     五道闸按代价从低到高排，前四道与 `_graph_outline` 同构（它们问的是同一个部署
     问题），第五道是**这一档独有的、也是最重要的**：
 
-      0. `graph_ingest_enabled()` 为假（默认）→ None，一次查询都不发；
+      0. 开关关着 → None，一次查询都不发。注意这里**不是**"默认关"：部署方的
+         `MINDMAP_GRAPH_INGEST` 未设 = 关（默认），用户偏好未设 = 开（默认），
+         两者**取与**，次序与理由都写在 `graph_ingest_off_reason()` 一处。
+         偏好库读不到也走这一道（`"prefs"`），但那是故障、会进诊断；
       1. 没有材料 → None；
       2. `configured()` 为假（没配密码）→ None，**不发起任何连接**；
       3. `available()` 为假（刚连失败、冷却中）→ None，同样不连——库不在时把
@@ -9008,8 +9080,16 @@ async def _ingest_external_graph(
     `skip_sink` 是**给用户看的那句话的出口**：跳过时把原因（`GRAPH_SKIP_*`）追加进去，
     由调用点转成诊断。出参而不是返回值，是因为 `None` 的语义已经被"没做"占住了
     （开关关 / 没材料 / 图不可用 / 有目录，四种都返回 None，而它们对用户是四件事）。
+    第五种是 `"prefs"`（偏好库读不到，见 `graph_ingest_off_reason`）：它是**故障**，
+    所以会进 `skip_sink`，由诊断说"这不是你的设置"。
     """
-    if not graph_ingest_enabled() or not sources:
+    off = graph_ingest_off_reason()
+    if off or not sources:
+        if sources and off == GRAPH_SKIP_PREFS:
+            # 偏好库读不到是**故障**，不是用户的选择：静默跳过会让"库坏了"与
+            # "他自己关掉了"在界面上长得一样。其余两种（部署关 / 用户关）照旧
+            # 一个字都不报——那是配置，不是异常。
+            _note_graph_skip(skip_sink, GRAPH_SKIP_PREFS)
         return None
     if not graph_store.configured():
         _note_graph_skip(skip_sink, GRAPH_SKIP_UNCONFIGURED)
@@ -9024,7 +9104,25 @@ async def _ingest_external_graph(
         _note_graph_skip(skip_sink, GRAPH_SKIP_HAS_OUTLINE)
         return None
 
-    pending = _graph_ingest_pending(sources)
+    # 开始帧放在五道闸**之后**：闸拦下的那几种"没做"与加帧之前逐字节相同，
+    # 一帧都不多发。这一步最长能到每份材料 ~20 次 LLM 调用，界面在这十几秒里
+    # 除了这一对帧什么都没有。
+    #
+    # 但"还有几份要入图"这个查询必须挪到开始帧**之前**：`_graph_ingest_pending`
+    # 走的是 `scoped_entity_count` → 一次同步的 Neo4j 往返（连接 + 鉴权 + Cypher），
+    # 直接压在事件循环上。帧先发、查询在后，意味着"正在把 3 份收进图谱…"要等这条
+    # 查询回来才真的出去——AuraDB Free 冷启动时那几秒里界面是空的，而帧的用途恰恰
+    # 是"十几秒的静默里有个交代"。查询回来再发帧，用户看到的第一句话就已经是
+    # 真实进度；连不上时也能在发帧之前判出"熔断刚亮"，把冷却原因交给诊断。
+    cooling_before = graph_store.cooldown_remaining()
+    pending = await asyncio.to_thread(_graph_ingest_pending, list(sources))
+    if cooling_before <= 0 < graph_store.cooldown_remaining():
+        # 这次查询把熔断点亮了 = 刚刚连不上。与 `_graph_outline_attempt` 同一个判据
+        # （那里用 `cooldown_remaining() > 0` 反推"连不上"）：`scoped_entity_count`
+        # 把"库坏了"折成 0，熔断状态是唯一能把它与"图里真没有"分开的信号。
+        # 不发开始帧——这一趟什么都没做，与加帧之前逐字节相同。
+        _note_graph_skip(skip_sink, GRAPH_SKIP_UNREACHABLE)
+        return None
     stats: dict[str, Any] = {
         "materials": len(sources), "skipped": len(sources) - len(pending),
         "chunks": 0, "entities": 0, "edges": 0, "failed": 0, "aborted": False,
@@ -9033,8 +9131,16 @@ async def _ingest_external_graph(
     if not pending:
         # 全都入过了：这不是"没做"，是"做过"。返回统计而不是 None，诊断里那一行
         # 才有得说（"3 份材料已在图里，跳过"），否则用户看到的是一片沉默。
+        #
+        # 这一支**只发结束帧**：开始帧会写成"正在把 0 份检索材料收进图谱…"，
+        # 而下一秒紧接着就是"都已在图谱里"——用户白看一句自相矛盾的进度。
         logger.info("检索材料入图：%d 份都已在图里，跳过（零成本）", len(sources))
+        await _emit_stage(ctx, GRAPH_INGEST_STAGE,
+                          f"{len(sources)} 份检索材料都已在图谱里，这次跳过", count=0)
         return stats
+
+    await _emit_stage(ctx, GRAPH_INGEST_STAGE,
+                      f"正在把 {len(pending)} 份检索材料收进图谱…")
 
     started = time.perf_counter()
     semaphore = asyncio.Semaphore(GRAPH_INGEST_CONCURRENCY)
@@ -9067,6 +9173,16 @@ async def _ingest_external_graph(
         stats["failed"] += int(outcome.get("failed") or 0)
         stats["aborted"] = stats["aborted"] or bool(outcome.get("aborted"))
     stats["seconds"] = round(time.perf_counter() - started, 2)
+    # 结束帧与开始帧配对：有实体给数（count=实体数），一份都没进去时 0 是结论
+    # 不是"还没结束"——开始帧不能悬着。哪一种失败的 verdict 由诊断里的
+    # `GRAPH_INGEST_*` 说，帧上只报数。
+    if stats["entities"]:
+        await _emit_stage(ctx, GRAPH_INGEST_STAGE,
+                          f"已收进图谱：{stats['entities']} 个实体 / "
+                          f"{stats['edges']} 条关系", count=stats["entities"])
+    else:
+        await _emit_stage(ctx, GRAPH_INGEST_STAGE,
+                          f"这 {len(pending)} 份材料没能写进图谱", count=0)
 
     logger.info(
         "检索材料入图：%d 份（跳过 %d 份已在图里的）→ %d 块 / 实体 %d / 边 %d / "
@@ -9272,6 +9388,13 @@ GRAPH_SKIP_UNREACHABLE = "unreachable"
 GRAPH_SKIP_COOLING = "cooling"
 GRAPH_SKIP_TOO_FEW = "too_few_entities"
 GRAPH_SKIP_HAS_OUTLINE = "has_outline"
+GRAPH_SKIP_PREFS = "prefs_unreadable"
+"""偏好库读不到。
+
+它不是"用户关掉了"（那是 `"user"`，界面上本来就有那个开关，不需要再说一句），
+而是**我们这一侧坏了**：表不存在、连接断、迁移中间态。两者在诊断上必须分开报——
+否则用户会去翻自己的设置，而那里什么都没错。
+"""
 
 _GRAPH_NOTICES: set[str] = set()
 """这个进程里已经报过的 `(code: reason)`。
@@ -9371,6 +9494,13 @@ def _graph_ingest_skip_diagnostic(reason: str) -> Diagnostic | None:
         level, code = DiagnosticLevel.info, "GRAPH_INGEST_UNAVAILABLE"
         message = (f"检索材料没有入图：这台机器没有配 {graph_store.PASSWORD_ENV}，"
                    f"{GRAPH_INGEST_ENV} 开着也不会做——图谱那一整条路都不走。")
+    elif reason == GRAPH_SKIP_PREFS:
+        # 这条与 `"user"` 的区别全在这句话里：`"user"` 根本不进这个函数（他自己关的，
+        # 不需要再说），而这一条要说清"不是你关的、也不是没配图"。
+        level, code = DiagnosticLevel.warn, "GRAPH_INGEST_UNAVAILABLE"
+        message = ("检索材料没有入图：这次的图谱入图开关读不到（偏好库不可用），"
+                   "已跳过——这不是你的设置，重新生成一次通常就恢复了；"
+                   "如果连续出现，看日志里那条 `图谱入图偏好读不到`。")
     else:
         uri, _database = graph_store.endpoint()
         level, code = DiagnosticLevel.warn, "GRAPH_INGEST_UNAVAILABLE"
@@ -10199,13 +10329,15 @@ async def _slice_structure(
     subtrees = await asyncio.gather(
         *(run(position, chapter) for position, (chapter, _) in enumerate(aligned)))
     report["seconds"] = round(time.perf_counter() - started, 3)
+    # 三个口径必须是一个口径：`calls` 是**真的调了几次模型**（跳过的章没调），
+    # 所以它同时是"该写的章数"（分母）与 `count`（前端据此知道这一段收尾了）。
+    # 以前 detail 的分子减 `failed`、分母用全章数、`count` 用 `calls`，三个数
+    # 各说各的：4 章、1 章失败、1 章跳过时读出来像"写完了 3/4"，而实际只该写 3 章。
     report["calls"] = len(chapters) - report["skipped"]
-    # 结束帧与开始帧配对（`_emit_stage` 的既有约定，第三段与外部检索都是这么做的）：
-    # 只在开始那一帧，界面会把"正在按 12 章分别写结构"一直挂到第三段开始。
+    done = report["calls"]
     await _emit_stage(
         ctx, SECTION_SLICE_STAGE,
-        f"已写完 {len(subtrees) - len(report['failed']) - report['skipped']}"
-        f"/{len(chapters)} 章的子树", count=report["calls"])
+        f"已写完 {done - len(report['failed'])}/{done} 章的子树", count=done)
 
     children: list[dict[str, Any]] = []
     for (chapter, branch), subtree in zip(aligned, subtrees):
@@ -10284,7 +10416,7 @@ async def _slice_structure(
 #
 # "未证实"是个状态，不是待删项：删是不可逆的，而"小众但正确"与"模型编的"在"搜不到"
 # 这个结果上长得一模一样。
-VERIFY_STAGE_DETAIL = "正在用一次联网搜索核对这棵树…"
+VERIFY_STAGE_DETAIL = "正在用一次联网搜索核对这棵树"
 
 # `ContentBase.source_usage` 的 `max_length`。与契约同值：多写一条就是 422，而报错
 # 指向的是"来源太多"，与真正的原因（这一步并了几篇进来）隔了三层。
@@ -10328,10 +10460,9 @@ async def _verify_after_generate(
                      "树本身不受影响"),
         ))
         return None
-    await _emit_stage(ctx, EXTERNAL_SEARCH_STAGE, VERIFY_STAGE_DETAIL)
-
     # 一次检索：query 由 `verify.build_query` 拼（标题 + 一级分支，去重截断）。
     query = verify_step.build_query(content)
+    await _emit_stage(ctx, EXTERNAL_SEARCH_STAGE, f"{VERIFY_STAGE_DETAIL}：{query}")
     search_started = time.perf_counter()
     try:
         hits = await asyncio.to_thread(verify_step.search_articles, query)
@@ -10903,6 +11034,7 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
                 f"\n这次的一级分支**就是这份材料的 {len(slice_chapters)} 章**："
                 "一条分支对应一章，顺序按材料里的顺序，标题照抄章节标题，不增不减。"
             )
+        await _emit_stage(ctx, SKELETON_STAGE, "正在定一级分支…")
         try:
             raw_plan = await _chat(
                 ctx,
@@ -10972,6 +11104,8 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
         if not prefs.icons_enabled():
             plan = _strip_plan_icons(plan)
         titles = [branch.label for branch in plan.flat]
+        await _emit_stage(ctx, SKELETON_STAGE,
+                          f"已定 {len(titles)} 个一级分支", count=len(titles))
         # **只在按章切时报"条数不对"**：那条路要求"一条分支 = 一章"，少一条就有一章
         # 没有支（那一章的覆盖率恒为 0），那是结构约定，不是配额。其余情况一律不报——
         # 已经没有任何地方在要求一个条数了，没有期望就没有落差（以前那条诊断比对的是
@@ -11015,6 +11149,9 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
     retrieval_seconds = 0.0
     if sources and not full_text:
         retrieval_started = time.perf_counter()
+        if titles:
+            await _emit_stage(ctx, BRANCH_RETRIEVAL_STAGE,
+                              f"正在给 {len(titles)} 个分支找证据…")
         # 两段式**不做 query 扩展**：`plan_branches` 的价值在于"骨架标题是模型臆造的
         # 通用词，让模型再猜两条同义问法"（见 `_expand_branches`），而两段式的 query
         # 是材料里真实出现过的实体名——再花一次模型调用把真词换成猜的词，方向是反的。
@@ -11035,6 +11172,10 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
                 # "这条引用落在可见的父块里吗"。少记一条，模型照它抄的引用就会
                 # 被判成编的（与 `_rag` / `_generate_deep` 记的是同一份东西）。
                 ctx.record_evidence(evidence.spans)
+        if titles:
+            found = sum(1 for item in evidences if item is not None)
+            await _emit_stage(ctx, BRANCH_RETRIEVAL_STAGE,
+                              f"{found}/{len(titles)} 个分支找到了证据", count=found)
     with_evidence = sum(1 for item in evidences if item is not None)
 
     # ---- 第三步：一次写完 ------------------------------------------------------
@@ -11304,6 +11445,7 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
         if ctx.emit is not None:
             stream_kwargs["on_delta"] = _GenerateGrowStream(ctx).feed
         structure_started = time.perf_counter()
+        await _emit_stage(ctx, STRUCTURE_STAGE, "正在写整棵树的结构…")
         try:
             raw = await _chat(ctx, system, user, max_tokens=_max_tokens(ctx), **stream_kwargs)
         except GenerationError as exc:
@@ -11407,6 +11549,10 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
     # `_validate` 那一步就被整棵树拒掉（`invalid_map`），走不到这里——这也说明
     # "存不下"从来是契约在管的事，`INITIAL_MAX_NODES` 从头到尾只是可读性口味。
     tree_nodes = _count_nodes(content.root)
+    if not slice_chapters:
+        # 按章切那条路有自己的结束帧（"已写完 X/N 章的子树"），这里只收自己那一帧。
+        await _emit_stage(ctx, STRUCTURE_STAGE,
+                          f"结构写完，共 {tree_nodes} 个节点", count=tree_nodes)
     if tree_nodes > initial_nodes:
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.info, code="TREE_OVER_READABILITY",
@@ -12652,6 +12798,7 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
     # `test_mixed_skeleton.py::test_both_generation_paths_compose_the_same_skeleton` 钉着）。
     if sources:
         plan_system += MATERIAL_AS_OBJECT_RULES
+    await _emit_stage(ctx, SKELETON_STAGE, "正在定一级分支…")
     try:
         raw_plan = await ask_model(
             plan_system,
@@ -12666,6 +12813,8 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
         return _fail("generation_failed", f"骨架生成失败：{exc}")
 
     branches = _skeleton_branches(raw_plan) or list(_skeleton_plan(raw_plan).flat)
+    await _emit_stage(ctx, SKELETON_STAGE,
+                      f"已定 {len(branches)} 个一级分支", count=len(branches))
     # 为什么这里也要收 `groups` 形状：这条路（分片）**不发两级骨架的提示词**
     # （`_group_plan_rules` 只在 `_generate` 里拼），所以正常情况下它只会看到扁平的
     # `branches`。但"模型自己给了一个 groups 响应"并不该让整次生成失败——把它压成

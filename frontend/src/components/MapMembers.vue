@@ -49,6 +49,18 @@ const acting = ref(false);
 
 const mapId = computed(() => mindmap.mapId);
 
+/**
+ * 本机导图（游客/离线保存的那张）：id 以 `local-` 开头，服务端根本没有这条记录。
+ *
+ * 用户反馈：右抽屉四块拿本机 id 去问服务端，全被 404 打成红字「导图不存在」。
+ * 所以"本机图"必须和"未保存（无 id）"分开判——两者都不该发请求，但要说的话不一样：
+ * 未保存是"还没保存"，本机图是"保存到了本机、但成员名单在服务端，这里没有"。
+ */
+const isLocalMap = computed(() => mapId.value?.startsWith('local-') === true);
+
+/** 这一块在这张图上没有服务端数据可读：未保存与本机图都算。 */
+const noServerData = computed(() => !mapId.value || isLocalMap.value);
+
 const ROLE_LABELS: Record<MemberRole, string> = {
   read: '可读',
   write: '可写',
@@ -75,7 +87,9 @@ function removable(ownerId: string, isOwner: boolean | undefined): boolean {
 
 async function load(): Promise<void> {
   const id = mapId.value;
-  if (!id) {
+  // 未保存与本机图都短路：本机 id 送到服务端只会换回 404「导图不存在」，
+  // 而那对用户毫无用处——它看着像故障，其实只是这张图不属于服务端的成员名单。
+  if (!id || isLocalMap.value) {
     view.value = null;
     return;
   }
@@ -91,9 +105,17 @@ async function load(): Promise<void> {
   }
 }
 
-async function toggleOpen(): Promise<void> {
-  open.value = !open.value;
-  if (open.value) await load();
+/**
+ * `<details>` 的原生开合 → 组件状态。
+ *
+ * 名单只在**真展开**时才读：抽屉一挂载就问后端，等于每次开页面都多一个请求。
+ * 原来这条判断写在按钮的 `toggleOpen` 里，换成 `<details>` 后必须挂到 `toggle` 上。
+ */
+async function syncOpen(event: Event): Promise<void> {
+  const next = (event.target as HTMLDetailsElement).open;
+  if (next === open.value) return;
+  open.value = next;
+  if (next) await load();
 }
 
 /**
@@ -113,7 +135,7 @@ watch(mapId, id => {
 async function grant(): Promise<void> {
   const id = mapId.value;
   const name = username.value.trim();
-  if (!id || !name || acting.value) return;
+  if (!id || isLocalMap.value || !name || acting.value) return;
   acting.value = true;
   error.value = '';
   try {
@@ -130,7 +152,7 @@ async function grant(): Promise<void> {
 
 async function revoke(ownerId: string): Promise<void> {
   const id = mapId.value;
-  if (!id || acting.value) return;
+  if (!id || isLocalMap.value || acting.value) return;
   acting.value = true;
   error.value = '';
   try {
@@ -154,69 +176,71 @@ function labelOf(name: string | null | undefined, isOwner: boolean | undefined,
 </script>
 
 <template>
-  <section class="text-xs" aria-label="成员">
-    <button
-      type="button"
-      data-test="members-toggle"
-      class="flex w-full items-start justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-left"
-      :aria-expanded="open"
-      @click="toggleOpen"
-    >
-      <span class="min-w-0 flex-1">
-        <span class="font-medium text-slate-600">成员</span>
-        <span
-          v-if="view"
-          data-test="members-headline"
-          class="mt-0.5 block truncate text-[11px] text-slate-400"
-        >· {{ members.length }} 人能看见这张图</span>
-      </span>
-      <span class="shrink-0 text-[11px] text-slate-400">{{ open ? '收起' : '展开' }}</span>
-    </button>
+  <!-- 外壳与「改动记录」同一套 `.fold`：抽屉底部并排四块折叠，样式必须一致。 -->
+  <details
+    class="fold"
+    aria-label="成员"
+    :open="open"
+    @toggle="syncOpen"
+  >
+    <summary data-test="members-toggle">
+      <span>成员</span>
+      <span
+        v-if="view"
+        data-test="members-headline"
+        class="fold-count min-w-0 truncate"
+      >· {{ members.length }} 人能看见这张图</span>
+    </summary>
 
-    <div v-show="open" class="mt-2 flex flex-col gap-2">
-      <p v-if="!mapId" data-test="members-unsaved" class="leading-relaxed text-slate-500">
-        这张图还没保存过。保存之后才能给别人授权——成员挂在导图 id 上。
+    <div class="fold-body flex flex-col gap-2">
+      <p v-if="noServerData" data-test="members-unsaved" class="leading-relaxed text-ink-mute">
+        <template v-if="isLocalMap">本机导图不参与成员授权。保存到账号后才可以。</template>
+        <template v-else>这张图还没保存过。保存之后才能给别人授权——成员挂在导图 id 上。</template>
       </p>
 
       <template v-else>
         <p v-if="busy" data-test="members-busy" class="text-slate-400">正在读取…</p>
 
-        <p v-else-if="error" data-test="members-error" class="leading-relaxed text-rose-600">
+        <p v-else-if="error" data-test="members-error" class="leading-relaxed text-danger">
           {{ error }}
         </p>
 
         <template v-if="view">
-          <ul class="flex flex-col divide-y divide-slate-100">
+          <ul class="flex flex-col divide-y divide-line">
             <li
               v-for="item in members"
               :key="item.owner_id"
               data-test="members-row"
               class="flex items-center gap-2 py-1"
             >
-              <span class="min-w-0 flex-1 break-words leading-relaxed text-slate-700">
+              <span class="min-w-0 flex-1 break-words leading-relaxed text-ink-soft">
                 {{ labelOf(item.name, item.is_owner, item.is_me) }}
               </span>
               <span
                 data-test="members-role"
-                class="shrink-0 rounded bg-slate-100 px-1 text-[11px] text-slate-600"
+                class="shrink-0 rounded bg-hover px-1 text-[11px] text-ink-soft"
                 :title="ROLE_HINTS[item.role]"
               >{{ ROLE_LABELS[item.role] }}</span>
               <button
                 v-if="removable(item.owner_id, item.is_owner)"
                 type="button"
                 data-test="members-revoke"
-                class="shrink-0 text-[11px] text-slate-500 hover:text-rose-600"
+                class="shrink-0 text-[11px] text-ink-mute hover:text-danger"
                 @click="revoke(item.owner_id)"
               >收回</button>
             </li>
           </ul>
 
+          <!--
+            只有创建者时不必写一长段"这就是两个人各改一次的前提"——用户要的是能动手，
+            不是被解释系统怎么运转。一行说清缺什么即可。
+          -->
           <p
             v-if="members.length === 1"
             data-test="members-only-owner"
-            class="leading-relaxed text-slate-500"
+            class="leading-relaxed text-ink-mute"
           >
-            现在只有创建者能动这张图。加一个人进来，他就能改——这就是"两个人各改一次"的前提。
+            现在只有创建者能动这张图。
           </p>
 
           <!--
@@ -230,7 +254,7 @@ function labelOf(name: string | null | undefined, isOwner: boolean | undefined,
             class="flex flex-col gap-1 border-t border-slate-100 pt-2"
             @submit.prevent="grant"
           >
-            <label class="text-[11px] text-slate-500" for="members-username">加一个已注册的账号</label>
+            <label class="text-[11px] text-ink-mute" for="members-username">加一个已注册的账号</label>
             <div class="flex items-center gap-1">
               <input
                 id="members-username"
@@ -239,12 +263,12 @@ function labelOf(name: string | null | undefined, isOwner: boolean | undefined,
                 type="text"
                 autocomplete="off"
                 placeholder="对方注册时用的账号名"
-                class="min-w-0 flex-1 rounded border border-slate-200 px-1 py-0.5 text-[11px]"
+                class="min-w-0 flex-1 rounded border border-line-strong px-1 py-0.5 text-[11px]"
               >
               <select
                 v-model="role"
                 data-test="members-role-select"
-                class="shrink-0 rounded border border-slate-200 px-1 py-0.5 text-[11px]"
+                class="shrink-0 rounded border border-line-strong px-1 py-0.5 text-[11px]"
                 :title="ROLE_HINTS[role]"
               >
                 <option v-for="value in (['read', 'write', 'manage'] as MemberRole[])" :key="value" :value="value">
@@ -254,22 +278,22 @@ function labelOf(name: string | null | undefined, isOwner: boolean | undefined,
               <button
                 type="submit"
                 data-test="members-grant"
-                class="shrink-0 rounded border border-slate-300 px-1.5 py-0.5 text-[11px] text-slate-700 disabled:opacity-50"
+                class="shrink-0 rounded border border-line-strong px-1.5 py-0.5 text-[11px] text-ink-soft disabled:opacity-50"
                 :disabled="acting || !username.trim()"
               >加</button>
             </div>
-            <p class="text-[11px] leading-relaxed text-slate-400">{{ ROLE_HINTS[role] }}。</p>
+            <p class="text-[11px] leading-relaxed text-ink-mute">{{ ROLE_HINTS[role] }}。</p>
           </form>
 
           <p
             v-else
             data-test="members-readonly"
-            class="leading-relaxed text-[11px] text-slate-400"
+            class="leading-relaxed text-[11px] text-ink-mute"
           >
             只有创建者与「可管理」成员能改这份名单。
           </p>
         </template>
       </template>
     </div>
-  </section>
+  </details>
 </template>

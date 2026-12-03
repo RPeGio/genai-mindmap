@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>预览 08 · 画布控件（工具条 / 视野说明行 / 缩放）</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="frame.css">
+<link rel="stylesheet" href="brand-icons.css">
+<link rel="stylesheet" href="topbar.css">
+<link rel="stylesheet" href="composer.css">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="toolbar.css">
+</head>
+<body>
+
+<div class="frame">
+
+  <div class="frame-head">
+    <span class="ver">08 · 画布控件</span>
+    <span class="sep">左上工具条（撤销 / 重做 ｜ 视档 / 详情 ｜ 朝向）+ 视野说明行 + 右下缩放</span>
+    <span class="ask">已定：缩放在右下并随抽屉让位 · 工具条 28px · 详情进工具条 · 朝向组非树型时整组隐藏。待定：朝向四颗 vs 一颗带菜单</span>
+  </div>
+
+  <!-- ================================================================
+       主形态：有图，工具条压在画布内容上，说明行在它正下方。
+       ================================================================ -->
+  <div class="stage">
+    <div class="screen">
+      <div class="app-shell">
+
+        <header class="topbar">
+          <a class="brand" href="#">
+            <img class="brand-mark" src="../../frontend/public/brand/logo-512.png" alt="">
+            <span class="brand-name">思维导图</span>
+          </a>
+          <div class="title-field">
+            <input class="title-input" type="text" value="RAG 是怎么工作的" placeholder="未命名导图" aria-label="图名">
+          </div>
+          <div class="actions">
+            <span class="unsaved">未保存</span>
+            <button class="text-btn" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/></svg>
+              <span class="lbl">保存</span>
+            </button>
+            <button class="primary-btn" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+              <span class="lbl">新对话</span>
+            </button>
+            <button class="icon-btn" type="button" aria-label="设置">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+            <span class="divider" aria-hidden="true"></span>
+            <button class="identity" type="button" data-kind="user" aria-label="chen">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              <span class="name">chen</span>
+            </button>
+          </div>
+        </header>
+
+        <main class="app-main">
+          <section class="app-canvas" aria-label="导图画布">
+
+            <!-- 画布内容：只放几个节点，这一页要看的是浮在它上面的那层。 -->
+            <div class="app-mock-node is-root" style="left:50%; top:38%;">RAG 是怎么工作的</div>
+            <div class="app-mock-node" style="left:30%; top:22%;">索引</div>
+            <div class="app-mock-node" style="left:30%; top:54%;">召回</div>
+            <div class="app-mock-node" style="left:70%; top:22%;">分块</div>
+            <div class="app-mock-node" style="left:70%; top:54%;">融合</div>
+
+            <!-- ============ 左上那一丛 ============ -->
+            <div class="app-tools">
+
+              <div class="app-toolbar" role="toolbar" aria-label="画布工具">
+                <button class="app-tool" type="button" aria-label="撤销" title="撤销">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>
+                </button>
+                <button class="app-tool" type="button" aria-label="重做" title="重做" disabled>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg>
+                </button>
+
+                <span class="app-tool-sep" aria-hidden="true"></span>
+
+                <button class="app-tool app-tool--label" type="button" aria-label="适应宽度" title="保证节点文字不小于 12 像素；装不下的部分拖动平移查看" aria-pressed="true">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v16"/><path d="M21 4v16"/><path d="M6 12h12"/><path d="m8.5 9.5-2.5 2.5 2.5 2.5"/><path d="M15.5 9.5 18 12l-2.5 2.5"/></svg>
+                  <span class="lbl">适应宽度</span>
+                </button>
+                <button class="app-tool app-tool--label" type="button" aria-label="全图" title="整张图塞进视口（节点多时字会很小）" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/><path d="M20 16v2a2 2 0 0 1-2 2h-2"/><path d="M8 20H6a2 2 0 0 1-2-2v-2"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg>
+                  <span class="lbl">全图</span>
+                </button>
+
+                <!-- 详情：右抽屉的开关。放在"看"这一组里，与视档同排——
+                     它改变的是"此刻右侧多出一栏内容"，和"看整张还是看一条"是同一类事。
+                     朝向组排在它后面：那一组是唯一会整组消失的，放最右端，
+                     消失时前面几颗一个都不挪位。 -->
+                <button class="app-tool app-tool--label" type="button" aria-label="节点详情" title="节点详情" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
+                  <span class="lbl">详情</span>
+                </button>
+
+                <span class="app-tool-sep" aria-hidden="true"></span>
+
+                <!-- 朝向：四颗双人字，方向只由朝向表达。
+                     不用「箭头 + 一条轴」那种自造图形——它和视档组的「适应宽度」
+                     隔一条分隔线并排摆着，读不出哪颗改视图、哪颗改结构。
+                     双人字是"展开到那边"的通用说法，方向即语义，不需要轴来区分。 -->
+                <button class="app-tool" type="button" aria-label="向右展开" title="向右展开" aria-pressed="true">
+                  <span class="ico ico-chevron-right" aria-hidden="true"></span>
+                </button>
+                <button class="app-tool" type="button" aria-label="向左展开" title="向左展开" aria-pressed="false">
+                  <span class="ico ico-chevron-left" aria-hidden="true"></span>
+                </button>
+                <button class="app-tool" type="button" aria-label="向下展开" title="向下展开" aria-pressed="false">
+                  <span class="ico ico-chevron-down" aria-hidden="true"></span>
+                </button>
+                <button class="app-tool" type="button" aria-label="双向展开" title="双向展开" aria-pressed="false">
+                  <span class="ico ico-chevron-up" aria-hidden="true"></span>
+                </button>
+              </div>
+
+              <div class="app-viewrow">
+                <span>视野内 <span class="num seen">40</span> / <span class="num">136</span></span>
+                <button class="act" type="button">全部展开</button>
+              </div>
+
+            </div>
+
+            <!-- ============ 右下缩放 ============ -->
+            <div class="app-zoom" role="group" aria-label="缩放">
+              <button class="app-tool" type="button" aria-label="缩小" title="缩小">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
+              </button>
+              <button class="pct" type="button" aria-label="回到 100%">67%</button>
+              <button class="app-tool" type="button" aria-label="放大" title="放大">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+              </button>
+            </div>
+
+          </section>
+
+          <div class="app-dock">
+            <div class="composer">
+              <textarea class="composer-input" rows="1" aria-label="主题占位" placeholder="再补充一句，或者直接开始生成…"></textarea>
+              <div data-test="intent-box" class="composer-actions">
+                <button class="composer-submit" type="button" disabled aria-label="生成导图"><i class="ico ico-submit" aria-hidden="true"></i></button>
+                <button class="composer-icon attach" type="button" aria-label="添加材料">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                </button>
+                <button class="composer-icon voice" type="button" aria-label="语音输入">
+                  <i class="ico ico-mic" aria-hidden="true"></i>
+                </button>
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================================
+       状态陈列
+       ================================================================ -->
+  <div class="rack">
+
+    <div class="rack-row">
+      <div class="rack-label">工具条本体<br>三组：改 / 看 / 朝向</div>
+      <div class="rack-body">
+        <div class="app-float">
+          <div class="app-toolbar" role="toolbar" aria-label="画布工具">
+          <button class="app-tool" type="button" aria-label="撤销">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>
+          </button>
+          <button class="app-tool" type="button" aria-label="重做" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg>
+          </button>
+          <span class="app-tool-sep" aria-hidden="true"></span>
+          <button class="app-tool app-tool--label" type="button" aria-label="适应宽度" aria-pressed="true">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v16"/><path d="M21 4v16"/><path d="M6 12h12"/><path d="m8.5 9.5-2.5 2.5 2.5 2.5"/><path d="M15.5 9.5 18 12l-2.5 2.5"/></svg>
+            <span class="lbl">适应宽度</span>
+          </button>
+          <button class="app-tool app-tool--label" type="button" aria-label="全图">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/><path d="M20 16v2a2 2 0 0 1-2 2h-2"/><path d="M8 20H6a2 2 0 0 1-2-2v-2"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg>
+            <span class="lbl">全图</span>
+          </button>
+          <button class="app-tool app-tool--label" type="button" aria-label="节点详情" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
+            <span class="lbl">详情</span>
+          </button>
+          <span class="app-tool-sep" aria-hidden="true"></span>
+          <button class="app-tool" type="button" aria-label="向右展开" aria-pressed="true">
+            <span class="ico ico-chevron-right" aria-hidden="true"></span>
+          </button>
+          <button class="app-tool" type="button" aria-label="向左展开">
+            <span class="ico ico-chevron-left" aria-hidden="true"></span>
+          </button>
+          <button class="app-tool" type="button" aria-label="向下展开">
+            <span class="ico ico-chevron-down" aria-hidden="true"></span>
+          </button>
+          <button class="app-tool" type="button" aria-label="双向展开">
+            <span class="ico ico-chevron-up" aria-hidden="true"></span>
+          </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="rack-row">
+      <div class="rack-label">流程图 / 鱼骨<br>朝向组整组不出</div>
+      <div class="rack-body">
+        <div class="app-float">
+          <div class="app-toolbar" role="toolbar" aria-label="画布工具">
+            <button class="app-tool" type="button" aria-label="撤销">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>
+            </button>
+            <button class="app-tool" type="button" aria-label="重做" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg>
+            </button>
+            <span class="app-tool-sep" aria-hidden="true"></span>
+            <button class="app-tool app-tool--label" type="button" aria-label="适应宽度" aria-pressed="true">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v16"/><path d="M21 4v16"/><path d="M6 12h12"/><path d="m8.5 9.5-2.5 2.5 2.5 2.5"/><path d="M15.5 9.5 18 12l-2.5 2.5"/></svg>
+              <span class="lbl">适应宽度</span>
+            </button>
+            <button class="app-tool app-tool--label" type="button" aria-label="全图">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/><path d="M20 16v2a2 2 0 0 1-2 2h-2"/><path d="M8 20H6a2 2 0 0 1-2-2v-2"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg>
+              <span class="lbl">全图</span>
+            </button>
+            <button class="app-tool app-tool--label" type="button" aria-label="节点详情" aria-pressed="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
+              <span class="lbl">详情</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="rack-row">
+      <div class="rack-label">视野说明行<br>四种说法</div>
+      <div class="rack-body" style="display:block;">
+        <div class="app-viewrow" style="position:static; display:inline-flex; margin-bottom:8px;">
+          <span>视野内 <span class="num seen">40</span> / <span class="num">136</span></span>
+          <button class="act" type="button">全部展开</button>
+        </div>
+        <div class="app-viewrow" style="position:static; display:inline-flex; margin-bottom:8px;">
+          <span>视野内 <span class="num seen">136</span> / <span class="num">136</span></span>
+          <button class="act" type="button">收起到上限</button>
+        </div>
+        <div class="app-viewrow" style="position:static; display:inline-flex; margin-bottom:8px;">
+          <span>共 <span class="num seen">136</span> 个节点</span>
+          <button class="act" type="button">收起到上限</button>
+        </div>
+        <div class="app-viewrow" style="position:static; display:inline-flex;">
+          <span>共 <span class="num seen">0</span> 个节点</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="rack-row">
+      <div class="rack-label">缩放<br>三态（到顶/到底禁用）</div>
+      <div class="rack-body">
+        <div class="app-float">
+          <div class="app-zoom" role="group" aria-label="缩放">
+            <button class="app-tool" type="button" aria-label="缩小">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
+            </button>
+            <button class="pct" type="button" aria-label="回到 100%">100%</button>
+            <button class="app-tool" type="button" aria-label="放大">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="app-float">
+          <div class="app-zoom" role="group" aria-label="缩放">
+            <button class="app-tool" type="button" aria-label="缩小" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
+            </button>
+            <button class="pct" type="button" aria-label="回到 100%">25%</button>
+            <button class="app-tool" type="button" aria-label="放大">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="app-float">
+          <div class="app-zoom" role="group" aria-label="缩放">
+            <button class="app-tool" type="button" aria-label="缩小">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
+            </button>
+            <button class="pct" type="button" aria-label="回到 100%">200%</button>
+            <button class="app-tool" type="button" aria-label="放大" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="rack-row">
+      <div class="rack-label">缩放让位<br>右抽屉开（400）</div>
+      <div class="rack-body" style="display:block;">
+        <div class="app-sample" style="--composer-shift: 400px; height:150px;">
+          <div class="app-canvas"></div>
+          <div class="app-drawer-edge"><span>右抽屉 400</span></div>
+          <div class="app-zoom" role="group" aria-label="缩放">
+            <button class="app-tool" type="button" aria-label="缩小">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
+            </button>
+            <button class="pct" type="button" aria-label="回到 100%">67%</button>
+            <button class="app-tool" type="button" aria-label="放大">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <div class="note">
+    <p><b>三件合成一页，因为它们是一个组件。</b>工具条、说明行、缩放共用同一层皮
+      （半透明白 86% + 8px 模糊 + 1px 边 + <code>--shadow-card</code>）、同一个
+      <code>z-index</code>、同一段生命周期（有图才出、游客也看得见）。将来是
+      <code>&lt;CanvasTools&gt;</code> 一个 <code>.vue</code>，所以这里也是
+      <code>toolbar.css</code> 一个文件——预览站的规矩是「一个 css 对应一个组件」。</p>
+
+    <p><b>28px 见方，比顶栏的 32 小一档。</b>工具条浮在画布上，控件若与顶栏同大，
+      左上角会出现两块体量相当的东西，读起来像两个栏。半透明白 + 模糊是因为画布内容
+      会从它底下经过，纯白板会像贴了一张纸；只给两道 1px 的影子不给大投影，因为它是
+      常驻的——影子越重越像"弹出来的东西"，而它不该有"弹出来"的语义。</p>
+
+    <p><b>「详情」挪进了工具条。</b>它是右抽屉的开关，而现在这个开关是顶栏里一颗按钮
+      （<code>App.vue</code> 的 <code>toggleSide()</code>）。挪到画布上是因为它管的是
+      <b>画布右侧那一栏</b>：顶栏管的是整张图的存与开（保存 / 新对话 / 设置），画布左上管的是
+      此刻这一屏怎么改、怎么看。详情属于后者。而且它放在"看"那一组的末尾，紧挨全图——
+      选中的是"看整张还是看一条"的同一个问题。</p>
+
+    <p><b>朝向组排在最后一组，因为它是唯一会整组消失的。</b>九颗里前面那组在任何图型下都在，
+      后面四颗只在树型出现。放在最右端，消失时前面五颗一个都不挪位——用户不会因为换了个
+      图型就找不到撤销在哪。</p>
+
+    <p><b>朝向那四颗只给树型。</b><code>stores/mindmap.ts:4881</code> 的
+      <code>setDirection</code> 只对树生效：鱼骨的骨定死、流程图永远竖向，两者忽略这个字段。
+      现状它对非树型只写一句 <code>status</code> 不改内容——因为不挡的话会是「点了没反应，
+      内容却被改了」：静默写入 + 未保存标记 + 撤销栈里多出一条用户没做过的改动。
+      工具条上做成 <b>整组不出现</b>，不是四颗常驻的灰按钮：一个永远按不下去的组占了
+      40% 的宽度，而"这里不能改"和"这里没有这个"对用户是同一件事。</p>
+
+    <p><b>为什么还没定：四颗 vs 一颗带菜单。</b>四颗常驻 = 一眼看到当前朝向，但要占 120px；
+      一颗带菜单 = 省 96px，可菜单是一个还没做的组件（<code>Menu</code> 不在这一轮的七页里），
+      而且选完得先点开才看得见当前是哪个方向。这一页先按四颗出，因为它不依赖未做的组件；
+      如果后面觉得左上角太重，就换菜单版。<b>这是这一页唯一的待定项。</b></p>
+
+    <p><b>「看」那三颗带文字，朝向四颗不带。</b>这是这一页改得最实在的一处：
+      「适应宽度」原来的图形是 ↔，而朝向组里的「双向展开」也是 ↔，两者隔着一条
+      分隔线并排摆着——一颗改视图、一颗改结构，看着是同一个东西。用户会在改视图的
+      位置点到改结构，发现整张图翻了个方向。</p>
+
+    <p><b>朝向四颗用双人字（<code>chevrons-*.svg</code>），不是箭头加一条轴。</b>
+      第一版给每颗画了「箭头 + 一条轴」，想让轴充当这一组和视档组的分界线。问题在于
+      轴是<b>自造图形</b>：界面上没有任何别处用过它，它表达的是"这里有条线"，不是
+      "往这边展开"。四条自造曲线摆一排，用户得逐个悬停读 <code>title</code> 才知道
+      哪个是哪个。双人字是"展开到那边"的通用说法，方向本身就是语义，不需要轴帮忙。</p>
+
+    <p><b>两条防线，不是一条。</b>字是最明显的那条：
+      <code>适应宽度</code> / <code>全图</code> / <code>详情</code> 各带 2–4 字。
+      但字在窄屏会被隐掉，所以图形也换了：「适应宽度」现在是
+      <b>两条边界线 + 中间一段双向箭头</b>（"把宽度撑满"），与朝向组那个纯粹的双人字
+      不同形。即使文字被隐掉，两组也不再撞。</p>
+
+    <p><b>「适应宽度」中间那段箭头本轮加长了。</b>第一版横轴只有 8 单位
+      （<code>M8 12h8</code>，7→15），两侧箭头各吃 6 单位，在 16px 的按钮里两条斜线
+      几乎首尾相接，读起来像一个被压扁的 ✕，而不是"左右都能推"。现在是横轴 6→18
+      共 12 单位，箭头从 8.5 / 15.5 起笔，箭尖离边界线还有 3 单位——所以"边界"和
+      "箭头"在缩到 16px 时仍是两件事，不会粘成一团。</p>
+
+    <p><b>为什么要给三颗都加字，而不是只给撞的那一颗。</b>同一组里两颗有字、
+      一颗没有，读起来像"那颗还没做完"。而且「全图」那个四角框和「详情」那个
+      分栏框本来也是两个抽象小方块，加字之后整组才有一致的读法：
+      <b>这组是"选一种看法"，不是"按一下试试"。</b></p>
+
+    <p><b>把原来两块提示并成了一行。</b>现状是左边一块「显示 40 / 136 个节点」、右边一块
+      「只显示了一部分 · 拖动可平移」，两块说的其实是同一件事（看不全），却要用户自己去拼。
+      并成一行之后一句话读完：<b>视野内 40 / 136</b>——你正看着多少、一共多少。
+      原来的「显示 40 / 136 · 视野外 12」也是冗余：12 就是 136 − 40 再减掉隐掉的项，
+      不加减也推得出来，第三个数字只是复述。
+      数字用 <code>tabular-nums</code>：折叠来折叠去时 <code>40</code> 会变成 <code>4</code>，
+      比例字体下整行会左右跳；视野内那个数加 600 字重，它是这一行的主角，分母退到后面。</p>
+
+    <p><b>「全部展开 / 收起到上限」放进说明行，没进工具条。</b>它们改的是"画多少"，
+      而说明行正是"画了多少"那句话——<b>控制与被控制的事实放在同一行</b>。
+      放进工具条的话，九颗按钮里会有两颗和视野档挤在一起，而它们解决的是另一类问题。
+      工具条只留两组各两档的互斥选择（视档、朝向），互斥的东西才值得做成并排的
+      <code>aria-pressed</code>。</p>
+
+    <p><b>缩放在右下。</b>撤销是"改这张图"，缩放是"看这张图的哪个部分"，两件事不该在同一块板里；
+      而右下是画布上唯一没被坞占住的一角。中间那格 <code>67%</code> 是<b>按钮</b>不是标签——
+      缩到 37% 之后，回 100% 的唯一入口就是点它。它带 <code>--composer-shift</code>：
+      右抽屉是覆盖式的，不挤压画布，会把这一角整块盖住；坞已经按同一个变量让位，
+      缩放也必须让，否则"打开详情"会把它藏进抽屉底下——一个还在、却点不到的控件。</p>
+
+    <p><b>可撤销/可重做是禁用，不是隐藏。</b>位置固定，用户不用找。禁用色 <code>#94a3b8</code>
+      （2.6:1）：明显亮于装饰线，又明显暗于正文，两者分得开——它说的是"现在按不了"，
+      不是"这个功能不在"。选中档用浅绿底 + 深绿字：这套强调色的规矩是不拿亮绿做底压白字
+      （1.94:1），只拿它做"这里被选中了"的信号。</p>
+
+    <p><b>窄屏（≤900）只收边距；≤640 把文字收回成图标。</b>带字的工具条宽约 400，
+      390 的屏放不下，所以 640 以下只留图标 + <code>title</code>。收字之后靠图形区分——
+      这正是「适应宽度」换掉那个 ↔ 的另一个理由：如果它还留着 ↔，收字的瞬间就和
+      朝向组撞回一起，而那恰好是最需要分清的屏幕。<b>触控目标 28 仍小于 44</b>——
+      工作页的平板/手机布局是 PLAN D7 明确留到下一轮的，这里只保证不溢出、不重叠，
+      不假装已经可用。</p>
+
+    <p><b>尺寸：</b>工具条 内边距 3、圆角 8 / 按钮 28×28、圆角 5、图标 16、描边 1.75 /
+      组间分隔 1×16、左右各 3 / 说明行 内边距 5 5 5 9、字 12、行高 1、圆角 8 /
+      说明行按钮 高 22、内边距 0 7 / 缩放 内边距 3、百分比格 46×28 / 两处距边 12。</p>
+  </div>
+
+</div>
+
+</body>
+</html>
+

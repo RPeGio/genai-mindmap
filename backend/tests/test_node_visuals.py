@@ -14,6 +14,8 @@
 """
 from __future__ import annotations
 
+import re
+
 import pytest
 from pydantic import ValidationError
 
@@ -159,15 +161,44 @@ def test_every_palette_key_has_a_css_variable():
     漏一个的表现是那个颜色画出来是默认灰——不报错、不告警，只是"这个颜色看起来
     没生效"。这条跨文件比对就是它能被发现的地方（读的是仓库里的源文件，不是构建
     产物，所以不需要先跑前端构建）。
+
+    **样式入口现在是一棵 import 树，不是单个文件。** `frontend/src/styles.css` 从
+    3200 行拆成了"入口只放 `@import`、规则按组件分文件"（`src/styles/*.css`），
+    节点色变量在 `src/styles/node-colors.css` 里。只读入口会在拆分那次提交上开始红，
+    而红的原因看起来像"后端加了个颜色没写 CSS"——把判据跟在入口的 import 上，
+    它才继续回答原本那个问题。
     """
     from pathlib import Path
 
-    css = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "styles.css").read_text(
-        encoding="utf-8")
+    src = Path(__file__).resolve().parents[2] / "frontend" / "src"
+    css = _read_css_tree(src / "styles.css", src)
     for key in NODE_COLORS:
-        assert f"{NODE_COLOR_CSS_PREFIX}{key}:" in css, f"styles.css 里没有 {key} 的变量"
+        assert f"{NODE_COLOR_CSS_PREFIX}{key}:" in css, f"styles.css（含 @import）里没有 {key} 的变量"
         # 键 → 变量的映射也要在：只有变量没有映射，节点仍然画不出颜色
-        assert f'[data-node-color="{key}"]' in css, f"styles.css 里没有 {key} 的映射规则"
+        assert f'[data-node-color="{key}"]' in css, f"styles.css（含 @import）里没有 {key} 的映射规则"
+
+
+#: `@import "./styles/node-colors.css";` —— 入口里的相对导入。
+_CSS_IMPORT = re.compile(r'@import\s+"([^"]+)"')
+
+
+def _read_css_tree(entry, root, seen=None) -> str:
+    """把入口及其 `@import` 到的文件拼成一段文本（深度优先，防环）。
+
+    只跟相对路径的 import；`@import "tailwindcss"` 这种包名不跟——它不在仓库里。
+    """
+    seen = seen if seen is not None else set()
+    path = entry.resolve()
+    if path in seen or not path.is_file():
+        return ""
+    seen.add(path)
+    text = path.read_text(encoding="utf-8")
+    parts = [text]
+    for target in _CSS_IMPORT.findall(text):
+        if not target.startswith("."):
+            continue
+        parts.append(_read_css_tree(path.parent / target, root, seen))
+    return "\n".join(parts)
 
 
 def test_palette_size_is_a_decision_not_a_drift():

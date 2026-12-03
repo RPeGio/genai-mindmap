@@ -2,7 +2,7 @@ import { mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia } from 'pinia';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import App from '../src/App.vue';
+import App from '../src/views/AppView.vue';
 import MindNode from '../src/canvas/MindNode.vue';
 import type { MindMapContent, MindNode as MindNodeModel } from '../src/api/types';
 import { bodySource, displayBody, displayTitle, useMindMapStore } from '../src/stores/mindmap';
@@ -101,8 +101,8 @@ describe('侧栏分区', () => {
     expect(wrapper.find('aside h2').text()).toBe('申请与复核');
     // 详情区显示 detail 全文
     const detail = wrapper.find(DETAIL_SECTION);
-    expect(detail.exists()).toBe(true);
     expect(detail.text()).toContain('部门先提交申请，财务在 3 个工作日内完成复核');
+    // 正文后面那行小字说明它的来源，仍在同一块里
     expect(detail.text()).toContain('这次生成写的说明');
     // 备注框里是 note，而不是 detail
     const note = wrapper.find(NOTE_TEXTAREA);
@@ -154,7 +154,7 @@ describe('侧栏分区', () => {
     expect(detail.text()).toContain('没有生成详情');
   });
 
-  it('旧图连 note 都没有时回退显示完整 label', async () => {
+  it('旧图连 note 都没有时，标题就是全部内容：正文段不再把标题重复一遍', async () => {
     const wrapper = mountApp();
     const store = useMindMapStore();
     store.preview({
@@ -166,9 +166,25 @@ describe('侧栏分区', () => {
     store.select('bare');
     await wrapper.vm.$nextTick();
 
+    // 标题仍给完整 label（画布上截断，抽屉里不截）
+    expect(wrapper.get('.node-title').text()).toBe('只有标题的节点，长度超过画布上显示的二十四个字上限');
     const detail = wrapper.find(DETAIL_SECTION);
-    expect(detail.text()).toContain('只有标题的节点，长度超过画布上显示的二十四个字上限');
-    expect(detail.text()).toContain('没有正文');
+    // 正文段只留一句说明，不再把标题铺第二遍
+    expect(detail.text()).toContain('只有标题，没有正文');
+    expect(detail.find('[data-test="node-detail"]').exists()).toBe(false);
+    // 同一句话整个抽屉里只出现一次
+    expect(wrapper.text().split('只有标题的节点，长度超过画布上显示的二十四个字上限').length - 1).toBe(1);
+  });
+
+  it('根节点选中时路径行不出现（它只有自己一段，与标题重复）', async () => {
+    const wrapper = mountApp();
+    const store = useMindMapStore();
+    store.preview(NEW_MAP, 'right');
+    store.select('r');
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.find('[data-test="node-path"]').exists()).toBe(false);
+    expect(wrapper.text().split('预算管理').length - 1).toBeLessThanOrEqual(2);
   });
 
   it('引用仍在独立分区里，没有混进详情正文', async () => {
@@ -180,7 +196,7 @@ describe('侧栏分区', () => {
 
     const detail = wrapper.find(DETAIL_SECTION);
     expect(detail.text()).not.toContain('财务在三个工作日内完成复核');
-    expect(wrapper.text()).toContain('来源引用');
+    expect(wrapper.find('[data-test="ref-list"]').exists()).toBe(true);
   });
 });
 

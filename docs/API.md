@@ -52,7 +52,11 @@
 
 | 方法和路径 | 请求 | 成功响应 | 失败情况 |
 |---|---|---|---|
-| `GET /api/health` | 无 | `{"status":"ok","version":"..."}` | — |
+| `GET /api/health` | 无 | `{"status":"ok","version":"...","asr_local":"off","graph_ingest":false}` | — |
+
+`asr_local` 是本地语音转写的三态：`off`（开关没开）/ `ready`（依赖与模型都在）/ `missing_dependency`（开关开了但缺东西）。**后两者必须分开**——一个是"没开"，一个是"开了但装坏了"，修法完全不同（改环境变量 vs 重装依赖/下模型）；并成一个 `not_ready` 会让"装了没生效"重新变成只能翻日志的事。
+
+`graph_ingest` 是**部署方**那半开关（`MINDMAP_GRAPH_INGEST`），不带用户偏好：用户在「我的偏好」里勾了 `graph_ingest.enabled`、而这里是 `false` 时，那一步什么都不会做。界面据此把「图谱」胶囊画成"这台机器没开"而不是"你已经开了"——**这个字段缺失时按"不知道"处理**，不能当成 `false`，否则旧后端 / 测试替身会把一次真实的开启说成没开。
 | `POST /api/ingestion/text` | `{"text":"内容","kind":"text 或 markdown"}` | `{"source": 来源}` | 空文本或其他来源类型 422 |
 | `POST /api/optimization/check` | `{"content":导图}` | 结构诊断列表 | 结构无效 422 |
 | `POST /api/optimization/suggest` | `{"content":导图}` | 诊断与候选建议 | 结构无效 422；建议需用户判断 |

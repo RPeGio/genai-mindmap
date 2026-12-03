@@ -1,6 +1,5 @@
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it } from 'vitest';
-
 import type { MindMapContent, MindNode } from '../src/api/types';
 import { layoutDiagram } from '../src/canvas/layout';
 import { layoutTidy, NODE_SIZE } from '../src/canvas/layout/tidy';
@@ -189,6 +188,47 @@ describe('store：拖动落地写 pos（协作意义上的共享）', () => {
     const steps = store.canUndo;
     store.commitNodePosition('a', { x: 500.2, y: 300.1 });
     expect(store.canUndo).toBe(steps);
+  });
+
+  /**
+   * **拖一个节点不该改掉整张图的朝向。**
+   *
+   * 这是用户报的"自由摆放开着，每次拖动松手后整张图都变成向右"那条。成因是
+   * `layout` 单值：摆坐标要求 `layout == manual`，而"向下"当时只由
+   * `layout == vertical` 表达——两个事实抢同一个字段，拖一下就丢一个。
+   *
+   * 四种朝向都要过一遍，因为 `right` 是从 `direction` 缺省值恰好对上的，
+   * 只测它会让 bug 继续躲着。
+   */
+  it('自由摆放拖一格：四种朝向都不被改掉', () => {
+    for (const dir of ['right', 'left', 'down', 'both'] as const) {
+      setActivePinia(createPinia());
+      const store = useMindMapStore();
+      store.loadMap({ title: 't', root: tree() }, RECORD);
+      store.expandAllInView();
+      store.setDirection(dir);
+      expect(store.direction, `${dir}：设置之后`).toBe(dir);
+
+      store.commitNodePosition('a', { x: 500, y: 300 });
+
+      expect(store.direction, `${dir}：拖过之后`).toBe(dir);
+      // 坐标仍然落库（`layout == manual` 是它的准入门，不能被方向改回去）
+      expect((store.content as MindMapContent).layout).toBe('manual');
+      expect(store.nodes.find(item => item.id === 'a')!.position.x)
+        .toBeCloseTo(500 - NODE_SIZE.width / 2, 9);
+    }
+  });
+
+  it('manual 图上换方向也还在：拖完之后点「向左」仍然向左', () => {
+    const store = mount({ title: 't', root: tree() });
+    store.setDirection('down');
+    store.commitNodePosition('a', { x: 500, y: 300 });
+
+    store.setDirection('left');
+
+    expect(store.direction).toBe('left');
+    // 换方向没有把坐标丢掉的准入条件搞坏
+    expect((store.content as MindMapContent).layout).toBe('manual');
   });
 
   it('流程 / 鱼骨图没有自由摆放（线性主轴会断）', () => {

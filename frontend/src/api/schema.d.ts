@@ -1368,12 +1368,18 @@ export interface paths {
         };
         /**
          * Health
-         * @description 健康检查。`asr_local` 让"开关开了但模型没装"能一眼看出来。
+         * @description 存活 + 版本 + 本地 ASR 状态 + **部署方开没开图谱入图**。
          *
-         *     不加这个字段时，那种状态只能翻日志——而 `deploy/setup-python.sh` 在换
-         *     Python 版本时会 `rm -rf` 重建 venv、只装 `requirements.txt`，**会静默丢掉
-         *     sherpa-onnx**。用户看到的是"开了开关，语音还是走云端"或"转写失败"，
-         *     两种情况在界面上长得一样。
+         *     两个字段解决的是同一类问题：一个状态"在界面上长得一样，而修法不同"。
+         *
+         *     `asr_local`：不加这个字段时，"开关开了但模型没装"只能翻日志——而
+         *     `deploy/setup-python.sh` 在换 Python 版本时会 `rm -rf` 重建 venv、只装
+         *     `requirements.txt`，**会静默丢掉 sherpa-onnx**。用户看到的是"开了开关，
+         *     语音还是走云端"或"转写失败"，两种情况在界面上长得一样。
+         *
+         *     `graph_ingest`：用户偏好里那个开关只代表他那一半，部署闸关着时勾它什么都
+         *     不会发生。原先这个信息只活在后端环境变量里，前端只能把胶囊画成"已开启"
+         *     ——用户看到绿色、等了十几秒、什么也没多出来。
          *
          *     返回**契约模型**而不是裸 dict：`backend/openapi.json` 是前后端唯一形状来源，
          *     裸 dict 在这里的 schema 是 `{}`，`gen:api` 生成不出类型，前端只能手写一份
@@ -2371,6 +2377,11 @@ export interface components {
             version: string;
             /** @description 本地 ASR：`off` 开关关 / `ready` 依赖与模型都在 / `missing_dependency` 开关开但缺东西（日志里带具体缺什么） */
             asr_local: components["schemas"]["AsrLocalState"];
+            /**
+             * Graph Ingest
+             * @description **部署方**开没开图谱入图（`MINDMAP_GRAPH_INGEST`）。与用户偏好里的 `graph_ingest.enabled` 是两半：偏好开着、这一项是 `false` 时，界面上勾了开关也什么都不会发生。界面靠它把那颗开关画成「这台机器没开」而不是「你关掉了」。
+             */
+            graph_ingest: boolean;
         };
         /** ImportResponse */
         ImportResponse: {
@@ -3871,7 +3882,7 @@ export interface components {
              * @default right
              * @enum {string}
              */
-            direction: "right" | "left" | "both";
+            direction: "right" | "left" | "both" | "down";
         };
         /**
          * TranslateFailure

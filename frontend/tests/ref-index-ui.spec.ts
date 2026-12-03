@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { MindMapContent, Source } from '../src/api/types';
-import SourceInputs from '../src/components/SourceInputs.vue';
+import MaterialPanel from '../src/components/MaterialPanel.vue';
 import { useMindMapStore } from '../src/stores/mindmap';
 import { useSourcesStore } from '../src/stores/sources';
 
@@ -61,9 +61,8 @@ function ready(id: string, label: string) {
 function mountPanel() {
   const pinia = createPinia();
   setActivePinia(pinia);
-  return mount(SourceInputs, {
+  return mount(MaterialPanel, {
     global: { plugins: [pinia] },
-    props: { confirmDiscard: () => true },
   });
 }
 

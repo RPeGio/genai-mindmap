@@ -596,9 +596,10 @@ onBeforeUnmount(() => {
         :data-translated="view.translated ? '1' : undefined"
       >
         <!--
-          图标画在标题前面。emoji 不做成图标库的 id：零依赖、跨平台、`<span>`
-          直接渲染，而图标库要为一个纯装饰字段新增一份依赖（`package.json` 里
-          目前没有 `lucide-vue-next` 之类）。`aria-hidden` + 外面那层 `title`
+          图标画在标题前面。emoji 不做成图标库的 id：图标库只收固定的一组图形，
+          而节点图标是**数据里自带的任意一个字符**（模型写什么就渲染什么），拿它
+          去索引图标表只能命中少数几个、其余全落空。`<span>` 直接渲染不用查表，
+          也不需要为这个装饰字段维护一份映射。`aria-hidden` + 外面那层 `title`
           已经带上了完整标题，读屏读 emoji 的名字只是噪音。
         -->
         <span v-if="data.icon" class="mr-1" aria-hidden="true">{{ data.icon }}</span>{{ view.text }}

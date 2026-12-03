@@ -2,10 +2,11 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import App from '../src/App.vue';
+import App from '../src/views/AppView.vue';
 import type { MindMapContent } from '../src/api/types';
 import { textSource } from '../src/sources/input';
 import { useChatStore } from '../src/stores/chat';
+import { useAuthStore } from '../src/stores/auth';
 import { useMindMapStore } from '../src/stores/mindmap';
 import { useSourcesStore } from '../src/stores/sources';
 import { isPrefsRequest, prefsReply } from './helpers/prefs-stub';
@@ -66,8 +67,7 @@ function mountApp(): VueWrapper {
   return wrapper;
 }
 
-function drawerOpen(wrapper: VueWrapper): boolean {
-  const style = wrapper.get('[data-test="history-drawer"]').attributes('style') ?? '';
+function drawerOpen(wrapper: VueWrapper): boolean {  const style = wrapper.get('[data-test="history-drawer"]').attributes('style') ?? '';
   return !style.includes('display: none');
 }
 
@@ -77,7 +77,7 @@ afterEach(() => {
 });
 
 describe('瘦顶栏', () => {
-  it('只有三件东西：☰、标题、+', async () => {
+  it('只有五件东西：☰、标题、保存、新对话、设置（加身份那一颗）', async () => {
     stubFetch();
     const wrapper = mountApp();
     await flushPromises();
@@ -86,14 +86,25 @@ describe('瘦顶栏', () => {
     // 数的是**顶栏有哪些动作**，不是"实现里有几个 button 标签"。
     // 这两种口径在加一个入口时会分叉：前者要问"这个新动作该不该在顶栏"，
     // 后者只会变成一条"数目变了，改数字"的噪音。所以按 `data-test` 数。
+    //
+    // 从三件变五件的那一次，量的正是"该不该"：`☰` 是唯一通往历史与导入导出的门，
+    // 它必须在一条视野里；「保存」原来要 `☰` →「操作」→「保存」三步、前面还铺着
+    // 26 条历史，1440×900 首屏根本看不到——一张图有没有存过是这个应用第二常问的
+    // 问题，它得常驻。身份那一颗**不算动作**：游客态它是一个链接，账号态它只有
+    // 一项「退出登录」，所以它有自己的 `data-test` 而不在上面这条选择器里。
     const actions = header.findAll('[data-test="history-toggle"], '
-      + '[data-test="open-settings"], [data-test="new-run"]');
-    expect(actions).toHaveLength(3);
-    expect(header.findAll('button')).toHaveLength(3);
-    expect(header.find('input#title').exists()).toBe(true);
+      + '[data-test="topbar-save"], [data-test="new-run"], [data-test="open-settings"]');
+    expect(actions).toHaveLength(4);
+    expect(header.findAll('input#title')).toHaveLength(1);
+    // 身份那一颗在**未识别**态不渲染（`/me` 还没回来的那一帧、以及没装路由的测试里），
+    // 所以这里断的是"没认出来就不摆一颗没意义的按钮"，不是"它一直在"。
+    // 游客态与账号态各自渲染什么，见 `auth-view.spec.ts`。
+    expect(useAuthStore().kind).toBe('anonymous');
+    expect(header.find('[data-test="topbar-identity"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="history-toggle"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="open-settings"]').exists()).toBe(true);
-    expect(wrapper.get('[data-test="new-run"]').text()).toBe('+');
+    // 「新对话」从一颗 `+` 变成一个图标 + 一行字（窄屏才收成图标）。
+    expect(wrapper.get('[data-test="new-run"]').text()).toContain('新对话');
 
     // 原来那一排一个都不在顶栏里了（它们进了抽屉，见下一组用例）
     expect(header.text()).not.toContain('知识库');
@@ -231,19 +242,21 @@ describe('☰ 抽屉：原来那些按钮一件不少', () => {
     expect(options.join('|')).toContain('JSON');
   });
 
-  it('账号区在抽屉里，默认就是一个可用的游客状态', async () => {
+  it('账号入口只在顶栏：抽屉里不再塞一整张登录表单', async () => {
     stubFetch();
     const wrapper = mountApp();
     await wrapper.get('[data-test="history-toggle"]').trigger('click');
     await flushPromises();
 
     const drawer = wrapper.get('[data-test="history-drawer"]');
-    // 账号是低频动作，放进顶栏会把最常用的那三件挤走（见 §瘦顶栏）。
-    expect(wrapper.get('header').find('[data-test="auth-panel"]').exists()).toBe(false);
-    expect(drawer.find('[data-test="auth-panel"]').exists()).toBe(true);
-    // 游客是正常状态：有登录入口，但没有任何"请先登录才能用"的硬闸。
-    expect(drawer.find('[data-test="auth-username"]').exists()).toBe(true);
-    expect(drawer.get('[data-test="auth-submit"]').text()).toBe('登录');
+    // 抽屉里曾经有一折 `<details class="account-fold">` 包着整张 `AuthPanel`：
+    // 320 宽里放姓名、密码、两颗按钮，游客想看的是"我有哪些图"。删掉之后登录只剩
+    // 两条正路——顶栏那颗「登录」（→ `/auth` 整页）与已登录者点名字弹的「退出登录」。
+    expect(drawer.find('[data-test="auth-panel"]').exists()).toBe(false);
+    expect(drawer.find('[data-test="auth-username"]').exists()).toBe(false);
+    // 顶栏那颗「登录」不在这条用例的射程里：它挂在 `kind !== 'anonymous'` 上，而这份
+    // stub 没接 `/auth/me`，身份是"未识别"，整块不渲染（`AppView.vue` 身份三态那条
+    // 注释）。要钉它得另写一条接住 `/auth/me` 的用例。
   });
 
   it('抽屉里的「演示示例」真的能打开预置图列表', async () => {
@@ -314,7 +327,7 @@ describe('☰ 抽屉：原来那些按钮一件不少', () => {
 });
 
 describe('材料与左栏', () => {
-  it('左栏已经撤掉：材料只出现在对话框的缩略图与「+」面板里', async () => {
+  it('左栏已经撤掉：材料只出现在对话框的缩略图里', async () => {
     stubFetch();
     const wrapper = mountApp();
     useSourcesStore().addText('一段材料');
@@ -323,7 +336,11 @@ describe('材料与左栏', () => {
     const main = wrapper.get('main').element;
     // 常驻的 320px 左栏（`w-80`）一个都不该有
     expect(main.querySelectorAll('.w-80')).toHaveLength(0);
-    expect(wrapper.find('[data-test="thumbs"]').exists()).toBe(true);
-    expect(wrapper.get('[data-test="material-panel"]').text()).toContain('材料（可选）');
+    // 加进去的那份材料就在缩略行里（chip 的文案由材料标题派生，这里只判"它在"）。
+    const thumbs = wrapper.get('[data-test="thumbs"]');
+    expect(thumbs.findAll('.material-chip')).toHaveLength(1);
+    // 材料面板（"材料（可选）"那块下拉）已经删除：上传走回形针、录音走麦克风、
+    // 移除走 chip 上的 ✕，一个动作一个入口，不再有第三层收容所。
+    expect(wrapper.find('[data-test="material-panel"]').exists()).toBe(false);
   });
 });
