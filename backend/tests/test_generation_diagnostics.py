@@ -237,8 +237,9 @@ def test_the_deep_path_reports_cross_branch_duplicates_too():
     assert "CROSS_BRANCH_DUPLICATE" in codes, codes
     duplicate = [item for item in result.data["diagnostics"]
                  if item["code"] == "CROSS_BRANCH_DUPLICATE"][0]
-    # 一条汇总：3 支各留一个同名要点 = 3 个节点、1 个说法
-    assert "3 个节点跨分支重复" in duplicate["message"]
+    # 一条汇总：3 支各留一个同名要点 = 3 个节点、1 个说法；文案审计后只说处数与处置。
+    assert duplicate["message"] == "3 处内容重复，等你决定保留哪处"
+    assert "跨分支" not in duplicate["message"]
     # 只报不删：三个节点都还在树上
     kept = [node for branch in ctx.candidate.root.children for node in branch.children
             if node.label == "内核模块编写 4 次"]

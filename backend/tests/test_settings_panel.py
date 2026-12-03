@@ -173,7 +173,8 @@ def test_changing_the_address_says_the_old_test_no_longer_holds():
 
     moved = client.put("/api/settings/model", json=_body(base_url="https://b.example/v1")).json()
     assert moved["notice"]
-    assert "测试连接" in moved["notice"]
+    # 文案审计：一句话只说"地址变了、建议重新测试"，不再解释"上次的结论属于旧地址"。
+    assert moved["notice"] == "地址变了，建议重新测试"
 
     # 再存一次同样的地址：没有变化，就不该继续念叨。
     again = client.put("/api/settings/model", json=_body(base_url="https://b.example/v1")).json()
@@ -360,17 +361,18 @@ def test_partial_save_keeps_the_other_fields(monkeypatch):
     assert resolved.base_url_source == store.SOURCE_ENV
 
 
-def test_config_error_mentions_both_env_and_the_panel(monkeypatch):
-    """缺配置时的话要同时指向两条出路：部署方改环境变量，使用者点面板。
+def test_config_error_is_one_sentence_without_instructions(monkeypatch):
+    """缺配置时只说"模型配置不正确"。
 
-    旧的文案只有"环境变量"——页面里出现了这个入口之后，那句话就不再是唯一的
-    下一步了。`test_agent_loop` 里那条断言钉着"环境变量"这个词不能丢。
+    文案审计推翻了旧口径：原来那句同时指"后端环境变量"和"页面右上角的模型设置"，
+    等于让用户去两个地方找配置；现在模型设置就在页面上，一句话就够。
+    `test_agent_loop` 里那条断言也跟着改成"不再出现环境变量"。
     """
     with pytest.raises(ModelNotConfigured) as caught:
         generation_service._config()
     message = str(caught.value)
-    assert "环境变量" in message
-    assert "模型设置" in message
+    assert message == "模型配置不正确"
+    assert "环境变量" not in message
 
 
 # ---------------------------------------------------------------- 思考强度
@@ -609,7 +611,9 @@ def test_vision_still_refuses_in_demo_mode(monkeypatch):
         base_url="https://api.deepseek.com/v1", api_key=SECRET, model="deepseek-chat"))
     with pytest.raises(vision_pdf.VisionUnavailable) as caught:
         vision_pdf._config()
-    assert "demo" in str(caught.value)
+    # 文案审计：不再报"demo 模式"这个内部开关值。
+    assert str(caught.value) == "当前模式不做视觉提取"
+    assert "demo" not in str(caught.value)
 
 
 def test_llm_mode_is_reported_read_only(monkeypatch):
@@ -727,7 +731,7 @@ def test_probe_with_the_masked_key_is_refused_before_the_request(monkeypatch):
 
 
 def test_probe_rejects_a_wrong_key_with_a_readable_message(monkeypatch):
-    """401 → "密钥被拒绝"，并且正文里**没有**明文 key。
+    """401 → "密钥不对或无权限"，并且正文里**没有**明文 key。
 
     OpenAI 系列的 401 正文常常带一段 key 原文；不替换的话，用户一截图就漏了。
     """
@@ -737,19 +741,21 @@ def test_probe_rejects_a_wrong_key_with_a_readable_message(monkeypatch):
         base_url="https://api.deepseek.com/v1", api_key=SECRET, model="deepseek-chat")).json()
     assert body["ok"] is False
     assert body["status"] == 401
-    assert "密钥被拒绝" in body["message"]
+    # 文案审计：状态码之外只说"哪一类问题"，不再转述服务端原话。
+    assert body["message"] == "密钥不对或无权限"
     assert SECRET not in body["message"]
 
 
 def test_probe_reports_a_wrong_model_name(monkeypatch):
-    """404 同时可能是地址少 `/v1` 或模型名不对，文案得把两种都写上。"""
+    """404 同时可能是地址少 `/v1` 或模型名不对：一句话把两种都含进去，不展开示例。"""
     _use_fake(monkeypatch, response=_FakeResponse(404, {"error": {"message": "model not found"}}))
     body = client.post("/api/settings/model/test", json=_body(
         base_url="https://api.deepseek.com/v1", api_key=SECRET, model="nope")).json()
     assert body["ok"] is False
     assert body["status"] == 404
-    assert "/v1" in body["message"]
-    assert "model not found" in body["message"]
+    assert body["message"] == "地址或模型名不对"
+    assert "/v1" not in body["message"]
+    assert "model not found" not in body["message"]
 
 
 def test_probe_treats_a_200_without_json_as_failure(monkeypatch):
@@ -758,31 +764,30 @@ def test_probe_treats_a_200_without_json_as_failure(monkeypatch):
     body = client.post("/api/settings/model/test", json=_body(
         base_url="https://not-openai.example/v1", api_key=SECRET, model="m")).json()
     assert body["ok"] is False
-    assert "OpenAI 兼容" in body["message"]
+    assert body["message"] == "这个地址不是模型接口"
 
 
 def test_probe_treats_a_200_without_choices_as_failure(monkeypatch):
     """模型名不被端点认识时，有的服务回 200 + 空 choices——生成侧会变成
     "返回内容里没有可解析的 JSON"，用户毫无线索。
 
-    文案要同时给两条线索：地址可能不是 OpenAI 兼容格式（面板允许自由填地址，
-    这是不做 provider 下拉的代价），或者模型名不被认识。只写后者会把"地址填错"
-    引到改模型名上去。
+    文案审计后只剩一句"返回内容不像模型接口"，不再同时解释"地址不是 OpenAI
+    兼容格式"与"模型名不被认识"这两条线索（那是内部对 provider 下拉的补偿）。
     """
     _use_fake(monkeypatch, response=_FakeResponse(200, {"choices": []}))
     body = client.post("/api/settings/model/test", json=_body(
         base_url="https://api.deepseek.com/v1", api_key=SECRET, model="nope")).json()
     assert body["ok"] is False
-    assert "OpenAI 兼容" in body["message"]
-    assert "choices" in body["message"]
+    assert body["message"] == "返回内容不像模型接口"
+    assert "choices" not in body["message"]
 
 
 def test_probe_says_so_when_the_endpoint_is_not_openai_compatible(monkeypatch):
     """**非 OpenAI 兼容端点**的典型形状：`{"contents": [...]}`（Gemini 原生）。
 
     面板允许自由填地址（用户要的是这个），所以"填了一家原生协议"是必然会发生
-    的输入，而不是异常输入。这条钉住那句话把用户指向地址那一行——生成阶段的
-    "不是合法的 Chat Completions 响应"指不到地址。
+    的输入，而不是异常输入。文案审计把它压成"返回内容不像模型接口"——不再给
+    "不是 OpenAI 兼容格式"这种只有部署方看得懂的判断。
     """
     _use_fake(monkeypatch, response=_FakeResponse(200, {
         "candidates": [{"content": {"parts": [{"text": "hi"}]}}],
@@ -792,7 +797,7 @@ def test_probe_says_so_when_the_endpoint_is_not_openai_compatible(monkeypatch):
         api_key=SECRET, model="gemini-2.0-flash")).json()
     assert body["ok"] is False
     assert body["status"] == 200
-    assert "OpenAI 兼容" in body["message"]
+    assert body["message"] == "返回内容不像模型接口"
     # 别把密钥漏进"服务端原话"里：这条响应没有 error 段，但断言成本很低。
     assert SECRET not in body["message"]
 
@@ -1173,8 +1178,10 @@ def test_private_and_loopback_addresses_are_refused(url):
     """
     reason = probe_module._refuse(url)
     assert reason, f"{url} 被放行了，密钥可以被送到这里"
-    # 拒绝理由要能指向"怎么才允许"：只说"不许"会让人以为这个地址永远填不了。
-    assert probe_module.ALLOW_PRIVATE_ENV in reason
+    # 文案审计：不再把"MINDMAP_SETTINGS_ALLOW_PRIVATE"这种开关名交给用户，
+    # 理由只剩"不许指向哪里"这一句。
+    assert reason.startswith("不允许把模型地址指向")
+    assert probe_module.ALLOW_PRIVATE_ENV not in reason
 
 
 @pytest.mark.parametrize(

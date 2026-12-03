@@ -706,9 +706,13 @@ def test_chat_async_does_not_fail_over_when_the_daily_bucket_is_empty(
     assert seen == ["a/model:free"]
 
 
-def test_a_self_configured_endpoint_keeps_the_old_error_sentence(
+def test_a_self_configured_endpoint_drops_the_config_hint(
         monkeypatch, llm_env):
-    """关着免费档时错误文案必须与加这个功能之前逐字一致。"""
+    """关着免费档时，自配端点的报错保留失败本身，但不再附带「请检查服务配置」。
+
+    配置错有自己的那句（「模型配置不正确」）；这里的失败是"这台机器此刻没有可用
+    的模型"，让用户去翻配置只会指向错的地方。
+    """
     _put_cache(["a/model:free"])
 
     async def always_429(base: str, request_body: dict, headers: dict) -> dict:
@@ -717,7 +721,8 @@ def test_a_self_configured_endpoint_keeps_the_old_error_sentence(
     monkeypatch.setattr(generation_service, "_chat_once", always_429)
     with pytest.raises(generation_service.GenerationError) as caught:
         asyncio.run(chat_async("sys", "user"))
-    assert str(caught.value) == "模型服务返回 HTTP 429，请检查服务配置"
+    assert str(caught.value) == "模型服务返回 HTTP 429"
+    assert "请检查服务配置" not in str(caught.value)
 
 
 def test_a_gateway_timeout_also_counts_as_unavailable(monkeypatch, llm_env):

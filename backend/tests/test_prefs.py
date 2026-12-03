@@ -164,8 +164,9 @@ def test_invalid_diagram_value_is_rejected():
     with pytest.raises(service.PrefError) as caught:
         service.set(service.DIAGRAM_KEY, "orgchart")
     assert caught.value.code == "pref_value_invalid"
-    # 消息里要有可用的值：只说"不对"等于让用户去翻文档
-    assert "fishbone" in caught.value.message
+    # 文案审计：不再把内部取值（`fishbone` 这类契约字面量）当作"可用的值"列给用户。
+    assert caught.value.message == "这个值不允许"
+    assert "fishbone" not in caught.value.message
     assert service.get(service.DIAGRAM_KEY) is None
 
 
@@ -516,7 +517,8 @@ def test_put_rejects_bad_value_with_a_readable_code():
     assert response.status_code == 400
     body = response.json()
     assert body["code"] == "pref_value_invalid"
-    assert "fishbone" in body["message"]
+    assert body["message"] == "这个值不允许"
+    assert "fishbone" not in body["message"]
 
 
 def test_put_rejects_note_overflow_with_actionable_text():

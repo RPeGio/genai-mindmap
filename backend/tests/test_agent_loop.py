@@ -171,7 +171,10 @@ def test_failure_without_code_or_message_reaches_events_and_logs(caplog):
     )))
     end = next(event for event in events if event.type == "tool_end")
     assert end.result_summary["code"] == "tool_failed"
-    assert end.result_summary["message"] == "这次没有可用分支"
+    # 文案审计：工具失败却没给出 code/message 时，不再把 `result.content` 原样
+    # 交给用户（那是工具/模型的内部话术），一律换成一句固定的"没成功"。
+    assert end.result_summary["message"] == "这次操作没有成功。"
+    assert "这次没有可用分支" not in end.result_summary["message"]
     assert end.result_summary["failed_branches"] == ["甲"]
     assert _failure_logs(caplog)[0]["message"] == end.result_summary["message"]
 
@@ -319,11 +322,13 @@ class BasicFlowTest(unittest.TestCase):
         )
         self.assertEqual([event.seq for event in events], [1, 2])
 
-    def test_text_only_failure_carries_the_model_words(self):
-        """没产出导图时，done 帧要带上模型的原话与思考。
+    def test_text_only_failure_does_not_hand_the_model_words_to_the_page(self):
+        """没产出导图时，done 帧不再回放模型原话，只给一句可读的失败说明。
 
         线上出现过"模型只写字、不调工具"：那时接口层只有一帧 done，`journalctl`
-        里也未必捞得到告警，页面上唯一能说清原因的就是这两个字段。
+        里也未必捞得到告警。原话曾经直接上屏，但它可能是模型的自言自语（甚至把
+        提示词里的东西念出来），文案审计后正文只留固定一句；思考流照旧保留，
+        它只进"思考"折叠区，不是正文。
         """
         said = Completion(
             message={
@@ -337,7 +342,8 @@ class BasicFlowTest(unittest.TestCase):
 
         self.assertEqual(events[-1].type, "done")
         self.assertIsNone(events[-1].content)
-        self.assertIn("机器学习分监督和无监督", events[-1].text)
+        self.assertEqual(events[-1].text, "这次没有生成导图，请重试")
+        self.assertNotIn("机器学习分监督和无监督", events[-1].text)
         self.assertIn("直接说更简单", events[-1].reasoning)
 
     def test_successful_result_does_not_carry_model_text(self):
@@ -1267,7 +1273,9 @@ class PartialDeliveryTest(unittest.TestCase):
         done = self._done(events)
         assert done is not None, "length 收尾不该把已有的树报成失败"
         assert done.partial is True
-        assert "length" in (done.partial_reason or "")
+        # 文案审计：不再把 finish_reason（`length`）这种内部枚举写进用户可见的原因
+        assert done.partial_reason == "模型没有生成内容，请重试"
+        assert "length" not in done.partial_reason
 
     def test_tool_call_budget_hands_over_the_half_tree(self):
         """工具次数到顶：这一轮的其余工具不做了，但树要交出去。"""
@@ -1342,13 +1350,15 @@ class PartialDeliveryTest(unittest.TestCase):
         """没配模型密钥要有独立错误码：它的下一步是"去配"，不是"再试一次"。"""
         events = _collect(
             _request(),
-            ScriptedProvider([ModelNotConfigured("请在后端环境变量中配置模型地址、密钥和模型名称")]),
+            ScriptedProvider([ModelNotConfigured("模型配置不正确")]),
             build_registry("create"),
         )
         error = events[-1]
         self.assertEqual(error.type, "error")
         self.assertEqual(error.code, "model_not_configured")
-        self.assertIn("环境变量", error.message)
+        self.assertEqual(error.message, "模型配置不正确")
+        # 文案审计：原话里的"后端环境变量"不再上屏（配置入口就在页面上）。
+        self.assertNotIn("环境变量", error.message)
 
     def test_free_quota_exhausted_has_its_own_code(self):
         """免费档用完了也必须是独立错误码。
@@ -1405,7 +1415,7 @@ class EditKeepsItsOwnSnapshotTest(unittest.TestCase):
             self._edit_request(),
             ScriptedProvider([
                 _completion([call], finish="tool_calls"),
-                ModelNotConfigured("请在后端环境变量中配置模型地址、密钥和模型名称"),
+                ModelNotConfigured("模型配置不正确"),
             ]),
             _registry(noop),
         )
@@ -1457,7 +1467,8 @@ class EditKeepsItsOwnSnapshotTest(unittest.TestCase):
         done = next((event for event in events if event.type == "done"), None)
         self.assertIsNotNone(done)
         self.assertTrue(done.partial)
-        self.assertIn("length", done.partial_reason or "")
+        # 文案审计：`length` 不再上屏，换成一句可读的收尾说明
+        self.assertEqual(done.partial_reason, "模型没有生成内容，请重试")
 
     def test_tool_raising_generation_error_keeps_the_half_tree(self):
         """工具内部抛模型层异常：已有树要走统一收尾，不能整条上抛成 error。

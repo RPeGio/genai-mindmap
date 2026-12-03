@@ -496,12 +496,12 @@ def test_diagnostic_reports_what_the_library_added(monkeypatch):
     assert "LIBRARY_SUPPLEMENT" in codes
     message = next(item["message"] for item in result.data["diagnostics"]
                    if item["code"] == "LIBRARY_SUPPLEMENT")
-    assert f"{len(intake.library.hits)} 段" in message
-    assert "引用可以照抄" in message
+    # 文案审计：只报"补了几段"，不再讲"引用可以照抄"这类机制
+    assert message == f"从知识库补了 {len(intake.library.hits)} 段材料"
 
 
 def test_skipped_diagnostic_explains_the_no_rerank_case(monkeypatch):
-    """没补上也要有一句话，且"重排没生效"必须说清是重排的错。"""
+    """没补上也要有一句话，且说清"没法判断相关性"（重排没生效的后果）。"""
     monkeypatch.setenv(LIBRARY_IN_GENERATE_ENV, "1")
     ctx = _ctx([])
     intake = _Intake(sources=[], short_material=[], material_chars=0, hint_block="",
@@ -515,7 +515,9 @@ def test_skipped_diagnostic_explains_the_no_rerank_case(monkeypatch):
     assert result.ok, result.content
     entry = next(item for item in result.data["diagnostics"]
                  if item["code"] == "LIBRARY_SUPPLEMENT_SKIPPED")
-    assert "重排" in entry["message"]
+    # 文案审计：不再点名 rerank / 开关，只说"没法判断相关性"
+    assert entry["message"] == "这次没用知识库：没法判断相关性"
+    assert "RERANK" not in entry["message"]
     # 没补上时必须回落到老规则（否则模型拿不到任何引用指令）
     assert agent_tools.DETAIL_NO_SOURCE_RULES in _structure_calls(seen)[-1][0]
 

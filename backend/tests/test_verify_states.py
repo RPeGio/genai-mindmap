@@ -397,7 +397,11 @@ def test_the_search_is_skipped_when_articles_are_given():
 # ---------------------------------------------------------------- 6. 摘要话术
 
 
-def test_the_summary_says_unverified_is_kept_not_deleted():
+def test_the_summary_counts_what_was_verified():
+    """文案审计：摘要只说"核对了几个、各是什么结论"，不再解释"保留、未删除"这类口径。
+
+    "未证实不等于删掉"仍是产品口径（report 里那条还在），但它不该占摘要的位置。
+    """
     report = _report(
         a={"state": "supported", "quote": QUOTE_POLICY, "article": 1},
         b={"state": "unverified", "quote": "", "article": None},
@@ -405,8 +409,11 @@ def test_the_summary_says_unverified_is_kept_not_deleted():
     )
     report.articles = 1
     text = verify_step.summarize(report, [_source()])
-    assert "未证实（保留，未删除）" in text
-    assert "相矛盾" in text and "请你核对" in text
+    assert text == "核对了 3 个节点：1 有支持、1 未证实、1 矛盾"
+    assert "保留，未删除" not in text
+    assert "矛盾" in text
+    # 旧口径里那句"请你核对"是把判断推回给读者，现在不再出现在摘要里。
+    assert "请你核对" not in text
 
 
 # ---------------------------------------------------------------- 7. 开关

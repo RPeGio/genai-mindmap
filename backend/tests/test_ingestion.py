@@ -246,7 +246,8 @@ class PdfVisionTest(unittest.TestCase):
             extract.side_effect = VisionUnavailable("网络不通")
             with self.assertRaises(NotSupportedSource) as raised:
                 parse_document_bytes("scan.pdf", raw)
-        self.assertIn("没有文本层", str(raised.exception))
+        # 文案审计：不再解释"没有文本层可以退回、可能是扫描件"的机制
+        self.assertEqual(str(raised.exception), "这份 PDF 没有可读文字")
 
     def test_failed_page_is_filled_from_text_layer(self):
         """视觉识别失败的页，若同一页有文本层就用它补回来。
@@ -391,8 +392,9 @@ class LegacyOfficeTest(unittest.TestCase):
             with self.assertRaises(NotSupportedSource) as raised:
                 parse_document_bytes("a.doc", b"\xd0\xcf\x11\xe0fake")
         message = str(raised.exception)
-        self.assertIn("LibreOffice", message)
-        self.assertIn("apt install", message)
+        # 文案审计：只说要装什么，不再贴 distro 的 `apt install` 命令
+        self.assertEqual(message, "请先安装 LibreOffice")
+        self.assertNotIn("apt install", message)
 
     def test_ppt_conversion_failure_is_reported(self):
         from unittest.mock import patch
