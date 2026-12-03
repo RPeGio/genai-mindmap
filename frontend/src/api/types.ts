@@ -559,6 +559,24 @@ export type MergeReport = components['schemas']['MergeReport'];
  */
 export type SaveReceipt = MapRecord & { merge?: MergeReport | null };
 
+// ---- 冲突的**受众**（`GET /api/mindmaps/{id}/conflicts`，`docs/SCOPE.md` §3.1.9）----
+//
+// 三个类型同样直接取生成结果，理由与上面那一段逐字相同。
+//
+// 它们存在的理由只有一句话：**那条"你的值没了"原本没有寄给该收的人。** 一次自动合并
+// 算得出谁的值活了、谁的没了，但那份回执挂在**触发合并的那次保存**上——三人同字段时，
+// 第一个保存者拿到 `200 + merge: null`，他的值随后被覆盖，而记录寄给了覆盖他的人。
+// 这三个类型描述的就是"换一个读者再看同一件事"。
+
+/** 一条记录对这个读者意味着什么：`lost` = 我被覆盖，`kept` = 我覆盖了别人。 */
+export type ConflictRole = components['schemas']['MergeConflictNotice']['role'];
+
+/** 一条**寄给具体某个人**的冲突（镜像后端 `MergeConflictNotice`）。 */
+export type MergeConflictNotice = components['schemas']['MergeConflictNotice'];
+
+/** 窗口内、**与我有关**的那些冲突（镜像后端 `MergeConflictFeed`）。 */
+export type MergeConflictFeed = components['schemas']['MergeConflictFeed'];
+
 // ---- 常驻通道（`GET /api/mindmaps/{id}/events`，协作五环的第 ⑤ 环）----
 
 /**
@@ -791,6 +809,17 @@ export interface AudioSentence {
 
 export interface CreateTextSourceResponse {
   source: Source;
+  /**
+   * 随主材料一起解析出来的**附带材料**：带图 PDF 里内嵌的那些图。
+   *
+   * 每一份都是完整的 `Source`（`kind: "image"`、有自己的 id、`text` 是视觉模型
+   * 写的那段描述、`media_ref` 指向媒体仓里的字节），按页序排列。它们**必须**
+   * 一起进生成请求的 `sources`：节点上的 `image.ref` 指向的就是这些 id，
+   * 不放进去，契约会把它判成"不是本次输入里的图片材料"。
+   *
+   * 缺省空数组：纯文字 PDF、扫描件、以及文档之外的所有上传都不会有它。
+   */
+  attachments?: Source[];
 }
 
 // ---- 知识库 ----
@@ -1744,3 +1773,48 @@ export type TranslationView = components['schemas']['TranslationView'];
  * 合成一个数会让"为什么这次一条都没动"读不出来。
  */
 export type TranslateReport = components['schemas']['TranslateReport'];
+
+/**
+ * 流式翻译的一帧（`POST /mindmaps/{id}/translations/stream`）。
+ *
+ * 四档 `type`：`start`（这张图多大、这一轮要译多少）/ `batch`（刚落库的那几条 +
+ * 累计数）/ `done`（回执 + 读时算的 `stale`、`missing`）/ `error`（流内致命错误）。
+ *
+ * **`done` 帧为什么要带 `stale` / `missing`**：那两个数是后端读时算的，前端算不出来。
+ * 逐条推送的过程中前端只知道自己收到了几条——"还有几条过期、几条没译"只有流结束时
+ * 按库读一次全貌才答得出来。前端若自己拿"我收到的条数"去减，就是把"读时算"这条性质
+ * 重新实现了一遍。
+ *
+ * 手写而不引用生成类型：这条端点的响应是 SSE，`openapi.json` 里只有一个空的
+ * `text/event-stream`，没有 schema 可引（与 `MapChange` / `AgentEvent` 同一条）。
+ * 唯一的真相在 `backend/app/contracts/translate.py::TranslateFrame`——改那边要同步改这里，
+ * `backend/tests/test_translate_stream.py::test_frames_match_the_contract` 钉着后端那一半。
+ */
+export interface TranslateFrame {
+  seq: number;
+  type: 'start' | 'batch' | 'done' | 'error';
+  map_id: string;
+  lang: TargetLang;
+  lang_label: string;
+  /** 这张图的节点总数。 */
+  total: number;
+  /** **这一轮**选中要译多少条。进度条的分母是它，不是 `total`。 */
+  considered: number;
+  skipped: number;
+  /** 这一轮已经译完并落库的条数（累计）。 */
+  done: number;
+  /** 只在 `done` 帧：读时算的过期条数。 */
+  stale: number;
+  /** 只在 `done` 帧：读时算的缺失条数。 */
+  missing: number;
+  /** `batch` 帧带的那几条（刚落库的译文）。 */
+  items: Array<{ node_id: string; label: string; detail: string | null }>;
+  /** `done` 帧带的回执。 */
+  report?: TranslateReport | null;
+  /** 累计折半重试次数。 */
+  retries: number;
+  /** `error` 帧的原因。 */
+  message: string;
+}
+
+

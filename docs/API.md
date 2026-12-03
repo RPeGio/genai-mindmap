@@ -70,8 +70,27 @@
 | `GET /api/mindmaps/edits/health` | 无 | 跨图死表探测器：`window_start` / `window_end` / `edited_maps` / `saved_maps` / `chain_suspect` / `detail` | — |
 | `GET /api/mindmaps/{map_id}/edits` | 查询参数 `limit`（1–500，默认 50） | 改动明细，新的在前：`id` / `map_id` / `run_id` / `actor` / `kind` / `node_id` / `field` / `before` / `after` / `depth` / `subtree_size` / `change_count` / `at` / `recorded_at` | 不存在 404 |
 | `GET /api/mindmaps/{map_id}/events` | 无 | **SSE 流**（`text/event-stream`，不结束）。帧：`data: {"map_id":…,"version":N,"kind":"hello" / "saved" / "deleted"}`，夹 `: ping` 心跳 | 不存在 404；这张图的订阅数超限（64）429 `live_too_many`；匿名 401（门禁） |
+| `GET /api/mindmaps/{map_id}/translations` | 查询参数 `lang`（`zh`/`en`/`ja`/`ko`/`fr`/`de`/`es`/`ru`） | 这张图在某条语向下的译文全貌：`nodes` / `total` / `translated` / `stale` / `missing` / `map_version` / `glossary_terms` | 不存在 404；语言不在白名单 422；**不判归属**（与单图读同口径：译文是这张图的另一种读法） |
+| `POST /api/mindmaps/{map_id}/translations` | `{"lang":"en","node_ids":[…],"force":false}`（后两个可省略） | 一次翻译的回执：`translated` / `skipped` / `considered` / `batches` / `calls` / `retries` / `failures` / `glossary_missed` / `rewritten_tokens` / `detail_deferred` | 不存在 404；没有 `write` 档 403 `map_forbidden`；语言不在白名单 422 |
+| `POST /api/mindmaps/{map_id}/translations/stream` | 同上 | **SSE 流**（一次性，不常驻）。帧：`data: {"seq":N,"type":"start"/"batch"/"done"/"error",…}`，见下 | 不存在 404；没有 `write` 档 403 `map_forbidden`（**在开流之前判**：SSE 一旦开始状态码就固定是 200 了） |
+| `GET /api/mindmaps/{map_id}/glossary` | 查询参数 `lang` | 这条语向的术语表 `terms`（空的 `terms` 是合法状态） | 不存在 404 |
+| `PUT /api/mindmaps/{map_id}/glossary` | `{"lang":"en","terms":[{"source_term":…,"target_term":…,"note":…}]}` | 整体替换后的术语表 | 不存在 404；没有 `write` 档 403；重复 `source_term` 按首条去重（不报错） |
+| `GET /api/mindmaps/{map_id}/languages` | 无 | 逐节点语言检测：`node_id` / `lang` / `script` / `confidence` / `alternatives` | 不存在 404；**不花一分钱**（纯码点统计，不落库、不调模型） |
 
 **常驻通道（第 ⑤ 环）只说"有事发生"，不说"发生了什么"**：帧里只有一个版本号，客户端收到就 `GET` 一次最新内容。首帧是 `hello`（带订阅那一刻的版本），它就是断线恢复的全部机制——重连后拿它与自己手上那份比，落后就拉一次，所以不需要 `?since=`，也不需要 `Last-Event-ID`。`deleted` 帧的 `version` 恒为 `0`（图不存在，没有版本可言），服务端发完它就结束这条流。广播是**进程内**的，`--workers 1` 是前提（`backend/tests/test_live_channel.py` 有一条用例读部署文件断言它）。
+
+**翻译那条流是"一次性"的**（与常驻通道相反）：它只为一次翻译而开，`done` 帧之后服务端就关掉它，没有心跳、没有重放、不做断线续传——重连等于"再点一次翻译"，而重连之后没译完的那些仍然是 `missing`（幂等自愈）。四档帧：
+
+```
+start : {"seq":1,"type":"start","map_id":…,"lang":"en","lang_label":"英语",
+         "total":121,"considered":40,"skipped":81}
+batch : {"seq":2,"type":"batch","items":[{"node_id":"g5b1","label":"Strengthen…","detail":null}, …],
+         "done":17,"considered":40,"total":121,"retries":0}
+done  : {"seq":4,"type":"done","done":40,"considered":40,"stale":0,"missing":0,"report":{…}}
+error : {"seq":3,"type":"error","done":17,"message":"…"}   （流内致命错误；之后不再有帧）
+```
+
+`done` 帧里的 `stale` / `missing` 是**读时算的**（拿 `source_hash` 与当前源文案现比），所以只有后端答得出来——前端手里的"我收到了几条"永远算不出这两个数。`retries` 是**折半重试**的累计次数（撞上输出长度上限时把一批劈成两半，40→20→10→5→1；一条一批还失败才记 `failures`），它让"这次离失败有多近"在回执里可读。`considered` 是**这一轮**要译多少条，它是进度条的分母——一张已经译完的图再点一次翻译，`considered` 是 0 而 `total` 还是 121。
 
 **改动日志（"用户最常改什么"）只记录、不总结。** 表是 `edit_events`（在 `repository.connect()` 里与其余表同一时刻建好）。写入口只有一个：`POST`/`PUT /api/mindmaps` 的 `events` 字段——**并进保存，不另开端点**，因为第一次保存前没有 `map_id`，一个 `POST /mindmaps/{id}/edits` 要么发不出去，要么必须 create 之后补发，那就会多出"内容存了、事件没存"的半截状态，而统计从此只看见部分改动。所以：内容与事件同一次请求、同一次成败；409 冲突时两者一起拒。
 

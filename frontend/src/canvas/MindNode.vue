@@ -5,6 +5,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import type { ChildSide } from '../canvas/layout/tidy';
 import { NODE_SIZE } from '../canvas/layout/tidy';
 import { focusCanvasShell, focusIsHomeless } from '../canvas/canvas-focus';
+import { nodeLabelView, useNodeTranslation } from '../canvas/node-translation';
 import {
   DETAIL_WIDTH,
   canvasArea,
@@ -75,15 +76,67 @@ const POSITIONS: Record<ChildSide, Position> = {
 const truncated = computed(() => props.data.label !== props.data.fullLabel);
 
 /**
+ * 这个节点此刻画原文还是画译文（判据全在 `canvas/node-translation.ts`，这里有三个读者）：
+ *
+ * - 框里那行字（`view.text`）；
+ * - `title`（原文永远在里面，hover 得到的是"这条本来写的是什么"）；
+ * - 角标（左下角的语向代码 + stale 时的虚线下划线）。
+ *
+ * 用 `inject` 拿到"按 id 查译文"这组函数而不是 `useMindMapStore()`：`MindNode` 在这条
+ * 链上一直是纯展示组件，十来个单测裸挂它、不装 Pinia（理由写在 `node-translation.ts`）。
+ */
+const translationSource = useNodeTranslation();
+const view = computed(() => nodeLabelView({
+  shown: props.data.label,
+  source: props.data.fullLabel,
+  translation: translationSource.get(props.id),
+  lang: translationSource.lang(),
+  show: translationSource.show(),
+}));
+
+/** 左下角那枚语向代码（`EN`）。没有译文、或用户在看原文时不画。 */
+const langBadge = computed(() => {
+  const code = view.value.translated || view.value.stale ? view.value.lang : null;
+  return code ? code.toUpperCase() : '';
+});
+
+/**
  * 卡片里是否还有节点上看不到的内容。
  *
  * 两种来源：标题被截断（旧图的长标题），或正文（`detail`）与标题不是同一段文字。
  * 生成侧的标题现在 ≤16 字，画布上不会被截断——那时这张卡片的全部价值就在于
  * "点开看长文"，所以 `truncated` 这一条不能单独当作提示的判据。
+ *
+ * 译文那一档还要多算一条：**框里画的是译文时，卡片必须给译文全文**。真跑之后才发现的
+ * 缺口——英文在 180px 宽、两行里平均要裁掉 7.5%（80 条里 6 条），而那时的悬停卡片还在
+ * 显示 `data.body`（中文正文）：用户被裁掉的正好是他唯一看不到的语言。所以译文态下
+ * `hasMore` 恒为真，卡片给全文 + 原文对照。
  */
 const hasMore = computed(
-  () => truncated.value || props.data.body !== props.data.fullLabel,
+  () => view.value.translated || view.value.stale
+    || truncated.value || props.data.body !== props.data.fullLabel,
 );
+
+/**
+ * 悬停卡片里那一段正文。
+ *
+ * 译文态下换成**译文**，原文作为对照附在下面（`cardSource`）。为什么不两者并列显示：
+ * 卡片宽 288px，中英并列会把两段都挤成一行三四个字——而这里要解决的是"英文被裁了"，
+ * 不是"看对照"。原文始终在 `title` 与下方那一行里，不会丢。
+ */
+const trans = computed(() => (translationSource.show() ? translationSource.get(props.id) : null));
+const cardBody = computed(() => {
+  const hit = trans.value;
+  if (hit && !hit.stale) return (hit.detail || hit.label).trim();
+  return props.data.body;
+});
+
+/** 卡片底部那行"这一段是什么"。译文态下说清它是译文，并附原文。 */
+const cardSource = computed(() => {
+  const hit = trans.value;
+  if (hit && !hit.stale) return `原文：${props.data.fullLabel}`;
+  return '';
+});
 
 /**
  * 节点框的样式。
@@ -472,7 +525,7 @@ onBeforeUnmount(() => {
     <div
       :class="cellClass"
       :style="boxStyle"
-      :title="data.fullLabel"
+      :title="view.title"
       :data-node-color="colorAttrs['data-node-color']"
       :data-node-depth="colorAttrs['data-node-depth']"
       :data-node-shape="shape"
@@ -533,14 +586,22 @@ onBeforeUnmount(() => {
         @input="onDraftInput"
         @blur="finish(true)"
       />
-      <span v-else class="line-clamp-2 break-words">
+      <span
+        v-else
+        class="break-words"
+        :class="[
+          view.translated ? 'line-clamp-3 text-[12px] leading-[14px]' : 'line-clamp-2',
+          view.stale ? 'underline decoration-amber-400 decoration-dotted underline-offset-2' : '',
+        ]"
+        :data-translated="view.translated ? '1' : undefined"
+      >
         <!--
           图标画在标题前面。emoji 不做成图标库的 id：零依赖、跨平台、`<span>`
           直接渲染，而图标库要为一个纯装饰字段新增一份依赖（`package.json` 里
           目前没有 `lucide-vue-next` 之类）。`aria-hidden` + 外面那层 `title`
           已经带上了完整标题，读屏读 emoji 的名字只是噪音。
         -->
-        <span v-if="data.icon" class="mr-1" aria-hidden="true">{{ data.icon }}</span>{{ data.label }}
+        <span v-if="data.icon" class="mr-1" aria-hidden="true">{{ data.icon }}</span>{{ view.text }}
       </span>
     </div>
 
@@ -567,6 +628,29 @@ onBeforeUnmount(() => {
     >
       {{ data.refs ?? 0 }}
     </button>
+
+    <!--
+      语向角标：这个框里画的是**译文**，还是"译文过期了、暂时退回原文"。
+
+      为什么必须有它：画布上一旦出现英文，用户没有任何别的线索说明那是译文——
+      `title` 要悬停才读得到，而"这是谁翻译的、什么语言"是一眼就该知道的事。
+      位置选**左下**是把已有三枚角标（右上引用数、右下 +N / −、左上分支概括）之外
+      唯一空着的一角留出来，`absolute -bottom-2` 浮在框外，不参与布局：节点仍然
+      是那个 180×48，坐标一个像素都不动。
+
+      stale 用琥珀实底、正常译文用深色：与面板里"原文已改"那一段同一套颜色语义，
+      用户在两处看到的是同一件事。
+    -->
+    <span
+      v-if="langBadge"
+      data-test="node-lang-badge"
+      class="pointer-events-none absolute -bottom-2 left-0 flex h-5 items-center rounded-full px-1.5 text-[10px] font-medium leading-none text-white shadow-sm"
+      :class="view.stale ? 'bg-amber-500' : 'bg-slate-900/85'"
+      :title="view.stale
+        ? `这一条有一份 ${langBadge} 译文，但原文改过，框里先显示原文（到「译文」面板里重译）`
+        : `这条画的是 ${langBadge} 译文（悬停看原文）`"
+      aria-hidden="true"
+    >{{ langBadge }}<span v-if="view.stale" class="ml-0.5">·</span></span>
 
     <!--
       视图层收起：这一处的两个方向——「+N 还有没显示的」与「− 叠回去」。
@@ -670,10 +754,11 @@ onBeforeUnmount(() => {
         @mouseleave="hideCardSoon"
       >
         <p class="max-h-56 overflow-y-auto whitespace-pre-wrap break-words text-sm text-slate-700">
-          {{ data.body }}
+          {{ cardBody }}
         </p>
         <p v-if="hasMore" class="mt-2 text-xs text-slate-400">
-          <span v-if="data.bodySource === 'detail'">节点上只显示标题，这里是生成时写的详情</span>
+          <span v-if="cardSource">{{ cardSource }}（框里画的是译文）</span>
+          <span v-else-if="data.bodySource === 'detail'">节点上只显示标题，这里是生成时写的详情</span>
           <span v-else-if="data.bodySource === 'note'">节点上只显示标题，这里是你的备注</span>
           <span v-else>节点上只显示前 24 个字，完整内容见此处或右侧详情面板</span>
         </p>

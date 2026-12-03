@@ -111,6 +111,38 @@ SEED_MARK = "（改）"
 #: `label` 存的是全文（`EDIT-LOG.md` §五 那条"事后还能补查"），所以只有它无条件可用。
 SUMMARY_SHAPED = re.compile(r"^\s*\d+\s*字\s*$")
 
+#: **占位符形**：`before` 那一端是系统默认名而不是模型写的一句话。
+#:
+#: 为什么要单列一条判据：这条不是"改得好不好"，而是"这条改动根本不是一次编辑"。
+#: 真库里那两条验收脚本的痕迹（`新节点 → 验收改动-15-21-34`）就落在这里——用户
+#: （或脚本）把一个刚建出来的空节点改成一个带时间戳的标记，用来确认保存链路通。
+#: 它过得了前面所有判据：`actor="user"`、非摘要、有变化、不重复。而它教给模型的
+#: 是"把随便什么词改成一个时间戳"——**噪声不是稀释信号，是反向信号**。
+PLACEHOLDER_LABEL = re.compile(r"^\s*(新节点|未命名(节点)?|节点\s*\d*|待补充|new node)\s*$",
+                               re.IGNORECASE)
+
+#: **标记形**：`after` 那一端是一个带时间/序号的标记，而不是一段自然语言标题。
+#:
+#: 判据取"末段是 `-15-21-34` 这种三段数字"的形状，不是取"验收"这个词——取词就等于
+#: 把这个仓库自己的脚本名写进判据里，换一批脚本就漏。形状判据能抓住"任何人工埋的
+#: 时间戳标记"，而那正是这一类的共同点。
+MARKER_SHAPED = re.compile(r"\d{1,2}[-_:.]\d{1,2}[-_:.]\d{1,2}\s*$")
+
+
+def is_noise_change(rejected: str, chosen: str) -> bool:
+    """这次改动是不是"占位符/标记"形的噪声。
+
+    **一处实现，两处调用**：`_build()` 用它决定这条进不进样本，
+    `scripts/train_preference_lora.py` 用它决定 `--samples clean` 与 `all` 的差集。
+    两边各写一份的话，"什么算干净"会分叉，而分叉之后"多喂两条噪声会怎样"这个
+    对照实验就不再成立——因为训练脚本与漏斗对"噪声"的定义已经不是同一件事。
+
+    判据只覆盖**能机械认出来的**那两类。它认不出"用户随手改了个错别字"，也不假装
+    能认：`docs/TRAINING-SAMPLES.md` §7 那条"把改了什么变成一次显式反馈"才是那一半
+    的正解，而那是产品形态的事，不是这里加一条正则的事。
+    """
+    return bool(PLACEHOLDER_LABEL.match(rejected or "") or MARKER_SHAPED.search(chosen or ""))
+
 #: 训练侧的"最小可判"阈值：**能跑出一次有意义的 A/B** 所需的偏好对量级。
 #:
 #: 依据是 [LIMA](https://arxiv.org/abs/2305.11206) 的读数：1000 条**精选监督样本**
@@ -189,6 +221,9 @@ class Funnel:
     text_updates: int = 0
     dropped_actor: int = 0
     dropped_summary: int = 0
+    dropped_placeholder: int = 0
+    dropped_marker: int = 0
+    dropped_noise: int = 0
     dropped_nochange: int = 0
     dropped_reverted: int = 0
     ambiguous_nodes: int = 0
@@ -207,6 +242,7 @@ class Funnel:
     target: int = TARGET_PAIRS
     stable: int = STABLE_PAIRS
     eval_samples: int = 0
+    eval_sd: float | None = None
 
     @property
     def total(self) -> int:
@@ -249,6 +285,9 @@ class Funnel:
             "text_updates": self.text_updates,
             "dropped_actor": self.dropped_actor,
             "dropped_summary": self.dropped_summary,
+            "dropped_placeholder": self.dropped_placeholder,
+            "dropped_marker": self.dropped_marker,
+            "dropped_noise": self.dropped_noise,
             "dropped_nochange": self.dropped_nochange,
             "dropped_reverted": self.dropped_reverted,
             "ambiguous_nodes": self.ambiguous_nodes,
@@ -271,7 +310,14 @@ class Funnel:
             "rate_per_day": self.rate_per_day,
             "eta_days": self.eta_days,
             "eval_samples": self.eval_samples,
+            "eval_sd": self.eval_sd,
             "eval_min_delta": min_detectable_delta(self.eval_samples) if self.eval_samples else None,
+            "eval_min_delta_continuous": (min_detectable_delta_continuous(self.eval_samples,
+                                                                         self.eval_sd)
+                                          if self.eval_samples and self.eval_sd else None),
+            "eval_required_binary": required_samples(0.10, baseline=EVAL_BASELINE_PASS),
+            "eval_required_continuous": (required_samples(0.10, sd=self.eval_sd)
+                                         if self.eval_sd else None),
         }
 
 
@@ -299,11 +345,52 @@ def min_detectable_delta(samples: int, baseline: float = EVAL_BASELINE_PASS,
 
     `n=0` 时返回 1.0（"什么都分辨不了"），而不是抛异常：调用方常在"还没定评测集"
     的状态下问这个数。
+
+    **它有一个隐含前提，而这个前提是可以被推翻的**：`p(1-p)` 是**二值指标**的方差。
+    如果评测指标是连续的（`must` 覆盖率 = 命中数/总数、label 平均字长、压缩率），
+    方差是实测的 `sd²` 而不是 `p(1-p)`，两者可以差一个数量级——见
+    `min_detectable_delta_continuous()` 与 `docs/FINETUNE-VERDICT.md` 的实测读数
+    （真库 20 棵树上 must 覆盖率的 `sd = 0.187`，而二值假设给的是 `sqrt(.7·.3) = .458`）。
     """
     if samples <= 0:
         return 1.0
     p = min(max(baseline, 0.0), 1.0)
     return min(1.0, z * math.sqrt(2 * p * (1 - p) / samples))
+
+
+def min_detectable_delta_continuous(samples: int, sd: float, z: float = Z_95) -> float:
+    """连续指标在同一批样本上的分辨力：`z·sqrt(2·sd²/n)`。
+
+    `sd` 必须是**实测**的标准差（同一条命令能重算），不是假设值。这一条与
+    `min_detectable_delta()` 的分工是：那个答"二值通过率判据需要多大的集"，这个答
+    "我手上有这个指标、这个方差，多大的集够用"。**两个都成立，选哪个取决于指标是
+    二值还是连续**——而指标是可以自己定的，所以这一条不是"另一个算法"，是"另一个
+    可选项"。
+    """
+    if samples <= 0:
+        return 1.0
+    return min(1.0, z * math.sqrt(2 * (max(sd, 0.0) ** 2) / samples))
+
+
+def required_samples(target_delta: float, *, baseline: float | None = None,
+                     sd: float | None = None, z: float = Z_95) -> int | None:
+    """反解：要分辨 `target_delta` 这么大的差，固定评测集要多少条。
+
+    `baseline` 与 `sd` 二选一：给 `baseline` 走二值公式（方差取 `p(1-p)`），给 `sd`
+    走连续公式（方差取 `sd²`）。两个都不给返回 `None`——不替调用方选一个假设。
+    """
+    if target_delta <= 0:
+        return None
+    if sd is not None:
+        variance = max(sd, 0.0) ** 2
+    elif baseline is not None:
+        p = min(max(baseline, 0.0), 1.0)
+        variance = p * (1 - p)
+    else:
+        return None
+    if variance <= 0:
+        return 0
+    return int(math.ceil(2 * (z ** 2) * variance / (target_delta ** 2)))
 
 
 def _content(text: str | None) -> DiagramContent | None:
@@ -407,7 +494,7 @@ def _runs(conn: Connection) -> tuple[dict[str, _RunFacts], dict[str, list[str]]]
 
 def build(*, conn: Connection | None = None, bulk_batch_min: int = BULK_BATCH_MIN,
           target: int = TARGET_PAIRS, stable: int = STABLE_PAIRS,
-          eval_samples: int = 0) -> ExportResult:
+          eval_samples: int = 0, eval_sd: float | None = None) -> ExportResult:
     """把真库里的 `edit_events` 折成样本 + 漏斗。只读，不写库。
 
     `conn` 缺省时自己从池里取一条（`repository.connect()`）。传进来是为了让脚本能
@@ -419,15 +506,16 @@ def build(*, conn: Connection | None = None, bulk_batch_min: int = BULK_BATCH_MI
         # 会被下一次 `getconn()` 当成活的还回池里，那是这个仓库反复踩过的坑
         # （`db/conn.py` 文件头那一段）。
         return _build(conn, bulk_batch_min=bulk_batch_min, target=target,
-                      stable=stable, eval_samples=eval_samples)
+                      stable=stable, eval_samples=eval_samples, eval_sd=eval_sd)
     with closing(repository.connect()) as link:
         return _build(link, bulk_batch_min=bulk_batch_min, target=target,
-                      stable=stable, eval_samples=eval_samples)
+                      stable=stable, eval_samples=eval_samples, eval_sd=eval_sd)
 
 
 def _build(conn: Connection, *, bulk_batch_min: int, target: int, stable: int,
-           eval_samples: int) -> ExportResult:
-    funnel = Funnel(target=target, stable=stable, eval_samples=eval_samples)
+           eval_samples: int, eval_sd: float | None = None) -> ExportResult:
+    funnel = Funnel(target=target, stable=stable, eval_samples=eval_samples,
+                    eval_sd=eval_sd)
     rows = conn.execute(
         """SELECT id, map_id, run_id, owner, actor, kind, node_id, field,
                   before, after, depth, at
@@ -540,6 +628,17 @@ def _build(conn: Connection, *, bulk_batch_min: int, target: int, stable: int,
         else:
             rejected = before
             source = "event_before"
+        # 噪声判据（占位符形 / 标记形）在 `rejected` 定下来**之后**拦：它判的不是
+        # "这句改得好不好"，而是"这次改动是不是一次编辑"。放在候选回溯之前的话，
+        # 判的是事件自己的 `before`，而样本里那一端可能是 `runs.candidate`——两处
+        # 会对同一条给出不同答案，而 `scripts/train_preference_lora.py` 用的是
+        # `is_noise_change(record["rejected"], record["chosen"])`，必须与这里同源。
+        # 一条同时命中两档时两档各计一次，`dropped_noise` 记去重后的条数。
+        if is_noise_change(rejected, after):
+            funnel.dropped_placeholder += int(bool(PLACEHOLDER_LABEL.match(rejected)))
+            funnel.dropped_marker += int(bool(MARKER_SHAPED.search(after)))
+            funnel.dropped_noise += 1
+            continue
         if rejected.strip() == after.strip():
             funnel.dropped_reverted += 1
             continue
@@ -627,10 +726,14 @@ def report(result: ExportResult) -> list[str]:
         )
     lines += [
         f"文本改动事件 {f.text_updates} 条 → 排除：非 user {f.dropped_actor} / "
-        f"摘要形 {f.dropped_summary} / 无变化 {f.dropped_nochange} / "
+        f"摘要形 {f.dropped_summary} / 占位符形或标记形 {f.dropped_noise} / "
+        f"无变化 {f.dropped_nochange} / "
         f"改回原值 {f.dropped_reverted} / 候选冲突 {f.ambiguous_nodes} / "
         f"同一改动重复计入 {f.duplicates}",
         f"**样本 {f.total} 条**：按来源 {f.by_source or '{}'}，按字段 {f.by_field or '{}'}",
+        f"噪声两档（按各自判据各数一遍，同一条可能同时命中）：占位符形 "
+        f"{f.dropped_placeholder} 条 / 标记形 {f.dropped_marker} 条 → 去重后 "
+        f"{f.dropped_noise} 条不进样本",
         f"候选校验：能取到候选 {f.candidate_checked} 条，其中 before 与候选逐字相同 "
         f"{f.candidate_agrees} 条",
         f"贡献 {f.maps_contributing} 张图 / {f.owners_contributing} 个 owner；"
@@ -652,7 +755,17 @@ def report(result: ExportResult) -> list[str]:
         lines.append(
             f"评测侧：{f.eval_samples} 条固定样本，基线通过率 {EVAL_BASELINE_PASS}，"
             f"能分辨的最小差 ≈ {delta * 100:.0f} 个百分点"
+            f"（二值通过率口径；要判 10pp 需 {required_samples(0.10, baseline=EVAL_BASELINE_PASS)} 条）"
         )
+        if f.eval_sd:
+            continuous = min_detectable_delta_continuous(f.eval_samples, f.eval_sd)
+            lines.append(
+                f"评测侧（连续指标，实测 sd = {f.eval_sd}）："
+                f"能分辨的最小差 ≈ {continuous * 100:.1f} 个百分点"
+                f"（要判 10pp 需 {required_samples(0.10, sd=f.eval_sd)} 条）"
+                "——同一批样本、换指标就把分辨力换了，所以"
+                "「要扩到多少条」这个问题取决于指标是二值还是连续"
+            )
     return lines
 
 #: 落盘那一行**不在这里**：写文件是脚本的事，不是应用层的事。放进 `app/` 的代价很具体

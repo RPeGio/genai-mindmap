@@ -102,12 +102,27 @@ $$
 #: 表清单与建表顺序（外键在前）。`conftest.py` 的每测试清库按**反序** DELETE。
 DDL: tuple[str, ...] = (
     # ---------------------------------------------------------------- 导图
+    # `last_owner` = **当前这一版是谁写进去的**，与 `owner`（这张图归谁）是两件事。
+    #
+    # 为什么需要它：合并冲突记的是"谁的改动没了"，而 `merge_tree` 只算得出"`lost` 是
+    # `server` 侧的值"，算不出"`server` 侧那个值是谁写的"。缺这一列时，那条记录只能
+    # 寄给触发合并的人（`MergeReport` 挂在保存回执上），**被覆盖的那位永远收不到**
+    # （`docs/SCOPE.md` §3.1.9 判过的那个缺口）。
+    #
+    # 为什么不用 `mindmap_versions.owner` 推：那一列记的是**墓碑**——"这一版被谁顶掉
+    # 了"，不是"这一版是谁写的"，两者恰好差一位。它在整个仓库里**零消费者**（只写
+    # 不读），所以随时可能被当成"作者"去改；把归属押在它上面，等于押在一个随时会
+    # 变的假设上。
+    #
+    # 缺省 `''` 是**诚实值**：加这一列之前的老行没人知道是谁写的，此时不投递
+    # （与 `update_map` 拿不到 base 快照时回 409 同一条原则：不知道就不猜）。
     """CREATE TABLE IF NOT EXISTS mindmaps (
         id         TEXT PRIMARY KEY,
         version    INTEGER NOT NULL,
         content    TEXT NOT NULL,
         updated_at TEXT NOT NULL,
-        owner      TEXT NOT NULL DEFAULT ''
+        owner      TEXT NOT NULL DEFAULT '',
+        last_owner TEXT NOT NULL DEFAULT ''
     )""",
     # 成员表（协作五环的第 ② 环）：**显式授权**，创建者不在这里——他是隐式 `manage`，
     # 判据在 `mindmaps/repository.py::_access_verdict` 里特判。为什么这么切，见
@@ -153,6 +168,48 @@ DDL: tuple[str, ...] = (
         owner    TEXT NOT NULL DEFAULT '',
         PRIMARY KEY (map_id, version)
     )""",
+    # 合并冲突的**投递记录**（`docs/SCOPE.md` §3.1.9 那个缺口的补法）。
+    #
+    # 一次自动合并算出来的"谁赢了、谁没了"（`MergeReport.conflicts`）原本只挂在
+    # **触发合并的那次保存**的回执上——于是三个人改同一字段时，第一个保存者拿到
+    # `200 + merge: null`（普通覆盖），他的值随后被第二、第三个人覆盖，而那两条
+    # kept/lost 记录寄给了覆盖他的人。**被覆盖的人永远收不到自己的那一份。**
+    #
+    # 这张表把那条记录**按受众存下来**，读的时候按 `owner` 过滤：
+    #   · `lost_by = 我` → "你的一处改动被覆盖"
+    #   · `kept_by = 我` → "你的一处改动覆盖了别人"
+    #
+    # `kept_by` / `lost_by` 在同一次合并里是常量（分别是本次保存者与 `server` 那一版
+    # 的作者，后者来自 `mindmaps.last_owner`），逐行存是**冗余但有意**的：查询是
+    # `WHERE map_id = ? AND version > ? AND (lost_by = ? OR kept_by = ?)`，一栏都不
+    # 能少，而少一次 JOIN 就少一类"两处维护同一件事"的漂移。
+    #
+    # **主键用 `bigserial` 而不是 `(map_id, version, node_id, field, kind)`**：
+    # 复合主键在重复时会让 INSERT 失败，而"少记一条冲突"正是这张表要消灭的东西
+    # （同一次合并里同一处 `node_id + field` 被 `keep` 与 `side_effect` 各记一次是
+    # 可能的）。宁可多一行，不可丢一行。
+    #
+    # 保留窗口与 `mindmap_versions` 同一个（`KEEP_VERSIONS`），由
+    # `repository._snapshot` 在推进窗口时一并删——判据写在那个函数里。
+    #
+    # 没有外键指向 `mindmaps`：删图时由 `repository.delete_map` 在它自己的事务里
+    # 一起删（与 `edit_events` / `map_members` / `mindmap_versions` 同一条路）。
+    """CREATE TABLE IF NOT EXISTS merge_conflicts (
+        id      bigserial PRIMARY KEY,
+        map_id  TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        node_id TEXT,
+        field   TEXT,
+        kind    TEXT NOT NULL,
+        kept    TEXT,
+        lost    TEXT,
+        detail  TEXT NOT NULL,
+        kept_by TEXT NOT NULL DEFAULT '',
+        lost_by TEXT NOT NULL DEFAULT '',
+        at      TEXT NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_merge_conflicts_map "
+    "ON merge_conflicts(map_id, version)",
     """CREATE TABLE IF NOT EXISTS runs (
         run_id        TEXT PRIMARY KEY,
         status        TEXT NOT NULL,
@@ -476,6 +533,7 @@ TABLES_IN_CLEAR_ORDER: tuple[str, ...] = (
     "node_translations",
     "translation_glossary",
     "mindmap_versions",
+    "merge_conflicts",
     "map_members",
     "edit_events",
     "runs",
@@ -490,7 +548,8 @@ TABLES_IN_CLEAR_ORDER: tuple[str, ...] = (
 
 #: 带序列的表（每测试重置自增用）。`ALTER SEQUENCE ... RESTART` 单独走，因为它
 #: 不属于 DELETE。
-SEQUENCES: tuple[str, ...] = ("edit_events_id_seq", "library_chunks_id_seq")
+SEQUENCES: tuple[str, ...] = ("edit_events_id_seq", "library_chunks_id_seq",
+                             "merge_conflicts_id_seq")
 
 
 #: 已经建过表的库里要补的列（表名 → 列名 → 声明）。
@@ -505,6 +564,10 @@ SEQUENCES: tuple[str, ...] = ("edit_events_id_seq", "library_chunks_id_seq")
 #: 只对"表存在"才是空操作。所以加表**不要**往这里加一行（加了它也不起作用，因为这张
 #: 字典被 `ensure_columns()` 消费，那是一串 `ALTER TABLE`，对不存在的表直接报错）。
 INCREMENTAL_COLUMNS: dict[str, dict[str, str]] = {
+    # `last_owner`：合并冲突的受众归属（见 `mindmaps` 那条 DDL 注释）。老库没有这一列
+    # 时 `update_map` 读不到 `lost_by`，投递会退化成"不知道寄给谁"——那是这条缺口
+    # 本身，不是可接受的降级，所以它与 DDL 必须同时写。
+    "mindmaps": {"last_owner": "TEXT NOT NULL DEFAULT ''"},
     "model_settings": {
         "reasoning_effort": "TEXT NOT NULL DEFAULT ''",
         "effort_options": "TEXT NOT NULL DEFAULT ''",

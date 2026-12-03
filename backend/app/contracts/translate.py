@@ -177,14 +177,81 @@ class TranslateReport(BaseModel):
     #: 静默跳过**：用户以为"整条都译完了"，而实际上一段两千字的说明还是中文。
     detail_deferred: int = 0
     failures: list[TranslateFailure] = Field(default_factory=list)
-    #: 分批数与模型的调用次数（一次调用一次钱，读数必须能算）。
+    #: 顶层切批数（按字数切出来的批数，见 `translate.service` 模块 docstring）。
     batches: int = 0
+    #: 模型调用次数（一次调用一次钱）。**它会大于 `batches`**：折半重试的每个子批
+    #: 都是一次独立调用。两个数分开报，是为了让"这次为什么贵了一倍"读得出来。
     calls: int = 0
+    #: 折半重试次数。撞上长度上限（或其它可缩小的错误）时把一批劈成两半的次数。
+    #: 它是"这张图曾经离失败有多近"的唯一读数——`failures` 为空不代表没撞过墙。
+    retries: int = 0
+
+
+class TranslateItem(BaseModel):
+    """流里的一行译文：**刚落库的那几条**。
+
+    与 `NodeTranslation` 分开是刻意的：那边是"读出来的全貌"（带 `source_hash` /
+    `stale` / `updated_at`，这三个数要么是读时算的、要么是库里的时间戳），这边是
+    "这一次译完的增量"。流里的每一条都刚写进库，所以它必然是 fresh 的——把
+    `stale` 放进来只会给出一个永远是 `false` 的字段，而"永远为假的字段"读起来像
+    "忘了算"。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    node_id: str
+    label: str
+    detail: str | None = None
+
+
+class TranslateFrame(BaseModel):
+    """`POST …/translations/stream` 的一帧。
+
+    ## 帧只有四种，用处各不相同
+
+    | `type` | 什么时候 | 带什么 |
+    |---|---|---|
+    | `start` | 开流，第一帧 | 这张图多大（`total`）、这一轮要译多少（`considered`） |
+    | `batch` | **每译完一批** | `items`（这几条译文）+ `done`（累计译完条数） |
+    | `done` | 结束（成功或部分失败） | `report` + 读时算的 `stale` / `missing` |
+    | `error` | 流内致命错误 | `message` |
+
+    ## 为什么 `done` 要再回一次 `stale` / `missing`
+
+    那两个数是**读时算的**（见 `store` 的模块 docstring），前端算不出来。逐条推送的
+    过程中前端手里只有"我收到了几条"，它既不知道有几条过期、也不知道还有几条没译。
+    流结束之后后端按库读一次全貌，把这两个数给出去——于是"半成品"那一刻界面上不会
+    出现一个自己推导出来的数。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    seq: int
+    type: Literal["start", "batch", "done", "error"]
+    map_id: str
+    lang: TargetLang
+    lang_label: str = ""
+    #: 这张图的节点总数（画布上有多少条）。
+    total: int = 0
+    #: 这一轮选中要译多少条。**进度条的分母是它，不是 `total`**：一张已经译完的图
+    #: 再点一次翻译，`considered` 是 0 而 `total` 是 121——用 `total` 当分母会显示
+    #: 一个从 0% 开始、永远到不了 100% 的进度条。
+    considered: int = 0
+    skipped: int = 0
+    #: 这一轮**已经译完并落库**的条数（累计）。
+    done: int = 0
+    stale: int = 0
+    missing: int = 0
+    #: `batch` 帧带的那几条。
+    items: list[TranslateItem] = Field(default_factory=list)
+    #: `done` 帧带的回执。
+    report: TranslateReport | None = None
+    #: 累计折半重试次数（进度旁边可以说"撞过 2 次上限，已自动缩小批次"）。
+    retries: int = 0
+    #: `error` 帧的原因。
+    message: str = ""
 
 
 class GlossaryTerm(BaseModel):
     """术语表的一条：源语言的词 → 目标语言里**必须**用的那个词。"""
-
     model_config = ConfigDict(extra="forbid")
     source_term: str = Field(min_length=1, max_length=100)
     target_term: str = Field(min_length=1, max_length=200)
@@ -286,6 +353,8 @@ __all__ = [
     "NodeTranslation",
     "TargetLang",
     "TranslateFailure",
+    "TranslateFrame",
+    "TranslateItem",
     "TranslateReport",
     "TranslateRequest",
     "TranslationView",

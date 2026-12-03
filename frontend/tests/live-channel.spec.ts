@@ -107,7 +107,20 @@ function stubFetch(handler: (call: Call) => Response | Promise<Response>): void 
 }
 
 const streamCalls = (): Call[] => calls.filter(call => call.url.endsWith('/events'));
-const fetchCalls = (): Call[] => calls.filter(call => !call.url.endsWith('/events'));
+/**
+ * 数"拉**内容**"的请求。
+ *
+ * 两类要排除，各有理由：
+ *   - `/events`：常驻通道，单列在 `streamCalls` 里；
+ *   - `/conflicts`：**另一条读路径**（`docs/SCOPE.md` §3.1.9 的受众查询，打开图与收到
+ *     `saved` 帧时各拉一次）。它不是"多拉了一次那棵树"，所以不该算进这几条断言。
+ *
+ * 下面那些 `toHaveLength(1)` / `(2)` 钉的是**版本没变就不重新 `GET` 那棵树**。把
+ * `/conflicts` 算进去会让它们变成"数所有请求"，那时一条真实的多余内容请求会被一个
+ * 合法的冲突查询掩盖过去——而它们本来就是用来抓那件事的。
+ */
+const fetchCalls = (): Call[] =>
+  calls.filter(call => !call.url.endsWith('/events') && !call.url.includes('/conflicts'));
 
 const sleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
 

@@ -111,6 +111,7 @@
 | reference | `docs/EXTERNAL-SELECTION.md` | 外部检索的取数策略：从"每源保底"改成"按相关度排 + 去重" | — |
 | entry | `docs/FEATURES_AND_OWNERS.md` | 项目书功能追踪与 RPeGio / 陈嘉涛分工 | — |
 | entry | `docs/FILE-OWNERSHIP.md` | 文件占用约定（谁在动哪些文件） | — |
+| reference | `docs/FINETUNE-VERDICT.md` | 微调：真训一版之后，判词要怎么改 | — |
 | reference | `docs/FISHBONE-CATEGORIES.md` | 鱼骨图的类别：为什么可以按主题定，以及凭什么不退化 | — |
 | entry | `docs/FLOW.md` | 端到端流程 | — |
 | archive | `docs/FOLD-RETIRED.md` | 折叠退休：为什么"折而不裁"最后还是把内容拿走了 | [VIEW-COLLAPSE.md](VIEW-COLLAPSE.md) |
@@ -183,6 +184,7 @@
 | reference | `docs/TEST-LOAD-SENSITIVITY.md` | 负载敏感用例的系统性治理：实测表、可算判据、以及该改的是验证口径 | — |
 | reference | `docs/THIN-MATERIAL-BRANCHES.md` | 薄材料上骨架只给两条：现在怎么处置、复跑到了什么 | — |
 | reference | `docs/TRAINING-SAMPLES.md` | 训练样本：edit_events 能变成什么、现在还差多少 | — |
+| reference | `docs/TRANSLATE-CANVAS.md` | 翻译的前端真跑：画布上到底长什么样 | — |
 | reference | `docs/TWO-ARCH-COMPARISON.md` | 同条件对比：整树一次生成 vs 逐支分片 | — |
 | reference | `docs/USER-GUIDE-DELTA-2026-11-28.md` | 用户手册 × 实际界面：差异清单（2026-11-28） | — |
 | entry | `docs/USER-GUIDE.md` | 用户手册：从装好到做出一张有用的图 | — |

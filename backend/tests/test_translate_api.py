@@ -1,4 +1,4 @@
-"""翻译的 HTTP 面：四条路径、两档权限、以及"读共享 / 写要 `write`"这条判据。
+"""翻译的 HTTP 面：五条路径、两档权限、以及"读共享 / 写要 `write`"这条判据。
 
 为什么这一层要单独测：`translate` 的权限不经过 `repository.update_map`，它走的是
 `repository.may_write`——**同一份判据的另一个薄封装**。而"第二份判据"的典型失效
@@ -151,11 +151,12 @@ def test_glossary_dedupes_by_source_term():
 
 
 def test_paths_are_in_the_openapi_snapshot():
-    """三条新路径必须进快照：`frontend/src/api/schema.d.ts` 由它生成，而 CI 用
+    """新增路径必须进快照：`frontend/src/api/schema.d.ts` 由它生成，而 CI 用
     `git diff --exit-code` 钉着那份生成结果。"""
     paths = app.openapi()["paths"]
     for path in ("/api/mindmaps/{map_id}/languages",
                  "/api/mindmaps/{map_id}/translations",
+                 "/api/mindmaps/{map_id}/translations/stream",
                  "/api/mindmaps/{map_id}/glossary"):
         assert path in paths, f"{path} 不在 openapi 里"
 
