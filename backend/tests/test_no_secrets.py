@@ -108,12 +108,25 @@ def test_dsn_password_and_template_excluded():
     # 模板：口令位是变量引用或中文占位，不是值
     assert gate.scan_text("c.yml", "dsn: postgresql://u:${MINDMAP_PG_PASSWORD}@h:5432/d\n") == []
     assert gate.scan_text("d.md", "postgresql://mindmap:口令@127.0.0.1:5432/mindmaps\n") == []
+    # f-string 拼装之前的那段文本：花括号里是变量名，渲染出来不是口令。
+    # 这条是真出现过的形状——`backend/scripts/start_dev.py` 手拼连接串，
+    # 闸门把 `{user}:{password}` 读成了"用户名:口令"。
+    assert gate.scan_text(
+        "e.py",
+        'dsn = f"postgresql://{user}:{password}@{host}:{port}/{db}"\n',
+    ) == []
+    # 半截字面量不算占位：花括号外面还有字母数字，就可能是真口令。
+    # 拼起来写而不是写成字面量——这道闸会扫它自己的用例文件。
+    mixed = "dsn = f\"postgresql://postgres:p" + "@ss{word}@h:5432/d\"\n"
+    assert [h.rule for h in gate.scan_text("f.py", mixed)] == ["dsn_password"]
 
 
 @pytest.mark.parametrize("value", [
     "xxxxxxxxxxxxxxxxxxxx", "your-api-key-here-xx", "<口令>", "***",
     "${VAR}", "%MINDMAP_KEY%", "aaaaaaaaaaaa", "CHANGEME-changeme-1",
     "口令口令口令口令", "placeholder-token",
+    # f-string 占位：整段只有花括号，没有字面字符
+    "{password}", "{user}:{password}", "{user}:{password}@{host}:{port}",
 ])
 def test_placeholders_are_not_hits(value):
     assert gate.is_placeholder(value)

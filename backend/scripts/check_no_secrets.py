@@ -194,6 +194,12 @@ _PLACEHOLDER_PREFIX = (
 )
 #: 形如 `<口令>` / `<your-token>` 的尖括号模板。
 _ANGLE = re.compile(r"^<[^>]*>$")
+#: 整段都是花括号占位，中间只允许连接符：`{user}:{password}@{host}:{port}`。
+#: 这是 `dsn_password` 在 f-string 里的形状——渲染出来是变量名，不是口令。
+#: 判据是"括号占位之外**没有一个字母或数字**"，所以 `{user}xx` 与 `p@ss{word}`
+#: 都不算，不会给真口令开后门。
+_BRACED_GROUP = re.compile(r"\{[^{}]*\}")
+_NON_TEMPLATE_CHAR = re.compile(r"[A-Za-z0-9]")
 
 
 def is_placeholder(value: str) -> bool:
@@ -224,6 +230,15 @@ def is_placeholder(value: str) -> bool:
         return True
     # 只有两种字符且很短（`abababab`）
     if len(set(low)) <= 2 and len(low) <= 8:
+        return True
+    # 整段都是 f-string / shell 变量占位：`{user}:{password}@{host}`、
+    # `$(DB_PASSWORD)`。本仓的连接串被写成 f-string（
+    # `postgresql://{user}:{password}@{host}:{port}/{db}`），拼装之前那段文本
+    # 形状上像"用户名:口令"，但它渲染出来是变量名，不是口令。
+    # 判据是**括号占位之外没有任何字母数字**——所以 `{user}xx`、`p@ss{word}`
+    # 都不算占位，不会给真口令开后门。
+    if _BRACED_GROUP.search(v) and not _NON_TEMPLATE_CHAR.search(
+            _BRACED_GROUP.sub("", v)):
         return True
     # 中文占位（`口令` / `密码` / `请填你的密钥`）
     if any(w in v for w in ("口令", "密码", "密钥", "占位", "…")):
