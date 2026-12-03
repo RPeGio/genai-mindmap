@@ -165,16 +165,28 @@
   color: var(--color-ink-mute);
 }
 
-/* 右下的位置要让开悬浮球（`MessageFab`）：那颗球固定在 `bottom-4 right-4`、直径 48，
- * 所以这里的 `right` 是 16 + 48 + 8 = 72，不是样板里的 12。样板画的是没有悬浮球的
- * 静态画布，落到真页面上两颗一叠，缩放的「+」会被球整颗盖掉——截图里就是那样。 */
+/* 右下的位置要让开两样东西：
+ *
+ * 1. **悬浮球**（`MessageFab`）：它固定在 `bottom-4 right-4`、直径 48，所以 `right`
+ *    是 16 + 48 + 8 = 72，不是样板里的 12。样板画的是没有悬浮球的静态画布，落到
+ *    真页面上两颗一叠，缩放的「+」会被球整颗盖掉。
+ * 2. **底部的坞**（`ChatDock`）：它是底对齐、往上长的，窄屏卡片一高就把缩放条压到
+ *    背后（`--z-composer: 20` > `--z-canvas-overlay: 10`，不是层级写错了，是它俩
+ *    真的在同一块地方）。坞自己量完高度报成 `--composer-lift`，这里照着抬。
+ *
+ * 抬的是**卡片高度 + 它下沿到画布底的 16px**（`pb-4`），再加本来的 12/8——所以
+ * `--composer-lift` 已经是"从画布底沿到卡片上沿"，加 8 就落在那条缝里。
+ *
+ * `min()` 那半句是保险：卡片展开材料面板之后可能占掉大半个画布，真照数抬会把
+ * 缩放条顶出画布上沿。宁可压回重叠（看得见、点得动），也不要让它整个消失。
+ */
 .app-zoom {
   position: absolute;
   right: calc(72px + var(--composer-shift, 0px));
-  bottom: 12px;
+  bottom: min(calc(12px + var(--composer-lift, 0px)), calc(100% - 88px));
   z-index: var(--z-canvas-overlay);
   gap: 1px;
-  transition: right 200ms ease;
+  transition: right 200ms ease, bottom 200ms ease;
 }
 
 .app-zoom .pct {
@@ -206,7 +218,7 @@
 
   .app-zoom {
     right: calc(64px + var(--composer-shift, 0px));
-    bottom: 8px;
+    bottom: calc(8px + var(--composer-lift, 0px));
   }
 }
 

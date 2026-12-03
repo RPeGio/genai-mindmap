@@ -1180,6 +1180,23 @@ function toggleSide(): void {
  * `absolute` 铺满 `main` 的左右两侧，同时开会把画布夹成一条），所以左抽屉开时
  * 直接把右抽屉那份位移也占上——工具条让位与缩放让位是同一件事。
  */
+/**
+ * 坞（`ChatDock`）这一刻占了画布底下多高，单位 px。由坞自己量完报上来（`@lift`）。
+ *
+ * 它只喂给右下角的缩放条（`.app-zoom` 的 `bottom`）。坞是**底对齐往上长**的：
+ * 材料行一出现、状态行一展开、窄屏一换行，它就变高；而缩放条固定在 `bottom: 8px`，
+ * 两者在右下角必然打架——窄屏截图里 `[- 86% +]` 只露出一小截，就是被卡片压住了。
+ *
+ * 不做成"猜一个高度"：卡片的实际高度取决于内容（材料芯片、提示、选项浮层），
+ * 写死任何一个数字都会在别的状态下错。
+ */
+const composerLift = ref(0);
+
+/** 坞报上来的高度：只在工作页的坞上接（欢迎页是 `inline`，自己报 0）。 */
+function onComposerLift(px: number): void {
+  composerLift.value = Math.max(0, Math.round(px));
+}
+
 const canvasShift = computed(() => {
   const shift = sideOpen.value
     ? 'calc(var(--side-panel-width) + var(--side-panel-gap))'
@@ -1187,7 +1204,11 @@ const canvasShift = computed(() => {
   const drawer = historyOpen.value
     ? 'var(--history-drawer-width)'
     : '0px';
-  return { '--composer-shift': shift, '--drawer-shift': drawer };
+  return {
+    '--composer-shift': shift,
+    '--drawer-shift': drawer,
+    '--composer-lift': `${composerLift.value}px`,
+  };
 });
 
 function closeSide(): void {
@@ -1612,7 +1633,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
           底部对话框。**生成中**收成一条细进度、**生成完**淡出，只剩画布 + 悬浮球；
           失败 / 有草稿 / 画布还空着时留着（判据在 `ChatDock.shouldKeep`）。
         -->
-        <ChatDock ref="dock" @detail="openAgentDetail" @submit="onIntentSubmitted" />
+        <ChatDock ref="dock" @detail="openAgentDetail" @submit="onIntentSubmitted" @lift="onComposerLift" />
 
         <!-- 右下角悬浮球：未读角标 + 消息时间线（生成完对话框消失之后的信息出口）。
              `@compose` 把对话框叫回来——那是淡出之后"再说一句"的入口。 -->
@@ -1724,7 +1745,13 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             走的是与生成同一条 `/api/agent/runs/stream`（intent=expand），
             结果同样直接落画布——版本检查与冲突裁决一步都没少。
           -->
-          <section class="flex flex-col gap-1" aria-label="展开这一支">
+          <!--
+            抽屉里的每一块都要自己带左右内边距：`.app-drawer-body` 不统一加，
+            因为它的子块一半自带 16px（`.node-path` / `.node-title` / `.node-detail`
+            / `.refs` / 备注框），另一半是模板里直接写的 `<section>`。只给后者补
+            `px-4`，前者不动——统一在父级加会把它们推成 32px。
+          -->
+          <section class="flex flex-col gap-1 px-4" aria-label="展开这一支">
             <button
               type="button"
               class="rounded-md border border-line-strong px-3 py-1.5 text-xs text-ink-soft hover:bg-hover disabled:opacity-40 disabled:hover:bg-transparent"
@@ -1743,7 +1770,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             色值在 CSS 变量里（`styles.css`），换主题只改那一处。
             图标是**一个 emoji**：前端没有图标库，为一个纯装饰字段新增依赖不划算。
           -->
-          <section class="flex flex-col gap-1" aria-label="节点样式">
+          <section class="flex flex-col gap-1 px-4" aria-label="节点样式">
             <h3 class="text-xs font-medium text-ink-mute">样式</h3>
             <div class="flex items-center gap-2">
               <select
@@ -1892,7 +1919,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
           -->
           <section
             v-if="showEdgeSection"
-            class="flex flex-col gap-2 border-t border-line pt-3"
+            class="flex flex-col gap-2 border-t border-line px-4 pt-3"
             aria-label="附加关系"
           >
             <h3 class="text-xs font-medium text-ink-mute">
@@ -2006,7 +2033,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
           -->
           <section
             v-if="showRelationSection"
-            class="flex flex-col gap-2 border-t border-line pt-3"
+            class="flex flex-col gap-2 border-t border-line px-4 pt-3"
             aria-label="跨分支关系"
           >
             <h3 class="text-xs font-medium text-ink-mute">
