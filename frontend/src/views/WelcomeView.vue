@@ -72,7 +72,7 @@ const topics = [
 const status = computed(() => {
   if (auth.isSignedIn) return { text: `已登录 · ${auth.label}`, go: '', to: null };
   if (auth.kind === 'anonymous') return null;
-  return { text: '免费体验', go: '登录后可用自己的模型', to: '/auth' };
+  return { text: '免费体验', go: '登录后可自行配置模型', to: '/auth' };
 });
 
 /** 点名字：展开 / 收起「退出登录」。 */
@@ -184,7 +184,7 @@ onMounted(() => {
         data-test="welcome-identity"
         data-kind="user"
         class="flex h-8 items-center gap-1.5 text-xs text-ink-soft hover:text-ink"
-        :title="`已登录：${auth.label}。点一下展开退出登录`"
+        title="退出登录"
         @click="toggleIdentity"
       >{{ auth.label }}</button>
       <button
@@ -229,7 +229,7 @@ onMounted(() => {
           <span>{{ status.text }}</span>
         </span>
         <h1 data-test="welcome-title" class="welcome-title welcome-fade">把一个问题，长成一张图</h1>
-        <p class="welcome-sub welcome-fade">上传材料，或者直接写一句。</p>
+        <p class="welcome-sub welcome-fade">写下感兴趣的主题，或上传材料</p>
       </div>
 
       <div
