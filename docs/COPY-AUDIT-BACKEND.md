@@ -473,7 +473,7 @@ tail = f"（服务端原话：{snippet}）"
    正面：「材料太短，这次只当主题提示」。
 
 2. **凡是用户在界面上点不到的名字，都不要出现。**
-   环境变量（`MINDMAP_RERANK`）、契约字段（`detail` / `references` / `why` / `problem`）、代码枚举（`read / write / manage`、`manual` / `tree`）、脚本路径（`scripts/xxx.py`、`run-neo4j.bat`）、异常类名（`ConnectError`）、节点 uuid —— 一个都不该进用户视野。判断方法：这句话里的名词，用户能在屏幕上找到对应的按钮吗？
+   环境变量（`MINDMAP_RERANK`）、契约字段（`detail` / `references` / `why` / `problem`）、代码枚举（`read / write / manage`、`manual` / `tree`）、仓库里的脚本路径（`scripts/` 底下那些 `.py`、`run-neo4j.bat`）、异常类名（`ConnectError`）、节点 uuid —— 一个都不该进用户视野。判断方法：这句话里的名词，用户能在屏幕上找到对应的按钮吗？
 
 3. **不教用户去点哪里。** 删掉「（页面右上角的「模型设置」里填写）」「在「成员」里把你加成「可写」」「到下拉的选项里挑一个」这类定位指引。界面自己会引导；文案只要说清状态。
 

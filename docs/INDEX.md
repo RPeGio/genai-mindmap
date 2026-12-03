@@ -89,6 +89,8 @@
 | reference | `docs/CHECK-INTERFACE-GAP.md` | 结构体检只收树型：那 12 条鱼骨 / 流程诊断卡在哪一层 | — |
 | reference | `docs/COLD-START.md` | cold-start.spec：从 git clone 到第一张图 | — |
 | reference | `docs/CONTRACT_V2.md` | MindMapContent v2 契约 | — |
+| reference | `docs/COPY-AUDIT-BACKEND.md` | 后端用户可见文案审计清单 | — |
+| reference | `docs/COPY-AUDIT-FRONTEND.md` | 前端文案审计：面向用户的"说明书式文案"全清单 | — |
 | reference | `docs/CROSS-BRANCH-DUPLICATES.md` | 跨支重复 17 处：逐条分类、D 判据的意图、该改哪一头 | — |
 | reference | `docs/DEEPSEEK-TOOL-APIS.md` | DeepSeek 工具 API 五件套：是什么，以及我们哪些已经有了 | — |
 | reference | `docs/DELIVERY-STATUS.md` | 五项交付状态：一页看清哪句能写、哪句不能写 | — |
