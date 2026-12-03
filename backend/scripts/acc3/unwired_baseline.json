@@ -86,6 +86,25 @@
         "backend/app/db/schema.py",
         "docs/PG-MIGRATION-PLAN.md"
       ]
+    },
+    "parse_bytes": {
+      "status": "accepted",
+      "reason": "上传这条产品路径在接通 PDF 嵌图之后改走 `parse_with_attachments`（它要多交一份附带材料），于是 `parse_bytes` 在 app/** 里没有了调用者——但两条入口共用同一份实现，唯一的解析与盖指纹出口就是 `parse_with_attachments`，所以这不是『用例绿、产品没接上』，是『产品走的是它的完整版』。保留这个名字是因为它的语义独立且被四个度量/评测脚本与用例直接消费：只交主材料、不要附带材料。删掉它就得让那四处各自去取 `[0]`，而那正是这个签名要避免的重复。",
+      "evidence": [
+        "backend/app/ingestion/service.py",
+        "backend/scripts/measure_library.py",
+        "backend/scripts/evaluate_retrieval.py",
+        "backend/tests/test_pdf_images.py"
+      ]
+    },
+    "parse_document_bytes": {
+      "status": "accepted",
+      "reason": "与 `parse_bytes` 同一条理由的另一半：文档分支的完整版是 `_parse_document_full`（返回『主材料 + 附带材料』），`parse_document_bytes` 是它『只交主材料』的公开签名。app/** 里没有调用者是对的——上传路由要附带材料；而它的真实消费者是脚本与用例（`scripts/measure_outline_skeleton.py` 与 `tests/test_ingestion.py` 的几十处），这些地方要的恰好就只有正文。",
+      "evidence": [
+        "backend/app/ingestion/service.py",
+        "backend/scripts/measure_outline_skeleton.py",
+        "backend/tests/test_ingestion.py"
+      ]
     }
   }
 }

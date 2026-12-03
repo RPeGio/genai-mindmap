@@ -1032,6 +1032,12 @@ function onKeydown(event: KeyboardEvent) {
     closeSide();
     return;
   }
+  // 翻译浮层同理：Esc 收起它。它排在右抽屉之后——两件同时开着时，先退掉后开的那个。
+  if (translateOpen.value && event.key === 'Escape') {
+    event.preventDefault();
+    translateOpen.value = false;
+    return;
+  }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
     event.preventDefault();
     saveNow();
@@ -1169,8 +1175,33 @@ const prefsOpen = ref(false);
  */
 const settingsOpen = ref(false);
 
+/**
+ * 翻译浮层的开合。
+ *
+ * 它的入口在画布左上那条工具带里（`MindMapCanvas` 的「翻译」，与撤销/重做同一排），
+ * 不在右抽屉里。判据是那个抽屉的名字：「节点详情与本次改动」回答的是"此刻正在编辑的
+ * 那一处"与"刚才那几十秒改了什么"，而翻译回答的是"这张图在另一种语言里长什么样"——
+ * 整张图的**阅读动作**，与选区无关。把阅读动作塞进编辑面板的后果是具体的：想看译文
+ * 得先点开一个叫「节点详情」的抽屉，而那里当时可能正显示着"还没选中节点"。
+ *
+ * 浮层只在为真时**挂载**（`v-if` 而不是 `v-show`）：不点开就一个请求都不发。
+ */
+const translateOpen = ref(false);
+
 function toggleSide(): void {
   sideOpen.value = !sideOpen.value;
+}
+
+/**
+ * 翻译浮层的开关。
+ *
+ * **它与左抽屉互斥**：两块都贴在画布左上角，而抽屉是 `z-40`、浮层是 `z-30`——同时
+ * 开着时抽屉正好盖住浮层，用户会看到一个"点了没反应"的翻译面板（真跑时撞到过）。
+ * 同时开着也没有意义：一个在挑历史导图，一个在翻眼前这张。
+ */
+function toggleTranslate(): void {
+  translateOpen.value = !translateOpen.value;
+  if (translateOpen.value) historyOpen.value = false;
 }
 
 /**
@@ -1242,9 +1273,11 @@ function openAgentDetail(): void {
 function toggleHistory(): void {
   historyOpen.value = !historyOpen.value;
   if (!historyOpen.value) prefsOpen.value = false;
+  // 抽屉与翻译浮层抢同一个角（见 `toggleTranslate`）：抽屉一开，浮层让位。
+  else translateOpen.value = false;
   // 打开就顺手拉一次列表：抽屉里的"历史导图"不该要求用户先点一次「打开」才出现。
   // 注意用 `loadMaps()` 而不是 `openList()`——后者会同时把选择模态弹出来，正好盖住抽屉。
-  else void store.loadMaps();
+  if (historyOpen.value) void store.loadMaps();
 }
 
 /** 抽屉里那个「打开已保存的导图…」：打开原来的列表模态（选择更清楚，带版本与图型）。 */
@@ -1639,7 +1672,21 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
       <section class="relative min-w-0 flex-1" :style="canvasShift">
         <!-- 画布工具（撤销/重做、视档、朝向、缩放）全在 `MindMapCanvas` 里：
              它们改的都是画布自己的取景与结构，放在画布外面就得往回传事件。 -->
-        <MindMapCanvas :dock="dockMetrics" @toggle-side="toggleSide" />
+        <MindMapCanvas
+          :dock="dockMetrics"
+          :translate-open="translateOpen"
+          @toggle-side="toggleSide"
+          @toggle-translate="toggleTranslate"
+        />
+
+        <!--
+          翻译浮层。**只在打开时挂载**（`v-if` 而不是 `v-show`）：不点开就一个请求都不发。
+          它不是模态：画布仍然可点、可拖，Esc 收它（`onKeydown`），左抽屉一开它让位
+          （`toggleHistory`）。位置压在 `.app-tools` 工具带下面一格（见 `styles/canvas-tools.css`）。
+        -->
+        <div v-if="translateOpen" class="translate-float">
+          <MapTranslate @close="translateOpen = false" />
+        </div>
 
         <!--
           选中节点旁浮出的工具条（`[改][展开][删][色]`）。它读画布 DOM 定位，
@@ -2184,11 +2231,11 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
         <MapMembers />
 
         <!--
-          译文：**接口之后的最后一段**（`backend/app/translate/router.py` 三个端点）。
-          **默认收起，收起时一个请求都不发**：抽屉里已经有三块自发请求的区块，再多一块
-          "一挂载就问后端"会让打开任何一张图都多一次往返。
+          译文**不在这里**。它已经独立成画布左上那条工具带里的「翻译」（见
+          `translateOpen` 与 `components/MapTranslate.vue`）：成员是"接下来谁能动它"
+          （协作面），译文是"这张图在另一种语言里长什么样"（阅读面）——后者是一次
+          点击就到手的事，不该藏在"节点详情与本次改动"这个编辑面板里。
         -->
-        <MapTranslate />
         <!-- 本图来源：整图口径的来源清单，与各节点自己的引用互为对照。
              它留在抽屉最底部——它属于"这张图整体"的信息，与节点详情不同层级。 -->
         <details v-if="store.content?.source_usage?.length" class="fold" open>

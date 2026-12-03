@@ -9,6 +9,7 @@ import { useCornerLayout } from '../components/dock-clearance';
 import { boxesOfNodes, chooseViewMode, visibleIds } from './clarity';
 import { CANVAS_SHELL_ID, focusCanvasShell } from './canvas-focus';
 import { INTENT_DELAY_MS, openIntentAllowed } from './intent-gesture';
+import { provideNodeTranslation, showTranslatedLabels } from './node-translation';
 import {
   dropHitOf,
   dropZoneOf,
@@ -50,6 +51,22 @@ import NodeIntentBox from './NodeIntentBox.vue';
  * `fishbone`（骨线）。
  */
 const store = useMindMapStore();
+
+/**
+ * 把「这个节点画哪句字」交给 `MindNode`（判据与理由见 `canvas/node-translation.ts`）。
+ *
+ * 三个 getter 都直接读 store / 模块 ref，而不是先算好一份 Map 传下去：这样**依赖是在
+ * 节点自己求值时被追踪的**，切语言只让 40 个节点的文字重算一次，`nodes` / `edges`
+ * 两个 computed 的引用一次都不变——"切语言不重算布局"那条性质由此在渲染侧也成立。
+ *
+ * `translationLang` 非空只说明"用户在面板上选过一条语向"，译文表里有没有这条节点仍要
+ * 逐条查：只译了 20 条时，其余节点必须老实显示原文，而不是空一块。
+ */
+provideNodeTranslation({
+  get: id => (showTranslatedLabels.value ? store.translations.get(id) ?? null : null),
+  show: () => showTranslatedLabels.value,
+  lang: () => store.translationLang,
+});
 const {
   setCenter, setViewport, getViewport, dimensions, viewport,
   onNodeClick, onNodeDoubleClick, onPaneClick, onMoveEnd, updateNodeInternals,
@@ -509,9 +526,10 @@ function zoomReset(): void {
 }
 
 /**
- * 「详情」：右侧那一栏的开合归 `AppView` 管（抽屉里也有它的内容），所以只往上抛。
+ * 「详情」与「翻译」的开合归 `AppView` 管：两个浮层都贴在画布左上角，要互斥，
+ * 而「历史导图」抽屉也在那一带——三块的状态必须由一个地方判，画布只管把点击抛上去。
  */
-const emit = defineEmits<{ (e: 'toggle-side'): void }>();
+const emit = defineEmits<{ (e: 'toggle-side'): void; (e: 'toggle-translate'): void }>();
 
 /**
  * 底部坞这一刻占了哪一块（来自 `ChatDock` 的量，见 `components/dock-clearance.ts`）。
@@ -520,7 +538,7 @@ const emit = defineEmits<{ (e: 'toggle-side'): void }>();
  * 中间一段，缩放条在它右边、两块根本不相交——那时抬起来就是"飘在半空"。而窄屏下
  * 两者横向重叠，不抬就会被卡片整块盖住。所以传进来的是整块矩形，不是"坞有多高"。
  */
-const props2 = defineProps<{ dock?: DockMetrics | null }>();
+const props2 = defineProps<{ dock?: DockMetrics | null; translateOpen?: boolean }>();
 const zoomRef = ref<HTMLElement | null>(null);
 const zoomLayout = useCornerLayout(
   zoomRef,
@@ -1335,6 +1353,28 @@ onBeforeUnmount(() => {
           @click="store.redo()"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m15 14 5-5-5-5" /><path d="M20 9H10a6 6 0 0 0 0 12h3" /></svg>
+        </button>
+
+        <!--
+          翻译的入口。它跟着「撤销 / 重做」这一组，而不是塞进「详情」抽屉：翻译回答的是
+          "这张图在另一种语言里长什么样"（整张图的**阅读动作**），与"此刻选中了哪个节点"
+          无关；塞进编辑面板的后果是具体的——想看译文得先点开一个叫「节点详情」的抽屉，
+          而那里当时可能正写着"还没选中节点"。
+
+          浮层只在点开时**挂载**（`AppView` 的 `translateOpen` 配 `v-if`）：不点开就一个
+          请求都不发。整条工具栏本来就在 `store.content` 里，空画布上不会出现。
+        -->
+        <button
+          type="button"
+          data-test="translate-open"
+          class="app-tool app-tool--label"
+          aria-label="翻译成另一种语言"
+          :aria-pressed="props2.translateOpen === true"
+          title="翻译成另一种语言：译完一条画一条，坐标不动"
+          @click="emit('toggle-translate')"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h9" /><path d="M8.5 5v2c0 4-2 7-4.5 8.5" /><path d="M6 9.5c1.5 2.5 3.5 4.5 6 5.5" /><path d="m13 20 4-10 4 10" /><path d="M14.5 17h5" /></svg>
+          <span class="lbl">翻译</span>
         </button>
 
         <span class="app-tool-sep" />

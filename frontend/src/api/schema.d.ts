@@ -349,6 +349,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/mindmaps/{map_id}/conflicts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Conflicts
+         * @description **跟当前身份有关**的那些合并冲突（`docs/SCOPE.md` §3.1.9 那个缺口的补法）。
+         *
+         *     ## 它回答的那个问题
+         *
+         *     一次自动合并算得出"谁的值活了、谁的值没了"，但那份回执（`MergeReport`）挂在
+         *     **触发合并的那次保存**上。三人改同一字段时，第一个保存者拿到的是
+         *     `200 + merge: null`（普通覆盖，他以为成功了），他的值随后被第二、第三个人覆盖，
+         *     而那两条 kept/lost 记录寄给了覆盖他的人——**被覆盖的人永远收不到自己的那一份**。
+         *
+         *     这条端点把"谁该知道"与"谁触发了合并"分开：记录按 `lost_by` / `kept_by` 存
+         *     （`merge_conflicts`），这里按当前身份过滤读回来。
+         *
+         *     ## 为什么是 `GET`，不是又一条推送
+         *
+         *     `contracts/live.py` 判过"帧里只有一个版本号"，而且本项目**没有 presence**——没有
+         *     在场状态时，节点级的"被别人改过"会变成常噪声。所以形态是"打开图 / 收到 `saved`
+         *     帧时拉一次"，只在真有跟我有关的记录时说话，且那句话落在既有的 `status` 一行。
+         *
+         *     ## `since` 缺省 0 = 窗口内全部
+         *
+         *     客户端传"我已经知道到哪一版"，避免同一件事说两遍。缺省 0 表示"都给我"——刷新
+         *     页面之后重说一遍是可接受的（它不假，也不挡任何操作），而服务端不做已读表：那
+         *     需要每人每图一行状态与一套清理规则，只为省掉一次重复提示。
+         *
+         *     ## 不存在的图回 404
+         *
+         *     与 `edit_summary` 同一条：给一个不存在的 id 查冲突是调用方错了，返回空列表会让
+         *     它以为"这张图上没有冲突"——那是完全不同的一件事。
+         */
+        get: operations["list_conflicts_api_mindmaps__map_id__conflicts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/mindmaps/import": {
         parameters: {
             query?: never;
@@ -535,7 +582,10 @@ export interface paths {
          * @description 上传文档或音频，解析成文本来源。
          *
          *     返回的 `source` 可直接作为 agent 运行请求里的 `sources`
-         *     （`POST /api/agent/runs/stream`）生成导图。
+         *     （`POST /api/agent/runs/stream`）生成导图；`attachments` 是随它一起解析出来的
+         *     附带材料（带图 PDF 里的嵌图，见 `ingestion/pdf_images.py`），**也要一起放进
+         *     `sources`**——它们是各自独立的图片材料，不放进去，节点上的配图引用就会指向
+         *     本次输入之外的东西。
          *     解析失败（含扫描件无文本层、音频无人声）返回 422 并说明原因，
          *     不返回空内容。
          */
@@ -1246,6 +1296,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/mindmaps/{map_id}/translations/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Translate Map Stream
+         * @description 译一次，**边译边推**：每落库一批推一帧 `{seq, type:"batch", items:[…], done, total}`。
+         *
+         *         ## 为什么权限在开流之前判
+         *
+         *         SSE 一旦开始，HTTP 状态码就固定是 200 了——403 写在流里只会变成一帧前端要自己
+         *         解析的"失败"，而任何一段不解析它的客户端都会把"没有权限"显示成"正在翻译"。
+         *         所以 `_require(write=True)` 必须在 `StreamingResponse` 之前抛（与 `runs/stream`
+         *         对 422 / 429 的处理同一条理由）。
+         *
+         *         ## 帧格式
+         *
+         *         `data: {json}
+         *
+         *     `，`type` ∈ `start` / `batch` / `done` / `error`，字段见
+         *         `contracts/translate.py::TranslateFrame`。前端用 `api/client.ts` 的 `postSse`
+         *         读它——与生成流、协作通道同一份切帧实现（不写第二份：两份帧解析器的漂移会
+         *         表现为"同样的网络条件下只有一条流偶发丢帧"）。
+         */
+        post: operations["translate_map_stream_api_mindmaps__map_id__translations_stream_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/mindmaps/{map_id}/glossary": {
         parameters: {
             query?: never;
@@ -1282,12 +1368,22 @@ export interface paths {
         };
         /**
          * Health
-         * @description 存活 + 版本 + **部署方开没开图谱入图**。
+         * @description 存活 + 版本 + 本地 ASR 状态 + **部署方开没开图谱入图**。
          *
-         *     第三个字段是给界面的：用户偏好里那个开关只代表他那一半，部署闸关着时勾它
-         *     什么都不会发生。原先这个信息只活在后端环境变量里，前端只能把胶囊画成"已开启"
-         *     ——用户看到绿色、等了十几秒、什么也没多出来。带出来之后前端就有一个可复算的
-         *     判据，而不是各自猜一遍。
+         *     两个字段解决的是同一类问题：一个状态"在界面上长得一样，而修法不同"。
+         *
+         *     `asr_local`：不加这个字段时，"开关开了但模型没装"只能翻日志——而
+         *     `deploy/setup-python.sh` 在换 Python 版本时会 `rm -rf` 重建 venv、只装
+         *     `requirements.txt`，**会静默丢掉 sherpa-onnx**。用户看到的是"开了开关，
+         *     语音还是走云端"或"转写失败"，两种情况在界面上长得一样。
+         *
+         *     `graph_ingest`：用户偏好里那个开关只代表他那一半，部署闸关着时勾它什么都
+         *     不会发生。原先这个信息只活在后端环境变量里，前端只能把胶囊画成"已开启"
+         *     ——用户看到绿色、等了十几秒、什么也没多出来。
+         *
+         *     返回**契约模型**而不是裸 dict：`backend/openapi.json` 是前后端唯一形状来源，
+         *     裸 dict 在这里的 schema 是 `{}`，`gen:api` 生成不出类型，前端只能手写一份
+         *     镜像——后端改字段名时两边都不会红。
          */
         get: operations["health_api_health_get"];
         put?: never;
@@ -1500,6 +1596,16 @@ export interface components {
             items: components["schemas"]["AliasCandidate"][];
         };
         /**
+         * AsrLocalState
+         * @description 本地语音转写的三态。
+         *
+         *     只有三种取值是**有意的**：`off` 与 `missing_dependency` 必须能分开——前者是
+         *     "没开"，后者是"开了但装坏了"，修法完全不同（改环境变量 vs 重装依赖/下模型）。
+         *     把两者并成一个 `not_ready` 会让"装了没生效"重新变成只能翻日志的事。
+         * @enum {string}
+         */
+        AsrLocalState: "off" | "ready" | "missing_dependency";
+        /**
          * AudioSentence
          * @description 音频里的一句话，以及它在**原始录音**中的位置。
          *
@@ -1578,9 +1684,30 @@ export interface components {
              */
             kind: "text" | "markdown";
         };
-        /** CreateTextSourceResponse */
+        /**
+         * CreateTextSourceResponse
+         * @description 上传一份文件的结果：主材料 + 随它一起解析出来的**附带材料**。
+         *
+         *     `attachments` 目前只有一个来源：带图 PDF 里那些嵌图（`ingestion/pdf_images.py`）。
+         *     它们各自是一份完整的 `Source`（有自己的 id、正文描述、`media_ref`），按页序
+         *     排列，语义是"这份文档里还有这些东西，请把它们也当成材料送去生成"。
+         *
+         *     **为什么是并列的 `Source`，而不是文档 Source 上的一个字段。** 配图链只认
+         *     `kind == "image"` 的**来源**（`agent.tools._image_materials` 与
+         *     `contracts.mindmap._image_source_ids` 用的是同一个判据，后者是机械可验的那一半）。
+         *     把图挂成文档 Source 的子字段，就得同时改这两处判据、以及 `NodeImage.ref` 的寻址
+         *     模型（它现在与 `source_refs` 一样，只是一个 `source_id`）。让每张图成为独立来源，
+         *     则生成侧一行都不用改——这是"图片材料"那条路能被直接复用过来的全部原因。
+         *
+         *     客户端**必须把它们一起放进生成请求的 `sources`**：不放的话，某个 `image.ref`
+         *     就指向了本次输入之外的东西，契约会把整棵树判成 `invalid_tree`。
+         *
+         *     缺省空列表：纯文字 PDF、扫描件、以及除文档之外的所有上传都返回 `[]`。
+         */
         CreateTextSourceResponse: {
             source: components["schemas"]["Source"];
+            /** Attachments */
+            attachments?: components["schemas"]["Source"][];
         };
         /**
          * Credentials
@@ -2236,13 +2363,24 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
-        /** HealthResponse */
-        HealthResponse: {
-            /** Status */
+        /** Health */
+        Health: {
+            /**
+             * Status
+             * @description 进程存活即 `ok`；不探测数据库与外部服务
+             */
             status: string;
-            /** Version */
+            /**
+             * Version
+             * @description 后端版本号，来自 `app.version`
+             */
             version: string;
-            /** Graph Ingest */
+            /** @description 本地 ASR：`off` 开关关 / `ready` 依赖与模型都在 / `missing_dependency` 开关开但缺东西（日志里带具体缺什么） */
+            asr_local: components["schemas"]["AsrLocalState"];
+            /**
+             * Graph Ingest
+             * @description **部署方**开没开图谱入图（`MINDMAP_GRAPH_INGEST`）。与用户偏好里的 `graph_ingest.enabled` 是两半：偏好开着、这一项是 `false` 时，界面上勾了开关也什么都不会发生。界面靠它把那颗开关画成「这台机器没开」而不是「你关掉了」。
+             */
             graph_ingest: boolean;
         };
         /** ImportResponse */
@@ -2647,6 +2785,85 @@ export interface components {
             lost?: string | null;
             /** Detail */
             detail: string;
+        };
+        /**
+         * MergeConflictFeed
+         * @description `GET /mindmaps/{id}/conflicts` 的响应：**窗口内、与我有关**的那些冲突。
+         *
+         *     ## 为什么它是"拉"的，不是"推"的
+         *
+         *     帧里只推版本号（`contracts/live.py` 的模块 docstring 判过这条），而且本项目
+         *     **没有 presence**——没有在场状态时，"实时通知"会变成常噪声：谁在这张图上待过
+         *     就收到一堆"有人改了这个"。所以形态是"打开图 / 收到 `saved` 帧时拉一次"，说话
+         *     落在既有的 `status` 一行，不弹窗（`docs/SCOPE.md` §3.1.9 第四点）。
+         *
+         *     ## `since` 的语义
+         *
+         *     `version > since` 的那些。它不是一个服务端的"已读"标记——那需要每人每图一行
+         *     状态与一套清理规则，而它要解决的只是"同一件事说两遍"。客户端在本次会话里记住
+         *     自己已经知道到哪一版，刷新页面就从 0 重来（**重说一遍是可接受的**：它不是假的，
+         *     而且落在状态行上不挡任何操作）。
+         */
+        MergeConflictFeed: {
+            /** Map Id */
+            map_id: string;
+            /** Since */
+            since: number;
+            /** Version */
+            version: number;
+            /** Window */
+            window: number;
+            /** Notices */
+            notices: components["schemas"]["MergeConflictNotice"][];
+            /**
+             * Truncated
+             * @default 0
+             */
+            truncated: number;
+        };
+        /**
+         * MergeConflictNotice
+         * @description 一条**寄给具体某个人**的冲突记录。
+         *
+         *     与 `MergeConflict` 的差别只有一件事：那一条说的是"这次合并里哪儿没能两全"，
+         *     不知道读者是谁；这一条说的是"**这件事跟你有关系，以及是什么关系**"。
+         *
+         *     ## 为什么继承而不是复制一份
+         *
+         *     字段（`kind` / `node_id` / `field` / `kept` / `lost` / `detail`）逐字相同，抄一遍
+         *     等于两处维护同一件事：`merge.py` 里加一个冲突种类时，总有一份会被忘掉。继承
+         *     之后"界面上怎么念一条冲突"那段文案（`MergeNotice.vue` 的 `CONFLICT_LABELS`）
+         *     对两种形态同时成立。
+         */
+        MergeConflictNotice: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "field" | "structure" | "order" | "move" | "removed" | "orphan" | "edge" | "relation" | "top";
+            /** Node Id */
+            node_id?: string | null;
+            /** Field */
+            field?: string | null;
+            /** Kept */
+            kept?: string | null;
+            /** Lost */
+            lost?: string | null;
+            /** Detail */
+            detail: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "lost" | "kept";
+            /** Version */
+            version: number;
+            /** At */
+            at: string;
+            /** Kept By */
+            kept_by: string;
+            /** Lost By */
+            lost_by: string;
         };
         /**
          * MergeReport
@@ -3737,6 +3954,11 @@ export interface components {
              * @default 0
              */
             calls: number;
+            /**
+             * Retries
+             * @default 0
+             */
+            retries: number;
         };
         /**
          * TranslateRequest
@@ -4391,6 +4613,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EditEventRow"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_conflicts_api_mindmaps__map_id__conflicts_get: {
+        parameters: {
+            query?: {
+                since?: number;
+            };
+            header?: never;
+            path: {
+                map_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MergeConflictFeed"];
                 };
             };
             /** @description Validation Error */
@@ -5784,6 +6039,42 @@ export interface operations {
             };
         };
     };
+    translate_map_stream_api_mindmaps__map_id__translations_stream_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                map_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TranslateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                    "text/event-stream": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_glossary_api_mindmaps__map_id__glossary_get: {
         parameters: {
             query: {
@@ -5867,7 +6158,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HealthResponse"];
+                    "application/json": components["schemas"]["Health"];
                 };
             };
         };

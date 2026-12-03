@@ -1,9 +1,10 @@
 import type { Edge as FlowEdge, Node as FlowNode } from '@vue-flow/core';
 import { defineStore } from 'pinia';
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 
-import { ApiError, createMindMap, deleteMindMap, getMapLanguages, getMapTranslations, getMindMap, getRun, listMindMaps, listRuns, markRunSaved, runAgentStream, streamMindMapChanges, translateMap, updateMindMap } from '../api/client';
-import type { AgentEvent, AgentRunRequest, DiagramContent, DiagramTypeChoice, EdgeKind, LanguageGuess, MapChange, MapRecord, MergeReport, MindEdge, MindMapContent, MindNode, MindRelation, NodeColor, NodeTranslation, OpBatch, RunSummary, SaveReceipt, Source, SourceRef, TargetLang, TranslateReport, TranslationView } from '../api/types';
+import { ApiError, createMindMap, deleteMindMap, getMapLanguages, getMapTranslations, getMindMap, getRun, listMapConflicts, listMindMaps, listRuns, markRunSaved, runAgentStream, streamMindMapChanges, translateMapStream, updateMindMap } from '../api/client';
+import type { AgentEvent, AgentRunRequest, DiagramContent, DiagramTypeChoice, EdgeKind, LanguageGuess, MapChange, MapRecord, MergeConflictNotice, MergeReport, MindEdge, MindMapContent, MindNode, MindRelation, NodeColor, NodeTranslation, OpBatch, RunSummary, SaveReceipt, Source, SourceRef, TargetLang, TranslateReport, TranslationView } from '../api/types';
+import { showTranslatedLabels } from '../canvas/node-translation';
 import { directionOf, withDirection } from '../mindmap/direction';
 import {
   detachMessage,
@@ -1172,6 +1173,19 @@ export const useMindMapStore = defineStore('mindmap', () => {
   const savedAt = ref<string | null>(null);
   const dirty = ref(false);
 
+  /**
+   * "有人保存过，但这一刻不能同步"的那一版。
+   *
+   * 存在的理由只有一个：**推迟不等于取消**。`onLiveChange` 在本地有未提交的输入时
+   * 不能换画布（换了就把用户正在打的字连根拔掉），但那一帧说的是"服务端现在是第 N
+   * 版"——如果只是丢弃它，用户按完回车之后画布会一直停在旧版本，直到下一次别人保存
+   * 或自己刷新。那比"打了一半被同步掉"好，但仍然是坏了。
+   *
+   * 所以记下这一版，由安全时刻（`watch` 那一段）补拉。记**最新**那一版而不是第一版：
+   * 帧里是绝对版本号，跳过中间几帧不会漏内容（`syncFromChannel` 拉的是整棵树）。
+   */
+  const pendingLiveVersion = ref(0);
+
   // ---- 多语言翻译（一条**旁路**：译文不进 content）----
   //
   // 三条硬约束，全部来自后端设计（`backend/app/contracts/translate.py` 的模块
@@ -1203,13 +1217,40 @@ export const useMindMapStore = defineStore('mindmap', () => {
   const translationLang = ref<TargetLang | null>(null);
   const translations = ref<Map<string, NodeTranslation>>(new Map());
   const translationView = ref<TranslationView | null>(null);
-  /** 逐节点语言检测（免费）。只在用户点「看一眼语言」时拉，不随页面自动发。 */
+  /** 逐节点语言检测（免费）。**现在没有界面入口**：它是排查用的诊断端点（见下）。 */
   const languageGuesses = ref<LanguageGuess[]>([]);
   /** 最近一次翻译的回执（读数：译了几条、跳了几条、调用几次）。 */
   const translateReport = ref<TranslateReport | null>(null);
   const translateBusy = ref(false);
   /** 翻译那一路自己的错误。与 `status` 分开：它是旁路，不该盖掉画布的状态行。 */
   const translateError = ref('');
+
+  /**
+   * 流式翻译的进度。`streaming` = 这条 SSE 还开着；`done / considered` 是**这一轮**
+   * 的进度（分母不是 `total`：一张已经译完的图再点一次翻译，`considered` 是 0）。
+   *
+   * 为什么进度是一个独立 ref 而不是从 `translations.size` 推：`translations` 里还留着
+   * 上一轮的译文（不清空，见 `translateStreaming`），所以它的 `size` 不是"这一轮译了
+   * 几条"。两个数说的是两件事。
+   */
+  const translationStreaming = ref(false);
+  const translationProgress = ref({ done: 0, considered: 0, retries: 0 });
+
+  /** 这一轮流式翻译的取消把手。换图 / 再点一次 / 卸载时 `abort()` 它。 */
+  let translateAbort: AbortController | null = null;
+
+  /**
+   * 上一次**手动选过的语向**，只用来当浮层的默认值。**不落库**（刷新即回英语）。
+   *
+   * 为什么要与 `translationLang` 分开：那个是"眼前这份译文快照是哪一语的"，换图会
+   * 被 `resetTranslation` 清掉；而"上次选的"要跨图留着（用户连着看三张中文图，三次都
+   * 想译成英语，不该每次重新选）。两个数说的不是同一件事，所以不是一个字段。
+   */
+  const translationLangChoice = ref<TargetLang>('en');
+
+  function setTranslationLangChoice(next: TargetLang): void {
+    translationLangChoice.value = next;
+  }
 
   /**
    * 摘要的四个数**原样取自后端**，一个 `filter().length` 都不写。
@@ -1268,6 +1309,12 @@ export const useMindMapStore = defineStore('mindmap', () => {
    * **不发现请求、不碰 content、不动布局**：它只是把旁路状态归零。
    */
   function resetTranslation(): void {
+    // 换图时先把在途的流掐掉：它属于上一张图，写进来的译文按 node_id 在新图上查不到
+    // （画不出来、看着像没事），但进度条会照旧说"译了 30 条"。
+    translateAbort?.abort();
+    translateAbort = null;
+    translationStreaming.value = false;
+    translationProgress.value = { done: 0, considered: 0, retries: 0 };
     translationLang.value = null;
     translations.value = new Map();
     translationView.value = null;
@@ -1278,15 +1325,32 @@ export const useMindMapStore = defineStore('mindmap', () => {
   }
 
   /**
+   * 本机图（`local-…`）没有服务端译文。
+   *
+   * 四个翻译端点都只认服务端 id，拿 `local-…` 去问换回的是 404「导图不存在」——
+   * 那看着像故障，而它其实是"这张图不在服务端"。判据放在 store 而不是组件里：
+   * `loadTranslations` 在保存成功（:4535）与收到别人的 `saved` 帧（:4775）之后
+   * 也会被 `quiet` 调用，只护组件等于那两条路照旧打一次 404。
+   */
+  function translationNeedsServer(id: string): boolean {
+    return id.startsWith('local-');
+  }
+
+  /**
    * 拉一次译文快照。**「切换语言」的全部实现就是它**：只换译文状态。
    *
    * 它不改 `content`，也不碰任何布局输入（见上面 ③）。返回值只表示"这次拉到了没有"，
    * 调用方据此决定要不要提示——失败已经把原因写进 `translateError`。
    */
-  async function loadTranslations(lang: TargetLang): Promise<boolean> {
+  async function loadTranslations(lang: TargetLang, options: { quiet?: boolean } = {}): Promise<boolean> {
     const id = mapId.value;
     if (!id) {
       translateError.value = '译文挂在已保存的导图上：先保存这张图，再切语言。';
+      return false;
+    }
+    if (translationNeedsServer(id)) {
+      // 静默返回：这是"这张图本来就没有服务端译文"，不是一次失败。提示由
+      // `MapTranslate` 那一行给，`quiet` 调用（保存成功之后的重读）不该把它写成红字。
       return false;
     }
     const session = mapSession;
@@ -1303,7 +1367,11 @@ export const useMindMapStore = defineStore('mindmap', () => {
       translations.value = next;
       translationView.value = view;
       translationLang.value = view.lang;
-      status.value = `已切到${view.lang_label}`;
+      // `quiet`：保存成功 / 收到别人的 `saved` 帧之后的重读不该抢状态行——那条行刚写
+      // 上"已保存版本 N"，被"已切到英语"盖掉就等于没说过保存成功。
+      if (!options.quiet) {
+        status.value = `已切到${view.lang_label}`;
+      }
       return true;
     } catch (error) {
       translateError.value = error instanceof ApiError ? error.message : '读取译文失败。';
@@ -1313,13 +1381,21 @@ export const useMindMapStore = defineStore('mindmap', () => {
     }
   }
 
-  /** 逐节点语言检测（`GET …/languages`）。免费、不落库，失败不打扰画布。 */
+  /**
+   * 逐节点语言检测（`GET …/languages`）。免费、不落库，失败不打扰画布。
+   *
+   * **界面上没有入口了**（上一版是面板底部第三个按钮）。判据：它回答的是"这一条被
+   * 当成了什么语言"，而这句话在译文画出来之后自己就说了——检测错的失效形态（把中文
+   * 当日文）表现为"译文一看就不对"，那时用户要看的是重译，不是逐条的语言判定。
+   * 端点与这个函数留着是因为排查"为什么这条译成了日文"要一条命令就能看到逐条判定。
+   */
   async function loadLanguages(): Promise<boolean> {
     const id = mapId.value;
     if (!id) {
       translateError.value = '先保存这张图，再看逐节点的语言检测。';
       return false;
     }
+    if (translationNeedsServer(id)) return false;
     const session = mapSession;
     translateBusy.value = true;
     translateError.value = '';
@@ -1337,16 +1413,25 @@ export const useMindMapStore = defineStore('mindmap', () => {
   }
 
   /**
-   * 译一次。`nodeIds` 只给一条 = 「重译这一条」（后端实测：译 1 / 跳 79 / 一次调用）。
+   * 译一次（**流式**）：每收到一帧 `batch` 就把那几条 patch 进译文表，画布逐条变英文。
    *
-   * 译完**立刻按同一语向重读一次快照**，而不是拿回执去改本地状态：回执说的是"这次做
-   * 了什么"（译了几条、跳了几条），快照说的是"现在是什么样"（还有几条 stale）——
-   * 后者是读时算的，只有后端答得出来。拿 `report.translated` 去减法推导，正好是
-   * ② 禁止的那件事。
+   * ## 为什么不再走"等 40 秒再一次性换画布"
+   *
+   * 一次性返回的等待是**没有性质**的等待：36–60 秒里用户不知道在干什么，中途想走。
+   * 逐条呈现改变的就是这一点——他看着图在变，愿意等。代价见 `stream_map` 的
+   * docstring：中途失败时画布上是"一半英文一半中文"，而这**保留**（已落库的是真译文，
+   * 抹掉它等于把用户已经看见的东西再撤一次）。
+   *
+   * ## 三条不变量
+   *
+   * 1. **不整树替换**：patch 只动 `translations` 这张旁路表（新 Map → 引用变），
+   *    `content` / `layout` / `nodes` 一个都不碰，所以坐标一次都不重算。
+   * 2. **不清空已有译文**：补 40 条的场景里，已经译好的 81 条不该先变回中文再变回来。
+   * 3. **画布显示译文自动打开**（`showTranslatedLabels`）：用户点「翻译」的意图就是
+   *    "我要看译文"。它仍然可以关掉——那是"我只想数条数"的那一档，不是拒绝。
    */
-  async function translate(input: {
+  async function translateStreaming(input: {
     lang: TargetLang;
-    nodeIds?: readonly string[];
     force?: boolean;
   }): Promise<TranslateReport | null> {
     const id = mapId.value;
@@ -1354,31 +1439,96 @@ export const useMindMapStore = defineStore('mindmap', () => {
       translateError.value = '先保存这张图，再翻译。';
       return null;
     }
+    if (translationNeedsServer(id)) {
+      // 本机图没有服务端译文：说清"这是本机图"，不要说成"翻译失败"。
+      translateError.value = '本机图没有服务端译文：保存到账号后才能翻译。';
+      return null;
+    }
     const session = mapSession;
+    // 上一次还没跑完就再点一次：掐掉旧的。两条流同时 patch 同一张表会让进度条
+    // 倒着走，而"倒着走"在界面上看起来像坏了。
+    translateAbort?.abort();
+    const abort = new AbortController();
+    translateAbort = abort;
     translateBusy.value = true;
+    translationStreaming.value = true;
     translateError.value = '';
+    translationProgress.value = { done: 0, considered: 0, retries: 0 };
+    // 语向先定下来：逐条 patch 进来的译文要有一个 lang 才画得出角标（`EN`）。
+    translationLang.value = input.lang;
+    showTranslatedLabels.value = true;
+    let report: TranslateReport | null = null;
     try {
-      const report = await translateMap(id, {
-        lang: input.lang,
-        ...(input.nodeIds ? { node_ids: input.nodeIds } : {}),
-        force: input.force === true,
-      });
+      await translateMapStream(id, { lang: input.lang, force: input.force === true }, frame => {
+        if (session !== mapSession) return;
+        if (frame.type === 'start') {
+          translationProgress.value = {
+            done: 0, considered: frame.considered, retries: frame.retries,
+          };
+          translateBusy.value = true;
+        } else if (frame.type === 'batch') {
+          patchTranslations(frame.items ?? []);
+          translationProgress.value = {
+            done: frame.done, considered: frame.considered, retries: frame.retries,
+          };
+        } else if (frame.type === 'done') {
+          report = frame.report ?? null;
+          translateReport.value = report;
+          translationProgress.value = {
+            done: frame.done, considered: frame.considered, retries: frame.retries,
+          };
+          status.value = frame.done > 0
+            ? `已译 ${frame.done} 条（${frame.lang_label}）`
+              + `${frame.retries ? `，撞过 ${frame.retries} 次上限、批次已自动缩小` : ''}。`
+              + `还有 ${frame.missing} 条没译、${frame.stale} 条原文已改。`
+            : `这次没有可译的内容：${frame.considered} 条里 ${frame.skipped} 条已经是`
+              + `${frame.lang_label}或还没过期。`;
+        } else if (frame.type === 'error') {
+          translateError.value = frame.message || '翻译中断。';
+        }
+      }, abort.signal);
       if (session !== mapSession) return report;
-      translateReport.value = report;
-      // 单条重译时也一样重读：这一次可能刚好把最后一条 stale 清掉了，摘要要跟着变。
-      await loadTranslations(report.lang);
-      status.value = report.translated > 0
-        ? `已译 ${report.translated} 条`
-        : `这次没有可译的内容：${report.considered} 条里 ${report.skipped} 条已经是`
-          + `${report.lang_label}或还没过期。`;
+      // 流里那些行没有 `source_hash`（那是后端读时算的旁路指纹），所以收尾按同一语向
+      // **重读一次**：既把指纹与 `stale` 换成服务端真相，也让摘要的四个数是后端给的。
+      await loadTranslations(input.lang, { quiet: true });
       return report;
     } catch (error) {
-      // 403（没有写权限）那句话已经写了下一步，原样显示；其余兜一句人话。
+      if ((error as Error).name === 'AbortError') return report;
       translateError.value = error instanceof ApiError ? error.message : '翻译失败，请重试。';
       return null;
     } finally {
-      if (session === mapSession) translateBusy.value = false;
+      if (session === mapSession) {
+        translateBusy.value = false;
+        translationStreaming.value = false;
+        if (translateAbort === abort) translateAbort = null;
+      }
     }
+  }
+
+  /**
+   * 把一帧里的那几条塞进译文表。**造一份新 Map 而不是原地 set**：`MindNode` 与面板
+   * 都按 `translations` 的引用判断"要不要重算"，原地改会让所有读者错过这一帧。
+   *
+   * `source_hash` 留空串是**如实**的：流里的条目只带刚写进库的三条字段（见
+   * `contracts/translate.py::TranslateItem`），指纹要等收尾那次重读。空串在这里不会
+   * 被当成"对不上"——`nodeLabelView` 只看 `stale`，而刚落库的条目必然是 fresh。
+   */
+  function patchTranslations(items: readonly { node_id: string; label: string; detail: string | null }[]): void {
+    if (!items.length) return;
+    const next = new Map(translations.value);
+    for (const item of items) {
+      next.set(item.node_id, {
+        node_id: item.node_id,
+        label: item.label,
+        detail: item.detail,
+        source_hash: '',
+        stale: false,
+        source_lang: '',
+        confidence: 0,
+        updated_at: '',
+      });
+    }
+    translations.value = next;
   }
 
   /**
@@ -2121,6 +2271,24 @@ export const useMindMapStore = defineStore('mindmap', () => {
    * 之后，用户看不见"我改的字被抵掉了"这件事，而那正是这一环承诺过不许静默的东西。
    */
   const mergeNotice = ref<MergeReport | null>(null);
+  /**
+   * 已经念过的冲突记录（会话内，**不持久化**）。
+   *
+   * ## 它防的是什么
+   *
+   * 这条提示的触发点是"打开图"与"收到 `saved` 帧"，而一张图在一次会话里会被打开／
+   * 同步很多次。没有这一层，同一条"你的一处改动被覆盖"会每帧念一遍——那就是噪声，
+   * 而噪声的下场是被无视（本项目没有 presence，`contracts/live.py` 判过同一条）。
+   *
+   * 键里含 `map_id`：换图之后旧键撞不上新图，所以不用在换图时清空也能正确工作。
+   * 但换图时仍然清一次——不清的话它随会话无界增长，而这张 Set 的生命周期本来就该
+   * 跟着"这一轮正在看哪张图"。
+   *
+   * 刷新页面之后它是空的，于是同一批记录会再念一遍。**这是可接受的**：它不假，而且
+   * 落在 `status` 一行上，不弹窗、不挡任何操作。做一张服务端的每人每图已读表能省掉
+   * 这一次重复，代价是一张新表 + 一套清理规则——为省一句话不值得。
+   */
+  const announcedConflicts = new Set<string>();
   /** 打开列表用的缓存。账号那边是服务端列表，游客那边是本机列表。 */
   const maps = ref<MapRecord[]>([]);
   /**
@@ -4068,6 +4236,10 @@ export const useMindMapStore = defineStore('mindmap', () => {
   function loadMap(next: DiagramContent, record: { id: string; version: number; updated_at: string }) {
     cancel();
     mapSession += 1;
+    // 换了一张图：上一张图"已经念过哪几条冲突"没有意义（键里本来就带 map_id，撞不上，
+    // 但让这个 Set 跟着会话无界增长更糟）。**同一张图的刷新不清**——`syncFromChannel`
+    // 走的就是这条路，清掉会让同一条提示每帧重念一次。
+    if (record.id !== mapId.value) announcedConflicts.clear();
     // 换了一张图，上一轮生成的工作副本与"改了什么"没有任何意义：留着它，一次
     // 误操作就会把那张图的内容装进这张图。
     draft.value = null;
@@ -4099,6 +4271,11 @@ export const useMindMapStore = defineStore('mindmap', () => {
     // 一张别人摆过的图仍然直接进摆位置模式。
     freeLayoutMode.value = false;
     status.value = `已打开导图，版本 ${record.version}。`;
+    // **打开图时拉一次**"有没有跟我有关的冲突"（`docs/SCOPE.md` §3.1.9）。放在这里
+    // 而不是每个入口各写一遍：`loadMap` 是"这张图刚落到画布上"的唯一一处，加图的
+    // 新路径忘了调它时也就不会漏——而漏掉的形态是"那个人永远不知道自己的值没了"，
+    // 正是这一条要消灭的东西。
+    void announceConflicts();
   }
 
   function newMap() {
@@ -4190,6 +4367,98 @@ export const useMindMapStore = defineStore('mindmap', () => {
   }
 
   /**
+   * 一条冲突记录在**本次会话里**的身份（去重键）。
+   *
+   * 它必须含 `version`：同一个人可能在两版上各被覆盖一次同一字段（改回来又被覆盖），
+   * 那是**两件事**，只说一件会漏掉另一件。也必须含 `role`：同一条记录对 `kept_by`
+   * 与 `lost_by` 是两句不同的话，而这两个人可能在不同会话里读到它。
+   */
+  function conflictKey(mapId: string, item: MergeConflictNotice): string {
+    return [mapId, item.version, item.node_id ?? '', item.field ?? '', item.kind,
+            item.role, item.kept_by, item.lost_by].join('|');
+  }
+
+  /**
+   * 把一批**跟我有关**的冲突念成 `status` 那一行。
+   *
+   * ## 为什么是这一行，不是一张卡片
+   *
+   * `mergeNotice` 那张卡片说的是"**你刚才那次保存**合了什么"——它跟着一次用户动作，
+   * 出现与消失都有明确的对象。这一条不同：它说的是"**你不在的时候**（或你以为成功的
+   * 那次之后）你的值被谁改了"，没有对应的动作。做成卡片就成了一个没有来由的弹窗，
+   * 而本项目在没有 presence 时的判决是"不做实时通知"（`docs/SCOPE.md` §3.1.9 第四点）。
+   *
+   * ## 措辞：两个方向是两句话
+   *
+   * `lost` 与 `kept` 不是同一件事的两种说法，它们对读者的**下一步**不同：
+   *   - 被覆盖了 → "要不要把它改回来"（他得知道原值和现值）
+   *   - 覆盖了别人 → "要不要跟对方说一句"（他知道自己是那个赢的人）
+   *
+   * 多条时只说"有几处"+ 最近一条：一行放不下三条，而**数量本身是信息**
+   * （"你被覆盖了 3 处"与"被覆盖了 1 处"该做的决定不一样）。
+   */
+  function conflictSentence(notices: MergeConflictNotice[]): string {
+    const lost = notices.filter((item) => item.role === 'lost');
+    const kept = notices.filter((item) => item.role === 'kept');
+    const where = (item: MergeConflictNotice): string => {
+      const at = item.node_id ? `${item.node_id}${item.field ? `.${item.field}` : ''}` : '这张图';
+      return at;
+    };
+    const parts: string[] = [];
+    if (lost.length) {
+      const first = lost[0]!;
+      const more = lost.length > 1 ? `（共 ${lost.length} 处）` : '';
+      parts.push(`你的一处改动被覆盖${more}：${where(first)} 现在是「${first.kept ?? '空'}」，`
+        + `你写的「${first.lost ?? '空'}」没了。`);
+    }
+    if (kept.length) {
+      const first = kept[0]!;
+      const more = kept.length > 1 ? `（共 ${kept.length} 处）` : '';
+      parts.push(`你的一处改动覆盖了别人${more}：${where(first)} 现在是「${first.kept ?? '空'}」，`
+        + `原来是「${first.lost ?? '空'}」。`);
+    }
+    return parts.join(' ');
+  }
+
+  /**
+   * 拉一次**跟我有关**的合并冲突，有新东西就说一句（`docs/SCOPE.md` §3.1.9）。
+   *
+   * 挂两个点：打开图之后（`loadMap` 末尾）与收到 `saved` 帧之后（`syncFromChannel`
+   * 会走 `loadMap`，所以一处就够）。**不做定时轮询、不做实时推送**：没有 presence
+   * 时那两者都会变成常噪声，而这一条的读者只需要"下次打开图时被告知"。
+   *
+   * 失败**静默**：它是旁路。一次网络抖动把"已打开导图，版本 7"换成"读取冲突失败"，
+   * 是拿一条不重要的信息盖掉重要的那条——与 `status` 上其它旁路（译文、来源）同一条
+   * 取向。真正要紧的保存失败仍然由 `save()` 自己那一套处理。
+   *
+   * `try` 包住**整个函数体**而不只是那一行请求：`void announceConflicts()` 是 fire-and-
+   * forget，任何漏出去的 rejection 都会变成一个未处理的 Promise 错误，而它既不显示在
+   * 界面上、又会让整条链路在看日志时像"保存之后炸了"。响应形状不对也算一种失败。
+   */
+  async function announceConflicts(): Promise<void> {
+    const id = mapId.value;
+    if (!id) return;
+    const session = mapSession;
+    try {
+      const feed = await listMapConflicts(id);
+      // 等待期间可能切了图：这份响应不能念到别的图上（与 `syncFromChannel` 同一个判据）。
+      if (session !== mapSession || mapId.value !== id) return;
+      const fresh = feed.notices.filter(
+        (item) => !announcedConflicts.has(conflictKey(id, item)));
+      if (!fresh.length) return;
+      for (const item of fresh) announcedConflicts.add(conflictKey(id, item));
+      let sentence = conflictSentence(fresh);
+      if (feed.truncated > 0) {
+        sentence += ` 另有 ${feed.truncated} 条没列出来。`;
+      }
+      status.value = sentence;
+    } catch {
+      // 旁路失败不说话。理由见 docstring。
+      return;
+    }
+  }
+
+  /**
    * 保存。返回结果让界面分流提示：正常、内容不合法、版本冲突各走各的。
    * 失败时保留 dirty —— 一次网络抖动不能让用户以为已经存上了。
    */
@@ -4278,6 +4547,11 @@ export const useMindMapStore = defineStore('mindmap', () => {
         dirty.value = true;
         status.value = `已保存版本 ${record.version}，但保存期间又有修改，请再次保存。`;
       }
+      // 「重新读一次」不再是一个按钮：`stale` 是读时算的，而**唯一会让它变的动作**
+      // 就是"源文案变了"——那件事刚刚发生在这一次保存里。存成功就顺手重读一次
+      // （免费 GET），于是面板上的"原文已改 N 条"在你改完标题之后自己就跟上了。
+      // `quiet`：不许抢掉刚写上去的"已保存版本 N"。
+      if (translationLang.value) void loadTranslations(translationLang.value, { quiet: true });
       return record.merge ? 'merged' : 'saved';
     } catch (error) {
       if (session !== mapSession) {
@@ -4408,6 +4682,39 @@ export const useMindMapStore = defineStore('mindmap', () => {
   }
 
   /**
+   * 本地还压着**没提交到树上**的输入：三处输入框任一是开的。
+   *
+   * 为什么它与 `dirty` 必须分开：`dirty` 说的是"树与树不同"，而这三处改的是**草稿**
+   * ——用户打了字但没按回车，`content` 一个字节都没变，`dirty` 永远是 false。用
+   * `dirty` 判"能不能换画布"，就会在"他正在打字"这个最不该走神的时候把画布换掉：
+   * `loadMap()` 会把 `editingId` 置 null，输入框被 `v-if` 卸掉，而 `MindNode` 的
+   * `draft` 只在回车 / Esc / Tab / blur 里提交——`v-if` 卸载不会派发 blur，那十个字
+   * 既没进 `content`、也没进撤销栈，一声不响地没了。
+   *
+   * 三处都要算：改节点标题（`editingId`）、说意图（`intentTargetId`）、改图标题
+   * （`titleDraft`）。漏掉任何一处，那一路的输入就有自己的一条丢失路径。
+   */
+  function typingNow(): boolean {
+    return editingId.value !== null || intentTargetId.value !== null
+      || titleDraft.value !== null;
+  }
+
+  /** 这一刻能不能把画布换成服务端那一份。 */
+  function liveBlocked(): boolean {
+    return dirty.value || saving.value || busy.value || agentRunning.value || typingNow();
+  }
+
+  /** 正在输入的那一处叫什么。提示里必须指名，否则用户不知道该先关哪个框。 */
+  function typingLabel(): string | null {
+    const id = editingId.value ?? intentTargetId.value;
+    if (id) {
+      const node = content.value ? findIn(content.value, id) : null;
+      return node?.label ?? id;
+    }
+    return titleDraft.value !== null ? '图的标题' : null;
+  }
+
+  /**
    * 收到一帧。`hello` 也走这里——它带的是**当前**版本，所以断线期间错过的改动在
    * 重连的第一帧就被补上（不需要 `?since=`，也不需要 `Last-Event-ID`）。
    */
@@ -4430,14 +4737,30 @@ export const useMindMapStore = defineStore('mindmap', () => {
       liveSeen.value = version.value;
       return;
     }
-    if (dirty.value || saving.value || busy.value || agentRunning.value) {
-      // 不换画布，但**必须说出来**：不说的话，用户在他下一次保存报出合并回执之前
-      // 完全不知道对方动过——而那条回执里可能出现他没想到的冲突。
-      status.value = '他人已保存，将自动合并';
+    if (liveBlocked()) {
+      // 不换画布，但**必须说出来**，且这一版不能丢（安全时刻由 `watch` 补拉）。
+      pendingLiveVersion.value = Math.max(pendingLiveVersion.value, change.version);
+      const editing = typingNow() ? typingLabel() : null;
+      status.value = editing
+        ? `他人已保存，你正在编辑「${editing}」`
+        : '他人已保存，将自动合并';
       return;
     }
     await syncFromChannel();
   }
+
+  /**
+   * 安全时刻到了就把推迟的那一次同步补上。
+   *
+   * 监听的是"挡住同步的那几个状态"本身，而不是在回车 / Esc / 失焦 / 换图 / 换节点
+   * 那五条路径里各调一次：漏掉一条的表现是"画布再也不更新了"，而那种 bug 不会有人
+   * 报，因为界面看起来完全正常（对象是另一个标签页）。
+   */
+  watch([dirty, saving, busy, agentRunning, editingId, intentTargetId, titleDraft], () => {
+    if (pendingLiveVersion.value <= version.value) return;
+    if (liveBlocked()) return;
+    void syncFromChannel();
+  });
 
   /**
    * 通道说"这张图变了"，于是拉一次最新内容换到画布上。
@@ -4458,8 +4781,16 @@ export const useMindMapStore = defineStore('mindmap', () => {
       if (session !== mapSession || mapId.value !== id) return;
       loadMap(record.content, record);
       liveSeen.value = record.version;
+      // 这一版已经落到画布上了，推迟的那一次不必再补。算术上它本来就 <= record.version，
+      // 归零是为了让 `pendingLiveVersion` 在界面上读作"没有待同步"。
+      pendingLiveVersion.value = 0;
       // `loadMap` 会把 status 改成"已打开导图"——覆盖它，否则那次同步在界面上看不出来。
       status.value = `已同步到版本 ${record.version}`;
+      // 同步进来的改动可能改了源文案，于是 stale 变了。重读一次（免费）——与保存成功
+      // 那条同一个理由，也是"重新读一次"这个按钮被删掉的另一半理由。
+      if (translationLang.value) {
+        void loadTranslations(translationLang.value, { quiet: true });
+      }
     } catch (error) {
       status.value = error instanceof ApiError ? error.message : '同步最新内容失败。';
     }
@@ -6040,6 +6371,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
     // 第 ③ 环：上一次保存被服务端自动合并时的回执（冲突明细在它里面）
     mergeNotice,
     dismissMergeNotice,
+    announceConflicts,
     // 多语言翻译：**旁路**状态（译文不进 `content`，见这段状态顶上的三条约束）。
     // `translationSummary` 的四个数原样取自后端——`stale` 与 `missing` 前端算不出来，
     // 也不许算。
@@ -6052,9 +6384,14 @@ export const useMindMapStore = defineStore('mindmap', () => {
     translateReport,
     translateBusy,
     translateError,
+    // 流式翻译：`streaming` 是"这条 SSE 还开着"，`progress` 是这一轮的 `done/considered`
+    translationStreaming,
+    translationProgress,
+    translationLangChoice,
+    setTranslationLangChoice,
     loadTranslations,
     loadLanguages,
-    translate,
+    translateStreaming,
     maps,
     listOpen,
     listBusy,
@@ -6117,6 +6454,9 @@ export const useMindMapStore = defineStore('mindmap', () => {
     // 常驻通道（第 ⑤ 环）：`App.vue` 按当前打开的那张图开关它
     liveState,
     liveSeen,
+    // "有人保存过但这一刻不能同步"的那一版（见 `pendingLiveVersion`）：界面上
+    // 读它来判"同步被推迟了没有"，用例读它来钉"推迟的那一次不会丢"。
+    pendingLiveVersion,
     startLive,
     stopLive,
     /** 退避公式（纯函数，确定可测；`startLive` 的实际时序由界面决定）。 */

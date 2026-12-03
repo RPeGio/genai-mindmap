@@ -666,6 +666,60 @@
         }
       }
     },
+    "/api/mindmaps/{map_id}/conflicts": {
+      "get": {
+        "tags": [
+          "导图管理"
+        ],
+        "summary": "List Conflicts",
+        "description": "**跟当前身份有关**的那些合并冲突（`docs/SCOPE.md` §3.1.9 那个缺口的补法）。\n\n## 它回答的那个问题\n\n一次自动合并算得出\"谁的值活了、谁的值没了\"，但那份回执（`MergeReport`）挂在\n**触发合并的那次保存**上。三人改同一字段时，第一个保存者拿到的是\n`200 + merge: null`（普通覆盖，他以为成功了），他的值随后被第二、第三个人覆盖，\n而那两条 kept/lost 记录寄给了覆盖他的人——**被覆盖的人永远收不到自己的那一份**。\n\n这条端点把\"谁该知道\"与\"谁触发了合并\"分开：记录按 `lost_by` / `kept_by` 存\n（`merge_conflicts`），这里按当前身份过滤读回来。\n\n## 为什么是 `GET`，不是又一条推送\n\n`contracts/live.py` 判过\"帧里只有一个版本号\"，而且本项目**没有 presence**——没有\n在场状态时，节点级的\"被别人改过\"会变成常噪声。所以形态是\"打开图 / 收到 `saved`\n帧时拉一次\"，只在真有跟我有关的记录时说话，且那句话落在既有的 `status` 一行。\n\n## `since` 缺省 0 = 窗口内全部\n\n客户端传\"我已经知道到哪一版\"，避免同一件事说两遍。缺省 0 表示\"都给我\"——刷新\n页面之后重说一遍是可接受的（它不假，也不挡任何操作），而服务端不做已读表：那\n需要每人每图一行状态与一套清理规则，只为省掉一次重复提示。\n\n## 不存在的图回 404\n\n与 `edit_summary` 同一条：给一个不存在的 id 查冲突是调用方错了，返回空列表会让\n它以为\"这张图上没有冲突\"——那是完全不同的一件事。",
+        "operationId": "list_conflicts_api_mindmaps__map_id__conflicts_get",
+        "parameters": [
+          {
+            "name": "map_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Map Id"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Since"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeConflictFeed"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/mindmaps/import": {
       "post": {
         "tags": [
@@ -979,7 +1033,7 @@
           "多模态输入"
         ],
         "summary": "Create File Source",
-        "description": "上传文档或音频，解析成文本来源。\n\n返回的 `source` 可直接作为 agent 运行请求里的 `sources`\n（`POST /api/agent/runs/stream`）生成导图。\n解析失败（含扫描件无文本层、音频无人声）返回 422 并说明原因，\n不返回空内容。",
+        "description": "上传文档或音频，解析成文本来源。\n\n返回的 `source` 可直接作为 agent 运行请求里的 `sources`\n（`POST /api/agent/runs/stream`）生成导图；`attachments` 是随它一起解析出来的\n附带材料（带图 PDF 里的嵌图，见 `ingestion/pdf_images.py`），**也要一起放进\n`sources`**——它们是各自独立的图片材料，不放进去，节点上的配图引用就会指向\n本次输入之外的东西。\n解析失败（含扫描件无文本层、音频无人声）返回 422 并说明原因，\n不返回空内容。",
         "operationId": "create_file_source_api_ingestion_files_post",
         "requestBody": {
           "content": {
@@ -2492,6 +2546,58 @@
         }
       }
     },
+    "/api/mindmaps/{map_id}/translations/stream": {
+      "post": {
+        "tags": [
+          "多语言翻译"
+        ],
+        "summary": "Translate Map Stream",
+        "description": "译一次，**边译边推**：每落库一批推一帧 `{seq, type:\"batch\", items:[…], done, total}`。\n\n    ## 为什么权限在开流之前判\n\n    SSE 一旦开始，HTTP 状态码就固定是 200 了——403 写在流里只会变成一帧前端要自己\n    解析的\"失败\"，而任何一段不解析它的客户端都会把\"没有权限\"显示成\"正在翻译\"。\n    所以 `_require(write=True)` 必须在 `StreamingResponse` 之前抛（与 `runs/stream`\n    对 422 / 429 的处理同一条理由）。\n\n    ## 帧格式\n\n    `data: {json}\n\n`，`type` ∈ `start` / `batch` / `done` / `error`，字段见\n    `contracts/translate.py::TranslateFrame`。前端用 `api/client.ts` 的 `postSse`\n    读它——与生成流、协作通道同一份切帧实现（不写第二份：两份帧解析器的漂移会\n    表现为\"同样的网络条件下只有一条流偶发丢帧\"）。",
+        "operationId": "translate_map_stream_api_mindmaps__map_id__translations_stream_post",
+        "parameters": [
+          {
+            "name": "map_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Map Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TranslateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              },
+              "text/event-stream": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/mindmaps/{map_id}/glossary": {
       "get": {
         "tags": [
@@ -2611,7 +2717,7 @@
           "基础服务"
         ],
         "summary": "Health",
-        "description": "存活 + 版本 + **部署方开没开图谱入图**。\n\n第三个字段是给界面的：用户偏好里那个开关只代表他那一半，部署闸关着时勾它\n什么都不会发生。原先这个信息只活在后端环境变量里，前端只能把胶囊画成\"已开启\"\n——用户看到绿色、等了十几秒、什么也没多出来。带出来之后前端就有一个可复算的\n判据，而不是各自猜一遍。",
+        "description": "存活 + 版本 + 本地 ASR 状态 + **部署方开没开图谱入图**。\n\n两个字段解决的是同一类问题：一个状态\"在界面上长得一样，而修法不同\"。\n\n`asr_local`：不加这个字段时，\"开关开了但模型没装\"只能翻日志——而\n`deploy/setup-python.sh` 在换 Python 版本时会 `rm -rf` 重建 venv、只装\n`requirements.txt`，**会静默丢掉 sherpa-onnx**。用户看到的是\"开了开关，\n语音还是走云端\"或\"转写失败\"，两种情况在界面上长得一样。\n\n`graph_ingest`：用户偏好里那个开关只代表他那一半，部署闸关着时勾它什么都\n不会发生。原先这个信息只活在后端环境变量里，前端只能把胶囊画成\"已开启\"\n——用户看到绿色、等了十几秒、什么也没多出来。\n\n返回**契约模型**而不是裸 dict：`backend/openapi.json` 是前后端唯一形状来源，\n裸 dict 在这里的 schema 是 `{}`，`gen:api` 生成不出类型，前端只能手写一份\n镜像——后端改字段名时两边都不会红。",
         "operationId": "health_api_health_get",
         "responses": {
           "200": {
@@ -2619,7 +2725,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HealthResponse"
+                  "$ref": "#/components/schemas/Health"
                 }
               }
             }
@@ -3162,6 +3268,16 @@
         ],
         "title": "AliasPreview"
       },
+      "AsrLocalState": {
+        "type": "string",
+        "enum": [
+          "off",
+          "ready",
+          "missing_dependency"
+        ],
+        "title": "AsrLocalState",
+        "description": "本地语音转写的三态。\n\n只有三种取值是**有意的**：`off` 与 `missing_dependency` 必须能分开——前者是\n\"没开\"，后者是\"开了但装坏了\"，修法完全不同（改环境变量 vs 重装依赖/下模型）。\n把两者并成一个 `not_ready` 会让\"装了没生效\"重新变成只能翻日志的事。"
+      },
       "AudioSentence": {
         "properties": {
           "text": {
@@ -3365,13 +3481,21 @@
         "properties": {
           "source": {
             "$ref": "#/components/schemas/Source"
+          },
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/Source"
+            },
+            "type": "array",
+            "title": "Attachments"
           }
         },
         "type": "object",
         "required": [
           "source"
         ],
-        "title": "CreateTextSourceResponse"
+        "title": "CreateTextSourceResponse",
+        "description": "上传一份文件的结果：主材料 + 随它一起解析出来的**附带材料**。\n\n`attachments` 目前只有一个来源：带图 PDF 里那些嵌图（`ingestion/pdf_images.py`）。\n它们各自是一份完整的 `Source`（有自己的 id、正文描述、`media_ref`），按页序\n排列，语义是\"这份文档里还有这些东西，请把它们也当成材料送去生成\"。\n\n**为什么是并列的 `Source`，而不是文档 Source 上的一个字段。** 配图链只认\n`kind == \"image\"` 的**来源**（`agent.tools._image_materials` 与\n`contracts.mindmap._image_source_ids` 用的是同一个判据，后者是机械可验的那一半）。\n把图挂成文档 Source 的子字段，就得同时改这两处判据、以及 `NodeImage.ref` 的寻址\n模型（它现在与 `source_refs` 一样，只是一个 `source_id`）。让每张图成为独立来源，\n则生成侧一行都不用改——这是\"图片材料\"那条路能被直接复用过来的全部原因。\n\n客户端**必须把它们一起放进生成请求的 `sources`**：不放的话，某个 `image.ref`\n就指向了本次输入之外的东西，契约会把整棵树判成 `invalid_tree`。\n\n缺省空列表：纯文字 PDF、扫描件、以及除文档之外的所有上传都返回 `[]`。"
       },
       "Credentials": {
         "properties": {
@@ -4561,19 +4685,26 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
-      "HealthResponse": {
+      "Health": {
         "properties": {
           "status": {
             "type": "string",
-            "title": "Status"
+            "title": "Status",
+            "description": "进程存活即 `ok`；不探测数据库与外部服务"
           },
           "version": {
             "type": "string",
-            "title": "Version"
+            "title": "Version",
+            "description": "后端版本号，来自 `app.version`"
+          },
+          "asr_local": {
+            "$ref": "#/components/schemas/AsrLocalState",
+            "description": "本地 ASR：`off` 开关关 / `ready` 依赖与模型都在 / `missing_dependency` 开关开但缺东西（日志里带具体缺什么）"
           },
           "graph_ingest": {
             "type": "boolean",
-            "title": "Graph Ingest"
+            "title": "Graph Ingest",
+            "description": "**部署方**开没开图谱入图（`MINDMAP_GRAPH_INGEST`）。与用户偏好里的 `graph_ingest.enabled` 是两半：偏好开着、这一项是 `false` 时，界面上勾了开关也什么都不会发生。界面靠它把那颗开关画成「这台机器没开」而不是「你关掉了」。"
           }
         },
         "additionalProperties": false,
@@ -4581,9 +4712,10 @@
         "required": [
           "status",
           "version",
+          "asr_local",
           "graph_ingest"
         ],
-        "title": "HealthResponse"
+        "title": "Health"
       },
       "ImportResponse": {
         "properties": {
@@ -5448,6 +5580,154 @@
         ],
         "title": "MergeConflict",
         "description": "一处**没能两全**的改动。三样东西缺一不可：哪儿、活了谁的、没了谁的。"
+      },
+      "MergeConflictFeed": {
+        "properties": {
+          "map_id": {
+            "type": "string",
+            "title": "Map Id"
+          },
+          "since": {
+            "type": "integer",
+            "title": "Since"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "window": {
+            "type": "integer",
+            "title": "Window"
+          },
+          "notices": {
+            "items": {
+              "$ref": "#/components/schemas/MergeConflictNotice"
+            },
+            "type": "array",
+            "title": "Notices"
+          },
+          "truncated": {
+            "type": "integer",
+            "title": "Truncated",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "map_id",
+          "since",
+          "version",
+          "window",
+          "notices"
+        ],
+        "title": "MergeConflictFeed",
+        "description": "`GET /mindmaps/{id}/conflicts` 的响应：**窗口内、与我有关**的那些冲突。\n\n## 为什么它是\"拉\"的，不是\"推\"的\n\n帧里只推版本号（`contracts/live.py` 的模块 docstring 判过这条），而且本项目\n**没有 presence**——没有在场状态时，\"实时通知\"会变成常噪声：谁在这张图上待过\n就收到一堆\"有人改了这个\"。所以形态是\"打开图 / 收到 `saved` 帧时拉一次\"，说话\n落在既有的 `status` 一行，不弹窗（`docs/SCOPE.md` §3.1.9 第四点）。\n\n## `since` 的语义\n\n`version > since` 的那些。它不是一个服务端的\"已读\"标记——那需要每人每图一行\n状态与一套清理规则，而它要解决的只是\"同一件事说两遍\"。客户端在本次会话里记住\n自己已经知道到哪一版，刷新页面就从 0 重来（**重说一遍是可接受的**：它不是假的，\n而且落在状态行上不挡任何操作）。"
+      },
+      "MergeConflictNotice": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "field",
+              "structure",
+              "order",
+              "move",
+              "removed",
+              "orphan",
+              "edge",
+              "relation",
+              "top"
+            ],
+            "title": "Kind"
+          },
+          "node_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Node Id"
+          },
+          "field": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field"
+          },
+          "kept": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kept"
+          },
+          "lost": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lost"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "lost",
+              "kept"
+            ],
+            "title": "Role"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "at": {
+            "type": "string",
+            "title": "At"
+          },
+          "kept_by": {
+            "type": "string",
+            "title": "Kept By"
+          },
+          "lost_by": {
+            "type": "string",
+            "title": "Lost By"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "detail",
+          "role",
+          "version",
+          "at",
+          "kept_by",
+          "lost_by"
+        ],
+        "title": "MergeConflictNotice",
+        "description": "一条**寄给具体某个人**的冲突记录。\n\n与 `MergeConflict` 的差别只有一件事：那一条说的是\"这次合并里哪儿没能两全\"，\n不知道读者是谁；这一条说的是\"**这件事跟你有关系，以及是什么关系**\"。\n\n## 为什么继承而不是复制一份\n\n字段（`kind` / `node_id` / `field` / `kept` / `lost` / `detail`）逐字相同，抄一遍\n等于两处维护同一件事：`merge.py` 里加一个冲突种类时，总有一份会被忘掉。继承\n之后\"界面上怎么念一条冲突\"那段文案（`MergeNotice.vue` 的 `CONFLICT_LABELS`）\n对两种形态同时成立。"
       },
       "MergeReport": {
         "properties": {
@@ -7853,6 +8133,11 @@
           "calls": {
             "type": "integer",
             "title": "Calls",
+            "default": 0
+          },
+          "retries": {
+            "type": "integer",
+            "title": "Retries",
             "default": 0
           }
         },

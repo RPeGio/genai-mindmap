@@ -76,6 +76,33 @@ class SkeletonTest(unittest.TestCase):
         # 版本号必须在，页面标题旁显示的就是它；本机跑源码时是 dev。
         self.assertIn(b'"version"', raw)
 
+    def test_health_reports_asr_local_state(self):
+        """`asr_local` 必须如实反映"开关开了但缺东西"。
+
+        缺这一段时那种状态只能翻日志，而 `deploy/setup-python.sh` 换 Python
+        版本时会 `rm -rf` 重建 venv、只装 `requirements.txt`——sherpa-onnx 就
+        静默没了。界面上"开了开关还是走云端"和"转写失败"长得一样。
+        """
+        from app.ingestion import asr, asr_local
+
+        # 关着 → off（不再往下探测，探测本身要 import sherpa_onnx 才知道缺不缺）
+        with patch.object(asr, "local_enabled", return_value=False):
+            status, raw = request("GET", "/api/health")
+        self.assertEqual(status, 200)
+        self.assertIn(b'"asr_local":"off"', raw)
+
+        # 开着且就绪 → ready
+        with patch.object(asr, "local_enabled", return_value=True), \
+                patch.object(asr_local, "status", return_value="ready"):
+            status, raw = request("GET", "/api/health")
+        self.assertIn(b'"asr_local":"ready"', raw)
+
+        # 开着但缺依赖 → 必须能看出来，不能退回成 off
+        with patch.object(asr, "local_enabled", return_value=True), \
+                patch.object(asr_local, "status", return_value="missing_dependency"):
+            status, raw = request("GET", "/api/health")
+        self.assertIn(b'"asr_local":"missing_dependency"', raw)
+
     def test_app_version_follows_env(self):
         """`MINDMAP_VERSION` 由 install.sh 写进环境变量；没配时回落 dev。
 

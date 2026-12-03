@@ -1,311 +1,247 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 
-import type { NodeTranslation, TargetLang } from '../api/types';
+import type { TargetLang } from '../api/types';
+import { showTranslatedLabels } from '../canvas/node-translation';
 import { useMindMapStore } from '../stores/mindmap';
 
 /**
- * 多语言译文面板：`backend/app/translate/router.py` 那三个端点接上的那一小块界面。
+ * 翻译**浮层**：一个语言下拉 + **一个「翻译」按钮** + 一条进度。
  *
- * ## 它只做四件事
+ * ## 它凭什么不在"节点详情"里
  *
- * 1. 选目标语言（八档，值域来自 `openapi.json` 的 `TargetLang`）；
- * 2. 点「翻译」→ `POST …/translations`。**幂等**：没过期的译文不会被重译，“译一条”
- *    与“整图重译”是同一条路径，区别只在 `node_ids`；
- * 3. 把每条译文的 label 与它的**原文**并排摆出来。译文读的是 store 里那份独立 Map
- *    而不是节点字段——后端把译文放在独立表，前端同理（见 `stores/mindmap.ts` 的
- *    三条约束）；
- * 4. `stale` 用一枚角标标出来，并给「重译这一条」——后端实测读数「译 1 / 跳 79 /
- *    一次调用」，所以单条入口必须存在，只做“全部重译”等于为改一个词重翻整张图。
+ * 那个右抽屉的名字叫「节点详情与本次改动」——它回答的是"**此刻正在编辑的那一处**"
+ * 与"刚才那几十秒改了什么"。而翻译回答的是"这张图在另一种语言里长什么样"：它是
+ * **整张图的阅读动作**，与选区无关、与谁在改无关。把阅读动作塞进编辑面板的后果是
+ * 具体的：用户要翻一张图，得先点开一个叫「节点详情」的抽屉，而那里当时显示的可能是
+ * "还没选中节点"。所以它现在挂在画布左上那条工具带里（方向 / 撤销 / 重做旁边），
+ * 一次点击就到手。
  *
- * ## 为什么默认收起，而且收起时**一个请求都不发**
+ * ## 为什么只剩一个按钮
  *
- * 右抽屉里已经有四块自发请求的区块（结构检查、账本、成员、明细）。再多一块“一挂载
- * 就问后端”会让打开任何一张图都多一次往返，而译文对绝大多数会话是零需求。所以这里
- * 是显式动作驱动的：展开 + 选语言才 `GET` 一次（**免费**，纯读），点「翻译」才
- * `POST`（**花钱**，会调模型）。收起时切语言也不发请求——那只是“我还没决定要翻”。
+ * 上一版底部有三个按钮（全部重译 / 重新读一次 / 看一眼语言）。三个的下场都是
+ * "被别的东西取代"，不是"被删掉"：
  *
- * ## 这一块不做的事
+ * - **全部重译**（`force=true`）：它唯一的用途是"想让译文跟上改动"，而那正是 `stale`
+ *   在管的事——`_collect` 默认就把过期的重新选中，所以点一次「翻译」已经会补上所有
+ *   过期条目。`force`（连没过期的也重来）保留在 API 层，不给界面入口。
+ * - **重新读一次**（免费 GET）：`stale` 只在"源文案变了"时变，而源文案只会在**保存**
+ *   那一刻变 → 保存成功、以及收到别人的 `saved` 帧之后，store 自己重读一次
+ *   （`save()` 与 `syncFromChannel` 里各一行）。用户不再需要记得点它。
+ * - **看一眼语言**（逐节点检测）：诊断端点，界面不再消费（理由见
+ *   `stores/mindmap.ts::loadLanguages`）。
  *
- * 不自己算 `stale`（读时算的，只有后端有 `source_hash`）、不把译文写进 `content`
- * （会污染撤销栈 / 保存体 / 改动账本）、切语言不重算布局（坐标是共享状态，只换
- * label）。画布上那个“节点显示译文”的渲染属于 `canvas/**`，不在这一轮。
+ * ## 逐条呈现归画布，不在这里
+ *
+ * 这块浮层只说"译到第几条"；真正一条条变英文的是画布（每收到一帧 `batch`，store 就
+ * patch 那几条译文，`MindNode` 按 id 查表重画，坐标一个都不动）。
  */
 const store = useMindMapStore();
 
-/**
- * 本机导图（游客/离线保存的那张）：id 以 `local-` 开头，服务端没有它的译文。
- *
- * 用户反馈：右抽屉四块拿着本机 id 去问服务端，全被 404 打成红字「导图不存在」。
- * 所以"本机图"要和"未保存（无 id）"分开判：两者都不该发请求，但要说的话不一样——
- * 未保存是"先保存再来翻译"，本机图是"本机图没有译文"（保存到账号也不会回头补）。
- */
-const isLocalMap = computed(() => store.mapId?.startsWith('local-') === true);
-
-/** 这一块在这张图上没有服务端数据可读：未保存与本机图都算。 */
-const noServerData = computed(() => !store.mapId || isLocalMap.value);
+const emit = defineEmits<{ (event: 'close'): void }>();
 
 /**
  * 语言标签：**镜像后端 `contracts/translate.py::LANG_LABELS`**。
  *
- * 值域不重复声明——`Record<TargetLang, string>` 里的 `TargetLang` 取自生成类型
- * （`TranslateRequest.lang`）。后端加一种语言时那个联合变宽、这里少一个键，
- * `npm run type-check` 直接红。链子与 `stores/options.ts` 的 `Record<DiagramType, …>`
- * 是同一条（见 `api/types.ts::TargetLang` 的注释）。
- *
- * 标签本身做不到“只此一份”：后端只在**响应**里回 `lang_label`（一次一种语言），而
- * 下拉要把八种都列出来。所以用户选定之后，当前语向的那一行用后端回的那句
- * `lang_label` 覆盖显示（`summary.langLabel`）——真正呈现“译成了什么”的地方永远以
- * 服务端为准。
+ * 值域不在这里声明——`Record<TargetLang, string>` 里的 `TargetLang` 取自生成类型，后端
+ * 加一种语言时那个联合变宽、这里少一个键，`npm run type-check` 直接红。
  */
 const LANG_LABELS: Record<TargetLang, string> = {
   zh: '中文', en: '英语', ja: '日语', ko: '韩语',
   fr: '法语', de: '德语', es: '西班牙语', ru: '俄语',
 };
 
-/** 顺序即后端 `TARGET_LANGS` 的顺序（中文、英文在前：实测只有这两向有真实材料）。 */
+/** 顺序即后端 `TARGET_LANGS` 的顺序（中文、英文在前：这两向是实测有真实材料的）。 */
 const LANGS = Object.keys(LANG_LABELS) as TargetLang[];
 
-/** 非 stale 的那些一次铺几条。80 条译文全铺开，抽屉里除了它们什么都看不见。 */
-const REST_LIMIT = 8;
-
-const open = ref(false);
-const lang = ref<TargetLang>('en');
-const restOpen = ref(false);
+const lang = ref<TargetLang>(store.translationLangChoice);
 
 const summary = computed(() => store.translationSummary);
+const progress = computed(() => store.translationProgress);
 
-/** 一行译文：节点 id、**当前**原文标题、以及后端给的译文（含它自己的 `stale`）。 */
-interface Row {
-  id: string;
-  source: string;
-  translation: NodeTranslation;
-}
-
-/**
- * 有译文的节点，按**树里的顺序**排。
- *
- * 以 `flatNodes` 为序而不是以译文表为序：用户认的是画布上的顺序。节点被删掉之后它的
- * 译文会安静地留在库里（契约明写“读的时候按 id 查不到就不画”），所以这里以树为准过滤
- * ——列表里不会冒出一行属于已删除节点的译文。
- */
-const rows = computed<Row[]>(() => {
-  const table = store.translations;
-  const out: Row[] = [];
-  for (const entry of store.flatNodes) {
-    const hit = table.get(entry.node.id);
-    if (!hit) continue;
-    out.push({ id: entry.node.id, source: entry.node.label.trim(), translation: hit });
-  }
-  return out;
+/** 进度条的分母是 `considered`（**这一轮**要译多少），不是 `total`（这张图多大）。 */
+const percent = computed(() => {
+  const { done, considered } = progress.value;
+  if (!considered) return 0;
+  return Math.min(100, Math.round((done / considered) * 100));
 });
 
-/** 需要用户动手的那一批：原文改过（后端算的，这里只过滤）。 */
-const staleRows = computed(() => rows.value.filter(row => row.translation.stale));
-const restRows = computed(() => rows.value.filter(row => !row.translation.stale));
-const shownRest = computed(
-  () => (restOpen.value ? restRows.value : restRows.value.slice(0, REST_LIMIT)),
-);
+/**
+ * 画布显示译文的开关。
+ *
+ * **点「翻译」时 store 会把它自动打开**（用户点翻译的意图就是"我要看译文"），而它仍然
+ * 是一个可以关掉的开关——关掉那一档是"我只想数条数，不想让整张图变成英文"。所以那条
+ * 老注释里的判据没有被推翻，改的只是**默认值**：从"显式拨开"变成"跟着意图走"。
+ */
+const showCanvas = computed({
+  get: () => showTranslatedLabels.value,
+  set: (on: boolean) => { showTranslatedLabels.value = on; },
+});
+
+const canShowOnCanvas = computed(() => (summary.value?.translated ?? 0) > 0);
 
 /**
- * `<details>` 的原生开合 → 组件状态。
+ * 这张图有没有服务端译文。
  *
- * 展开时先拉一份快照（免费）：用户不必为了"看见现在有几条"再点第二个按钮。
- * 只在还没有数据时拉，免得每次开合都多一次往返。这条判断原来写在按钮的
- * `toggleOpen` 里，换成 `<details>` 外壳后必须挂到 `toggle` 上。
+ * 两种"没有"必须分开说：**还没保存过**（先保存，再来翻译）与**本机图**（`local-…`
+ * 只活在这个浏览器里，永远不会出现在服务端，保存到账号才有译文）。上一版只判
+ * `!store.mapId`，于是本机图上三个端点各打一次 404，界面把"这张图不在服务端"
+ * 写成"导图不存在"——那看着像故障。
  */
-function syncOpen(event: Event): void {
-  const next = (event.target as HTMLDetailsElement).open;
-  if (next === open.value) return;
-  open.value = next;
-  // 本机图不发请求：拿 `local-` id 去读只换回 404「导图不存在」，那看着像故障。
-  if (next && !summary.value && !noServerData.value) void store.loadTranslations(lang.value);
-}
+const isLocalMap = computed(() => store.mapId?.startsWith('local-') === true);
+const noServerData = computed(() => !store.mapId || isLocalMap.value);
 
 function changeLang(event: Event): void {
-  lang.value = (event.target as HTMLSelectElement).value as TargetLang;
-  // 收起状态下只记住选择，不发请求（理由见文件头）；本机图同样只记选择。
-  if (open.value && !noServerData.value) void store.loadTranslations(lang.value);
+  const next = (event.target as HTMLSelectElement).value as TargetLang;
+  lang.value = next;
+  // 记进 store（不落库）：下次打开浮层默认还是这一个。
+  store.setTranslationLangChoice(next);
+  if (!noServerData.value) void store.loadTranslations(next, { quiet: true });
 }
 
-/** 「翻译」：幂等的一次（没过期的跳过）。 */
-function runTranslate(): void {
+/** 「翻译」：流式那一次。译完的每一条由 store 直接 patch 进画布。 */
+function run(): void {
   if (noServerData.value) return;
-  void store.translate({ lang: lang.value });
+  void store.translateStreaming({ lang: lang.value });
 }
 
-/** 「全部重译」：连没过期的也重来一遍——这是花钱最多的那个动作，标题里写明。 */
-function forceTranslate(): void {
-  if (noServerData.value) return;
-  void store.translate({ lang: lang.value, force: true });
+function close(): void {
+  emit('close');
 }
 
-/** 「重译这一条」：`node_ids: [id]`，后端只翻这一条。 */
-function retranslate(id: string): void {
-  if (noServerData.value) return;
-  void store.translate({ lang: lang.value, nodeIds: [id] });
-}
+onMounted(() => {
+  // 打开浮层时拉一次快照（**免费**，纯读）：用户得先看见"已经译了 63/80"才知道要不要
+  // 花钱点翻译。上一版"展开时不发请求"的判据在这里不成立——那时面板挂在常驻抽屉里，
+  // 每个会话都要白付一次往返；现在它只在点开之后存在。
+  if (!noServerData.value && !summary.value) void store.loadTranslations(lang.value, { quiet: true });
+});
+
+onBeforeUnmount(() => {
+  // 浮层关掉不等于取消翻译：流继续跑（画布还在逐条变），只是这里不再显示进度。
+  // 反过来做（关浮层就 abort）会让"关了又打开"看起来把翻译弄丢了。
+});
 </script>
 
 <template>
-  <!-- 外壳与「改动记录」「成员」同一套 `.fold`：抽屉底部并排的折叠块样式必须一致。 -->
-  <details
-    class="fold"
-    aria-label="多语言译文"
-    :open="open"
-    @toggle="syncOpen"
+  <section
+    data-test="translate-panel"
+    class="w-[320px] rounded-lg border border-slate-200 bg-white p-3 text-xs shadow-xl"
+    aria-label="翻译成另一种语言"
   >
-    <summary data-test="translate-toggle">
-      <span>译文</span>
-      <span
-        v-if="summary"
-        data-test="translate-headline"
-        class="fold-count min-w-0 truncate"
-      >
-        · {{ summary.langLabel }}：已译 {{ summary.translated }} / {{ summary.total }}
-        <span v-if="summary.stale">，{{ summary.stale }} 条原文已改</span>
-      </span>
-      <span v-else class="fold-count min-w-0 truncate">· 展开后选语言</span>
-    </summary>
+    <div class="flex items-center justify-between gap-2">
+      <p class="font-medium text-slate-700">翻译成另一种语言</p>
+      <button
+        type="button"
+        data-test="translate-close"
+        class="shrink-0 text-[11px] text-slate-400 hover:text-slate-900"
+        title="关闭（Esc）"
+        @click="close"
+      >关闭</button>
+    </div>
 
-    <div class="fold-body flex flex-col gap-2">
-      <p v-if="noServerData" data-test="translate-unsaved" class="leading-relaxed text-ink-mute">
-        <template v-if="isLocalMap">本机导图没有译文。</template>
-        <template v-else>请先保存</template>
+    <p v-if="noServerData" data-test="translate-unsaved" class="mt-2 leading-relaxed text-slate-500">
+      <template v-if="isLocalMap">本机导图没有译文。</template>
+      <template v-else>请先保存</template>
+    </p>
+
+    <template v-else>
+      <div class="mt-2 flex items-center gap-1">
+        <select
+          data-test="translate-lang"
+          class="min-w-0 flex-1 rounded border border-slate-200 px-1 py-1 text-xs text-slate-700"
+          :value="lang"
+          aria-label="目标语言"
+          :disabled="store.translateBusy"
+          @change="changeLang"
+        >
+          <option v-for="code in LANGS" :key="code" :value="code">
+            {{ LANG_LABELS[code] }}
+          </option>
+        </select>
+        <!--
+          **界面上唯一的那个按钮。** 「翻译」= 补上所有还没译的 + 所有原文已改的；
+          没过期的一条都不会重译（幂等，后端 `_collect` 的决定）。
+        -->
+        <button
+          type="button"
+          data-test="translate-run"
+          class="shrink-0 rounded bg-slate-900 px-2.5 py-1 text-[11px] text-white disabled:opacity-40"
+          :disabled="store.translateBusy"
+          title="翻译（跳过已译条目）"
+          @click="run"
+        >
+          翻译
+        </button>
+      </div>
+
+      <!-- 进度：分母是**这一轮**要译多少条，不是这张图有多少条。 -->
+      <div v-if="store.translationStreaming" data-test="translate-progress" class="mt-2">
+        <p class="text-[11px] text-slate-600">
+          正在译 {{ progress.done }} / {{ Math.max(progress.considered, progress.done) }}
+        </p>
+        <div class="mt-1 h-1 overflow-hidden rounded bg-slate-100">
+          <div class="h-full bg-slate-900 transition-all" :style="{ width: `${percent}%` }" />
+        </div>
+      </div>
+
+      <p
+        v-if="store.translateError"
+        data-test="translate-error"
+        class="mt-2 leading-relaxed text-rose-600"
+      >
+        {{ store.translateError }}
       </p>
 
-      <template v-else>
-        <div class="flex items-center gap-1">
-          <select
-            data-test="translate-lang"
-            class="min-w-0 flex-1 rounded border border-line-strong px-1 py-1 text-xs text-ink-soft"
-            :value="lang"
-            aria-label="目标语言"
-            @change="changeLang"
-          >
-            <option v-for="code in LANGS" :key="code" :value="code">
-              {{ LANG_LABELS[code] }}
-            </option>
-          </select>
-          <button
-            type="button"
-            data-test="translate-run"
-            class="shrink-0 rounded bg-ink px-2 py-1 text-[11px] text-white disabled:opacity-40"
-            :disabled="store.translateBusy"
-            title="翻译（跳过已译条目）"
-            @click="runTranslate"
-          >
-            翻译
-          </button>
-        </div>
+      <!--
+        摘要的四个数是**后端读时算的**，所以它们在流没结束之前说的是"这一轮开始之前"那一版
+        ——而那时进度条正在说"95 / 121"。两句话同时摆着会让人以为译文没落库（真跑时看到
+        "正在译 95/121" 与 "已译 0" 并排）。所以流的这一段只让进度说话，`done` 之后按库
+        重读一次，这四个数才出现。
+      -->
+      <p
+        v-if="summary && !store.translationStreaming"
+        data-test="translate-summary"
+        class="mt-2 leading-relaxed text-slate-600"
+      >
+        已译 {{ summary.translated }} / 共 {{ summary.total }}
+      </p>
 
-        <p v-if="store.translateBusy" data-test="translate-busy" class="text-ink-mute">
-          翻译中…
-        </p>
-
-        <p
-          v-if="store.translateError"
-          data-test="translate-error"
-          class="leading-relaxed text-danger"
+      <label
+        class="mt-2 flex items-start gap-1.5 rounded border border-slate-200 bg-slate-50/60 px-2 py-1 leading-relaxed"
+        :class="canShowOnCanvas ? 'cursor-pointer text-slate-700' : 'text-slate-400'"
+      >
+        <input
+          v-model="showCanvas"
+          type="checkbox"
+          data-test="translate-on-canvas"
+          class="mt-0.5"
+          :disabled="!canShowOnCanvas"
         >
-          {{ store.translateError }}
-        </p>
+        <span>
+          <span class="font-medium">画布上显示译文</span>
+        </span>
+      </label>
 
-        <p v-if="summary" data-test="translate-summary" class="leading-relaxed text-ink-soft">
-          已译 {{ summary.translated }} / 共 {{ summary.total }}
-        </p>
+      <!--
+        快照与内容对不上时必须说出来：`stale` 是读时算的，只对"读出来的那一刻那一版"
+        成立。只说状态：界面没有"重新读取"这个动作（保存成功会自动重读），不能再写
+        "请重新读取"——那会指向一颗不存在的按钮。
+      -->
+      <p
+        v-if="store.translationSnapshotLag"
+        data-test="translate-lag"
+        class="mt-2 rounded border border-amber-200 bg-amber-50/60 px-2 py-1 leading-relaxed text-[11px] text-amber-800"
+      >
+        译文不是最新一版<span v-if="store.translationSnapshotLag.unsaved">，本地改动还没保存</span>
+      </p>
 
-        <p
-          v-if="store.translationSnapshotLag"
-          data-test="translate-lag"
-          class="rounded border border-line-strong bg-accent-wash px-2 py-1 leading-relaxed text-[11px] text-warn"
-        >
-          译文不是最新一版<span v-if="store.translationSnapshotLag.unsaved">，本地改动还没保存</span>
-        </p>
-
-        <!-- 需要动手的那一批，排在最上面：它是这一块唯一的"下一步"。 -->
-        <section v-if="staleRows.length" class="flex flex-col gap-1" aria-label="原文已改的译文">
-          <h3 class="font-medium text-warn">原文已改（{{ staleRows.length }}）</h3>
-          <ul class="flex flex-col divide-y divide-line">
-            <li
-              v-for="row in staleRows"
-              :key="row.id"
-              data-test="translate-stale-row"
-              class="flex flex-col gap-0.5 py-1"
-            >
-              <p class="break-words text-[11px] text-ink-mute">
-                原文：{{ row.source }}
-              </p>
-              <div class="flex items-start gap-2">
-                <span class="min-w-0 flex-1 break-words leading-relaxed text-warn">
-                  {{ row.translation.label }}
-                </span>
-                <button
-                  type="button"
-                  data-test="translate-one"
-                  class="shrink-0 rounded border border-line-strong px-1.5 py-0.5 text-[11px] text-warn hover:bg-hover disabled:opacity-40"
-                  :disabled="store.translateBusy"
-                  title="重译这一条"
-                  @click="retranslate(row.id)"
-                >
-                  重译这一条
-                </button>
-              </div>
-            </li>
-          </ul>
-        </section>
-
-        <section v-if="restRows.length" class="flex flex-col gap-1" aria-label="其余译文">
-          <h3 class="font-medium text-ink-soft">其余译文（{{ restRows.length }}）</h3>
-          <ul class="flex flex-col divide-y divide-line">
-            <li
-              v-for="row in shownRest"
-              :key="row.id"
-              data-test="translate-row"
-              class="flex flex-col gap-0.5 py-1"
-            >
-              <p class="break-words text-[11px] text-ink-mute">原文：{{ row.source }}</p>
-              <span class="break-words leading-relaxed text-ink-soft">
-                {{ row.translation.label }}
-              </span>
-            </li>
-          </ul>
-          <button
-            v-if="restRows.length > REST_LIMIT"
-            type="button"
-            class="self-start text-[11px] text-ink-mute hover:text-ink"
-            @click="restOpen = !restOpen"
-          >
-            {{ restOpen ? '收起' : `展开全部 ${restRows.length} 条` }}
-          </button>
-        </section>
-
-        <p
-          v-if="!rows.length && !store.translateBusy"
-          data-test="translate-empty"
-          class="leading-relaxed text-ink-mute"
-        >
-          暂无译文
-        </p>
-
-        <!--
-          这里原来有三颗按钮：全部重译 / 重新读一次 / 看一眼语言。后两颗是开发期留下的
-          调试入口（重拉快照、逐节点语言检测），用户和同事都没印象，已删。只留最贵的
-          那颗「全部重译」——它是用户真正需要的那一个动作。
-        -->
-        <div class="flex flex-wrap items-center gap-2 pt-1">
-          <button
-            type="button"
-            data-test="translate-force"
-            class="rounded border border-line-strong px-2 py-1 text-[11px] text-ink-soft hover:bg-hover disabled:opacity-40"
-            :disabled="store.translateBusy"
-            title="强制全部重译（较贵）"
-            @click="forceTranslate"
-          >
-            全部重译
-          </button>
-        </div>
-      </template>
-    </div>
-  </details>
+      <p
+        v-if="!summary && !store.translateBusy"
+        data-test="translate-empty"
+        class="mt-2 leading-relaxed text-slate-500"
+      >
+        暂无译文
+      </p>
+    </template>
+  </section>
 </template>

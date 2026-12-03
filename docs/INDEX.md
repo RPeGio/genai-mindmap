@@ -81,6 +81,10 @@
 | reference | `docs/API.md` | API 与数据契约 | — |
 | reference | `docs/ARCHITECTURE.md` | 系统架构设计 | — |
 | reference | `docs/ARCHITECTURE_ADDENDUM.md` | 架构增量附录 | — |
+| reference | `docs/ASR-2C2G-FEASIBILITY.md` | ASR 本地推理在 2C2G ECS 上到底行不行（2026-11-30 真机实测） | — |
+| reference | `docs/ASR-LOCAL-ROLLOUT.md` | 把语音转写从云端换成本地：接线计划 | — |
+| reference | `docs/ASR-MEETING-CER.md` | 真实会议录音上的本地转写：28 分钟、2 核、单声道（2026-12-01 实测） | — |
+| reference | `docs/ASR-STEREO-AB.md` | 立体声：降混还是双车道（2026-11-30 实测，2026-12-01 真实语料复核） | — |
 | reference | `docs/BACKEND-HANDOFF-2026-11-29.md` | 后端配合交接（2026-11-29） | — |
 | entry | `docs/BACKLOG.md` | 待办台账 | — |
 | reference | `docs/BLIND-SCORING.md` | 四维盲评：修复之后重打（20 条 × 4 维） | — |
@@ -109,6 +113,7 @@
 | reference | `docs/EXTERNAL-SELECTION.md` | 外部检索的取数策略：从"每源保底"改成"按相关度排 + 去重" | — |
 | entry | `docs/FEATURES_AND_OWNERS.md` | 项目书功能追踪与 RPeGio / 陈嘉涛分工 | — |
 | entry | `docs/FILE-OWNERSHIP.md` | 文件占用约定（谁在动哪些文件） | — |
+| reference | `docs/FINETUNE-VERDICT.md` | 微调：真训一版之后，判词要怎么改 | — |
 | reference | `docs/FISHBONE-CATEGORIES.md` | 鱼骨图的类别：为什么可以按主题定，以及凭什么不退化 | — |
 | entry | `docs/FLOW.md` | 端到端流程 | — |
 | archive | `docs/FOLD-RETIRED.md` | 折叠退休：为什么"折而不裁"最后还是把内容拿走了 | [VIEW-COLLAPSE.md](VIEW-COLLAPSE.md) |
@@ -181,6 +186,7 @@
 | reference | `docs/TEST-LOAD-SENSITIVITY.md` | 负载敏感用例的系统性治理：实测表、可算判据、以及该改的是验证口径 | — |
 | reference | `docs/THIN-MATERIAL-BRANCHES.md` | 薄材料上骨架只给两条：现在怎么处置、复跑到了什么 | — |
 | reference | `docs/TRAINING-SAMPLES.md` | 训练样本：edit_events 能变成什么、现在还差多少 | — |
+| reference | `docs/TRANSLATE-CANVAS.md` | 翻译的前端真跑：画布上到底长什么样 | — |
 | reference | `docs/TWO-ARCH-COMPARISON.md` | 同条件对比：整树一次生成 vs 逐支分片 | — |
 | reference | `docs/USER-GUIDE-DELTA-2026-11-28.md` | 用户手册 × 实际界面：差异清单（2026-11-28） | — |
 | entry | `docs/USER-GUIDE.md` | 用户手册：从装好到做出一张有用的图 | — |

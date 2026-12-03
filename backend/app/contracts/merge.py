@@ -63,6 +63,14 @@ MAX_CONFLICT_SUMMARY_CHARS = 200
 #: 否则"只报了 200 条"会被读成"只有 200 处冲突"。
 MAX_CONFLICTS_REPORTED = 200
 
+#: 一次 `GET /conflicts` 最多带回多少条**与我有关**的记录。
+#:
+#: 比 `MAX_CONFLICTS_REPORTED` 小一个量级，因为读者只有一个：一次合并里"跟某一个人
+#: 有关"的条数通常是个位数，而界面上那一行（`status`）连三条都放不下。这个上限不是
+#: 为了界面——它是**响应的边界**：没有它，一棵两边全改的千节点树会让一次打开图带回
+#: 几千条。截掉的条数走 `MergeConflictFeed.truncated` 说出来。
+MAX_NOTICES_REPORTED = 50
+
 
 class MergeConflict(BaseModel):
     """一处**没能两全**的改动。三样东西缺一不可：哪儿、活了谁的、没了谁的。"""
@@ -137,11 +145,87 @@ class SaveReceipt(MapRecord):
     merge: MergeReport | None = None
 
 
+#: 一条冲突记录**对这个读它的人**意味着什么。
+#:
+#:   - `lost`：**你的一处改动被覆盖了**。这是这一整套契约存在的理由——补上之前，
+#:            这个人永远收不到任何东西（他的保存回执是 `200 + merge: null`，因为
+#:            他保存时版本还对得上，触发合并的是别人）。
+#:   - `kept`：**你的一处改动覆盖了别人**。他在自己的保存回执里已经见过一次
+#:            （`MergeReport.conflicts`），这里再给一遍的理由不是提醒，而是**让他
+#:            知道该跟谁说一句**：d 档语义下"我赢了"是一个真实发生的、对方会察觉
+#:            的事实，而"我覆盖了谁"只有服务端知道。
+ConflictRole = Literal["lost", "kept"]
+
+
+class MergeConflictNotice(MergeConflict):
+    """一条**寄给具体某个人**的冲突记录。
+
+    与 `MergeConflict` 的差别只有一件事：那一条说的是"这次合并里哪儿没能两全"，
+    不知道读者是谁；这一条说的是"**这件事跟你有关系，以及是什么关系**"。
+
+    ## 为什么继承而不是复制一份
+
+    字段（`kind` / `node_id` / `field` / `kept` / `lost` / `detail`）逐字相同，抄一遍
+    等于两处维护同一件事：`merge.py` 里加一个冲突种类时，总有一份会被忘掉。继承
+    之后"界面上怎么念一条冲突"那段文案（`MergeNotice.vue` 的 `CONFLICT_LABELS`）
+    对两种形态同时成立。
+    """
+
+    #: 这条记录对这个读者意味着什么。见 `ConflictRole`。
+    role: ConflictRole
+    #: 这次合并**产出的版本**（= `MergeReport.result_version`）。客户端拿它当
+    #: `since` 的游标：已经看过的那一版不必再说一遍。
+    version: int
+    #: 落库时刻（`nowstamp()` 的字符串，与 `mindmap_versions.saved_at` 同口径）。
+    at: str
+    #: 活下来那一处的作者、以及没了那一处的作者（owner 串，`user:<id>` / `guest:<...>`）。
+    #: **`role` 说的就是"我是这两个里的哪一个"**，两栏都给出来是为了让界面能写出
+    #: "被谁覆盖"，而不只是"被覆盖了"。
+    kept_by: str
+    lost_by: str
+
+
+class MergeConflictFeed(BaseModel):
+    """`GET /mindmaps/{id}/conflicts` 的响应：**窗口内、与我有关**的那些冲突。
+
+    ## 为什么它是"拉"的，不是"推"的
+
+    帧里只推版本号（`contracts/live.py` 的模块 docstring 判过这条），而且本项目
+    **没有 presence**——没有在场状态时，"实时通知"会变成常噪声：谁在这张图上待过
+    就收到一堆"有人改了这个"。所以形态是"打开图 / 收到 `saved` 帧时拉一次"，说话
+    落在既有的 `status` 一行，不弹窗（`docs/SCOPE.md` §3.1.9 第四点）。
+
+    ## `since` 的语义
+
+    `version > since` 的那些。它不是一个服务端的"已读"标记——那需要每人每图一行
+    状态与一套清理规则，而它要解决的只是"同一件事说两遍"。客户端在本次会话里记住
+    自己已经知道到哪一版，刷新页面就从 0 重来（**重说一遍是可接受的**：它不是假的，
+    而且落在状态行上不挡任何操作）。
+    """
+
+    map_id: str
+    #: 这次请求带上的游标（原样回显，缺省 0）。
+    since: int
+    #: 这张图**当前**的版本。客户端可以顺手用它判断自己落后多少。
+    version: int
+    #: 保留窗口（`repository.KEEP_VERSIONS`）。**说出来**是因为"窗口外的东西查不到"
+    #: 与"窗口内没有"在界面上是同一句话，而它们的含义完全不同。
+    window: int
+    notices: list[MergeConflictNotice]
+    #: 超过 `MAX_NOTICES_REPORTED` 被截掉的条数。与 `MergeReport.truncated` 同一条
+    #: 取向：截断本身必须说出来，否则"只报了 50 条"会被读成"只有 50 条"。
+    truncated: int = 0
+
+
 __all__ = [
     "ConflictKind",
+    "ConflictRole",
     "MAX_CONFLICTS_REPORTED",
     "MAX_CONFLICT_SUMMARY_CHARS",
+    "MAX_NOTICES_REPORTED",
     "MergeConflict",
+    "MergeConflictFeed",
+    "MergeConflictNotice",
     "MergeReport",
     "SaveReceipt",
 ]
