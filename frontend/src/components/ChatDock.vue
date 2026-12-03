@@ -4,6 +4,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Globe, ListChecks, Paperclip, SlidersHorizontal } from '@lucide/vue';
 
 import ComposerBox from './composer/ComposerBox.vue';
+import MaterialPanel from './MaterialPanel.vue';
 import VoicePress from './VoicePress.vue';
 import { FILE_ACCEPT, mergedCharCount, SHORT_MATERIAL_CHARS, materialTitle, SOURCE_LABELS, sourceWarning } from '../sources/input';
 import { INITIAL_STATUS, useMindMapStore } from '../stores/mindmap';
@@ -1292,6 +1293,9 @@ defineExpose({
                 >✕</button>
               </span>
             </div>
+            <!-- 芯片行答不了"这份缺了几页""它被哪些节点用上了""删了会不会连库里
+                 一起删"。那些问题的答案在这个折叠面板里（入口只在这儿，不另开一路）。 -->
+            <MaterialPanel class="shrink-0" />
           </div>
         </template>
 
