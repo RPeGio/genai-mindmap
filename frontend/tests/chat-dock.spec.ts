@@ -1398,6 +1398,34 @@ describe('thinking 全链路：请求体与折叠展示', () => {
     await flushPromises();
     expect(fetchMock).toHaveBeenCalled();
   });
+
+  it('免费模式（公共密钥）下点「深度思考」：只弹提示，不写库不发请求', async () => {
+    // 判据是 `api_key_source === 'public'`：后端已废除"免费模型发现/替换"，
+    // `model_source` 不再出现 `'free'`，借用者的思考强度被共享配置钉死（low ≠ off，
+    // 所以按钮始终是开的）。
+    const settings = modelSettings({ api_key_source: 'public' });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (isPrefsRequest(url)) return prefsReply(url);
+      if (isSettingsRequest(url)) return settingsReply(url, init, settings);
+      if (url.endsWith('/health')) return { ok: true, status: 200, json: async () => ({ version: 'test' }) } as unknown as Response;
+      return streamReply([{ type: 'done', seq: 2, content: TREE, mode: 'model' }]);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const wrapper = mountApp();
+    await flushPromises();
+    // 档位是 low：按钮开着，点它表达的是"想关掉"
+    expect(wrapper.get('[data-test="deep-thinking"]').attributes('aria-pressed')).toBe('true');
+
+    await wrapper.get('[data-test="deep-thinking"]').trigger('click');
+    await flushPromises();
+
+    // 左下角 ToastStack 立刻给出这句话（历史 bug 形态正是"点了没任何反馈"）
+    expect(wrapper.get('[data-test="notice"]').text()).toBe('免费模式下无法关闭深度思考');
+    // 一次 PUT 都没发：免费模式不写库、不发请求
+    expect(fetchMock.mock.calls.filter(([, init]) => String(init?.method ?? 'GET').toUpperCase() === 'PUT')).toHaveLength(0);
+  });
 });
 
 /**

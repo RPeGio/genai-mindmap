@@ -1,0 +1,356 @@
+"""借用公共配置的人：模型与档位钉死到部署方；付费路径逐字节不变。
+
+2026-12-03 起"免费模型发现/替换"整条路废除（`docs/FREE-MODELS.md` 顶部的废弃
+说明）。废除之后只留两个口径，各钉一批用例：
+
+1. **借用者钉死**：`api_key_source == "public"` 的人，model / deep_model /
+   effort 全部取部署方那份（实例行 → 环境变量），自己那行存的一律忽略——
+   公共 key 只认识部署方配的模型名，照用户自己填的模型名发出去就是一次 404
+   `Model not found`，而 404 不在候选回退集合里，整单失败（线上实测过）。
+2. **付费路径逐字节不变**：自己有 key 的人（`api_key_source == "saved"`）
+   的请求体与废除免费档之前完全一致——没挑档位就不发 `reasoning_effort` 键、
+   `max_tokens` 原样发出（免费档那道 4000–16000 的夹取随免费档一起删了），
+   撞上"模型此刻不可用"时错误文案也逐字一致。
+"""
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from app.agent import provider as provider_module
+from app.auth import identity as identity_module
+from app.auth import store as auth_store
+from app.generation import service as generation_service
+from app.generation.service import (
+    FreeQuotaExhausted,
+    _ModelUnavailable,
+    _quota_exhausted_error,
+    chat_async,
+)
+from app.settings import store
+
+BASE = "https://api.commandcode.ai/provider/v1"
+KEY = "env-key-0000"
+MODEL = "vendor/paid-model"
+
+
+@pytest.fixture
+def llm_env(monkeypatch):
+    """部署方只配了环境变量（最简的公共配置形态）。"""
+    monkeypatch.setenv("MINDMAP_LLM_BASE_URL", BASE)
+    monkeypatch.setenv("MINDMAP_LLM_API_KEY", KEY)
+    monkeypatch.setenv("MINDMAP_LLM_MODEL", MODEL)
+    yield
+
+
+@pytest.fixture
+def public_key(monkeypatch):
+    """公共免费密钥开着：没有自己 key 的人都会被标成 `public`。"""
+    from app.generation import quota
+
+    monkeypatch.setenv(quota.PUBLIC_KEY_ENV, "public-key-0000")
+    yield
+
+
+@pytest.fixture
+def guest(monkeypatch):
+    """把"当前身份"设成一个游客，退出时复位。
+
+    `store.resolve()` / `save()` 读的是 `current_identity()`（ContextVar），
+    测试里没有请求，直接设值就是最短的路。
+    """
+    token = identity_module._current.set(
+        auth_store.Identity(guest_id="guest-borrow"))
+    yield
+    identity_module._current.reset(token)
+
+
+def _capture_chat(monkeypatch) -> list[dict]:
+    sent: list[dict] = []
+
+    async def fake_once(base: str, request_body: dict, headers: dict) -> dict:
+        sent.append(request_body)
+        return {"title": "t", "root": {"id": "r", "label": "t", "children": []}}
+
+    monkeypatch.setattr(generation_service, "_chat_once", fake_once)
+    return sent
+
+
+# ---------------------------------------------------------------- 1. 借用者钉死
+
+
+def test_a_borrower_gets_the_deployers_model_and_effort(llm_env, public_key, guest):
+    """模型与档位跟公共配置走：自己那行存的三个值一律忽略。
+
+    这个人填了模型名、深度模型名与档位，但没填密钥——他借的是公共 key，
+    而 key 只认识部署方配的模型名。部署方这里只配了环境变量（实例行为空），
+    所以模型与深度模型落到 env 那一档、来源报 `env`。
+    """
+    store.save(model="my-own-model", deep_model="my-own-deep",
+               reasoning_effort="high")
+
+    resolved = store.resolve()
+    assert resolved.api_key_source == store.SOURCE_PUBLIC
+    assert resolved.model == MODEL
+    assert resolved.model_source == store.SOURCE_ENV
+    assert resolved.deep_model == ""
+    assert resolved.deep_model_source == store.SOURCE_UNSET
+    # 用户给自己（从未生效的）模型挑的档位不能发出去；部署方没挑过就是 None。
+    assert resolved.reasoning_effort is None
+
+
+def test_a_borrower_gets_the_instance_row_values_when_it_has_one(
+        llm_env, public_key, guest):
+    """部署方在共享那行配过值时，借用者拿到的是那一行的值，来源报 `instance`。"""
+    store.save(scope="instance", model="shared-model",
+               reasoning_effort="low")
+
+    resolved = store.resolve()
+    assert resolved.model == "shared-model"
+    assert resolved.model_source == store.SOURCE_INSTANCE
+    # 档位跟着部署方那行走：他给这份共享配置挑的档位，借用者原样发。
+    assert resolved.reasoning_effort == "low"
+
+
+def test_the_borrowers_deep_model_also_follows_the_public_config(
+        monkeypatch, llm_env, public_key, guest):
+    """深度模型同钉：`deep_override()` 转发 `resolve()`，不再自己回落一遍。
+
+    单独再写一遍回落就会漏掉公共这一档——勾上「深度思考」时，
+    借用者自己存的深度模型名会顶掉部署方的。
+    """
+    monkeypatch.setenv("MINDMAP_LLM_MODEL_DEEP", "deployed-reasoner")
+    store.save(deep_model="my-own-deep")
+
+    assert store.deep_override() == ("deployed-reasoner", store.SOURCE_ENV)
+    assert generation_service._model_for(
+        BASE, store.resolve().model, True) == "deployed-reasoner"
+
+
+def test_a_user_with_his_own_key_is_never_pinned(llm_env, public_key, guest):
+    """判据是 `api_key_source == "public"`：自己有 key 的人按他自己的意思走。"""
+    store.save(base_url="https://mine.example/v1", api_key="sk-mine-0000",
+               model="my-model", reasoning_effort="high")
+
+    resolved = store.resolve()
+    assert resolved.api_key_source == store.SOURCE_SAVED
+    assert resolved.model == "my-model"
+    assert resolved.model_source == store.SOURCE_SAVED
+    assert resolved.reasoning_effort == "high"
+
+
+# ---------------------------------------------------------------- 2. 付费路径逐字节不变
+
+
+def test_chat_async_keeps_the_paid_body_byte_identical(monkeypatch, llm_env, guest):
+    """没挑档位就不发 `reasoning_effort` 键，`max_tokens` 两个方向都不夹。
+
+    免费档的 4000–16000 夹取随免费档一起删了；这条钉的是删完之后付费请求体
+    与"从来只有付费档"的部署逐字节一致。
+    """
+    store.save(base_url=BASE, api_key=KEY, model=MODEL)
+    sent = _capture_chat(monkeypatch)
+
+    asyncio.run(chat_async("sys", "user", max_tokens=1400))
+    asyncio.run(chat_async("sys", "user", max_tokens=65536))
+
+    assert "reasoning_effort" not in sent[0]
+    assert sent[0]["max_tokens"] == 1400
+    assert sent[0]["model"] == MODEL
+    assert sent[1]["max_tokens"] == 65536
+
+
+def test_chat_async_sends_the_saved_effort_on_a_paid_plan(monkeypatch, llm_env, guest):
+    """面板里挑过的档位照发：这个旋钮对所有配置形态都生效。"""
+    store.save(base_url=BASE, api_key=KEY, model=MODEL, reasoning_effort="high")
+    sent = _capture_chat(monkeypatch)
+
+    asyncio.run(chat_async("sys", "user"))
+
+    assert sent[0]["model"] == MODEL
+    assert sent[0]["reasoning_effort"] == "high"
+
+
+def test_the_provider_sends_the_saved_effort_on_a_paid_plan(monkeypatch, llm_env, guest):
+    """同上，provider 那条出口（agent 的工具循环走这里）。"""
+    store.save(base_url=BASE, api_key=KEY, model=MODEL, reasoning_effort="medium")
+    client = _FakeClient([200], [_completion_body(MODEL)])
+    monkeypatch.setattr(
+        provider_module.httpx, "AsyncClient", lambda **kwargs: client)
+
+    provider = provider_module.OpenAICompatibleProvider()
+    from app.agent.contracts import RunBudget
+
+    asyncio.run(provider.complete_tools(
+        [{"role": "user", "content": "hi"}], [], budget=RunBudget()))
+
+    assert client.bodies_sent[0]["model"] == MODEL
+    assert client.bodies_sent[0]["reasoning_effort"] == "medium"
+
+
+def test_an_unavailable_model_on_a_paid_plan_reads_as_a_config_error(monkeypatch, llm_env, guest):
+    """只有一个模型名、没有第二个候选：错误文案与候选序列存在时逐字一致。"""
+    store.save(base_url=BASE, api_key=KEY, model=MODEL)
+
+    async def always_429(base: str, request_body: dict, headers: dict) -> dict:
+        raise _ModelUnavailable("模型服务返回 HTTP 429")
+
+    monkeypatch.setattr(generation_service, "_chat_once", always_429)
+    with pytest.raises(generation_service.GenerationError) as caught:
+        asyncio.run(chat_async("sys", "user"))
+    assert str(caught.value) == "模型服务返回 HTTP 429，请检查服务配置"
+
+
+def test_the_provider_reports_the_upstream_reason_without_the_config_hint(
+        monkeypatch, llm_env, guest):
+    """provider 那条出口没有候选可换，报上游真实原因，不加"请检查服务配置"。"""
+    store.save(base_url=BASE, api_key=KEY, model=MODEL)
+    client = _FakeClient([503], [b""])
+    monkeypatch.setattr(
+        provider_module.httpx, "AsyncClient", lambda **kwargs: client)
+
+    provider = provider_module.OpenAICompatibleProvider()
+    from app.agent.contracts import RunBudget
+
+    with pytest.raises(generation_service.GenerationError) as caught:
+        asyncio.run(provider.complete_tools(
+            [{"role": "user", "content": "hi"}], [], budget=RunBudget()))
+    assert str(caught.value) == "模型服务返回 HTTP 503"
+
+
+# ---------------------------------------------------------------- 3. 额度判定挂 public
+
+
+def test_the_quota_watch_is_set_from_the_resolved_source(llm_env, public_key, guest):
+    """判据读 `resolved.api_key_source`，不重新发明：public 开、saved 关。"""
+    resolved = store.resolve()
+    assert resolved.api_key_source == store.SOURCE_PUBLIC
+    generation_service.mark_quota_watch(resolved)
+    assert generation_service.quota_watch_enabled() is True
+
+    store.save(base_url=BASE, api_key=KEY, model=MODEL)
+    resolved = store.resolve()
+    assert resolved.api_key_source == store.SOURCE_SAVED
+    generation_service.mark_quota_watch(resolved)
+    assert generation_service.quota_watch_enabled() is False
+
+
+OPENCODE_429_BODY = (
+    '{"type":"error","error":{"type":"FreeUsageLimitError",'
+    '"message":"Free usage limit reached."}}')
+
+
+def test_the_daily_bucket_is_recognised_by_the_body_not_the_status():
+    error = _quota_exhausted_error(SimpleNamespace(
+        text=OPENCODE_429_BODY, headers={"retry-after": "68612"}))
+    assert isinstance(error, FreeQuotaExhausted)
+    assert error.retry_after == 68612
+    assert "今日免费体验额度已用完" in str(error)
+
+
+def test_a_plain_429_is_not_the_daily_bucket():
+    assert _quota_exhausted_error(SimpleNamespace(
+        text='{"error":{"message":"Upstream model provider is temporarily '
+             'unavailable"}}', headers={})) is None
+
+
+# ---------------------------------------------------------------- 4. 上限反推容量
+
+
+def test_max_tokens_is_the_budget_clamped_by_the_cap(monkeypatch, llm_env, guest):
+    """`_max_tokens()` = 预算与 cap 取小：规划的与实际发的必须同值。
+
+    免费档的 16000 那道夹子删掉之后，这里就只剩 `MINDMAP_LLM_MAX_TOKENS`
+    与服务端学习值这一层。
+    """
+    from app.agent.contracts import AgentRunRequest, RunBudget, RunContext
+    from app.agent.tools import _max_tokens, _nodes_per_call
+
+    def context() -> RunContext:
+        return RunContext(request=AgentRunRequest(
+            goal="做一张导图", intent="create",
+            budget=RunBudget(max_model_calls=10, max_output_tokens=65536),
+        ))
+
+    assert _max_tokens(context()) == generation_service.max_tokens_cap()
+    assert _nodes_per_call(context()) > 0
+
+    monkeypatch.setenv(generation_service.MAX_TOKENS_ENV, "2000")
+    generation_service.reset_learned_max_tokens()
+    assert _max_tokens(context()) == 2000
+
+
+# ---------------------------------------------------------------- 替身
+
+
+class _FakeStream:
+    def __init__(self, status_code: int, body: bytes = b"",
+                 headers: dict | None = None) -> None:
+        self.status_code = status_code
+        self._body = body
+        self.headers = headers or {}
+        # 与真 httpx 的差别：真流式响应在读之前 `.text` 会抛 ResponseNotRead，
+        # 这里直接给个值——`_read_whole`/`_read_stream` 都会在判额度前 `aread()`，
+        # 而那条路径在本类上没有副作用。
+        self.text = body.decode("utf-8", "replace") if body else ""
+
+    async def aread(self) -> bytes:
+        return self._body
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            request = httpx.Request("POST", "https://example.com")
+            raise httpx.HTTPStatusError(
+                f"HTTP {self.status_code}",
+                request=request,
+                response=httpx.Response(self.status_code, request=request),
+            )
+
+    async def aiter_bytes(self):
+        yield self._body
+
+
+class _FakeClient:
+    def __init__(self, statuses: list[int], bodies: list[bytes],
+                 headers: list[dict] | None = None) -> None:
+        self.statuses = statuses
+        self.bodies = bodies
+        self.headers = headers or [{}] * len(statuses)
+        self.bodies_sent: list[dict] = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    def stream(self, method, url, *, content, headers):
+        import json
+
+        self.bodies_sent.append(json.loads(content))
+        index = min(len(self.bodies_sent) - 1, len(self.statuses) - 1)
+        stream = _FakeStream(self.statuses[index], self.bodies[index],
+                             self.headers[index])
+
+        class _Ctx:
+            async def __aenter__(self_inner):
+                return stream
+
+            async def __aexit__(self_inner, *exc):
+                return False
+
+        return _Ctx()
+
+
+def _completion_body(model: str) -> bytes:
+    import json
+
+    return json.dumps({
+        "model": model,
+        "choices": [{"message": {"role": "assistant", "content": "{}"},
+                     "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+    }).encode()

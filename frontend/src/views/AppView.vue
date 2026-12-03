@@ -1389,6 +1389,16 @@ function onIntentSubmitted(goal: string): void {
 }
 
 /**
+ * ChatDock 报上来的一次性提示，转给既有的 `flash`（左下角 ToastStack）。
+ *
+ * 对话框自己不持有提示队列——数组、计时器与渲染全在这一层，转一手就够，
+ * 免得同一句话出现在两种样式里。
+ */
+function onDockNotice(kind: 'ok' | 'error', text: string): void {
+  flash(kind, text);
+}
+
+/**
  * 一轮跑完：把模型的答复写进消息流。
  *
  * 它承担的正是"生成完对话框就淡出"之后的信息出口：结果好不好、改了几处、走的哪个
@@ -1699,7 +1709,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
           底部对话框。**生成中**收成一条细进度、**生成完**淡出，只剩画布 + 悬浮球；
           失败 / 有草稿 / 画布还空着时留着（判据在 `ChatDock.shouldKeep`）。
         -->
-        <ChatDock ref="dock" @detail="openAgentDetail" @submit="onIntentSubmitted" @dock="onDock" />
+        <ChatDock ref="dock" @detail="openAgentDetail" @submit="onIntentSubmitted" @dock="onDock" @notice="onDockNotice" />
 
         <!-- 右下角悬浮球：未读角标 + 消息时间线（生成完对话框消失之后的信息出口）。
              `@compose` 把对话框叫回来——那是淡出之后"再说一句"的入口。 -->
