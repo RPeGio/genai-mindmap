@@ -13,8 +13,8 @@ from app.ingestion.service import (
     DOCUMENT_SUFFIXES,
     IMAGE_SUFFIXES,
     NotSupportedSource,
-    parse_bytes,
     parse_text,
+    parse_with_attachments,
 )
 
 router = APIRouter(prefix="/ingestion", tags=["多模态输入"])
@@ -47,7 +47,10 @@ async def create_file_source(file: UploadFile = File(...)):
     """上传文档或音频，解析成文本来源。
 
     返回的 `source` 可直接作为 agent 运行请求里的 `sources`
-    （`POST /api/agent/runs/stream`）生成导图。
+    （`POST /api/agent/runs/stream`）生成导图；`attachments` 是随它一起解析出来的
+    附带材料（带图 PDF 里的嵌图，见 `ingestion/pdf_images.py`），**也要一起放进
+    `sources`**——它们是各自独立的图片材料，不放进去，节点上的配图引用就会指向
+    本次输入之外的东西。
     解析失败（含扫描件无文本层、音频无人声）返回 422 并说明原因，
     不返回空内容。
     """
@@ -90,10 +93,11 @@ async def create_file_source(file: UploadFile = File(...)):
         # 解析是同步阻塞的，直接在 async 函数里调用会把事件循环占住，
         # 同进程的其他请求全部排队。甩给线程池，循环继续接客。
         # 语音转写内部会开自己的事件循环跑 WebSocket，跑在线程池里正合适。
-        source = await run_in_threadpool(parse_bytes, kind, filename, raw)
+        source, attachments = await run_in_threadpool(
+            parse_with_attachments, kind, filename, raw)
     except NotSupportedSource as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return CreateTextSourceResponse(source=source)
+    return CreateTextSourceResponse(source=source, attachments=attachments)
 
 
 @router.get("/formats")

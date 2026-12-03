@@ -1,22 +1,41 @@
-"""基础服务的健康检查契约（`GET /api/health`）。
+"""`/api/health` 的响应契约。
 
-它同时是三件事的出口，所以字段少但都不能省：
-
-  `status`       —— 部署脚本与容器 healthcheck 的判据（200 + `ok`）；
-  `version`      —— 页面上那个"域名上跑的是不是刚部署的那份"的徽章；
-  `graph_ingest` —— **部署方**开没开图谱入图（`MINDMAP_GRAPH_INGEST`）。
-
-最后一条是界面的"点了有没有用"：用户偏好里那条 `graph_ingest.enabled` 只代表他
-自己那一半，部署闸关着时勾它什么都不会发生。这个布尔值原来只活在后端环境变量里，
-前端只能把胶囊画成"已开启"——用户看到绿色、等了十几秒、什么也没多出来。
-契约里必须有它，否则下一处只会再写一个自己的判据。
+**为什么单独建一个模型而不是继续返回裸 dict**：`backend/openapi.json` 是前后端
+唯一形状来源，裸 dict 在快照里的 schema 是 `{}`——`npm run gen:api` 于是生成不出
+`Health` 类型，前端只能手写一份镜像（`frontend/src/api/client.ts` 里就有一份），
+而后端哪天改了字段名，两份东西谁也不会变红。手工镜像与自动生成之间只差一个
+`response_model`。
 """
-from pydantic import BaseModel, ConfigDict
+from __future__ import annotations
+
+from enum import Enum
+
+from pydantic import BaseModel, ConfigDict, Field
 
 
-class HealthResponse(BaseModel):
+class AsrLocalState(str, Enum):
+    """本地语音转写的三态。
+
+    只有三种取值是**有意的**：`off` 与 `missing_dependency` 必须能分开——前者是
+    "没开"，后者是"开了但装坏了"，修法完全不同（改环境变量 vs 重装依赖/下模型）。
+    把两者并成一个 `not_ready` 会让"装了没生效"重新变成只能翻日志的事。
+    """
+
+    off = "off"
+    ready = "ready"
+    missing_dependency = "missing_dependency"
+
+
+class Health(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    status: str
-    version: str
-    graph_ingest: bool
+    status: str = Field(description="进程存活即 `ok`；不探测数据库与外部服务")
+    version: str = Field(description="后端版本号，来自 `app.version`")
+    asr_local: AsrLocalState = Field(
+        description="本地 ASR：`off` 开关关 / `ready` 依赖与模型都在 / "
+                    "`missing_dependency` 开关开但缺东西（日志里带具体缺什么）")
+    graph_ingest: bool = Field(
+        description="**部署方**开没开图谱入图（`MINDMAP_GRAPH_INGEST`）。"
+                    "与用户偏好里的 `graph_ingest.enabled` 是两半：偏好开着、"
+                    "这一项是 `false` 时，界面上勾了开关也什么都不会发生。"
+                    "界面靠它把那颗开关画成「这台机器没开」而不是「你关掉了」。")

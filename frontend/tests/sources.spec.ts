@@ -11,6 +11,16 @@ const json = (body: unknown, status = 200) => ({
   ok: status < 400, status, json: async () => body,
 }) as Response;
 
+/**
+ * 一条**空**的冲突 feed。
+ *
+ * `loadMap` 末尾会拉一次"有没有跟我有关的合并冲突"（`docs/SCOPE.md` §3.1.9）。那条请求
+ * 与上传共用同一个 `fetch` 桩，所以**必须按 URL 分流**：让它去消耗 `mockResolvedValueOnce`
+ * 的队列，三个文件就会按错位取值——症状是"少了一个文件"，而看起来像上传失败。
+ */
+const emptyConflictFeed = (mapId = 'map-old', version = 3) =>
+  json({ map_id: mapId, since: 0, version, window: 20, notices: [], truncated: 0 });
+
 function parsed(id = 's1', overrides: Partial<Source> = {}): Source {
   return { ...textSource('已解析正文'), id, kind: 'document', filename: '资料.pdf', ...overrides };
 }
@@ -72,10 +82,13 @@ describe('来源收集', () => {
   });
 
   it('文本、文档、图片、音频按添加顺序收集，解析不生成且不修改旧图', async () => {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(json({ source: parsed('doc') }))
-      .mockResolvedValueOnce(json({ source: parsed('image', { kind: 'image', filename: '草图.png' }) }))
-      .mockResolvedValueOnce(json({ source: parsed('audio', { kind: 'audio', filename: '录音.wav', duration_seconds: 12 }) }));
+    const queued: Response[] = [
+      json({ source: parsed('doc') }),
+      json({ source: parsed('image', { kind: 'image', filename: '草图.png' }) }),
+      json({ source: parsed('audio', { kind: 'audio', filename: '录音.wav', duration_seconds: 12 }) }),
+    ];
+    const fetchMock = vi.fn(async (input: string) =>
+      String(input).includes('/conflicts') ? emptyConflictFeed() : queued.shift()!);
     vi.stubGlobal('fetch', fetchMock);
     const store = useSourcesStore();
     const map = useMindMapStore();
@@ -88,7 +101,9 @@ describe('来源收集', () => {
     expect(new Set(store.readySources.map(source => source.id)).size).toBe(4);
     expect(store.readySources[0].text).toBe('补充说明');
     expect(store.readySources[3].duration_seconds).toBe(12);
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(Array(3).fill('/api/ingestion/files'));
+    expect(fetchMock.mock.calls.map(([url]) => String(url))
+      .filter(url => !url.includes('/conflicts')))
+      .toEqual(Array(3).fill('/api/ingestion/files'));
     expect(map.content).toEqual(old);
     expect(map.mapId).toBe('map-old');
     expect(map.dirty).toBe(false);

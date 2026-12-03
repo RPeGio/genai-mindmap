@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import os
 import re
 import threading
 
@@ -168,7 +169,7 @@ def _parse_pdf(raw: bytes) -> tuple[list[str], int]:
     return chunks, page_count
 
 
-def _parse_pdf_source(filename: str | None, raw: bytes) -> Source:
+def _parse_pdf_source(filename: str | None, raw: bytes) -> tuple[Source, list[Source]]:
     """PDF 一律走视觉提取：逐页渲染成图交给多模态模型转 Markdown。
 
     为什么不再用文本层做主路径：文本层只有字符，表格退化成散行、公式丢结构、
@@ -177,8 +178,15 @@ def _parse_pdf_source(filename: str | None, raw: bytes) -> Source:
 
     文本层仍然会被读一遍，但只为兜底：模型服务不可用（没配密钥、网络不通、
     整份识别失败）时，有文本层的文档还能降级给出内容，不至于直接不可用。
+
+    **返回 `(文档材料, 它的嵌图材料)`。** 第二项是这条路径上原先断掉的那一半：
+    视觉模型在整页渲染件里"看到了"插图，但那份位图在 `extract_pages` 返回时就
+    丢了，页面里只剩一个文本占位 `[图: …]`，于是文档里的图永远进不了配图链
+    （`agent.tools._image_materials` 只认 `kind=image`）。`pdf_images.extract`
+    把 PDF 里真嵌着的位图单独取出来、各自成为一份 `kind=image` 材料，
+    下游因此一行都不用改。
     """
-    from app.ingestion import vision_pdf
+    from app.ingestion import pdf_images, vision_pdf
 
     # 元数据先取：它与正文解析完全独立，视觉那条路失败要回退文本层时也不用重取。
     # 传的是 raw 而不是 filename 判断格式——.doc/.ppt 转成 PDF 后也走这个函数，
@@ -195,8 +203,14 @@ def _parse_pdf_source(filename: str | None, raw: bytes) -> Source:
     except Exception as exc:  # noqa: BLE001 - pymupdf 的异常类型不稳定
         raise NotSupportedSource(f"PDF 解析失败：{exc}") from exc
 
-    def fallback(reason: str) -> Source:
-        """视觉不可用时退回文本层；文本层也空就只能报错。"""
+    def fallback(reason: str) -> tuple[Source, list[Source]]:
+        """视觉不可用时退回文本层；文本层也空就只能报错。
+
+        这条路**没有图片材料**，而且显式返回空列表而不是靠调用方给默认值：
+        视觉不可用时拿不到任何一张嵌图的文字描述，而"没有描述的图片材料"会被
+        `_image_materials` 的第二条判据（正文非空）筛掉、字节却已经落盘——
+        那正是 `media.py` 拒绝的"没人引用的字节"。
+        """
         usable = [page for page in text_pages if page.strip()]
         text = _normalize_markdown("\n\n".join(usable))
         if not text:
@@ -212,7 +226,7 @@ def _parse_pdf_source(filename: str | None, raw: bytes) -> Source:
                       truncated=len(text_pages) < page_count,
                       failed_pages=empty,
                       metadata=metadata,
-                      status="parsed")
+                      status="parsed"), []
 
     try:
         pages, total, limit, failed = vision_pdf.extract_pages(raw)
@@ -240,6 +254,13 @@ def _parse_pdf_source(filename: str | None, raw: bytes) -> Source:
     if not text:
         return fallback("识别结果里没有可用文字")
 
+    # 嵌图只从**处理过的页**里取（`limit`，不是 `total`）：被上下文预算截掉的那些页
+    # 在正文里没有内容，为它们产出图片材料等于给模型一批"正文没提、却要求挂上去"的图。
+    # `stem` 是不带后缀的原文件名，它进每张图的 `filename`，是模型据以判断
+    # "这张图属于文档哪一部分"的线索（见 `pdf_images._label`）。
+    attachments = pdf_images.extract(
+        raw, limit, os.path.splitext(filename)[0] if filename else "PDF")
+
     # 两个信号分开表达，含义不同：
     #   truncated    —— 页数超过上限，第 limit+1 页往后根本没处理
     #   failed_pages —— 处理过的页里有几页彻底没拿到内容（中间有洞）
@@ -254,7 +275,7 @@ def _parse_pdf_source(filename: str | None, raw: bytes) -> Source:
                   truncated=limit < total,
                   failed_pages=unrecovered,
                   metadata=metadata,
-                  status="parsed")
+                  status="parsed"), attachments
 
 
 def _get_converter():
@@ -337,11 +358,14 @@ def _parse_office_source(filename: str | None, raw: bytes) -> Source:
 
 
 def _parse_legacy_rendered_source(filename: str | None, raw: bytes,
-                                  suffix: str) -> Source:
+                                  suffix: str) -> tuple[Source, list[Source]]:
     """旧格式 .doc / .ppt：先转 PDF，再复用视觉提取。
 
     转出来的 PDF 自带文本层（LibreOffice 渲染的），所以视觉提取若不可用，
     `_parse_pdf_source` 的兜底逻辑还能从文本层拿到内容。
+
+    **顺手拿到嵌图**：LibreOffice 转出来的 PDF 里，原来的图片就是嵌图，
+    所以 .ppt 里的示意图走这条路径一样会成为图片材料——不需要第二套实现。
     """
     from app.ingestion import legacy_office
 
@@ -405,10 +429,31 @@ def _parse_text_document(filename: str | None, raw: bytes) -> Source:
 
 
 def parse_document_bytes(filename: str | None, raw: bytes) -> Source:
-    """解析上传的文档，返回带正文的 Source。
+    """解析上传的文档，返回带正文的 `Source`（**只交主材料**）。
 
     空内容与无文本层都会显式拒绝 —— 返回空 Source 会让下游生成一棵空树，
     比直接报错更难排查。
+
+    这个签名是给"只要一份正文"的调用方的：`scripts/measure_outline_skeleton.py`、
+    `tests/test_ingestion.py` 的几十处、以及 `/ingestion/text` 之外的脚本入口都用它。
+    需要附带材料（带图 PDF 里的嵌图）的调用方走 `parse_with_attachments`，
+    上传路由走的就是那条。
+    """
+    return _parse_document_full(filename, raw)[0]
+
+
+def _parse_document_full(
+    filename: str | None, raw: bytes,
+) -> tuple[Source, list[Source]]:
+    """`parse_document_bytes` 的完整版：`(主材料, 附带材料)`。
+
+    **为什么返回一对而不是一个 `Source`。** 一份带图 PDF 在语义上是"一份文档 +
+    它的 N 张图"，而配图链只认 `kind=image` 的来源（`agent.tools._image_materials`）。
+    把图塞进文档 Source 的某个字段里，要么改 `Source` 契约、要么改配图链的判据，
+    两条路都要动生成侧。让它们变成**各自独立的来源**则什么都不用动：那是这条链上
+    早就支持的东西（`kind=image` 的上传分支），这里只是让 PDF 也能产出它。
+
+    第二项为空是常态：纯文字 PDF、扫描件、只有矢量图的 PDF 都不产出附带材料。
     """
     suffix = _suffix_of(filename)
     if suffix not in DOCUMENT_SUFFIXES:
@@ -419,15 +464,15 @@ def parse_document_bytes(filename: str | None, raw: bytes) -> Source:
 
     # 纯文本族排在最前：它们既不需要 Docling 的能力，也不该等它的冷启动。
     if suffix in TEXT_DOCUMENT_SUFFIXES:
-        return _parse_text_document(filename, raw)
+        return _parse_text_document(filename, raw), []
 
     if suffix == ".pdf":
         return _parse_pdf_source(filename, raw)
     if suffix in LEGACY_RENDER_SUFFIXES:
         return _parse_legacy_rendered_source(filename, raw, suffix)
     if suffix == ".xls":
-        return _parse_xls_source(filename, raw)
-    return _parse_office_source(filename, raw)
+        return _parse_xls_source(filename, raw), []
+    return _parse_office_source(filename, raw), []
 
 
 def write_content_hash(source: Source) -> Source:
@@ -468,12 +513,35 @@ def parse_bytes(kind: SourceKind, filename: str | None, raw: bytes) -> Source:
     一次：四个分支各写一遍，将来加第五个分支时漏盖不会有任何报错，只会在入库时
     静默退化成"按正文重算"——那种退化看不见，直到有人依赖上传路径的指纹去做
     去重比较。
+
+    **这一个口子只交出主材料**（`parse_with_attachments` 的第一项）。上传路由与
+    需要附带材料的调用方走那个函数；脚本、用例与既有调用方要的只是"这份文件变成了
+    什么文本"，让它们全部改签名只会把附带材料这件事塞进每一处不相干的地方。
     """
-    return write_content_hash(_parse_unstamped(kind, filename, raw))
+    return parse_with_attachments(kind, filename, raw)[0]
 
 
-def _parse_unstamped(kind: SourceKind, filename: str | None, raw: bytes) -> Source:
-    """`parse_bytes` 的本体：只解析，不盖指纹。
+def parse_with_attachments(
+    kind: SourceKind, filename: str | None, raw: bytes,
+) -> tuple[Source, list[Source]]:
+    """`parse_bytes` 的完整版：`(主材料, 附带材料)`。
+
+    目前只有文档一条路会产出附带材料（PDF 的嵌图，见 `pdf_images`），其余分支
+    一律返回空列表。**指纹在这里一起盖**：附带材料也是材料，它们会入库、会被检索、
+    要参与去重（`knowledge.library` 按 `content_hash` 建唯一键），漏盖的后果与
+    主材料完全相同。
+    """
+    source, attachments = _parse_unstamped(kind, filename, raw)
+    write_content_hash(source)
+    for attachment in attachments:
+        write_content_hash(attachment)
+    return source, attachments
+
+
+def _parse_unstamped(
+    kind: SourceKind, filename: str | None, raw: bytes,
+) -> tuple[Source, list[Source]]:
+    """`parse_with_attachments` 的本体：只解析，不盖指纹。
 
     `parse_text` / `parse_document_bytes` 这些**内部分支**保持不带指纹，是因为
     它们各自还会被单独调用（`/ingestion/text` 走 `parse_text`，脚本走
@@ -485,12 +553,12 @@ def _parse_unstamped(kind: SourceKind, filename: str | None, raw: bytes) -> Sour
         try:
             source = parse_text(raw.decode("utf-8"), kind)
             source.filename = filename
-            return source
+            return source, []
         except UnicodeDecodeError as exc:
             raise NotSupportedSource("文件不是 UTF-8 文本") from exc
 
     if kind is SourceKind.document:
-        return parse_document_bytes(filename, raw)
+        return _parse_document_full(filename, raw)
 
     if kind is SourceKind.image:
         # 和 PDF 逐页走同一个多模态调用，只是提示词不同。图片没有文本层可以
@@ -508,15 +576,25 @@ def _parse_unstamped(kind: SourceKind, filename: str | None, raw: bytes) -> Sour
         #
         # 落盘这一行在 `_parse_unstamped` 而不是在路由层：这里是"图片材料"这条路的
         # 唯一出口，与 `write_content_hash` 在 `parse_bytes` 出口盖指纹是同一条规矩
-        # （加第五种模态时不会漏掉它）。
+        # （加第五种模态时不会漏掉它）。`pdf_images` 里那一步落盘照抄的正是这条顺序。
         return Source(kind=SourceKind.image, filename=filename, text=text,
                       media_ref=media.save_image(raw, _suffix_of(filename)),
-                      status="parsed")
+                      status="parsed"), []
 
     if kind is SourceKind.audio:
-        try:
-            return transcribe_audio(filename, raw)
-        except AsrError as exc:
-            raise NotSupportedSource(str(exc)) from exc
+        # **与 Docling 共用同一把锁**：本地 ASR 常驻时占 RSS 554 MB、转写时吃满半个
+        # 核（2C2G 线上实测，v0.9.2；开发机早期的 363 MB 是 RSS 峰值读数，
+        # 见 `docs/ASR-LOCAL-ROLLOUT.md` §10.4）。既然两者都吃的是这台机器仅有的
+        # 内存与 CPU，让它们排队比让它们并行更划算——并行不会更快，只会把两个大
+        # 峰值叠成一个必然 OOM 的峰值。
+        #
+        # 云端路径其实不需要这把锁（那边只是等 HTTP 响应，本地不吃内存），但开关
+        # 是运行期读的，锁放在分岔之外一处更不容易漏——关着时多等的只是别的解析
+        # 请求，本来就该排队。
+        with _parse_lock:
+            try:
+                return transcribe_audio(filename, raw), []
+            except AsrError as exc:
+                raise NotSupportedSource(str(exc)) from exc
 
     raise NotSupportedSource(f"未知来源类型：{kind}")

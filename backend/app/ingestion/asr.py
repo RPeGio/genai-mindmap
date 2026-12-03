@@ -35,6 +35,7 @@ import array
 import base64
 import io
 import logging
+import math
 import os
 import time
 import wave
@@ -58,11 +59,32 @@ MODEL = "qwen-audio-3.1-asr-flash"
 REQUEST_TIMEOUT = 300.0
 
 # 双声道两路并发。API 侧按 RPM 600 限流，两路远够。
+# **本地路径不得复用这个并发度**：2C2G 上两个 363MB 的识别器抢同一颗物理核，
+# 内存与 CPU 双输，见 docs/ASR-2C2G-FEASIBILITY.md 第 6 节。
 MAX_WORKERS = 2
+
+#: 判定"两路是同一份内容"的相关系数下限。实测三类样本的间隔很宽（见
+#: `_nearly_identical` 的说明），取 0.9 落在 0.72 与 0.9935 之间。
+IDENTICAL_LANE_CORRELATION = 0.9
+
+#: 本地推理开关。默认**关**：线上 venv 里没有 sherpa-onnx，默认开会在导入期就炸。
+#: 与 `MINDMAP_PARENT_RETRIEVAL` 等现有开关同一套 truthy 语义。
+LOCAL_ENV = "MINDMAP_ASR_LOCAL"
+_TRUTHY = {"1", "true", "yes", "on", "y", "t"}
 
 
 class AsrError(Exception):
     """语音转写失败。由路由层转成 422，不返回空 Source。"""
+
+
+def local_enabled() -> bool:
+    """本地推理是否启用。默认关。
+
+    **只读环境变量，不探测依赖**：这个函数会被 `/api/health` 与本模块两条路调用，
+    在它里面 import sherpa-onnx 等于把"探一下开关"变成"加载一个 363MB 的引擎"。
+    依赖装没装由 `asr_local.status()` 单独回答（用文件存在性 + 可导入性，不建引擎）。
+    """
+    return os.getenv(LOCAL_ENV, "0").strip().lower() in _TRUTHY
 
 
 def _api_key() -> str:
@@ -225,21 +247,48 @@ def _recognize_lane(pieces: list[bytes], rate: int) -> dict:
     }
 
 
-def _nearly_identical(left: bytes, right: bytes, step: int = 97) -> bool:
-    """抽样比对两路是否几乎相同（单麦被浏览器 upmix 成立体声的情形）。"""
+def _lane_similarity(left: bytes, right: bytes, step: int = 97) -> float:
+    """两路波形抽样后的皮尔逊相关系数，1.0 表示同一份内容。
+
+    **有一路没起伏时不能答 1.0**：那一路要么是静音、要么被压成常量，此时
+    相关系数的分母是 0，数学上没有定义。答"相同"会让 `transcribe` 只留一路，
+    于是"左声道铺底噪、右声道是主说话人"这种输入会把内容整段丢掉。所以只在
+    **两路都没起伏**（都静音）时才认作相同，否则判不同——走降混，两路信号都留着。
+    """
     a = array.array("h")
     b = array.array("h")
-    a.frombytes(left)
-    b.frombytes(right)
+    a.frombytes(left[: len(left) // 2 * 2])
+    b.frombytes(right[: len(right) // 2 * 2])
     count = min(len(a), len(b))
     if count == 0:
-        return True
-    diff = 0
-    scale = 0
-    for index in range(0, count, step):
-        diff += abs(a[index] - b[index])
-        scale += abs(a[index]) + 1
-    return scale > 0 and diff / scale < 0.01
+        return 1.0
+    xs = [a[index] for index in range(0, count, step)]
+    ys = [b[index] for index in range(0, count, step)]
+    if xs == ys:
+        return 1.0
+    mean_x = sum(xs) / len(xs)
+    mean_y = sum(ys) / len(ys)
+    cov = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys))
+    var_x = sum((x - mean_x) ** 2 for x in xs)
+    var_y = sum((y - mean_y) ** 2 for y in ys)
+    if var_x <= 0 or var_y <= 0:
+        return 1.0 if var_x <= 0 and var_y <= 0 else 0.0
+    return cov / math.sqrt(var_x * var_y)
+
+
+def _nearly_identical(left: bytes, right: bytes, step: int = 97) -> bool:
+    """两路是不是同一份内容（单麦被浏览器 upmix 成立体声的情形）。
+
+    判据是相关系数，不是"差异占幅度多少"。旧写法 `|a-b| / |a| < 0.01` 在真实
+    素材上判错：AAC 给两路各注入独立的量化噪声，`|a-b|` 相对 `|a|` 立刻放大到
+    0.08–0.12，而两路内容其实出自同一条音轨（实测 corr 0.9935）。量纲换掉之后
+    三个类别的间隔很宽：
+
+        双单声道（AAC 双路各编码）  corr 0.9935
+        单麦双声道（左右确有差异）  corr 0.7203
+        交替 / 同时说话（内容不同） corr −0.002 / 0.003
+    """
+    return _lane_similarity(left, right, step) >= IDENTICAL_LANE_CORRELATION
 
 
 def _normalize(text: str) -> str:
@@ -294,7 +343,16 @@ def transcribe_audio(filename: str | None, raw: bytes) -> Source:
     """把音频转成 Source。失败抛 AsrError，不返回空正文。
 
     同步接口，与 parse_bytes 其余分支一致——路由层已经把它甩进线程池。
+
+    两条路：`MINDMAP_ASR_LOCAL` 关（默认）走云端，开着走 `asr_local.transcribe`。
+    **开关关闭时本函数逐字节不变**——这是判据，不是口号：打开/关闭的差异只允许
+    出现在这一处 if 上。
     """
+    from app.ingestion import asr_local
+
+    if local_enabled():
+        return asr_local.transcribe(filename, raw)
+
     pcm, rate, duration, channels = _decode_wav(raw)
     _api_key()   # 配置预检放在最前，缺凭证要立刻暴露
 
@@ -308,6 +366,11 @@ def transcribe_audio(filename: str | None, raw: bytes) -> Source:
             lanes = [_split(left, rate)]
             lane_count = 1
         else:
+            # 这里**故意不比本地路多走一步包络判据**（`asr_local._envelope_similarity`）：
+            # 那条路的兜底是降混，两路信号都还在；这条路只能二选一，判"同一条时间线"
+            # 就意味着丢掉一路。单麦立体声因此在这条路上要多花一次调用，代价可算、
+            # 语义不会丢——`docs/ASR-STEREO-AB.md` 里"两路都有声但只有一路是主说话人"
+            # 那条未答问题，正是不敢在这里合并的理由。
             lanes = [_split(left, rate), _split(right, rate)]
             lane_count = 2
 

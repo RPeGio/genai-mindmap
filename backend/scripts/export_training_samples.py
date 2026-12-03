@@ -92,6 +92,8 @@ def main(argv: list[str] | None = None) -> int:
                         help=f"可判稳阈值（缺省 {training.STABLE_PAIRS}）")
     parser.add_argument("--eval-samples", type=int, default=0,
                         help="固定评测集条数（给 0 就不报评测侧分辨力）")
+    parser.add_argument("--eval-sd", type=float, default=None,
+                        help="连续评测指标的实测标准差（给了就同时报连续口径的分辨力）")
     parser.add_argument("--bulk-batch-min", type=int, default=training.BULK_BATCH_MIN,
                         help=f"判为批量灌入的批大小（缺省 {training.BULK_BATCH_MIN}）")
     parser.add_argument("--json", action="store_true", help="漏斗另打一份 JSON")
@@ -102,7 +104,8 @@ def main(argv: list[str] | None = None) -> int:
                         format="%(levelname)s %(message)s")
 
     result = training.build(bulk_batch_min=args.bulk_batch_min, target=args.target,
-                            stable=args.stable, eval_samples=args.eval_samples)
+                            stable=args.stable, eval_samples=args.eval_samples,
+                            eval_sd=args.eval_sd)
     for line in training.report(result):
         print(line)
     if args.json:

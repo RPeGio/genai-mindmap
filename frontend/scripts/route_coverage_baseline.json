@@ -81,9 +81,18 @@
         "backend/app/memory/store.py"
       ]
     },
+    "POST /mindmaps/{}/translations": {
+      "status": "intentional",
+      "reason": "不该由界面接。它与界面在用的 `POST /mindmaps/{id}/translations/stream` 是**同一件工作的两个出口**（分批、折半重试、校验、落库全在 `service._translate_pieces` 里，区别只在要不要每批回一帧）。同步那条的形状是『一个请求 = 一份完整回执』，消费方是跑批与回归：`backend/tests/test_translate_api.py` 与 `scripts/measure_translate.py` 直接用它。界面只走流式，是因为一次性那条要等 36–60 秒，而那 40 秒里用户不知道发生了什么。判据：**界面上不该出现第二个『翻译』按钮**，这条从 intentional 变成 gap 的唯一条件是流式那条被删掉。",
+      "evidence": [
+        "backend/app/translate/router.py",
+        "backend/app/translate/service.py",
+        "frontend/src/api/client.ts"
+      ]
+    },
     "GET /mindmaps/{}/glossary": {
       "status": "gap",
-      "reason": "该接而没接。术语表是一条语向一份，界面要能看见它才知道『这条为什么这么译』。**这一轮只做后端**：前端那一半（画布上的双语切换、译为哪一档的选择器）归下一轮，而 `frontend/src/stores/mindmap.ts` 此刻正在被另一个改动占着（实时通道那一环），现在去接会与那份改动撞在同一份文件上。判据写在这里而不是留在印象里：这条从 gap 变成已接的唯一条件，是画布上真的出现了第二种语言的标题。",
+      "reason": "该接而没接。术语表是一条语向一份，界面要能看见它才知道『这条为什么这么译』。**这一轮把译文画到画布上了**（画布上真的出现了第二种语言的标题，那正是上一版给这条定的判据），但术语表仍然没有界面：它要的是一个**编辑器**（一份决议的增删改），而这一轮界面上的动作只剩一个『翻译』按钮——把编辑器塞进那个浮层会让唯一那个按钮的意义变糊。判据：术语表从 gap 变成已接的唯一条件，是出现一个能编辑术语的面板，而它不该长在『翻译』浮层里。",
       "evidence": [
         "backend/app/translate/router.py",
         "backend/app/translate/service.py",
@@ -92,7 +101,7 @@
     },
     "PUT /mindmaps/{}/glossary": {
       "status": "gap",
-      "reason": "该接而没接。整体替换一条语向的术语表（空列表 = 清空）。整体替换而不是逐条增删，是因为术语表是一份**决议**：改一个译法是换一个结论，不是改一条记录。**这一轮只做后端**：前端那一半（画布上的双语切换、译为哪一档的选择器）归下一轮，而 `frontend/src/stores/mindmap.ts` 此刻正在被另一个改动占着（实时通道那一环），现在去接会与那份改动撞在同一份文件上。判据写在这里而不是留在印象里：这条从 gap 变成已接的唯一条件，是画布上真的出现了第二种语言的标题。",
+      "reason": "该接而没接，与 `GET /mindmaps/{}/glossary` 同一条判据的两半。整体替换一条语向的术语表（空列表 = 清空），理由是术语表是一份**决议**：改一个译法是换一个结论，不是改一条记录。它需要的界面是一个列表编辑器（加一行 / 改一行 / 整份保存），与『点一下就译完整张图』不是同一类动作，所以这一轮没做。判据同 GET 那条：等那个编辑器。",
       "evidence": [
         "backend/app/translate/router.py",
         "backend/app/translate/service.py",

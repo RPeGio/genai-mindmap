@@ -33,6 +33,16 @@
   transition: left 200ms ease;
 }
 
+/* 翻译浮层：压在工具带下面一格（工具带 12px + 一颗 28px + 8px 间距）。
+   与 `.app-tools` 同一套让位口径——左抽屉一开，两块一起右移，否则浮层会被抽屉盖住。 */
+.translate-float {
+  position: absolute;
+  left: calc(12px + var(--drawer-shift, 0px));
+  top: 52px;
+  z-index: var(--z-canvas-overlay);
+  transition: left 200ms ease;
+}
+
 .app-toolbar,
 .app-viewrow,
 .app-zoom {
@@ -219,6 +229,11 @@
     left: 8px;
     top: 8px;
     max-width: calc(100% - 16px);
+  }
+
+  .translate-float {
+    left: 8px;
+    top: 44px;
   }
 
   .app-zoom {

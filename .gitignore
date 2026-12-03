@@ -112,6 +112,14 @@ backend/scripts/_*.json
 !backend/scripts/_selfcheck_once.json
 !backend/scripts/_selfcheck_sliced.json
 
+# 立体声 A/B 的合成样本与结果（`probe_stereo_ab.py` 每次重跑都重建）：
+# 十来个 WAV，最大那份 3.2 MB。**结论留档的是 docs/ASR-STEREO-AB.md 里的两张表**，
+# 不是这些波形——波形只回答"我当时听的是什么"，重跑脚本 10 秒就能再生成一遍。
+# 而且样本来自测试音频，逐字节可重建，进版本库只会让 clone 变胖。
+backend/scripts/_stereo_ab/
+
 # ruff 的缓存目录（`python -m ruff check .` 在 backend/ 下生成）
 .ruff_cache/
-
+# 汇报 PPT 的渲染预览（PowerPoint COM 导出，只用于自查，不入库）
+docs/_preview/
+docs/_preview-full/
