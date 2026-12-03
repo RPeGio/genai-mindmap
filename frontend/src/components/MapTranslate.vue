@@ -220,7 +220,7 @@ function retranslate(id: string): void {
           data-test="translate-lag"
           class="rounded border border-line-strong bg-accent-wash px-2 py-1 leading-relaxed text-[11px] text-warn"
         >
-          数据已过期，请重新读取
+          译文不是最新一版<span v-if="store.translationSnapshotLag.unsaved">，本地改动还没保存</span>
         </p>
 
         <!-- 需要动手的那一批，排在最上面：它是这一块唯一的"下一步"。 -->
