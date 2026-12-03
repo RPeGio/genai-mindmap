@@ -141,7 +141,7 @@ HARD_CAP = "hard_cap"
 _LAYOUTS = {item.value for item in LayoutKind}
 _THEMES_PRESETS = {"default", "slate", "forest", "sunset", "mono"}
 _FONTS = {"system", "serif", "mono"}
-_DIRECTIONS = {"right", "left", "both"}
+_DIRECTIONS = {"right", "left", "both", "down"}
 _SHAPES = {"rounded", "rect", "pill"}
 # `Node.role` 的四个取值。契约里那个字段是 `Literal` 而没有配套常量（它只有四个
 # 值、只在一处校验），要一份字面量集合时只能在这里再写一遍——两边不一致的表现是

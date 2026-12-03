@@ -1,0 +1,316 @@
+/* ============================================================================
+ * WelcomeView —— 游客的第一屏，也是唯一一屏。
+ *
+ * 它只有四件东西，从下往上：三个示例主题、一张组合器卡片、一行副标题、
+ * 一个大标题。除此以外什么都不放——这一屏回答的是"这是干什么的、我可以
+ * 从哪儿开始"，每多一行字，回答就慢一拍。
+ *
+ * 组合器本体不在这里：那是 `composer.css`，与工作页共用同一份（真实实现里
+ * 也是同一个 `ComposerBox.vue`）。这里只负责"把它摆在视口中央"。
+ * ========================================================================= */
+
+/* —— 整屏：顶栏以下的那一屏，垂直居中 ——
+ * `min-height: calc(100svh - var(--topbar-h))`，不是 `100svh`：
+ * 这个元素在 DOM 里是**顶栏的兄弟**，若按整屏高算，内容区会比可用空间高
+ * 48px，于是垂直居中的结果整体下移 24px——屏幕上看起来就是"这一屏偏下了"。
+ * 用 `svh` 而不是 `vh`：移动端地址栏收起时 `100vh` 不会跟着变，内容会在工具栏
+ * 下面被切掉一截。 */
+.welcome {
+  position: relative;
+  /* `isolation: isolate` 是为了让下面那张网格（`::before`，`z-index: -1`）
+   * 老实地待在这一层的背景与内容之间。没有它，负 z-index 的子元素会逃到
+   * 更外层去，压在别的东西下面——图上看起来就是"网格不见了"。 */
+  isolation: isolate;
+  min-height: calc(100svh - var(--topbar-h));
+  display: flex;
+  flex-direction: column;
+  /* 底：两团很淡的品牌色晕 + 一层画布网格。
+   *
+   * 这不是装饰，是毛玻璃的前提：`backdrop-filter` 模糊的是它下面的东西，
+   * 纯白底上它什么都没得模糊，卡片就只是一块更白的白。色晕给"颜色"，
+   * 网格给"结构"——被 20px 模糊吃掉的那 32px 网格，正是玻璃看上去
+   * 像玻璃、而不是像一块白塑料的原因。 */
+  background:
+    radial-gradient(760px 420px at 14% -8%, rgb(125 207 25 / 0.22), transparent 62%),
+    radial-gradient(620px 340px at 88% 104%, rgb(53 97 0 / 0.12), transparent 66%),
+    var(--color-white);
+}
+
+/* 画布网格：与工作页画布同一套间距（32px），只是淡到只够被模糊。
+ * 用遮罩让它从中心向外淡出——边缘一整片方格会像"表格背景"，
+ * 淡出的那一圈才像"画布伸进页面里"。 */
+.welcome::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-image:
+    linear-gradient(to right, rgb(15 23 42 / 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(15 23 42 / 0.035) 1px, transparent 1px);
+  background-size: 32px 32px;
+  -webkit-mask-image: radial-gradient(120% 92% at 50% 44%, #000 0%, rgb(0 0 0 / 0.4) 58%, transparent 100%);
+  mask-image: radial-gradient(120% 92% at 50% 44%, #000 0%, rgb(0 0 0 / 0.4) 58%, transparent 100%);
+  pointer-events: none;
+}
+
+.welcome-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  /* 视觉中心比几何中心高一点：人眼把"内容块"的重心放在略高于中线处最稳，
+   * 正中间反而显得往下坠。`padding-bottom` 多出来的那 8vh 就是这次上移。 */
+  padding: 24px 24px 8vh;
+}
+
+/* —— 标题组 ——
+ * 宽度锁在卡片宽度上：标题比卡片宽会让整屏的重心散开，比卡片窄则像一句话
+ * 掉在一张大白纸上。两者同宽，读起来是"同一件事的两层"。 */
+.welcome-head {
+  width: 100%;
+  max-width: 760px;
+  text-align: center;
+}
+
+/* 状态条：一行，可点，指向 /auth。
+ * 它排在标题**上面**而不是下面：下面那条位置属于副标题，两条说明性文字
+ * 挤在一起就成了"介绍产品"，而这里只想说"你现在是什么身份"。
+ * 形态是胶囊而不是纯文字链接——它是一个动作（去登录），不是一个脚注。 */
+.welcome-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  margin-bottom: 26px;
+  padding: 0 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.72);
+  font-size: var(--text-2xs);
+  color: var(--color-ink-mute);
+  text-decoration: none;
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+
+.welcome-status:hover {
+  border-color: var(--color-line-strong);
+  background: var(--color-white);
+  color: var(--color-ink-soft);
+}
+
+.welcome-status:focus-visible {
+  outline: 2px solid var(--color-accent-deep);
+  outline-offset: 2px;
+}
+
+/* 分隔点两侧语义不同：左边是状态（免费体验），右边是动作（登录后可用自己的模型）。
+ * 点用 `::before` 画在右半句上，这样右半句整体是一个可以换行的单元。 */
+.welcome-status .sep {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.45;
+}
+
+.welcome-status .go {
+  color: var(--color-accent-deep);
+  font-weight: 600;
+}
+
+/* 大标题：全仓唯一一处 40px。
+ * `letter-spacing: -0.02em` 是中文标题该有的收紧——40px 下默认字距会让
+ * 「把一个问题，长成一张图」读起来像被拉开的横幅。 */
+.welcome-title {
+  margin: 0;
+  font-size: var(--text-display);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  color: var(--color-ink);
+}
+
+/* 副标题：一句话，说"下一步做什么"。
+ * 不给它 `max-width` 之外的东西——它必须是这屏第二轻的东西。 */
+.welcome-sub {
+  margin: 10px 0 0;
+  font-size: var(--text-sm);
+  color: var(--color-ink-mute);
+}
+
+/* —— 卡片位：与工作页坞同一个宽度 ——
+ * `min(760px, 100% - 32px)` 与 `ChatDock` 的落点定义逐字一致。宽度一致是
+ * "下沉无缝"的前提：动画结束时卡片换了个父容器，但它的宽度、水平位置一次
+ * 都没变过——变的只有 y。 */
+.welcome-dock {
+  width: min(760px, 100% - 32px);
+  margin-top: 30px;
+}
+
+/* —— 示例主题 ——
+ * 三颗是真的会提交的主题，不是装饰。它们是这一屏的"出口"：想不出写什么的
+ * 人能直接点一个，看到成品之后再回来写自己的。
+ * 排在卡片下面 16px——比卡片与副标题的 30px 小：它属于卡片，是卡片的注脚。 */
+.welcome-topics {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  width: min(760px, 100% - 32px);
+  margin-top: 16px;
+}
+
+.topic {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.66);
+  font-size: var(--text-2xs);
+  color: var(--color-ink-soft);
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+
+.topic:hover {
+  border-color: var(--color-accent-edge);
+  background: var(--color-accent-wash);
+  color: var(--color-accent-deep);
+}
+
+.topic:active {
+  background: #e9f7cf;
+}
+
+.topic:focus-visible {
+  outline: 2px solid var(--color-accent-deep);
+  outline-offset: 2px;
+}
+
+/* 三颗里的第一颗带一点强调：它是最容易出好图的那种输入（有检索面、有层次）。
+ * 只加左边框的颜色，不加底色——三颗长得一样，才不会让人以为"只能点第一颗"。 */
+.topic.is-lead {
+  border-color: var(--color-accent-edge);
+}
+
+/* —— 窄屏 ——
+ * 卡片本来就已经贴边（视口 - 32），这里只处理标题：40px 在 390 上会折成
+ * 三行、把卡片顶出首屏。24px 两行内放得下，节奏还是同一套。
+ *
+ * 窄屏**仍然垂直居中**（与宽屏同一套布局，只改字号与内边距）。早先试过
+ * `justify-content: flex-start` + `padding-top: 12vh`，结果是标题上方 150px、
+ * 下方 600px 的空白——那才是"上下两块空白像没加载完"。居中的代价是标题
+ * 略高于拇指区，但一屏的重心是稳的。 */
+@media (max-width: 640px) {
+  .welcome-main {
+    padding: 16px 16px 4vh;
+  }
+
+  .welcome-title {
+    font-size: 26px;
+    letter-spacing: -0.015em;
+  }
+
+  .welcome-status {
+    margin-bottom: 20px;
+  }
+
+  .welcome-dock {
+    margin-top: 24px;
+  }
+
+  /* 三颗主题在 390 上一行放不下。这里不是"换行"，是**每颗独占一行**：
+   * 换行的结果是 1+2（第一颗一行、后两颗挤在第二行），看起来像第一颗更重要，
+   * 而它们本来是同级的三个入口。独占一行 + 左对齐，读起来才是一张"选一个"
+   * 的清单；高度提到 40，也顺手把可点面积做到拇指够得着的尺寸。 */
+  .welcome-topics {
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 8px;
+  }
+
+  .topic {
+    width: 100%;
+    height: 40px;
+    justify-content: flex-start;
+  }
+}
+
+/* ============================================================================
+ * 下沉演示（只在这一页出现，不进组件）
+ *
+ * 三个 220px 高的画框，同一个卡片在三个 y 上。它要回答的只有一个问题：
+ * "出发位置与落点之间，卡片有没有横向动过？"——答案是没有，它只往下走。
+ * ========================================================================= */
+
+.sink-rail {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  width: 100%;
+}
+
+.sink-frame {
+  position: relative;
+  height: 220px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background-color: var(--color-white);
+  background-image:
+    linear-gradient(to right, rgb(15 23 42 / 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(15 23 42 / 0.035) 1px, transparent 1px);
+  background-size: 16px 16px;
+  overflow: hidden;
+}
+
+/* 画框里的卡片不是真卡片：真卡片 760px 宽，塞进 1/3 栏里量出来全是假的。
+ * 这里只画它的**轮廓**，说明"位置与宽度关系"。 */
+.sink-card {
+  position: absolute;
+  left: 50%;
+  width: 62%;
+  height: 34px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 8px;
+  background: rgb(255 255 255 / 0.9);
+  transform: translateX(-50%);
+}
+
+.sink-frame[data-t="0"] .sink-card { top: 44%; }
+.sink-frame[data-t="300"] .sink-card { top: 66%; }
+.sink-frame[data-t="600"] .sink-card { top: calc(100% - 14px); transform: translate(-50%, -100%); }
+
+.sink-frame .tick {
+  position: absolute;
+  left: 8px;
+  top: 6px;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink-mute);
+}
+
+/* 落点线：`视口底部 16px`。画出来是为了让"对齐到哪一条"变成可核对的事，
+ * 而不是一句口头约定。 */
+.sink-frame[data-t="600"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 14px;
+  border-top: 1px dashed var(--color-accent-edge);
+}
+
+@media (max-width: 720px) {
+  .sink-rail {
+    grid-template-columns: 1fr;
+  }
+
+  .sink-frame {
+    height: 150px;
+  }
+}

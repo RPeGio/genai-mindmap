@@ -26,7 +26,9 @@ import { evictCount } from '../mindmap/history-limit';
 import { moveScopeProblem } from '../mindmap/move-scope';
 import { applyOps } from '../mindmap/ops';
 import { buildRefIndex, refCoverage } from '../mindmap/refs';
+import { applyRunStep, initialRunStep } from '../mindmap/run-step';
 import { diagnosticCount, diagnosticsHint } from '../mindmap/run-status';
+import { agentToolLabel, agentToolName } from '../mindmap/tool-labels';
 import {
   canvasEdgesOf,
   canvasStageEdgesOf,
@@ -54,6 +56,19 @@ import {
   type NodeShape,
 } from '../mindmap/shape';
 import { sourceInputError } from '../sources/input';
+import {
+  deleteLocalMap,
+  getLocalMap,
+  listLocalMaps,
+  LocalQuotaError,
+  localUsage,
+  newLocalId,
+  putLocalMap,
+  titleOf,
+  type LocalMapMeta,
+  type LocalMapRecord,
+} from '../storage/local-maps';
+import { useAuthStore } from './auth';
 import { useSourcesStore } from './sources';
 import { childSide, layoutTidy, NODE_SIZE, type ChildSide, type Direction } from '../canvas/layout/tidy';
 import { diagramTypeOf, layoutDiagram, type DiagramLayout } from '../canvas/layout';
@@ -462,54 +477,10 @@ function withinScope(change: CandidateChange, scope: Set<string>): boolean {
 }
 
 /**
- * agent 工具名 → 用户读得懂的说法。
- *
- * 映射只此一份：面板（要带耗时）与状态行（不带）都从这里取。两处各写一份的话，
- * 同一件事迟早出现两种措辞，用户在两个位置读到不同的词。
+ * 工具名的人话文案。表在 `mindmap/tool-labels.ts`（步骤行的纯函数也要读它），
+ * 这里转出去是为了面板等既有调用方不必改 import。
  */
-const AGENT_TOOL_LABELS: Record<string, { running: string; done: string; name: string }> = {
-  // `name` 是这个动作的短名（"生成导图"），只在没有进度可言的那一行用——
-  // 工具失败时那行写的是「生成导图 未成功」，不能把 `mindmap_generate` 摆给用户。
-  mindmap_generate: { running: '正在定框架', done: '已定好框架', name: '生成导图' },
-  mindmap_generate_deep: { running: '正在分部生成', done: '已分部生成', name: '生成导图' },
-  node_expand: { running: '正在展开分支', done: '已展开分支', name: '展开节点' },
-  rag_query: { running: '正在查资料', done: '已查好资料', name: '查资料' },
-  mindmap_edit: { running: '正在改结构', done: '已改好结构', name: '修改导图' },
-  mindmap_fill_details: { running: '正在补写说明', done: '已补写说明', name: '补写说明' },
-  audit_tree: { running: '正在检查结构', done: '已检查结构', name: '检查结构' },
-  // 四个细粒度工具。`edit` 意图下模型可能连调几次（一次改一处），所以文案要能
-  // 让人看出"它在逐个改"，而不是以为同一件事被重复执行了。
-  add_node: { running: '正在加节点', done: '已加节点', name: '加节点' },
-  update_node: { running: '正在改节点', done: '已改节点', name: '改节点' },
-  remove_node: { running: '正在删节点', done: '已删节点', name: '删节点' },
-  move_node: { running: '正在移动节点', done: '已移动节点', name: '移动节点' },
-  // 两条边工具。文案要让人看出"它在连线"，而不是"它在改结构"——连线不改层级，
-  // 用户盯着画布时看到的是"多了一个箭头"，不是"某个节点换了位置"。
-  add_edge: { running: '正在连关系', done: '已连关系', name: '加连线' },
-  remove_edge: { running: '正在删关系', done: '已删关系', name: '删连线' },
-};
-
-/**
- * 工具进度的人话文案。
- *
- * 未知工具名原样返回，不硬翻：模型新接一个工具时，界面出现英文也比出现一个
- * 编出来的中文词强——至少排查时能直接对上后端日志。
- */
-export function agentToolLabel(name: string, phase: 'running' | 'done'): string {
-  const pair = AGENT_TOOL_LABELS[name];
-  if (!pair) return name;
-  return phase === 'running' ? pair.running : pair.done;
-}
-
-/**
- * 工具的动作短名（"生成导图"），给「…未成功」这类没有进度可言的行用。
- *
- * 与 `agentToolLabel` 同一张表：失败时也不该让 `mindmap_generate` 这种函数名
- * 出现在用户面前。未知工具名仍原样返回，理由同上——不硬编一个中文词。
- */
-export function agentToolName(name: string): string {
-  return AGENT_TOOL_LABELS[name]?.name ?? name;
-}
+export { agentToolLabel, agentToolName } from '../mindmap/tool-labels';
 
 /**
  * 一次 agent 运行里后端报出来的告警。
@@ -786,9 +757,9 @@ export interface RunOptions {
   /**
    * 「这一次」走不走推理模型（镜像后端 `AgentRunRequest.deep_thinking`）。
    *
-   * 与 `prefsApplied` 一样只由界面那层填：它是**这一次的开关**，不是设置——用户
-   * 会在"随便出一张"和"这段逻辑要拆准"之间来回切，写死进 store 就变成了一个没有
-   * 出口的全局状态。缺省 `false`，发出去的请求与加它之前逐字节相同。
+   * 由界面那层填，值来自模型设置里的「思考强度」（`off` = 关）。**总是发**：
+   * 缺省 `false` 会被后端读成"关"，与界面上那颗默认亮着的按钮相反，所以调用方
+   * 必须把两个取值都明确传出来（见 `runGeneration` 里拼请求体那一段）。
    */
   deepThinking?: boolean;
   /**
@@ -1020,6 +991,13 @@ export const useMindMapStore = defineStore('mindmap', () => {
   // 依赖方向是单向的：sources 不认识 mindmap，反过来才会。
   const sourcesStore = useSourcesStore();
   /**
+   * 身份。**只读 `kind`**，用来决定「保存」落到本机还是服务端。
+   *
+   * 不在这里判断"该不该拦"——门禁在后端，游客也有 3 次免费生成。
+   * 这个 store 只回答一件事：这张图属于谁。
+   */
+  const auth = useAuthStore();
+  /**
    * 画布上那份内容。
    *
    * **声明类型是 `MindMapContent`，运行时可能装着鱼骨图或流程图。** 这不是笔误：
@@ -1072,6 +1050,11 @@ export const useMindMapStore = defineStore('mindmap', () => {
   // 置真就再也回不来，而模型选择工具的那一轮（`provider.complete_tools`）根本不
   // 走流式、没有思考帧——那一段最长的静默反而永远失去"已等 N 秒"这句兜底。
   // "模型在吐字"这件事由 `waitedMs`（思考帧到达即归零）自己表达，不需要第二个开关。
+  /**
+   * 步骤行的状态：此刻在做哪一步、这一步的说明（规则在 `mindmap/run-step.ts`）。
+   * 与 `stageText` 分开存：那是提示行的业务进度，这一条整轮运行期间都在。
+   */
+  const runStep = ref(initialRunStep());
   const busy = ref(false);
   const selectedId = ref<string | null>(null);
   /**
@@ -1342,6 +1325,18 @@ export const useMindMapStore = defineStore('mindmap', () => {
   }
 
   /**
+   * 本机图（`local-…`）没有服务端译文。
+   *
+   * 四个翻译端点都只认服务端 id，拿 `local-…` 去问换回的是 404「导图不存在」——
+   * 那看着像故障，而它其实是"这张图不在服务端"。判据放在 store 而不是组件里：
+   * `loadTranslations` 在保存成功（:4535）与收到别人的 `saved` 帧（:4775）之后
+   * 也会被 `quiet` 调用，只护组件等于那两条路照旧打一次 404。
+   */
+  function translationNeedsServer(id: string): boolean {
+    return id.startsWith('local-');
+  }
+
+  /**
    * 拉一次译文快照。**「切换语言」的全部实现就是它**：只换译文状态。
    *
    * 它不改 `content`，也不碰任何布局输入（见上面 ③）。返回值只表示"这次拉到了没有"，
@@ -1351,6 +1346,11 @@ export const useMindMapStore = defineStore('mindmap', () => {
     const id = mapId.value;
     if (!id) {
       translateError.value = '译文挂在已保存的导图上：先保存这张图，再切语言。';
+      return false;
+    }
+    if (translationNeedsServer(id)) {
+      // 静默返回：这是"这张图本来就没有服务端译文"，不是一次失败。提示由
+      // `MapTranslate` 那一行给，`quiet` 调用（保存成功之后的重读）不该把它写成红字。
       return false;
     }
     const session = mapSession;
@@ -1395,6 +1395,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
       translateError.value = '先保存这张图，再看逐节点的语言检测。';
       return false;
     }
+    if (translationNeedsServer(id)) return false;
     const session = mapSession;
     translateBusy.value = true;
     translateError.value = '';
@@ -1436,6 +1437,11 @@ export const useMindMapStore = defineStore('mindmap', () => {
     const id = mapId.value;
     if (!id) {
       translateError.value = '先保存这张图，再翻译。';
+      return null;
+    }
+    if (translationNeedsServer(id)) {
+      // 本机图没有服务端译文：说清"这是本机图"，不要说成"翻译失败"。
+      translateError.value = '本机图没有服务端译文：保存到账号后才能翻译。';
       return null;
     }
     const session = mapSession;
@@ -2283,8 +2289,28 @@ export const useMindMapStore = defineStore('mindmap', () => {
    * 这一次重复，代价是一张新表 + 一套清理规则——为省一句话不值得。
    */
   const announcedConflicts = new Set<string>();
-  /** 打开列表用的缓存。 */
+  /** 打开列表用的缓存。账号那边是服务端列表，游客那边是本机列表。 */
   const maps = ref<MapRecord[]>([]);
+  /**
+   * 本机的那些图（游客唯一能"保存"的地方）。
+   *
+   * **单独一个 ref，不与 `maps` 混在一起**：两者的 `id` 命名空间不同（本机是
+   * `local-…`，服务端是 uuid），合并成一个数组之后每个消费者都要重新判别一次，
+   * 而"这个 id 能直接 GET 吗"这个问题的答案在两边相反。
+   */
+  const localMaps = ref<LocalMapMeta[]>([]);
+  const localUsed = ref(0);
+  const localBudget = ref(0);
+  /**
+   * 抽屉里「账号」那一段要不要渲染。
+   *
+   * **`!== 'guest'`，不是 `=== 'user'`。** 三个档位里 `anonymous` 是"还不知道"，
+   * 而"还不知道"与"确定是游客"是两件事：前者把服务端那一段藏起来，等于对一个
+   * 可能真有账号的人说"你没有账号"；后者才是真的没有。这与 `save()` 的分流
+   * （`guest` 才写本机）用的是同一条分界线，两处必须同向——否则会出现"存到服务端
+   * 了、列表里却看不见"。
+   */
+  const isAccount = computed(() => auth.kind !== 'guest');
   const listOpen = ref(false);
   const listBusy = ref(false);
   /**
@@ -4459,6 +4485,17 @@ export const useMindMapStore = defineStore('mindmap', () => {
     }
     if (saving.value) return 'busy';
 
+    // 游客的图存到这台设备上。分流点放在这里而不是 `save()` 开头：
+    // 上面三条（生成中 / 没内容 / 校验不过）与"存到哪儿"无关，游客也该被它们拦住。
+    //
+    // **判据是 `=== 'guest'`，不是 `!== 'user'`。** 差的那一档是 `anonymous`
+    // ——"还没问过 / 问不到"。那时把人当成游客写进本机，等于替一个不知道是谁的人
+    // 决定"你的图只在这台机器上"；换台机器再打开，图就没了，而他从没被告知过。
+    // 反过来按服务端那条路走：真没身份会拿到 401，界面说的是"刷新页面重新认一次"，
+    // 那至少是一条**可以接着走**的路。`main.ts` 在挂载前必调 `probe()`，所以线上
+    // 走到 `anonymous` 只剩"后端连不上"——那时两条路都存不进去，文案也一样。
+    if (auth.kind === 'guest') return saveLocal(payload as DiagramContent);
+
     saving.value = true;
     status.value = '正在保存…';
     const session = mapSession;
@@ -4804,7 +4841,131 @@ export const useMindMapStore = defineStore('mindmap', () => {
    * 界面，抽屉就被压在下面点不到了）。两件事拆开：抽屉用这个，`打开…` 与老入口用
    * `openList()`。
    */
+  /**
+   * 读本机那一段：**只读索引，不反序列化任何一张图**。
+   *
+   * 抽屉每次打开都会调它，而游客可能攒了十几张图。逐张 `getItem` + `JSON.parse`
+   * 是十几 MB 的临时字符串，只为在列表里显示几行标题——不值。
+   *
+   * 存储层不可用（隐私模式、禁用）时静默返回空：这不是错误，是"这台机器没有
+   * 本机保存"这件事本身。写的时候才会报给用户（`putLocalMap` 抛）。
+   */
+  function refreshLocalMaps(): void {
+    try {
+      localMaps.value = listLocalMaps();
+      const usage = localUsage();
+      localUsed.value = usage.used;
+      localBudget.value = usage.budget;
+    } catch {
+      localMaps.value = [];
+      localUsed.value = 0;
+      localBudget.value = 0;
+    }
+  }
+
+  /**
+   * 游客的「保存」：写到这台设备上。
+   *
+   * ## 与服务端那条路的四处不同（每一处都写在这里，因为下一个读代码的人会问）
+   *
+   * 1. **没有 409**。本机的版本只有自己改，冲突那条路（`conflict`）对它恒为空。
+   *    这不是漏做——游客数据只有一份，没有第二个写者。
+   * 2. **没有网络失败**。`LocalQuotaError` 是唯一的失败档，它说的是"空间满了"，
+   *    不是"重试一下"。所以状态文案不能借用 `save()` 里那套网络口吻。
+   * 3. **`version` 是本机自增的**，从 1 开始。服务端那边由后端发版号。
+   * 4. **`reportRunSaved()` 照调**。它清的是"上次生成的结果还没存"那条台账，
+   *    那本台账在浏览器里，与存到哪儿无关。不调的话，游客存完再刷新还会被问
+   *    "要不要捡回上次的结果"——而那张图明明已经在抽屉里了。
+   *
+   * `mapId` 以 `local-` 开头时走更新，否则新建。判别用前缀而不是"在不在
+   * `localMaps` 里"：索引可能被用户手动清掉，那时仍然应该覆盖同一个 key，
+   * 而不是在同一次会话里长出两张同名的图。
+   */
+  function saveLocal(current: DiagramContent): SaveResult {
+    const payload = withDirection(current, direction.value) as DiagramContent;
+    const id = mapId.value && mapId.value.startsWith('local-') ? mapId.value : newLocalId();
+    const existing = mapId.value === id ? version.value : 0;
+    const record: LocalMapRecord = {
+      id,
+      title: titleOf(payload),
+      version: existing + 1,
+      updated_at: new Date().toISOString(),
+      units: 0,
+      content: payload,
+    };
+    saving.value = true;
+    status.value = '正在保存到本机…';
+    try {
+      putLocalMap(record);
+    } catch (error) {
+      saving.value = false;
+      if (error instanceof LocalQuotaError) {
+        // 说清"要腾多少"而不是"保存失败"：用户手上只有一个能动的旋钮——
+        // 删掉一张旧的。那句数字就是让他知道要删几张。
+        status.value = `本机空间不够了：这张图要 ${Math.ceil(error.need / 1000)} 千字符，`
+          + `已用 ${Math.ceil(error.used / 1000)} / ${Math.ceil(error.budget / 1000)} 千。`
+          + '删掉几张旧图再存。';
+        return 'failed';
+      }
+      status.value = '本机保存失败：浏览器不允许写本地存储。';
+      return 'failed';
+    }
+    saving.value = false;
+    mapId.value = id;
+    version.value = record.version;
+    savedAt.value = record.updated_at;
+    dirty.value = false;
+    mode.value = 'saved';
+    refreshLocalMaps();
+    reportRunSaved();
+    status.value = `已保存到本机，版本 ${record.version}。`;
+    return 'saved';
+  }
+
+  /**
+   * 打开一张本机的图。
+   *
+   * **读不到就是读不到**：索引里有、正文没了（用户手动清过 `localStorage`），
+   * 这时把那条索引摘掉并说一句话，而不是留一行点了没反应的条目。
+   */
+  async function openLocalMap(id: string): Promise<void> {
+    const record = getLocalMap(id);
+    if (!record) {
+      deleteLocalMap(id);
+      refreshLocalMaps();
+      status.value = '这张图在本机上已经找不到了（可能被清理过），已从列表里移除。';
+      return;
+    }
+    loadMap(record.content, { id: record.id, version: record.version, updated_at: record.updated_at });
+    listOpen.value = false;
+    status.value = `已打开「${record.title}」（本机，版本 ${record.version}）。`;
+  }
+
+  function deleteLocal(id: string): boolean {
+    const title = localMaps.value.find(item => item.id === id)?.title ?? '';
+    deleteLocalMap(id);
+    refreshLocalMaps();
+    const wasOpen = mapId.value === id;
+    if (wasOpen) newMap();
+    status.value = `已从这台设备上删除${title ? `「${title}」` : '这张图'}。`
+      + (wasOpen ? '画布已清空。' : '');
+    return true;
+  }
+
   async function loadMaps(): Promise<void> {
+    // 本机那一段与网络无关，先读：即使服务端那一半失败（游客本来就会 401），
+    // 抽屉里也该立刻有本机那几张图。
+    refreshLocalMaps();
+    // 游客没有服务端列表：`GET /mindmaps` 对一个只领了游客 cookie 的会话是空的，
+    // 而它还是会让抽屉闪一下"正在读取…"。干脆不发。
+    //
+    // 判据与 `save()` 那条一致地**只认 `guest`**：`anonymous` 是"还没问出来"，
+    // 那时不发请求等于替一个可能真有账号的人把列表清空。
+    if (auth.kind === 'guest') {
+      maps.value = [];
+      listBusy.value = false;
+      return;
+    }
     listBusy.value = true;
     try {
       maps.value = await listMindMaps();
@@ -4849,6 +5010,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
    * 返回值只给界面判断"要不要关掉确认态"：`true` = 真删了。
    */
   async function deleteMap(id: string): Promise<boolean> {
+    if (id.startsWith('local-')) return deleteLocal(id);
     if (deleting.value) return false;
     const title = maps.value.find(item => item.id === id)?.content?.title ?? '';
     deleting.value = id;
@@ -4870,6 +5032,9 @@ export const useMindMapStore = defineStore('mindmap', () => {
   }
 
   async function openMap(id: string) {
+    // `local-` 前缀的 id 是本机那一段的。判前缀而不是判 `kind`：同一份列表里两段
+    // 并排，点哪一段就得按哪一段的规矩办（账号态下也能点开本机草稿）。
+    if (id.startsWith('local-')) return openLocalMap(id);
     const session = mapSession;
     listBusy.value = true;
     try {
@@ -5235,7 +5400,9 @@ export const useMindMapStore = defineStore('mindmap', () => {
     savedAt.value = null;
     dirty.value = false;
     resetHistory();
-    status.value = '这是本地示例数据，用来检查布局与截断，不是模型生成的。';
+    // 面向用户的一句话，不写"示例数据 / 用来检查布局与截断"这种开发期说明：
+    // 这条状态会一直挂在坞里，读者只会问"那我现在能干什么"。
+    status.value = '这是一张示例导图，可以直接改。';
   }
 
   /**
@@ -5499,6 +5666,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
     // 思考尾巴同理：它描述的是上一个运行正在想的东西，留着就是挂一句已经
     // 与屏幕上这棵树无关的话。
     thinkingTail.value = '';
+    runStep.value = initialRunStep();
     // 上一轮的模型名与思考过程在**这一次开始的那一刻**就作废：它们描述的是另一个
     // 运行。留到这一次的 done 帧才清，中间那段时间面板会挂着一个已经不对的模型名。
     runModel.value = null;
@@ -5553,9 +5721,13 @@ export const useMindMapStore = defineStore('mindmap', () => {
       // 空数组不发：老后端对多出来的字段是 `extra="forbid"`，而"这次一条偏好都没用上"
       // 与"这个字段不存在"对读的人来说是同一件事。
       if (options.prefsApplied?.length) body.prefs_applied = [...options.prefsApplied];
-      // 「深度思考」只在**勾上**时才发字段：`false` 与"没有这个字段"对后端是同一件
-      // 事，而省略让一次普通生成与加这个开关之前的请求逐字节相同。
-      if (options.deepThinking) body.deep_thinking = true;
+      // 「深度思考」**总是发**，不再"只在勾上时发"。
+      //
+      // 原因不是省事，而是默认值换了位置：它现在是设置面板里那个「思考强度」的
+      // 一个面（关＝`off`），而"没设过档位"按开处理。省略字段时后端拿到的是
+      // `deep_thinking=False`——那是"关"，与界面显示的开相反。字段在这里从
+      // "这一次想多要"变成"这一次要不要"，就必须把两个取值都说出来。
+      body.deep_thinking = options.deepThinking === true;
 
       await runAgentStream(body, event => {
         // 被取消或被新请求接管的旧流：一帧都不许再改界面状态，
@@ -5572,18 +5744,23 @@ export const useMindMapStore = defineStore('mindmap', () => {
         // 面板被几百条碎片刷满，而每条都不值得单独看一眼。
         if (event.type === 'thinking') {
           thinkingTail.value = (thinkingTail.value + event.text).slice(-THINKING_KEEP);
+          runStep.value = applyRunStep(runStep.value, event);
           // 它与真进度帧一样算"有新内容"，所以 `waitedMs` 也归零——下面那行统一
           // 做了，这里提前 return 会让"已等 N 秒"在模型边想边写的几分钟里一直涨。
           waitedMs.value = 0;
           return;
         }
         agentEvents.value = [...agentEvents.value, event];
+        runStep.value = applyRunStep(runStep.value, event);
         // 真进度帧到了，静默就结束了：等待计时必须跟着归零，否则「已等 25 秒」
         // 会一直挂在状态行上，看起来像卡住了——而那会儿节点已经在长。
         waitedMs.value = 0;
         switch (event.type) {
           case 'stage':
-            stageText.value = event.detail || event.stage;
+            // `model_facing` 的那几句是发给模型的指令与排障信息（「演示模式，不调用
+            // 模型」「到 16 次会停止这次运行」），原样搬到提示行就是把内部话术说给
+            // 用户听。步骤行那边也不念原文，只显示"思考中"。
+            if (!event.model_facing) stageText.value = event.detail || event.stage;
             break;
           case 'sources':
             // 后端刚把材料写进知识库，临时 id 已被换成持久 id。不换的话这张图里
@@ -5734,6 +5911,9 @@ export const useMindMapStore = defineStore('mindmap', () => {
         // 断流/异常退出时同理：这一轮已经结束，别再留着"模型正在思考"。
         waitedMs.value = 0;
         thinkingTail.value = '';
+        // 步骤行是"这一轮此刻在做哪一步"，不是历史：留着它，下一轮从"生成导图"
+        // 起步，或者换图后还挂着上一张图的最后一步。
+        runStep.value = initialRunStep();
       }
     }
   }
@@ -6293,6 +6473,14 @@ export const useMindMapStore = defineStore('mindmap', () => {
     loadMaps,
     closeList,
     openMap,
+    // 本机（游客）那一段。`maps` 是服务端的，`localMaps` 是本机的——两段并排，
+    // 各自的 id 命名空间不同（本机带 `local-` 前缀），`openMap` / `deleteMap`
+    // 按前缀分流，所以调用方不用关心。
+    localMaps,
+    localUsed,
+    localBudget,
+    isAccount,
+    refreshLocalMaps,
     // 删除一张已保存的导图（不可恢复，界面负责二次确认）
     deleteMap,
     deleting,
@@ -6320,6 +6508,8 @@ export const useMindMapStore = defineStore('mindmap', () => {
     lastReasoning,
     // 模型正在思考的滚动尾巴：界面上固定只显示一行，让用户看见"它在动"
     thinkingTail,
+    // 步骤行的状态：此刻在做哪一步（工具、阶段、思考），规则在 `mindmap/run-step.ts`
+    runStep,
     expanding,
     generating,
     runGeneration,

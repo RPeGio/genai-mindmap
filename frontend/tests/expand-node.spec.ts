@@ -2,10 +2,11 @@ import { mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import App from '../src/App.vue';
+import App from '../src/views/AppView.vue';
 import type { MindMapContent } from '../src/api/types';
 import { useMindMapStore } from '../src/stores/mindmap';
 import { isPrefsRequest, prefsReply } from './helpers/prefs-stub';
+import { isSettingsRequest, settingsReply } from './helpers/settings-stub';
 import { isOptimizationRequest, optimizationReply } from './helpers/optimization-stub';
 
 // jsdom 里没有 ResizeObserver，真正的 Vue Flow 画布跑不起来；这一组用例只关心
@@ -58,6 +59,8 @@ function stubFetch(reply: () => Response) {
     const url = String(input);
     // 偏好是挂载时的背景请求，不属于"点一次展开发出了什么"，不进 calls。
     if (isPrefsRequest(url)) return prefsReply(url);
+    // 同理：「深度思考」挂载时要读设置里的思考档位。
+    if (isSettingsRequest(url)) return settingsReply(url, init);
     // 生成/展开落地之后前端自动跑一次只读结构检查（`ChatDock` 那条 watch）。
     // 同上：它是背景请求，进 calls 会把"只发了一次 agent 请求"变成两条。
     if (isOptimizationRequest(url)) return optimizationReply();

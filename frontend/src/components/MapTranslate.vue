@@ -80,16 +80,28 @@ const showCanvas = computed({
 
 const canShowOnCanvas = computed(() => (summary.value?.translated ?? 0) > 0);
 
+/**
+ * 这张图有没有服务端译文。
+ *
+ * 两种"没有"必须分开说：**还没保存过**（先保存，再来翻译）与**本机图**（`local-…`
+ * 只活在这个浏览器里，永远不会出现在服务端，保存到账号才有译文）。上一版只判
+ * `!store.mapId`，于是本机图上三个端点各打一次 404，界面把"这张图不在服务端"
+ * 写成"导图不存在"——那看着像故障。
+ */
+const isLocalMap = computed(() => store.mapId?.startsWith('local-') === true);
+const noServerData = computed(() => !store.mapId || isLocalMap.value);
+
 function changeLang(event: Event): void {
   const next = (event.target as HTMLSelectElement).value as TargetLang;
   lang.value = next;
   // 记进 store（不落库）：下次打开浮层默认还是这一个。
   store.setTranslationLangChoice(next);
-  if (store.mapId) void store.loadTranslations(next, { quiet: true });
+  if (!noServerData.value) void store.loadTranslations(next, { quiet: true });
 }
 
 /** 「翻译」：流式那一次。译完的每一条由 store 直接 patch 进画布。 */
 function run(): void {
+  if (noServerData.value) return;
   void store.translateStreaming({ lang: lang.value });
 }
 
@@ -101,7 +113,7 @@ onMounted(() => {
   // 打开浮层时拉一次快照（**免费**，纯读）：用户得先看见"已经译了 63/80"才知道要不要
   // 花钱点翻译。上一版"展开时不发请求"的判据在这里不成立——那时面板挂在常驻抽屉里，
   // 每个会话都要白付一次往返；现在它只在点开之后存在。
-  if (store.mapId && !summary.value) void store.loadTranslations(lang.value, { quiet: true });
+  if (!noServerData.value && !summary.value) void store.loadTranslations(lang.value, { quiet: true });
 });
 
 onBeforeUnmount(() => {
@@ -127,8 +139,9 @@ onBeforeUnmount(() => {
       >关闭</button>
     </div>
 
-    <p v-if="!store.mapId" data-test="translate-unsaved" class="mt-2 leading-relaxed text-slate-500">
-      这张图还没保存过。译文挂在导图 id 上——先保存，再来翻译。
+    <p v-if="noServerData" data-test="translate-unsaved" class="mt-2 leading-relaxed text-slate-500">
+      <template v-if="isLocalMap">这是本机图。译文挂在服务端的导图 id 上——保存到账号，再来翻译。</template>
+      <template v-else>这张图还没保存过。译文挂在导图 id 上——先保存，再来翻译。</template>
     </p>
 
     <template v-else>

@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import App from '../src/App.vue';
+import App from '../src/views/AppView.vue';
 import type { MindMapContent, MindNode, OpBatch } from '../src/api/types';
 import MindEdge from '../src/canvas/MindEdge.vue';
 import { LIMITS } from '../src/mindmap/edits';

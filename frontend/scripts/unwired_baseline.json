@@ -3,9 +3,9 @@
   "entries": {
     "changePassword": {
       "status": "intentional",
-      "reason": "有意不接，理由写在界面上：AuthPanel.vue 已登录那一段明写「不再给一个改密码的入口——改密码要旧密码，而且改完所有设备都要重新登录，那是设置页的事」。这一版没有账号设置页，所以入口缺席是决定，不是遗漏。等设置页上线时它会变成第一条「该接」。",
+      "reason": "有意不接：这一版没有账号设置页。改密码要旧密码、改完所有设备都要重新登录，那是设置页的事；`/auth` 那一页只有登录/注册/显隐密码，没有第三颗按钮。后端 `POST /api/auth/password` 与这里这个客户端函数先留着（接口与类型是契约的一部分，删了要连 openapi 一起动），等设置页上线它就是第一条「该接」。",
       "evidence": [
-        "frontend/src/components/AuthPanel.vue",
+        "frontend/src/views/AuthView.vue",
         "frontend/src/api/client.ts"
       ]
     }

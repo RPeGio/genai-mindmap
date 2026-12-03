@@ -2,7 +2,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia } from 'pinia';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import App from '../src/App.vue';
+import App from '../src/views/AppView.vue';
 import { isPrefsRequest, prefsReply } from './helpers/prefs-stub';
 
 vi.mock('../src/canvas/MindMapCanvas.vue', () => ({

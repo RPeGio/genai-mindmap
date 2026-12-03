@@ -32,9 +32,16 @@
  * # 整页（滚动到底）而不是首屏
  * node docs/previews/shot.mjs 01-topbar.html --full
  *
+ * # 只拍一个元素（细节取景：把某张卡片单独裁出来看边缘、圆角、行高）
+ * node docs/previews/shot.mjs 02-composer.html --w 1140 --clip '[data-test=chat-dock]' --name 02-composer-dock
+ *
  * # 只起服务、不拍照（人自己开浏览器点着看，hover 要人手才真）
  * node docs/previews/shot.mjs --serve
  * ```
+ *
+ * `--clip` 的三个细节：`deviceScaleFactor: 2` 所以像素是 CSS 尺寸的两倍；
+ * 元素若在滚动区域之外会先 `scrollIntoView`；找不到元素直接报错退出（2），
+ * 不拍一张空图——空图与"这个元素本来就这么大"分不开。
  */
 import fs from 'node:fs';
 import http from 'node:http';
@@ -110,7 +117,7 @@ function serve(root) {
 }
 
 function parseArgs(argv) {
-  const out = { file: null, widths: [], height: 900, full: false, outDir: null, serve: false };
+  const out = { file: null, widths: [], height: 900, full: false, outDir: null, serve: false, clip: null, name: null };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--serve') out.serve = true;
@@ -118,6 +125,8 @@ function parseArgs(argv) {
     else if (a === '--w') out.widths.push(Number(argv[(i += 1)]));
     else if (a === '--h') out.height = Number(argv[(i += 1)]);
     else if (a === '--out') out.outDir = argv[(i += 1)];
+    else if (a === '--clip') out.clip = argv[(i += 1)];
+    else if (a === '--name') out.name = argv[(i += 1)];
     else if (a.startsWith('--')) throw new EnvError(`不认识的参数：${a}`);
     else out.file = a;
   }
@@ -142,7 +151,10 @@ async function main() {
   const browser = await chromium.launch({ executablePath });
   const outDir = path.resolve(HERE, args.outDir ?? 'shots');
   fs.mkdirSync(outDir, { recursive: true });
-  const base = path.basename(args.file, path.extname(args.file));
+  // 文件名里可能带 `#open` 之类的片段（页面用它切到某个状态）。片段要留在 URL 里，
+  // 但不能进输出文件名，否则 Windows 上会写不出这张图。
+  const fileBase = args.file.split('#')[0];
+  const base = args.name ?? path.basename(fileBase, path.extname(fileBase));
 
   try {
     for (const width of args.widths) {
@@ -163,8 +175,28 @@ async function main() {
       // 字体没加载完就截，量出来的是回落字体，字宽全错 —— 而这一轮的判据就是字宽。
       await page.evaluate(() => document.fonts.ready);
 
-      const file = path.join(outDir, `${base}-${width}.png`);
-      await page.screenshot({ path: file, fullPage: args.full });
+      let file;
+      let shot = { fullPage: args.full };
+      if (args.clip) {
+        const el = page.locator(args.clip).first();
+        if ((await el.count()) === 0) {
+          // 找不到就报错，不拍一张空图：空图与"这个元素本来就这么大"分不开。
+          throw new EnvError(`--clip 找不到元素：${args.clip}`);
+        }
+        await el.scrollIntoViewIfNeeded();
+        // 等一帧，让滚动与 hover 之类的合成结束，否则裁出来是滚动前的坐标。
+        await page.waitForTimeout(120);
+        shot = { clip: await el.boundingBox() };
+        const box = shot.clip;
+        if (!box || box.width < 8 || box.height < 8) {
+          throw new EnvError(`--clip 命中了一个近乎零尺寸的盒子：${JSON.stringify(box)}`);
+        }
+        file = path.join(outDir, args.name ? `${base}.png` : `${base}-${width}.png`);
+      } else {
+        file = path.join(outDir, `${base}-${width}.png`);
+      }
+
+      await page.screenshot({ path: file, ...shot });
       const kb = (fs.statSync(file).size / 1024).toFixed(0);
       process.stdout.write(`  ${width}px → ${path.relative(HERE, file)}（${kb} KB）\n`);
       if (problems.length) {

@@ -3,8 +3,8 @@ import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import AgentPanel from '../src/components/AgentPanel.vue';
-import App from '../src/App.vue';
-import SourceInputs from '../src/components/SourceInputs.vue';
+import App from '../src/views/AppView.vue';
+import MaterialPanel from '../src/components/MaterialPanel.vue';
 import type { MindMapContent, Source } from '../src/api/types';
 import { textSource } from '../src/sources/input';
 import { useMindMapStore } from '../src/stores/mindmap';
@@ -889,7 +889,9 @@ describe('思维模型进入请求体', () => {
 describe('静默提示', () => {
   function panel() {
     // 挂整个 App：合并之后状态行在画布右上角那个框里（`App.vue` 的 `stageLine`），
-    // `SourceInputs` 只剩材料区，不再渲染生成状态。挂载时 App 会拉偏好与版本号，
+    // `SourceInputs` 只剩材料区，不再渲染生成状态。材料区现在拆到了
+    // `MaterialPanel.vue`（卡片上沿那行芯片答不了"缺了几页 / 被谁引用 / 删了会不会
+    // 连库里一起删"，答案在那个折叠面板里）。挂载时 App 会拉偏好与版本号，
     // 按 URL 应答掉，断言只关心状态行那一段文字。
     const mock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -901,7 +903,10 @@ describe('静默提示', () => {
     return mount(App, { global: { plugins: [createPinia()] } });
   }
 
-  it('静默到 10 秒时把阶段文案换成「模型正在思考」，两句话不并存', async () => {
+  it('静默到 10 秒时阶段文案留着，"在等"只进步骤行', async () => {
+    // 判据曾经有两个落点，而且口径相反：提示行把阶段文案换成「模型正在思考，
+    // 已等 12 秒」，步骤行保留文案并追加同一句。同一次静默两种说法，其中一处
+    // 还把用户最想知道的进度顶掉了。现在提示行只说事实。
     const wrapper = panel();
     const store = useMindMapStore();
     store.busy = true;
@@ -912,9 +917,8 @@ describe('静默提示', () => {
 
     store.waitedMs = 12;
     await wrapper.vm.$nextTick();
-    expect(wrapper.text()).toContain('模型正在思考，已等 12 秒');
-    // 阶段文案被顶掉，不是两句叠在一起
-    expect(wrapper.text()).not.toContain('正在定框架');
+    expect(wrapper.text()).toContain('正在定框架');
+    expect(wrapper.text()).not.toContain('模型正在思考');
   });
 
   it('10 秒以内仍显示阶段文案，不额外加括号提示', async () => {
@@ -1146,9 +1150,8 @@ describe('材料入库后的 id 重映射', () => {
   });
 
   it('两份材料认领成同一个持久 id：列表仍是两行，删一行只删一行', async () => {
-    const wrapper = mount(SourceInputs, {
+    const wrapper = mount(MaterialPanel, {
       global: { plugins: [createPinia()] },
-      props: { confirmDiscard: () => true },
     });
     const sourcesStore = useSourcesStore();
     sourcesStore.items = [readyItem('tmp-a'), readyItem('tmp-b')];

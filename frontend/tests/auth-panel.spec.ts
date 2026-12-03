@@ -1,13 +1,11 @@
-import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import AuthPanel from '../src/components/AuthPanel.vue';
 import type { WhoAmI } from '../src/api/types';
 import { useAuthStore } from '../src/stores/auth';
 
 /**
- * 账号区：当前身份要说得出，登录/注册/登出要真的发请求。
+ * 身份状态：当前身份要说得出，登录/注册/登出要真的发请求。
  *
  * 这一组钉的是三件容易在改版里丢掉的事：
  * 1. **游客不是"没登录"**。门禁只拦匿名，所以"游客"必须显示成一个正常状态，
@@ -16,6 +14,10 @@ import { useAuthStore } from '../src/stores/auth';
  *    只有 `/me` 知道；自己拼状态迟早在某个分支上拼错。
  * 3. **错误要说人话**。401 `auth_bad_credentials` 的文案由后端给，界面直接显示，
  *    不自己造一句"密码错误"——那会与"账号不存在"分成两句，等于告诉攻击者哪一项错了。
+ *
+ * 界面那半（表单长什么样、点提交发什么）在 `auth-view.spec.ts` 里：这一版身份只
+ * 有一个界面，就是 `/auth` 那一页。以前这里还测过抽屉里那张 `AuthPanel`，它随
+ * 「游客的左抽屉不该塞一整张登录表单」那条改动一起删了。
  */
 
 const GUEST: WhoAmI = { user: null, guest_id: 'a'.repeat(32), kind: 'guest' };
@@ -134,111 +136,5 @@ describe('身份状态', () => {
     await auth.signOut();
     expect(auth.kind).toBe('guest');
     expect(auth.label).toBe('游客');
-  });
-});
-
-describe('账号区的界面', () => {
-  it('游客看得到登录与注册两个去向', async () => {
-    stubFetch({ '/auth/me': jsonReply(GUEST) });
-    const auth = useAuthStore();
-    await auth.probe();
-    const wrapper = mount(AuthPanel);
-    expect(wrapper.get('[data-test="auth-who"]').text()).toBe('游客');
-    expect(wrapper.get('[data-test="auth-submit"]').text()).toBe('登录');
-    await wrapper.get('[data-test="auth-switch"]').trigger('click');
-    expect(wrapper.get('[data-test="auth-submit"]').text()).toBe('注册并登录');
-    expect(wrapper.text()).toContain('3–32');
-  });
-
-  it('用户名或密码空着时不让提交', async () => {
-    stubFetch({ '/auth/me': jsonReply(GUEST) });
-    const auth = useAuthStore();
-    await auth.probe();
-    const wrapper = mount(AuthPanel);
-    expect(wrapper.get('[data-test="auth-submit"]').attributes('disabled')).toBeDefined();
-    await wrapper.get('[data-test="auth-username"]').setValue('alice');
-    await wrapper.get('[data-test="auth-password"]').setValue('password123');
-    expect(wrapper.get('[data-test="auth-submit"]').attributes('disabled')).toBeUndefined();
-  });
-
-  it('填完之后点提交会发出登录请求，成功后清空表单', async () => {
-    const calls = stubFetch({
-      '/auth/me': [jsonReply(GUEST), jsonReply(SIGNED_IN)],
-      '/auth/login': jsonReply(SIGNED_IN.user),
-    });
-    const auth = useAuthStore();
-    await auth.probe();
-    const wrapper = mount(AuthPanel);
-    await wrapper.get('[data-test="auth-username"]').setValue('alice');
-    await wrapper.get('[data-test="auth-password"]').setValue('password123');
-    await wrapper.get('form').trigger('submit');
-    await flushPromises();
-    expect(calls.some(call => call.url.includes('/auth/login'))).toBe(true);
-    expect(auth.isSignedIn).toBe(true);
-    // 换成了"已登录"那一栏：退出按钮出现，表单消失。
-    expect(wrapper.find('[data-test="auth-sign-out"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="auth-submit"]').exists()).toBe(false);
-  });
-
-  it('失败时把后端的话显示出来，不自己编一句', async () => {
-    stubFetch({
-      '/auth/me': jsonReply(GUEST),
-      '/auth/login': jsonReply(
-        { code: 'auth_rate_limited', message: '失败次数太多了，请 5 秒后再试。' },
-        429,
-      ),
-    });
-    const auth = useAuthStore();
-    await auth.probe();
-    const wrapper = mount(AuthPanel);
-    await wrapper.get('[data-test="auth-username"]').setValue('alice');
-    await wrapper.get('[data-test="auth-password"]').setValue('wrong-one');
-    await wrapper.get('form').trigger('submit');
-    await flushPromises();
-    expect(wrapper.get('[data-test="auth-error"]').text()).toBe('失败次数太多了，请 5 秒后再试。');
-  });
-
-  it('已登录时不显示口令输入框', async () => {
-    stubFetch({ '/auth/me': jsonReply(SIGNED_IN) });
-    const auth = useAuthStore();
-    await auth.probe();
-    const wrapper = mount(AuthPanel);
-    expect(wrapper.get('[data-test="auth-who"]').text()).toBe('alice');
-    expect(wrapper.find('[data-test="auth-password"]').exists()).toBe(false);
-    expect(wrapper.get('[data-test="auth-sign-out"]').text()).toBe('退出登录');
-  });
-
-  it('登录那句提示不许承诺多出来的免费次数', async () => {
-    // 免费额度是按 IP 数的一个共享池，游客与账号共用——注册一个账号不会多出次数，
-    // 这里写"不再受额度限制"就是在承诺系统不会兑现的东西。
-    stubFetch({ '/auth/me': jsonReply(GUEST) });
-    const auth = useAuthStore();
-    await auth.probe();
-    const wrapper = mount(AuthPanel);
-    const hint = wrapper.text();
-    expect(hint).not.toContain('不再受游客额度');
-    expect(hint).not.toContain('额度限制');
-    expect(hint).toContain('保存到自己名下');
-  });
-
-  it('登出之后回到「登录」模式，不是停在退出前那个', async () => {
-    stubFetch({
-      '/auth/me': [jsonReply(GUEST), jsonReply(SIGNED_IN), jsonReply(GUEST)],
-      '/auth/logout': jsonReply({}, 204),
-    });
-    const auth = useAuthStore();
-    await auth.probe();
-    const wrapper = mount(AuthPanel);
-    // 先切到注册模式，再"登录"成功（这个 stub 的第二次 /me 就是已登录），最后登出。
-    await wrapper.get('[data-test="auth-switch"]').trigger('click');
-    expect(wrapper.get('[data-test="auth-submit"]').text()).toBe('注册并登录');
-    await wrapper.get('[data-test="auth-username"]').setValue('alice');
-    await wrapper.get('[data-test="auth-password"]').setValue('password123');
-    await wrapper.get('form').trigger('submit');
-    await flushPromises();
-    await wrapper.get('[data-test="auth-sign-out"]').trigger('click');
-    await flushPromises();
-    expect(wrapper.get('[data-test="auth-submit"]').text()).toBe('登录');
-    expect((wrapper.get('[data-test="auth-username"]').element as HTMLInputElement).value).toBe('');
   });
 });

@@ -23,7 +23,7 @@
       "reason": "该接而没接。知识库面板已经接了三条（listLibrary / readLibrarySource / deleteLibrarySource：看清单、点开正文、删），唯独没有『在库里找』——而这条端点的 docstring 明确写着它是给界面用的（『空结果有两种原因，界面必须分开说：hits 为空而库里有材料 → 没检索到；库本身是空的 → 先去用一份材料生成一张图』）。也就是说『没检索到』与『库里没东西』这两句文案的判据就在调用方，而调用方至今不存在。库小的时候列表能替代它，库一大（prune 的口径是 90 天 / 200 条）就只能翻。",
       "evidence": [
         "backend/app/knowledge/router.py",
-        "frontend/src/App.vue"
+        "frontend/src/views/AppView.vue"
       ]
     },
     "POST /agent/tasks": {

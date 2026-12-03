@@ -1,0 +1,293 @@
+/* ============================================================================
+ * 05 · AppShell —— 工作页的外壳（画布 + 工具条 + 坞）
+ *
+ * 这一份**只管骨架**，不管抽屉，也不管画布内容：
+ *   · 顶栏是 `topbar.css`（同一套，按页显隐动作）；
+ *   · 坞是 `composer.css`（同一张卡片，多几行填法）；
+ *   · 抽屉是 06 / 07 两页，各自独立。
+ * 这里只有三件东西：画布、画布左上工具条、画布右下缩放。
+ *
+ * 之所以把它单列一页，是因为前四页都是"一屏一个组件"，而这一页要回答的是
+ * 一个不同的问题：**一屏里几块东西各自占哪儿、谁压着谁**。答案写在
+ * `FRONTEND-REWRITE-PLAN.md` §3.1，而 `frontend/tests/shell-layout.spec.ts`
+ * 用 `querySelectorAll(':scope > section')` 钉着其中三条，最硬的一条是：
+ * `main` 的直接子级里**只有一个 `<section>`**，且它就是画布。
+ * 所以下面所有浮层都是 `div`——工具条不是 section、坞不是 section。
+ * ========================================================================= */
+
+/* —— 外壳：一屏两行，顶栏定高、其余全是画布 ——
+ * `100svh` 而不是 `100vh`：移动端地址栏收起时 `100vh` 不跟着变，底部的坞会被
+ * 切掉一截。`flex-direction: column` + `main{flex:1; min-height:0}` 是"上下两块
+ * 各自独立"的唯一写法——`min-height:0` 不能省，否则画布里的内容会把 main 撑高，
+ * 整页跟着长出滚动条。 */
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100svh;
+  /* 再矮就没有画布了。这是浏览器窗口被压到极窄时的下限，不是设计值。 */
+  min-height: 480px;
+  background: var(--color-white);
+}
+
+.app-main {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* —— 画布 ——
+ * 两层网格：20px 细格给"可以吸附到哪儿"，100px 粗格给"我现在在图的哪一段"。
+ * 只画细格时，平移到空白处整屏是均匀的灰，眼睛失去参照物——粗格是坐标。
+ *
+ * 两层都只有 1px 且透明度压到 0.035 / 0.07：网格是**背景**，节点才是内容。
+ * 早期版本用了 0.12，结果 63 个节点的图看上去像画在白格纸上的草稿。
+ *
+ * 粗格写在前面（背景图靠前的层在上面）：粗格线与细格线在 100 的倍数处重合，
+ * 粗格叠上去才压得住，否则那里永远是细格的淡。 */
+.app-canvas {
+  position: absolute;
+  inset: 0;
+  background-color: var(--color-canvas);
+  background-image:
+    linear-gradient(to right, rgb(15 23 42 / 0.07) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(15 23 42 / 0.07) 1px, transparent 1px),
+    linear-gradient(to right, rgb(15 23 42 / 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(15 23 42 / 0.035) 1px, transparent 1px);
+  background-size: 100px 100px, 100px 100px, 20px 20px, 20px 20px;
+}
+
+/* —— 空画布 ——
+ * 一屏没有图时，中央两行字。**不画插画、不给按钮**：
+ * 这一屏唯一该做的动作在底部的坞里，中央再放一颗按钮就是两个入口。
+ * `pointer-events: none`：它盖在画布正中，若吃掉点击，空白处就没法开始框选/
+ * 拖动平移——一个什么都点不到的中央区域比没有它更糟。 */
+.app-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  pointer-events: none;
+  text-align: center;
+}
+
+/* 一枚 56px 的线稿：一个根节点分出两支。它说的是"这里会长出一张图"，
+ * 但**不画任何具体内容**——画三个带文字的假节点，用户会去读它们。
+ *
+ * 早先这里是一个 44px 的空方框，截图里淡到像一块脏：空方框没有任何语义，
+ * 读者只能把它读成"图片没加载出来"。同样是不画内容，线稿能说出"图"，
+ * 空框说不出。
+ *
+ * 浓度：`rgb(15 23 42 / 0.22)`。不能直接借 `--color-line-strong`（#cbd5e1）——
+ * 它和 20px 网格线是同一个明度区间，第一版实测整块沉进背景、只剩两行字浮着。
+ * 22% 的墨比网格线明显一档，又远淡于正文（100%），读起来是"背景上的一个记号"
+ * 而不是"一条内容"。56px 也是为同一件事：44 在 1440 的整屏里只有指甲盖大，
+ * 光凭它撑不起"居中"这个位置。 */
+.app-empty .glyph {
+  width: 56px;
+  height: 56px;
+  margin-bottom: 12px;
+  stroke: rgb(15 23 42 / 0.22);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  fill: none;
+}
+
+.app-empty .line {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--color-ink-soft);
+}
+
+.app-empty .sub {
+  margin: 0;
+  font-size: var(--text-2xs);
+  color: var(--color-ink-mute);
+}
+
+/* —— 画布上的浮层控件已迁出 ——
+ *
+ * 工具条 / 视野说明行 / 右下缩放三件，连同它们的窄屏规则，现在都在
+ * `toolbar.css` 里，对应将来那个 `<CanvasTools>` 组件。这个文件只留
+ * 外壳（网格、空态、坞、抽屉压边）。 */
+
+/* —— 坞：落点在这里定死 ——
+ *
+ * 三条数与 `FRONTEND-REWRITE-PLAN.md` §3.2 逐字对应，欢迎页那份
+ * （`welcome.css` 的 `.welcome-dock`）用的是同一个宽度公式：
+ *   · 距底 16px；
+ *   · 宽 `min(760px, 可用宽 - 32px)`；
+ *   · 水平居中。
+ *
+ * 欢迎页"下沉"600ms 结束后，卡片换到这一层，**宽度与水平位置一次都没变**，
+ * 变的只有 y。所以这里的宽度公式不是排版选择，是那条动画的地基。
+ *
+ * 让位：右抽屉打开时不再写死 `404px`（现状 `ChatDock.vue:1091` 的写法），
+ * 而是读 `--composer-shift`。移动的是**中线**，不是右边缘——抽屉压在右边，
+ * 坞要在"剩下那块"里重新居中，所以中线要往**左**走 `shift/2`（写成 `-` 号）。
+ * 第一版写成了 `+`，坞整个右移、直接压到抽屉底下，截图上一眼就看出来了。
+ * 宽度同步减掉整个 shift，否则 760 的宽卡在 600 的空间里会伸进抽屉。 */
+.app-dock {
+  position: absolute;
+  left: calc(50% - var(--composer-shift, 0px) / 2);
+  bottom: 16px;
+  z-index: var(--z-composer);
+  width: min(760px, calc(100% - 32px - var(--composer-shift, 0px)));
+  transform: translateX(-50%);
+  transition: left 200ms ease, width 200ms ease;
+}
+
+/* —— 窄屏（≤900）——
+ * 工作页这一轮不做平板/手机布局（PLAN D7），但也不能一进 390 就横向溢出。
+ * 工具条与缩放那两块的窄屏规则跟着它们一起搬去了 `toolbar.css`，
+ * 这里只剩坞的边距。 */
+@media (max-width: 900px) {
+  .app-dock {
+    width: min(760px, calc(100% - 24px - var(--composer-shift, 0px)));
+    bottom: 12px;
+  }
+}
+
+/* 窄屏上右抽屉是满宽覆盖（不挤压画布），所以坞不必让位——让了反而是白让。 */
+@media (max-width: 899px) {
+  .app-dock {
+    left: 50%;
+    width: min(760px, calc(100% - 24px));
+  }
+}
+
+/* ============================================================================
+ * 以下是预览专用，不进实现
+ * ========================================================================= */
+
+/* 状态陈列里的画布样本：一个定了高的容器，里面照常放 `.app-canvas` 等
+ * 绝对定位的东西。它们都是 `inset: 0`，所以在样本里也一样贴满。 */
+.app-sample {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 280px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+/* 浮层样本的定位框：`.app-toolbar` / `.app-zoom` / `.app-viewrow` 都是
+ * `position: absolute`（有例外），陈列里必须给它们一个定位祖先。
+ * 不给的后果不是"位置差一点"，是**整页右下角叠成一堆**——它们会一路找到
+ * `.frame` 去定位，于是四份缩放样本全压在同一个角上，只能看见最后一份。
+ * 第一版就是这么翻车的。 */
+.app-float {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 56px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-canvas);
+}
+
+/* 陈列里的缩放要的是"这块板本身"，不是它钉在画布右下角的样子——
+ * 钉住的话每张样本都缩到盒子的角上，三态并排变成三个歪着的角。
+ * 尺寸、内边距、圆角全是同一份样式，只有定位被摘掉。 */
+.app-float .app-zoom {
+  position: static;
+}
+
+/* 同理：工具条本体也是定位元素，钉着的话 `.app-float` 会被撑成 0 宽，
+ * 只剩一圈内边距。陈列里要量的是它自己的宽高。 */
+.app-float .app-toolbar {
+  position: static;
+}
+
+/* 假节点：只为了说明"画布上有内容时工具条压在上面还看得清"。
+ * 形状与真实节点无关，别拿它当节点样式的参考。 */
+.app-mock-node {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 102px;
+  height: 34px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 8px;
+  background: var(--color-white);
+  box-shadow: var(--shadow-card);
+  font-size: var(--text-2xs);
+  color: var(--color-ink-soft);
+  white-space: nowrap;
+}
+
+.app-mock-node.is-root {
+  width: 128px;
+  height: 40px;
+  border-color: var(--color-accent-edge);
+  background: var(--color-accent-wash);
+  color: var(--color-accent-deep);
+  font-weight: 600;
+}
+
+/* —— 假连线 ——
+ * 骨架页只要有"节点之间有边"这一层视觉，不需要真几何。但**线必须画在正确的位置上**，
+ * 否则它会比没有线更误导：节点用百分比定位，线若用一条拉伸 SVG 就对不上——
+ * `preserveAspectRatio="none"` 会把 viewBox 单位横向压扁，而节点的 51px 半宽是 CSS px，
+ * 两者一旦按不同比例缩放，线的端点就会从节点边缘飘出去。
+ *
+ * 所以这里用**纯 CSS 盒子**画：横段是 `height: 1.5px` 的 div，竖段是 `width: 1.5px`
+ * 的 div，长度一律用 `calc(<百分比> ± <px>)` 表达。百分比跟节点走（同一个容器的同一套
+ * 百分比），px 跟节点半宽走，两种单位在同一个 calc 里相加，不需要任何拉伸。
+ *
+ * 形态取「总线」而不是一条直连：真实画布是 `getSmoothStepPath` 的阶梯线，六条直连会在
+ * 根节点左右各叠成一把扇子，看着比真画布乱。总线把根的两侧各收成一条竖脊，
+ * 与真实布局里"一个分支簇"的读法一致。
+ *
+ * 颜色 `#cbd5e1` 取 `MindEdge.vue:68` 的 `INNER_STROKE`（阶内边）；不用 `#94a3b8`：
+ * 样本是一条根连六片的树，没有"阶段"之分，阶内那档更接近真实密度。
+ * 不画箭头：真实画布每条边一个独立 `<marker>`（`MindEdge.vue:87` 写明 id 必须每条唯一），
+ * 样本里六个同色三角既不准也没信息量。 */
+.app-mock-edge-h,
+.app-mock-edge-v {
+  position: absolute;
+  background: #cbd5e1;
+  pointer-events: none;
+}
+
+.app-mock-edge-h {
+  height: 1.5px;
+  transform: translateY(-0.75px);
+}
+
+.app-mock-edge-v {
+  width: 1.5px;
+  transform: translateX(-0.75px);
+}
+
+/* 抽屉边缘：只画一条虚线，说明"坞让位是让到哪儿"。 */
+.app-drawer-edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: var(--composer-shift, 360px);
+  border-left: 1px dashed var(--color-accent-edge);
+  background: repeating-linear-gradient(
+    -45deg,
+    rgb(125 207 25 / 0.05) 0 8px,
+    transparent 8px 16px
+  );
+  pointer-events: none;
+}
+
+.app-drawer-edge span {
+  position: absolute;
+  left: 12px;
+  top: 12px;
+  font-size: var(--text-2xs);
+  color: var(--color-accent-deep);
+}

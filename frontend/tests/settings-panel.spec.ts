@@ -2,7 +2,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import App from '../src/App.vue';
+import App from '../src/views/AppView.vue';
 import type { InstanceSettings, ModelSettings, TestModelSettingsResponse } from '../src/api/types';
 import { apiKeyPlaceholder, settingSourceLabel, useSettingsStore } from '../src/stores/settings';
 import { useAuthStore } from '../src/stores/auth';
@@ -206,15 +206,19 @@ describe('顶栏入口', () => {
     await flushPromises();
 
     const header = wrapper.get('header');
-    // 顶栏现在有三个动作：`☰`、齿轮、`+`。这条口径在 `shell-actions.spec.ts` 里按
-    // `data-test` 数（数的是"有哪些动作"，不是"有几个 button 标签"）。
-    expect(header.findAll('button')).toHaveLength(3);
+    // 顶栏现在有四个动作：`☰`、保存、新对话、齿轮（外加身份那一颗，它在未识别态
+    // 不渲染）。这条口径在 `shell-actions.spec.ts` 里按 `data-test` 数
+    // （数的是"有哪些动作"，不是"有几个 button 标签"）。
+    const actions = header.findAll('[data-test="history-toggle"], [data-test="topbar-save"], '
+      + '[data-test="new-run"], [data-test="open-settings"]');
+    expect(actions).toHaveLength(4);
     const toggle = wrapper.get('[data-test="open-settings"]');
     expect(toggle.element.tagName).toBe('BUTTON');
     expect(toggle.attributes('aria-label')).toBe('模型设置');
     expect(toggle.attributes('aria-haspopup')).toBe('dialog');
-    // 齿轮没有可见文字：顶栏的可见文字仍是"☰ / 图名 / +"（见 shell-actions 那条
-    // `not.toContain('知识库')` 一类断言）。
+    // 齿轮没有可见文字：图标本身 `aria-hidden`，可读名字只来自 `aria-label`。
+    // （`text()` 为空是这一条的全部意义——图标不带标签时，`aria-label` 是它唯一的
+    // 可读名字，删掉它这颗按钮对读屏就是一串空白。）
     expect(toggle.text()).toBe('');
   });
 
@@ -237,31 +241,54 @@ describe('顶栏入口', () => {
     expect(toggle.attributes('aria-expanded')).toBe('false');
   });
 
-  it('不打开面板时不请求 `/settings/model`：不该为一次没点的功能付一次往返', async () => {
+  it('挂载只为「深度思考」那颗按钮读一次；面板自己开一次再拉一次', async () => {
     const backend = stubBackend();
     const wrapper = mountApp();
     await flushPromises();
 
-    expect(backend.gets).toHaveLength(0);
+    // 这条用例原本断言的是 0：面板是"点了才开"的，不该为没人点的功能付一次往返。
+    // 现在对话框上那颗「深度思考」与设置里的「思考强度」是同一个旋钮，它得在首帧就
+    // 显示对（默认开 / 上次关掉），所以挂载时必须读一次——**这是刻意付的那一次**。
+    // 面板依旧不预读：它自己打开时再拉，否则"别的标签页改过"就盖不住。
+    expect(backend.gets).toHaveLength(1);
     expect(has(wrapper, PANEL)).toBe(false);
+
+    await openPanel(wrapper);
+    expect(backend.gets).toHaveLength(2);
   });
 });
 
 describe('打开面板：读的是"当前生效值"，密钥只有打码值', () => {
-  it('列出地址 / 模型名 / 深度模型名，并标出来源', async () => {
+  it('列出地址 / 模型名，并标出来源', async () => {
     const backend = stubBackend();
     const wrapper = mountApp();
     await openPanel(wrapper);
 
-    expect(backend.gets).toHaveLength(1);
+    // 两条：挂载时「深度思考」读的那一次，与面板自己打开时的那一次。
+    expect(backend.gets).toHaveLength(2);
     expect((wrapper.get('[data-test="settings-base-url"]').element as HTMLInputElement).value)
       .toBe('https://api.deepseek.com/v1');
     expect((wrapper.get('[data-test="settings-model"]').element as HTMLInputElement).value).toBe('deepseek-chat');
-    // 深度模型没配：框是空的，但"实际会发什么"要写出来（勾了深度思考时用深模型）。
-    expect((wrapper.get('[data-test="settings-deep-model"]').element as HTMLInputElement).value).toBe('');
-    expect(text(wrapper, '[data-test="settings-deep-effective"]')).toBe('deepseek-reasoner');
+    // 深度模型那一块已经从界面上删掉了：它的字段后端仍然回，但面板不再提供入口，
+    // 也不再提交（见下面「保存请求体里没有 deep_model」那条）。
+    expect(has(wrapper, '[data-test="settings-deep-model"]')).toBe(false);
+    expect(has(wrapper, '[data-test="settings-deep-effective"]')).toBe(false);
     // 来源标签：自己设的 vs 环境变量，不标出来用户分不清"为什么这里不是我填的值"。
     expect(wrapper.get(PANEL).text()).toContain('我的设置');
+  });
+
+  it('「上次保存」按本地时区显示，不是那串带 Z 的 ISO 原文', async () => {
+    stubBackend({ current: { updated_at: '2026-12-02T07:56:51.300Z' } });
+    const wrapper = mountApp();
+    await openPanel(wrapper);
+
+    const shown = text(wrapper, '[data-test="settings-updated-at"]');
+    // 原始 ISO 串要用户自己在脑子里换算时区，所以这里必须是格式化过的本地时间。
+    expect(shown).toContain('上次保存');
+    expect(shown).toMatch(/上次保存：\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+    expect(shown).not.toContain('T');
+    expect(shown).not.toContain('Z');
+    expect(shown).not.toContain('.300');
   });
 
   it('密钥框是密码类型、占位符里是打码值，**整个 DOM 里没有明文**', async () => {
@@ -338,17 +365,17 @@ describe('打开面板：读的是"当前生效值"，密钥只有打码值', ()
     expect(has(wrapper, '[data-test="settings-key-unbound"]')).toBe(false);
   });
 
-  it('地址框下面写明「只支持 OpenAI 兼容格式」：不做 provider 下拉的代价要说出来', async () => {
+  it('地址框下面只留一行请求格式：地址 + /chat/completions', async () => {
     stubBackend();
     const wrapper = mountApp();
     await openPanel(wrapper);
 
-    // 用户要的是"自由填"，那这一行就是唯一的护栏：填了原生协议的地址时，
-    // 报错会以"不是合法的 Chat Completions 响应"的形式出现在生成阶段——
-    // 不指着地址这一行的话，没有人会想到是地址的问题。
+    // 原来那段三行说明（原生协议、填到 /v1 那一层）已经删掉，只留一句拼接口径。
     const hint = wrapper.get('[data-test="settings-base-url-hint"]');
-    expect(hint.text()).toContain('OpenAI 兼容');
     expect(hint.text()).toContain('/chat/completions');
+    expect(hint.text()).toContain('请求格式');
+    // 标签上写明兼容哪一种格式，这是唯一的护栏。
+    expect(wrapper.get(PANEL).text()).toContain('兼容 OpenAI 格式');
     // 提示属于地址框那个 label，位置对了才读得懂。
     expect(hint.element.closest('label')?.querySelector('[data-test="settings-base-url"]'))
       .not.toBeNull();
@@ -541,7 +568,7 @@ describe('本站共享配置：只有部署方看得到', () => {
     expect(text(wrapper, '[data-test="settings-instance-key"]')).toBe('（空）');
   });
 
-  it('「存为共享配置」带 `scope: "instance"`，且把四项一起发出去', async () => {
+  it('「存为共享配置」带 `scope: "instance"`，且把界面上那三项一起发出去', async () => {
     const backend = stubBackend({ current: { can_edit_instance: true, instance } });
     const wrapper = mountApp();
     await openPanel(wrapper);
@@ -550,14 +577,14 @@ describe('本站共享配置：只有部署方看得到', () => {
     await flushPromises();
 
     expect(backend.puts).toHaveLength(1);
-    // 语义是"共享配置 = 这一份"，所以整个覆盖：空字段也要发（空串 = 清掉）。
+    // 语义是"共享配置 = 这一份"，所以界面上有的那几项整个覆盖：空字段也要发（空串 = 清掉）。
+    // `deep_model` 不再从界面上提交：后端对省略字段的语义是"不改"，库里旧值原样保留。
     expect(backend.puts[0].body).toEqual({
       clear_api_key: false,
       scope: 'instance',
       reasoning_effort: '',
       base_url: 'https://api.deepseek.com/v1',
       model: 'deepseek-chat',
-      deep_model: '',
     });
     // 没打字就不带 `api_key`：空串在后端是"不改"，共享那把密钥要原样留着。
     expect(backend.puts[0].body?.api_key).toBeUndefined();
@@ -635,6 +662,38 @@ describe('测试连接', () => {
     expect(result.text()).toContain('HTTP 401');
     expect(has(wrapper, '[data-test="settings-error"]')).toBe(false);
     expect(wrapper.get('[data-test="settings-result"]').classes().join(' ')).toContain('rose');
+  });
+
+  it('状态码只出现一次：后端句子里已经写了 HTTP 400 就不再补尾巴', async () => {
+    stubBackend({
+      probe: {
+        ok: false,
+        message: '模型服务返回 HTTP 400。（服务端说明：Model "z-ai/" is not supported on this endpoint.）',
+        status: 400,
+      },
+    });
+    const wrapper = mountApp();
+    await openPanel(wrapper);
+
+    await wrapper.get('[data-test="settings-test"]').trigger('click');
+    await flushPromises();
+
+    const shown = text(wrapper, '[data-test="settings-result"]');
+    // 重复的那个 `（HTTP 400）` 不提供任何新信息，只是噪音。
+    expect(shown.match(/HTTP 400/g)).toHaveLength(1);
+    // 但可诊断的信息一个字都不能丢：那句服务端原话正是判断哪一环错了的线索。
+    expect(shown).toContain('is not supported on this endpoint');
+  });
+
+  it('后端只给状态码、句子里没写时，补一次就能看见', async () => {
+    stubBackend({ probe: { ok: false, message: '连不上这个地址。', status: 502 } });
+    const wrapper = mountApp();
+    await openPanel(wrapper);
+
+    await wrapper.get('[data-test="settings-test"]').trigger('click');
+    await flushPromises();
+
+    expect(text(wrapper, '[data-test="settings-result"]')).toContain('HTTP 502');
   });
 
   it('三项都没配时后端给 400：显示那句话，而且**不含密钥**', async () => {
@@ -882,7 +941,8 @@ describe('关闭', () => {
     await flushPromises();
     await openPanel(wrapper);
 
-    expect(backend.gets).toHaveLength(2);
+    // 三次：挂载那一次 + 打开面板两次（面板每次打开都重拉）。
+    expect(backend.gets).toHaveLength(3);
   });
 });
 
@@ -933,7 +993,7 @@ describe('store 与纯函数', () => {
 });
 
 describe('游客是只读视图', () => {
-  it('游客是只读视图：看得见在用哪个模型，看不见四个输入框', async () => {
+  it('游客是只读视图：看得见在用哪个模型，看不见输入框', async () => {
     stubBackend({
       auth: { guest_id: 'g-123' },
       current: { model: 'nemotron-3.5-super-vl-free', model_source: 'free' },

@@ -34,3 +34,8 @@ class Health(BaseModel):
     asr_local: AsrLocalState = Field(
         description="本地 ASR：`off` 开关关 / `ready` 依赖与模型都在 / "
                     "`missing_dependency` 开关开但缺东西（日志里带具体缺什么）")
+    graph_ingest: bool = Field(
+        description="**部署方**开没开图谱入图（`MINDMAP_GRAPH_INGEST`）。"
+                    "与用户偏好里的 `graph_ingest.enabled` 是两半：偏好开着、"
+                    "这一项是 `false` 时，界面上勾了开关也什么都不会发生。"
+                    "界面靠它把那颗开关画成「这台机器没开」而不是「你关掉了」。")

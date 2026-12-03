@@ -3,7 +3,7 @@ import type { DOMWrapper, VueWrapper } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { vi } from 'vitest';
 
-import App from '../../src/App.vue';
+import App from '../../src/views/AppView.vue';
 import { isPrefsRequest, prefsReply } from './prefs-stub';
 
 /**

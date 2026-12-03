@@ -1,0 +1,261 @@
+/* ============================================================================
+ * 画布控件（`canvas/MindMapCanvas.vue`）
+ *
+ * 左上两块浮板：上面是九颗动作（撤销/重做 ｜ 适应宽度/全图/详情 ｜ 朝向四颗），
+ * 下面是视野说明行；右下是缩放三格。
+ *
+ * 为什么 28px 而不是顶栏那个 32px：左上角与顶栏只隔 12px，两块同高体量相当，
+ * 眼睛会读成"两条顶栏"。小一档才读成"画布上的工具"。
+ *
+ * 为什么中间两颗带文字：`适应宽度` 原来画的是 ↔，而 `双向展开` 也是 ↔，
+ * 隔一条分隔线并排，一颗改视图、一颗改结构，看着却是同一个东西。
+ *
+ * 为什么缩放不在左上：撤销是"改这张图"，缩放是"看这张图的哪一部分"，
+ * 两件不同层级的事不该挤同一块板；右下也是画布上唯一没被坞占住的一角。
+ * `right` 里带 `--composer-shift` 是因为右抽屉是覆盖式的，会整块盖住这一角。
+ *
+ * 朝向组放最右端，因为它是唯一会整组消失的（非树型图没有"展开方向"），
+ * 消失时前面几颗一个都不挪位。
+ *
+ * 来源是 `docs/previews/toolbar.css`，两份要一起改。
+ * ========================================================================= */
+
+.app-tools {
+  position: absolute;
+  left: calc(12px + var(--drawer-shift, 0px));
+  top: 12px;
+  z-index: var(--z-canvas-overlay);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: calc(100% - 24px - var(--drawer-shift, 0px));
+  transition: left 200ms ease;
+}
+
+/* 翻译浮层：压在工具带下面一格（工具带 12px + 一颗 28px + 8px 间距）。
+   与 `.app-tools` 同一套让位口径——左抽屉一开，两块一起右移，否则浮层会被抽屉盖住。 */
+.translate-float {
+  position: absolute;
+  left: calc(12px + var(--drawer-shift, 0px));
+  top: 52px;
+  z-index: var(--z-canvas-overlay);
+  transition: left 200ms ease;
+}
+
+.app-toolbar,
+.app-viewrow,
+.app-zoom {
+  display: flex;
+  align-items: center;
+  padding: 3px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: rgb(255 255 255 / 0.86);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--shadow-card);
+}
+
+.app-toolbar {
+  gap: 2px;
+}
+
+.app-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-ink-soft);
+  cursor: pointer;
+}
+
+.app-tool svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.75;
+}
+
+.app-tool:hover {
+  background: var(--color-hover);
+  color: var(--color-ink);
+}
+
+.app-tool:active {
+  background: var(--color-press);
+}
+
+/* 放在 hover 之后：不然灰掉的按钮一碰还是变色，像还活着。 */
+.app-tool:disabled {
+  background: transparent;
+  color: #94a3b8;
+  cursor: default;
+}
+
+.app-tool[aria-pressed='true'] {
+  background: var(--color-accent-wash);
+  color: var(--color-accent-deep);
+}
+
+.app-tool[aria-pressed='true']:disabled {
+  background: transparent;
+  color: #94a3b8;
+}
+
+.app-tool--label {
+  width: auto;
+  padding: 0 8px 0 6px;
+  gap: 5px;
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.app-tool--label .lbl {
+  color: var(--color-ink-soft);
+}
+
+.app-tool--label[aria-pressed='true'] .lbl,
+.app-tool--label:disabled .lbl {
+  color: inherit;
+}
+
+.app-tool-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: var(--color-line);
+}
+
+.app-viewrow {
+  gap: 6px;
+  padding: 5px 5px 5px 9px;
+  background: rgb(255 255 255 / 0.78);
+  font-size: var(--text-2xs);
+  color: var(--color-ink-mute);
+  cursor: default;
+  user-select: none;
+}
+
+.app-viewrow .num {
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink-soft);
+}
+
+.app-viewrow .seen {
+  font-weight: 600;
+}
+
+.app-viewrow .act {
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-accent-deep);
+  font-size: var(--text-2xs);
+  cursor: pointer;
+}
+
+.app-viewrow .act:hover {
+  background: var(--color-accent-wash);
+}
+
+.app-viewrow .dot {
+  color: var(--color-line-strong);
+}
+
+/* 装不下那一条：比视线本身再淡一档。它是**代价说明**，不是第二行状态。 */
+.app-viewrow--hint {
+  padding: 5px 9px;
+  color: var(--color-ink-mute);
+}
+
+/* 右下的位置要让开两样东西：
+ *
+ * 1. **悬浮球**（`MessageFab`）：它固定在 `bottom-4 right-4`、直径 48，所以 `right`
+ *    是 16 + 48 + 8 = 72，不是样板里的 12。样板画的是没有悬浮球的静态画布，落到
+ *    真页面上两颗一叠，缩放的「+」会被球整颗盖掉。
+ * 2. **底部的坞**（`ChatDock`）：它是底对齐、往上长的，窄屏卡片一高就把缩放条压到
+ *    背后（`--z-composer: 20` > `--z-canvas-overlay: 10`，不是层级写错了，是它俩
+ *    真的在同一块地方）。`MindMapCanvas` 量完"自己与坞到底撞不撞上"之后把要抬的
+ *    像素写进 `--composer-lift`，这里照着抬。
+ *
+ * **`--composer-lift` 在宽屏下就是 0**：坞是底部居中的 760 卡片，1440 宽时它只占
+ * `340..1100`，缩放条在 `1256..1368`——两块不相交，不抬。上一版把它无条件抬到
+ * 卡片上沿的效果，就是宽屏下缩放条悬在画布中段、底下空着一大片。
+ *
+ * 抬的是**卡片高度 + 它下沿到画布底的 16px**（`pb-4`），再加本来的 12/8——所以
+ * `--composer-lift` 已经是"从画布底沿到卡片上沿"，加 8 就落在那条缝里。
+ *
+ * `min()` 那半句是保险：卡片展开材料面板之后可能占掉大半个画布，真照数抬会把
+ * 缩放条顶出画布上沿。宁可压回重叠（看得见、点得动），也不要让它整个消失。
+ */
+.app-zoom {
+  position: absolute;
+  right: calc(72px + var(--composer-shift, 0px));
+  bottom: min(calc(12px + var(--composer-lift, 0px)), calc(100% - 88px));
+  z-index: var(--z-canvas-overlay);
+  gap: 1px;
+  transition: right 200ms ease, bottom 200ms ease;
+}
+
+.app-zoom .pct {
+  min-width: 46px;
+  height: 28px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-ink-soft);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.app-zoom .pct:hover {
+  background: var(--color-hover);
+  color: var(--color-ink);
+}
+
+@media (max-width: 900px) {
+  /* 窄屏上左抽屉是整宽覆盖（它一开就把画布盖住了），让位没有意义，
+     让位反而会把工具条推到屏幕外。 */
+  .app-tools {
+    left: 8px;
+    top: 8px;
+    max-width: calc(100% - 16px);
+  }
+
+  .translate-float {
+    left: 8px;
+    top: 44px;
+  }
+
+  .app-zoom {
+    right: calc(64px + var(--composer-shift, 0px));
+    bottom: calc(8px + var(--composer-lift, 0px));
+  }
+}
+
+@media (max-width: 640px) {
+  .app-tool--label {
+    width: 28px;
+    padding: 0;
+  }
+
+  .app-tool--label .lbl,
+  .app-viewrow .dot {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-zoom {
+    transition: none;
+  }
+}

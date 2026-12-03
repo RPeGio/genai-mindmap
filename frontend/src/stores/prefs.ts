@@ -33,6 +33,15 @@ export const ICON_PREF_KEY = 'icon.enabled';
  * 这条偏好改不动任何东西——优先级钉在后端一个函数里。
  */
 export const EXTERNAL_SEARCH_PREF_KEY = 'external_search.enabled';
+/**
+ * 生成时把检索材料收进知识图谱（后端 `tools.graph_ingest_enabled` 是唯一读点）。
+ * 与联网检索同一个形状：偏好是"愿不愿意为每次生成多等十几秒"，跨请求稳定。
+ *
+ * 它也只是半个开关，而且**外层还压着两道**：部署方总闸（`MINDMAP_GRAPH_INGEST`
+ * 缺省时改不动任何东西）与"智能搜索关着时根本没有材料可入"。前者钉在后端，
+ * 后者由组合器那颗胶囊的提示说明。
+ */
+export const GRAPH_INGEST_PREF_KEY = 'graph_ingest.enabled';
 /** C 类自由文本备注的前缀。只有这一类会进提示词。 */
 export const NOTE_PREFIX = 'note.';
 
@@ -40,7 +49,9 @@ export const NOTE_PREFIX = 'note.';
  * 值域是 `true` / `false` 的偏好。面板给它们画勾选框，而不是让人手打这两个单词：
  * 一个开关用文本框编辑，用户只能靠"上次生效"去猜自己有没有打错。
  */
-export const BOOLEAN_PREF_KEYS: readonly string[] = [ICON_PREF_KEY, EXTERNAL_SEARCH_PREF_KEY];
+export const BOOLEAN_PREF_KEYS: readonly string[] = [
+  ICON_PREF_KEY, EXTERNAL_SEARCH_PREF_KEY, GRAPH_INGEST_PREF_KEY,
+];
 
 /** 备注的条数上限，与后端 `service.MAX_NOTES` 同值。这里只用来**先拦一步**并
  *  显示"还剩几条"；权威判定在后端，超了会返回 `pref_limit_exceeded`。 */
@@ -68,6 +79,9 @@ export function prefValueLabel(key: string, value: string): string {
   if (key === ICON_PREF_KEY) return value === 'true' ? '给节点配图标' : '不给节点配图标';
   if (key === EXTERNAL_SEARCH_PREF_KEY) {
     return value === 'true' ? '没材料时先联网搜资料' : '没材料时不联网，直接生成';
+  }
+  if (key === GRAPH_INGEST_PREF_KEY) {
+    return value === 'true' ? '生成时把检索材料收进图谱' : '生成时不收进图谱';
   }
   return value;
 }
@@ -145,6 +159,22 @@ export const usePrefsStore = defineStore('prefs', () => {
    */
   const externalSearchEnabled = computed(() => value(EXTERNAL_SEARCH_PREF_KEY) !== 'false');
 
+  /**
+   * 图谱构建开着没有。**没有这条偏好 = 开**，与后端的默认值一致；判法与联网检索
+   * 同一条（"不是明确关"），理由见上。
+   */
+  const graphIngestEnabled = computed(() => value(GRAPH_INGEST_PREF_KEY) !== 'false');
+
+  /**
+   * 这一次**真的会入图**没有：部署方开着（或还不知道）、自己也开着。
+   *
+   * 只给"点亮/不点亮那颗胶囊"用，不拿去决定请求带不带偏好——那件事后端有唯一
+   * 判据（`graph_ingest_off_reason`），前端再判一次只会多一个会分叉的真相。
+   */
+  const graphIngestAvailable = computed(
+    () => graphIngestDeployEnabled.value !== false && graphIngestEnabled.value,
+  );
+
   /** 拉全部偏好与建议。**用 `Promise.allSettled`**：建议挂了不该让面板整块空。 */
   async function load(): Promise<void> {
     loading.value = true;
@@ -215,6 +245,22 @@ export const usePrefsStore = defineStore('prefs', () => {
     return save(item.key, item.value, 'suggestion_accepted');
   }
 
+  /**
+   * **部署方**开没开图谱入图（`/api/health` 的 `graph_ingest`）。
+   *
+   * `null` = 还没读到（首帧、旧后端、探针替身）。三态而不是布尔：这一项拿不到时
+   * 既不能说"开着"也不能说"没开"——说"没开"会把一次真实的开启画成灰的，而那是
+   * 用户唯一能看出"这功能在不在"的地方。
+   *
+   * 它不参与"我这次要不要入图"的裁决（那是后端 `graph_ingest_off_reason` 的事），
+   * 只负责**把话说准**：部署闸关着时，偏好开着也什么都不发生，界面上得说出来。
+   */
+  const graphIngestDeployEnabled = ref<boolean | null>(null);
+
+  function setGraphIngestDeployEnabled(next: boolean | null): void {
+    graphIngestDeployEnabled.value = next;
+  }
+
   return {
     items,
     notes,
@@ -224,6 +270,10 @@ export const usePrefsStore = defineStore('prefs', () => {
     saving,
     error,
     externalSearchEnabled,
+    graphIngestEnabled,
+    graphIngestDeployEnabled,
+    graphIngestAvailable,
+    setGraphIngestDeployEnabled,
     load,
     save,
     remove,

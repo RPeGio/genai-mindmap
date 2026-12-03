@@ -2,11 +2,12 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia } from 'pinia';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import App from '../src/App.vue';
+import App from '../src/views/AppView.vue';
 import type { LibraryEntry, LibraryList, LibrarySource, MindMapContent } from '../src/api/types';
 import { useMindMapStore } from '../src/stores/mindmap';
 import { useSourcesStore } from '../src/stores/sources';
 import { isPrefsRequest, prefsReply } from './helpers/prefs-stub';
+import { isSettingsRequest, settingsReply } from './helpers/settings-stub';
 
 // jsdom 里没有 ResizeObserver，真正的 Vue Flow 画布跑不起来；
 // 界面测试只关心输入区与详情面板，画布替换成占位元素。
@@ -56,7 +57,9 @@ function mountApp() {
 function apiCalls(fetchMock: ReturnType<typeof vi.fn>) {
   return fetchMock.mock.calls.filter(([url]) => {
     const u = String(url);
-    return !u.endsWith('/health') && !isPrefsRequest(u);
+    // `/settings/model` 也在这里排掉：挂载时「深度思考」那颗按钮要读一次思考档位，
+    // 那是背景 GET，不是"载入一张预置导图"该发出去的业务请求。
+    return !u.endsWith('/health') && !isPrefsRequest(u) && !isSettingsRequest(u);
   });
 }
 
@@ -97,18 +100,24 @@ function buttonByText(wrapper: VueWrapper, text: string) {
 function agentUrls(mock: ReturnType<typeof vi.fn>): string[] {
   return mock.mock.calls
     .map(call => String(call[0]))
-    .filter(url => !isPrefsRequest(url) && !url.endsWith('/health'));
+    .filter(url => !isPrefsRequest(url) && !isSettingsRequest(url) && !url.endsWith('/health'));
 }
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  // `?sample=` 那条用例会改地址栏；jsdom 的 location 在整个文件里是共享的，
+  // 不还原就会让后面的用例挂载时就装进一张示例图。
+  history.replaceState({}, '', '/');
 });
 
 describe('App', () => {
   it('空输入时按钮是禁用的，并说明「要写一个主题」', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (isPrefsRequest(url)) return prefsReply(url);
+      // 挂载时「深度思考」那颗按钮要读设置里的思考档位：同样是背景 GET，不接住
+      // 它就会掉进下面那个"一律当生成流"的兜底分支。
+      if (isSettingsRequest(url)) return settingsReply(url, init);
       return streamReply([]);
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -123,7 +132,11 @@ describe('App', () => {
     // 挂载时会拉一次偏好（生成面板的两个下拉要带着它），所以断言的粒度是
     // "没有发出生成请求"，而不是"一次 fetch 都没有"。
     expect(agentUrls(fetchMock)).toEqual([]);
-    expect(wrapper.get('[data-test="intent-box"]').text()).toContain('写一个主题，或者点「+」添加材料');  });
+    // 那句「写一个主题，或者添加材料」的说明行已经被删掉（用户要求把这一屏的说明
+    // 全部清掉），原因只挂在灰按钮的 `:title` 上。
+    expect(submit.attributes('title')).toContain('写一个主题');
+    expect(wrapper.find('[data-test="intent-hint"]').exists()).toBe(false);
+  });
 
   it('点生成把请求打到 agent 路由，结果直接落画布', async () => {
     const fetchMock = vi.fn(async () => streamReply([
@@ -163,7 +176,7 @@ describe('App', () => {
 
   it('没有选中节点时详情面板给出说明', () => {
     const wrapper = mountApp();
-    expect(wrapper.text()).toContain('点击画布上的任意节点');
+    expect(wrapper.text()).toContain('在画布上点一个节点');
   });
 
   it('后端返回非 2xx 时展示 message 文案', async () => {
@@ -198,20 +211,24 @@ describe('App', () => {
       expect(wrapper.get('[role="status"]').text()).toContain('模型返回超时'));
   });
 
-  it('开发期示例按钮不经过后端就能装载导图', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+  it('开发期示例走地址栏 ?sample=，不经过后端就能装载导图', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (isPrefsRequest(url)) return prefsReply(url);
+      // 挂载时「深度思考」那颗按钮要读设置里的思考档位：同样是背景 GET，不接住
+      // 它就会掉进下面那个"一律当生成流"的兜底分支。
+      if (isSettingsRequest(url)) return settingsReply(url, init);
       return streamReply([]);
     });
     vi.stubGlobal('fetch', fetchMock);
+    history.replaceState({}, '', '/?sample=single');
     const wrapper = mountApp();
-
-    await vi.waitFor(() => expect(buttonByText(wrapper, '单节点')).toBeTruthy());
-    await buttonByText(wrapper, '单节点').trigger('click');
+    // 示例模块是动态 import 进来的，要多等一拍才落到画布。
+    await vi.waitFor(() => expect(useMindMapStore().content).not.toBeNull());
 
     // 示例装载走的是本地 `dev/samples`，一条生成/保存请求都不该有。
-    expect(agentUrls(fetchMock)).toEqual([]);    expect(wrapper.text()).toContain('1 个节点');
+    expect(agentUrls(fetchMock)).toEqual([]);
+    expect(wrapper.text()).toContain('1 个节点');
     expect(wrapper.text()).toContain('演示模式');
   });
 
@@ -228,9 +245,9 @@ describe('App', () => {
     }) as unknown as Response);
     vi.stubGlobal('fetch', fetchMock);
     const wrapper = mountApp();
-
-    await vi.waitFor(() => expect(buttonByText(wrapper, '单节点')).toBeTruthy());
-    await buttonByText(wrapper, '单节点').trigger('click');
+    // 画布上先有一张图（内容从哪里来与本条无关，直接注入，不依赖开发期的示例入口）。
+    useMindMapStore().preview({ title: '单节点', root: { id: 's', label: '单节点', children: [] } }, 'right');
+    await wrapper.vm.$nextTick();
     await buttonByText(wrapper, '保存').trigger('click');
 
     await vi.waitFor(() =>
@@ -251,9 +268,8 @@ describe('App', () => {
       }),
     })) as unknown as typeof fetch);
     const wrapper = mountApp();
-
-    await vi.waitFor(() => expect(buttonByText(wrapper, '单节点')).toBeTruthy());
-    await buttonByText(wrapper, '单节点').trigger('click');
+    useMindMapStore().preview({ title: '单节点', root: { id: 's', label: '单节点', children: [] } }, 'right');
+    await wrapper.vm.$nextTick();
 
     const titleInput = wrapper.get('#title');
     (titleInput.element as HTMLInputElement).focus();
@@ -319,7 +335,7 @@ describe('节点引用', () => {
     store.select('a');
     await wrapper.vm.$nextTick();
 
-    expect(wrapper.text()).toContain('来源引用（1）');
+    expect(wrapper.text()).toContain('来源 · 1 条');
     expect(wrapper.text()).toContain('第 2 页');
     expect(wrapper.text()).toContain('矩阵的秩');
   });
@@ -668,12 +684,14 @@ describe('版本徽章', () => {
     expect(wrapper.text()).not.toContain('vv0.4.7');
   });
 
-  it('本机 dev 版原样显示 dev', async () => {
+  it('dev 版不显示徽章：那是开发机的内部标识，用户看到只会以为坏了', async () => {
     stubHealth({ status: 'ok', version: 'dev' });
     const wrapper = mountApp();
     await flushPromises();
 
-    expect(wrapper.text()).toContain('dev');
+    // 顶栏里出现 `dev` 只可能是徽章，正文不会有这个词。
+    expect(wrapper.find('header').text()).not.toContain('dev');
+    expect(wrapper.text()).not.toContain('· dev');
   });
 
   it('后端连不上时不显示徽章，也不额外报错', async () => {

@@ -1,0 +1,325 @@
+/* ============================================================================
+ * 08 · 画布控件 —— 左上工具条 / 右下缩放 / 视野说明行
+ *
+ * 这三件是同一种东西：**浮在画布上的一层操作与说明**。它们共用一个壳
+ * （`rgb(255 255 255 / 0.86)` + 8px 模糊 + 1px 边 + `--shadow-card`），
+ * 所以放在同一个文件里；将来也对应同一个 `<CanvasTools>` 组件。
+ *
+ * 半透明白 + 模糊：画布内容会从它们底下经过，纯白板会像贴了一张纸。
+ * 只给 `--shadow-card`（1px 两道）不给大投影：它们是常驻的，影子越重越像
+ * "弹出来的东西"，而它们不该有"弹出来"的语义。
+ *
+ * 为什么从 `app.css` 里拆出来：预览站的规矩是「一个 css 对应将来一个 .vue」。
+ * 画布网格与坞属于外壳（`AppView`），这三件属于它们自己的组件。
+ * ========================================================================= */
+
+/* —— 左上角那一丛：工具条在上、说明行在下 ——
+ *
+ * 用一层 flex 列容器而不是给两块各写一个 `top`：工具条在窄屏会换行
+ * （8 颗按钮在 320 宽下刚好贴着边缘），说明行若写死 `top: 56px`，
+ * 工具条一换行就被压在底下。
+ *
+ * `z-index` 只给这一层，里面两块不再各自声明——它们永远同进同退。 */
+.app-tools {
+  position: absolute;
+  left: 12px;
+  top: 12px;
+  z-index: var(--z-canvas-overlay);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: calc(100% - 24px);
+}
+
+/* —— 浮板底子 —— */
+.app-toolbar,
+.app-viewrow {
+  display: flex;
+  align-items: center;
+  padding: 3px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: rgb(255 255 255 / 0.86);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--shadow-card);
+}
+
+/* 一组控件 = 一块板。组与组之间只用 1px 竖线分隔，不再各做一块板：
+ * 八颗按钮若拆成三块飘着，左上角看起来像散落的碎片。 */
+.app-toolbar {
+  gap: 2px;
+}
+
+/* 28×28：比顶栏的 32 小一档。工具条浮在画布上，控件若与顶栏同大，
+ * 左上角会出现两块体量相当的东西，读起来像两个栏。 */
+.app-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-ink-soft);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.app-tool svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+  stroke: currentColor;
+}
+
+.app-tool:hover {
+  background: var(--color-hover);
+  color: var(--color-ink);
+}
+
+.app-tool:active {
+  background: var(--color-press);
+}
+
+.app-tool:focus-visible {
+  outline: 2px solid var(--color-accent-deep);
+  outline-offset: 1px;
+}
+
+/* 无可撤销时是"现在按不了"，不是"这个功能不在"：#94a3b8（2.6:1）
+ * 明显亮于装饰线，又明显暗于正文，两者分得开。
+ * `:disabled` 要写在 `:hover` 之后，否则禁用态在悬停时仍会亮起来。 */
+.app-tool:disabled {
+  background: transparent;
+  color: #94a3b8;
+  cursor: default;
+}
+
+/* 选中的档位：浅绿底 + 深绿字。这套强调色的规矩是不拿亮绿做底压白字
+ * （1.94:1），只拿它做"这里被选中了"的信号。 */
+.app-tool[aria-pressed="true"] {
+  background: var(--color-accent-wash);
+  color: var(--color-accent-deep);
+}
+
+.app-tool[aria-pressed="true"]:disabled {
+  background: transparent;
+  color: #94a3b8;
+}
+
+/* —— 带文字的按钮 ——
+ *
+ * 只有中间那组用它（适应宽度 / 全图 / 详情）。理由是两条箭头撞了：
+ * 「适应宽度」原本是一颗 ↔，「双向展开」也是一颗 ↔，隔着一条分隔线并排摆着，
+ * 一颗改视图、一颗改结构，看着是同一个东西。
+ *
+ * 加字之后它们分得开，但字不是唯一防线：`适应宽度` 的图形同时换成了
+ * 「左右边界线 + 中间箭头」，即使窄屏隐掉文字，两组也不再同形。
+ * 朝向那四颗用的是 `chevrons-*.svg`（双人字），方向本身就是语义；
+ * 早先给它们画过「箭头 + 一条轴」，那是自造图形——界面上别处没有用过它，
+ * 四条曲线摆一排只能靠悬停读 title 才分得清。
+ *
+ * 宽 28 的定宽在这里要放开，否则文字会被压出按钮。 */
+.app-tool--label {
+  width: auto;
+  padding: 0 8px 0 6px;
+  gap: 5px;
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* 文字比图标低一档：按钮的语义由图给，字只是把图上那层歧义消掉。
+ * 两者同色同重会读成「图标 + 标签」两个东西，而不是一颗按钮。 */
+.app-tool--label .lbl {
+  color: var(--color-ink-soft);
+}
+
+.app-tool--label[aria-pressed="true"] .lbl {
+  color: inherit;
+}
+
+.app-tool--label:disabled .lbl {
+  color: inherit;
+}
+
+/* 组间分隔：1×16。比顶栏那道 1×20 短，因为它两边都是小控件。 */
+.app-tool-sep {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: var(--color-line);
+}
+
+/* —— 视野说明行 ——
+ *
+ * 一行说清"你正看着多少 / 一共多少"，右边一个出口。它是信息，不是控件板：
+ * 底色比工具条更淡（0.78 对 0.86），字 12px、行高 1、内边距 6 8，
+ * 靠左对齐在工具条正下方 8px——读起来像工具条的一句脚注。
+ *
+ * **口径是"视野内"，不是"显示"**：`显示 40 / 136 · 视野外 12` 那版里，
+ * 12 是 136 − 40 − 别的隐掉项算出来的，它不加减也推得出来——两个数已经说完了，
+ * 第三个是复述。所以这行只剩 `视野内 40 / 136` 一个事实。
+ *
+ * `pointer-events` 保持默认：这一行有按钮，不能被穿透。
+ * 但整行不给 `cursor: default`——用户指到数字上时不该出现文本光标，
+ * 它不是一个可选的段落。 */
+.app-viewrow {
+  gap: 6px;
+  padding: 5px 5px 5px 9px;
+  background: rgb(255 255 255 / 0.78);
+  font-size: var(--text-2xs);
+  color: var(--color-ink-mute);
+  cursor: default;
+  user-select: none;
+}
+
+/* 数字等宽：`40 / 136` 在滚动与折叠之间会变成 `4 / 136`，比例字体下整行会左右跳。 */
+.app-viewrow .num {
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink-soft);
+}
+
+/* 视野内那个数字是这一行的主角（"你正看着多少"），分母与"还差多少"退到后面。
+ * 不给强调色：强调色在这套系统里只表示"这里能点"。 */
+.app-viewrow .seen {
+  font-weight: 600;
+}
+
+/* 两个事实之间的点：`视野内 40 / 136`。
+ * 用单独一个 span 而不是文案里写 `·`——它要能在窄屏被整段隐掉。 */
+.app-viewrow .dot {
+  color: var(--color-line-strong);
+}
+
+.app-viewrow .act {
+  flex: none;
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  font: inherit;
+  color: var(--color-accent-deep);
+  cursor: pointer;
+}
+
+.app-viewrow .act:hover {
+  background: var(--color-accent-wash);
+}
+
+.app-viewrow .act:active {
+  background: var(--color-line);
+}
+
+.app-viewrow .act:focus-visible {
+  outline: 2px solid var(--color-accent-deep);
+  outline-offset: 1px;
+}
+
+/* —— 右下缩放 ——
+ *
+ * 放右下而不是跟撤销挤在左上：撤销是"改这张图"，缩放是"看这张图的哪个部分"，
+ * 两件事不该在同一块板里；而右下是画布上唯一没被坞占住的一角。
+ *
+ * 结构是 `[-] [100%] [+]`，中间那格是**按钮**（点一下回到 100%），不是标签——
+ * 缩放到 37% 之后，用户回 100% 的唯一入口就是点它。
+ *
+ * `right` 里带 `--composer-shift`：右抽屉是**覆盖式**的（`inset: 0 0 0 auto`），
+ * 不挤压画布，于是它会把这一角整块盖住。坞已经按同一个变量让位，缩放也必须让，
+ * 否则"打开详情"会让缩放进到抽屉底下——一个还在、却点不到的控件。 */
+.app-zoom {
+  position: absolute;
+  right: calc(12px + var(--composer-shift, 0px));
+  bottom: 12px;
+  z-index: var(--z-canvas-overlay);
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 3px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: rgb(255 255 255 / 0.86);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--shadow-card);
+  transition: right 200ms ease;
+}
+
+/* 百分比单独占一格，宽 46：`100%` 与 `67%` 在这条等比字体里宽度差 3px，
+ * 不给固定宽度的话点 [+]/[-] 时整块板会左右抖。 */
+.app-zoom .pct {
+  min-width: 46px;
+  height: 28px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink-soft);
+  cursor: pointer;
+}
+
+.app-zoom .pct:hover {
+  background: var(--color-hover);
+  color: var(--color-ink);
+}
+
+.app-zoom .pct:focus-visible {
+  outline: 2px solid var(--color-accent-deep);
+  outline-offset: 1px;
+}
+
+/* —— 窄屏（≤900）——
+ * 8 颗按钮 + 内边距 = 262，390 下仍放得下（304 可用），所以**不裁控件**，
+ * 只收边距。窄屏上真正读不动的是说明行：`显示 40 / 136 · 视野外 12` 加按钮
+ * 会到 300px，贴着屏幕边。这里只留「显示 40 / 136」与出口，隐掉第二段。
+ *
+ * 触控目标 28 仍小于 44：工作页的平板/手机布局是 PLAN D7 明确留到下一轮的，
+ * 这里只保证不溢出、不重叠，不假装已经可用。 */
+@media (max-width: 900px) {
+  .app-tools {
+    left: 8px;
+    top: 8px;
+    max-width: calc(100% - 16px);
+  }
+
+  .app-zoom {
+    right: calc(8px + var(--composer-shift, 0px));
+    bottom: 8px;
+  }
+}
+
+/* 窄屏：行内只剩「视野内 40 / 136」和一颗按钮，本来就放得下。
+ * 保留这条规则是为了万一以后再加一段（比如"已折叠 N"）时不用回头找位置——
+ * 那时该隐的就是新增的那段，而不是让整行折成两行把工具条挤走。 */
+@media (max-width: 640px) {
+  .app-viewrow .dot,
+  .app-viewrow .far {
+    display: none;
+  }
+
+  /* 文字在窄屏整组收回成图标：带字的工具条宽约 400，390 的屏装不下。
+   * 收字之后靠图形区分——这正是「适应宽度」换成"边界线 + 箭头"的原因，
+   * 如果它还留着那个 ↔，收字的瞬间就和「双向展开」撞回一起了。 */
+  .app-tool--label {
+    width: 28px;
+    padding: 0;
+    gap: 0;
+  }
+
+  .app-tool--label .lbl {
+    display: none;
+  }
+}

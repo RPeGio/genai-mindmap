@@ -49,7 +49,7 @@ describe('已经有的能力（数据层给得出手）', () => {
     expect(text.endsWith('…')).toBe(true);
   });
 
-  it('反向索引：从材料看被哪些节点引用（SourceInputs 那一侧在用）', () => {
+  it('反向索引：从材料看被哪些节点引用（MaterialPanel 那一侧在用）', () => {
     const tree: MindNode = {
       id: 'r', label: '根',
       children: [{ id: 'a', label: '甲', children: [], source_refs: [{ source_id: 's1', quote: '甲' }] }],

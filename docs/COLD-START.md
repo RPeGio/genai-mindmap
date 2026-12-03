@@ -88,10 +88,15 @@
 第 5 步贴的材料是脚本自带的一段 4 句话的中文（光合作用），不读仓库里的样本——因为
 "用户手里那段材料"不是仓库里的文件。
 
-> 第 4 步踩过一个坑，值得记：`start-dev.bat` 用 `start` 拉了两个 `cmd /k` 窗口，
+> 第 4 步踩过一个坑，值得记：脚本用 `start`/新控制台拉了两个 `cmd /k` 窗口，
 > 窗口会继承父进程的管道写端。**用管道接它的输出，命令 240 秒都回不来**（父进程退了，
 > 管道没关）；把输出写进文件就 3 秒返回。所以脚本里的子进程一律 `stdio: ['ignore',
 > fd, fd]`，没有一个管道。
+>
+> 第二个坑（2026-12-02）：`.bat` 是 `cmd` **按 OEM 代码页**解析的，不是 UTF-8。文件里
+> 有中文注释时，`goto` / `call :label` 的字节偏移会落在汉字中间，后半截被当成命令执行
+> （`'任意目录执行' is not recognized…`），**只在跳转路径上发作**。所以 `start-dev.bat`
+> 现在是一份纯 ASCII 启动器，逻辑与中文输出都在 `backend/scripts/start_dev.py`。
 
 ---
 
@@ -111,6 +116,11 @@
 | 4. `start-dev.bat`（含等 `/api/health` 返回 200） | 9.8 s |
 | 5. 浏览器 → 第一张图（贴材料 → 写主题 → 生成 → 保存 → 刷新 → 从历史打开） | 7.1 s |
 | **合计** | **754.8 s ≈ 12.6 分钟** |
+
+第二次实测（2026-12-02，HEAD `1d2c815`，同一台机器，`start-dev.bat` 换成纯 ASCII
+启动器 + `start_dev.py` 之后）：5/5 步通过，总耗时 199.6 s。第 4 步 6.2 s、第 5 步
+8.5 s，与上表同量级；**第 2 步只有 157.4 s，是因为 pip 的本地缓存已经是热的**——
+冷缓存下的真实成本看下面那组六次读数（708–760 秒），不要拿 157.4 s 做预算。
 
 两条读数比总数重要：
 
@@ -181,7 +191,8 @@
 - **发布前**（与 `journey.spec` 同一批）。它是"明天交给他能不能用"的那一闸。
 - 改过 `docs/QUICKSTART.md` 的任何一条命令、任何一个前置条件（第 0 步的
   `assertDoc` 会当场红）。
-- 改过 `backend/scripts/start-dev.bat`、`backend/requirements.txt`、
+- 改过 `backend/scripts/start-dev.bat`、`backend/scripts/start_dev.py`、
+  `backend/scripts/dev_db.py`、`backend/requirements.txt`、
   `frontend/package-lock.json`、`.gitignore`。
 - 换过基础环境（Python 小版本、Node 大版本、PG 大版本）。
 
@@ -261,7 +272,7 @@ node docs/acceptance-scripts/cold-start.spec.mjs --backend-port=8001 --web-port=
 | | 之前 | 现在 |
 |---|---|---|
 | 人的步骤 | 5 步（clone / 装后端 / 装前端 / 起服务 / 出图） | **5 步（没变）** |
-| 第 4 步内部的动作 | 找 Python、找 `psql`、定 DSN、建库、**跑 `init_schema`**、拷 `.env`、起后端、起前端 | 少一项：**跑 `init_schema`** |
+| 第 4 步内部的动作 | 找 Python、找 `psql`、定 DSN、建库、**跑 `init_schema`**、拷 `.env`、起后端、起前端 | 少两项：**跑 `init_schema`** 与**找 `psql`**（探测与建库改走 `psycopg`，bin 没进 PATH 不再是前提） |
 | 那一步的代价 | 另起一个 python 进程，实测 **20.4 秒**（其中约 20 秒在等它自己打开的连接池关不掉） | 0 |
 | "建表失败"在哪报 | `init_schema` 单独一处 | 健康检查：240 秒上限 + 每 30 秒一行进度 + 超时打后端日志最后 25 行 |
 
@@ -279,7 +290,7 @@ node docs/acceptance-scripts/cold-start.spec.mjs --backend-port=8001 --web-port=
 | 那一步 | 成因 | 依据 |
 |---|---|---|
 | 脚本里那次 `init_schema` | **① + 被顺带进来**（不是 ②） | `9ecd7f9`（迁 PG）先在 lifespan 里建表；`075f563`（重写 bat）才把它加进脚本，且提交消息把它和自己"补齐四件"里的**建库**并列——建库是真的需要（代码替不了），建表是**顺带** |
-| 拷 `.env` | **①** | 约定先于事实：`.env` 是通行写法，而**后端根本不读 `.env`**（是 `start-dev.bat` 读它再塞进环境变量）。所以它不是"多做了"，是"文档与实现不一致" |
+| 拷 `.env` | **①** | 约定先于事实：`.env` 是通行写法，而**后端根本不读 `.env`**（是 `start-dev.bat` → `start_dev.py` 读它再塞进环境变量）。所以它不是"多做了"，是"文档与实现不一致" |
 | 两进程 + 装 Node | **②**，不是多余步骤 | 后端不托管前端是架构决定（dev 要 HMR）。删它需要产品决定（让后端托管静态产物），删文档解决不了 |
 
 最危险的成因不是 ②（它至少有过理由），是 **①**：它让人以为"这一步必须"，而实际上代码

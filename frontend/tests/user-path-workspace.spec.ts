@@ -35,7 +35,14 @@ vi.mock('../src/canvas/MindMapCanvas.vue', () => ({
  */
 const ACTIONS: ActionPoint[] = [
   // 画布
-  { name: '改朝向', where: '画布左上角', locator: { text: '向右' } },
+  // 朝向四颗从 `AppView` 挪进了 `MindMapCanvas`（画布工具条），而这个文件把画布整个
+  // 换成了桩，所以它点不到——改成登记覆盖文件，由真正挂载画布的 spec 验证。
+  {
+    name: '改朝向',
+    where: '画布左上角',
+    locator: { selector: '[aria-label="向右展开"]' },
+    coveredBy: '../canvas-tools.spec.ts',
+  },
   { name: '改文字', where: '节点详情侧栏', locator: { text: '改文字（F2）' } },
   { name: '加子节点', where: '节点详情侧栏', locator: { text: '加子节点（Tab）' } },
   { name: '加兄弟', where: '节点详情侧栏', locator: { text: '加兄弟（Enter）' } },
@@ -167,22 +174,6 @@ describe('用户路径 · 画布（节点上的角标）', () => {
 });
 
 describe('用户路径 · 画布（顶栏与侧栏）', () => {
-  it('改朝向：画布左上角有四个朝向，点了之后朝向跟着变', async () => {
-    const { wrapper } = await mountPage();
-    const store = useMindMapStore();
-    store.preview(SAVED_MAP.content, 'right');
-
-    const entry = entryOf(wrapper, act('改朝向'));
-    expect(entry.element.tagName).toBe('BUTTON');
-    await tap(wrapper, act('改朝向'));
-
-    // 四个朝向都得在（这一条只点第一个，存在性靠它们自己的文案保证）。
-    for (const label of ['向左', '向下', '双向']) {
-      expect(wrapper.findAll('button').some(item => item.text().trim() === label)).toBe(true);
-    }
-    expect(store.direction).not.toBe('');
-  });
-
   it('加子节点 / 加兄弟 / 删除节点：侧栏三个按钮都在，且真的改树', async () => {
     const { wrapper } = await mountPage();
     await openSidePanel(wrapper);
