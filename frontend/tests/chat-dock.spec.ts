@@ -824,7 +824,7 @@ describe('主题空着时，界面要说清差什么才能点', () => {
     return event;
   }
 
-  it('粘的正文没有标题：按钮灰着，提示说「写一句主题才能生成」', async () => {
+  it('粘的正文没有标题：按钮灰着，悬停才说为什么要写一句主题', async () => {
     stubFetch();
     const wrapper = mountApp();
     const body = '一段要整理的材料正文'.repeat(20);
@@ -837,18 +837,17 @@ describe('主题空着时，界面要说清差什么才能点', () => {
     expect(submit).toBeTruthy();
     expect(submit!.attributes('disabled')).toBeDefined();
 
-    const hint = wrapper.get('[data-test="intent-hint"]');
+    // 版面上**不再有那一行说明**（用户的原话是"把可能出现在这里的说明全部删掉"）：
+    // 原因改挂在灰按钮的 `:title` 上——不悬停的人看到的是一张干净的卡片。
+    expect(wrapper.find('[data-test="intent-hint"]').exists()).toBe(false);
+    const title = submit!.attributes('title') ?? '';
     // 这句是修复前那句反话："不写就用材料标题当中心主题"——照它做，按钮点不下去。
-    expect(hint.text()).not.toContain('不写就用材料标题');
-    expect(hint.text()).toContain('没有标题');
-    expect(hint.text()).toContain('写一句主题');
-    // 灰按钮时提示用警示色，否则 12px 的浅灰读起来像页脚说明。
-    expect(hint.classes()).toContain('is-warn');
-    // 悬停同样给原因，不再是重复一遍按钮名。
-    expect(submit!.attributes('title')).toContain('写一句主题');
+    expect(title).not.toContain('不写就用材料标题');
+    expect(title).toContain('没有标题');
+    expect(title).toContain('写一句主题');
   });
 
-  it('写一句主题之后按钮就可用，提示回到"这次会做什么"', async () => {
+  it('写一句主题之后按钮就可用，版面上仍然没有说明行', async () => {
     stubFetch();
     const wrapper = mountApp();
     paste(wrapper.get('textarea#intent').element, '一段要整理的材料正文'.repeat(20));
@@ -860,7 +859,7 @@ describe('主题空着时，界面要说清差什么才能点', () => {
     const submit = wrapper.findAll('button')
       .find(button => (button.attributes('aria-label') || '') === '生成导图');
     expect(submit!.attributes('disabled')).toBeUndefined();
-    expect(wrapper.get('[data-test="intent-hint"]').classes()).not.toContain('is-warn');
+    expect(wrapper.find('[data-test="intent-hint"]').exists()).toBe(false);
   });
 
   it('材料带可用文件名时确实可以不写主题（这一半照旧成立）', async () => {
@@ -886,7 +885,6 @@ describe('主题空着时，界面要说清差什么才能点', () => {
     const submit = wrapper.findAll('button')
       .find(button => (button.attributes('aria-label') || '') === '生成导图');
     expect(submit!.attributes('disabled')).toBeUndefined();
-    expect(wrapper.get('[data-test="intent-hint"]').text()).toContain('课程大纲');
   });
 });
 
@@ -906,8 +904,10 @@ describe('材料没解析完时，改图也不能提交', () => {
     await wrapper.vm.$nextTick();
 
     // 编辑请求也带 `sources`：正在解析的这一份会被静默漏掉，所以这里必须拦住。
-    expect(wrapper.get(SUBMIT).attributes('disabled')).toBeDefined();
-    expect(wrapper.text()).toContain('来源正在解析');
+    // 版面上没有那行说明了（`intent-hint` 已删），原因挂在灰按钮的 `:title` 上。
+    const submit = wrapper.get(SUBMIT);
+    expect(submit.attributes('disabled')).toBeDefined();
+    expect(submit.attributes('title')).toContain('来源正在解析');
   });
 
   it('解析失败也一样拦住（失败那份同样进不了请求体）', async () => {

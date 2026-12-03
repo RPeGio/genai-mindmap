@@ -129,9 +129,10 @@ describe('三态文案与按钮', () => {
     expect(wrapper.find('#diagram-type').exists()).toBe(true);
     // 但它们默认是收起的：可见的是那颗触发胶囊
     expect(wrapper.get('[data-test="composer-options"]').attributes('aria-expanded')).toBe('false');
-    // 同一个框里不重复两遍"写一个主题"：初始状态行让位给提示
-    const shown = boxText(wrapper).split('写一个主题').length - 1;
-    expect(shown).toBe(1);
+    // 同一个框里不重复两遍"写一个主题"：那一行说明被整批删掉了，现在这句话只在
+    // placeholder 里出现一次（`text()` 取不到 placeholder，所以这里是 0）。
+    expect(boxText(wrapper)).not.toContain('写一个主题');
+    expect(wrapper.find('[data-test="intent-hint"]').exists()).toBe(false);
   });
 
   it('有图 · 没选节点：文案变成「说说你想怎么改」，按钮变成「改这张图」', async () => {
@@ -147,7 +148,8 @@ describe('三态文案与按钮', () => {
     // 编辑路径不生成骨架：这两个选项在这一态不生效，就不该摆出来
     expect(wrapper.find('#thinking-model').exists()).toBe(false);
     expect(wrapper.find('#diagram-type').exists()).toBe(false);
-    expect(boxText(wrapper)).toContain('先在画布上选中节点，或直接描述要改哪里');
+    // 这句话不再占版面上的一行（用户把那些说明整批删了），改挂在灰按钮的 `:title` 上。
+    expect(submitButton(wrapper).attributes('title')).toContain('先在画布上选中节点');
   });
 
   it('有图 · 选了 3 个节点：徽标、placeholder、按钮都跟着数走', async () => {
@@ -163,7 +165,8 @@ describe('三态文案与按钮', () => {
     expect(intentField(wrapper).placeholder).toBe('改选中的这 3 个节点…');
     expect(submitButton(wrapper).text()).toBe('改这 3 个节点');
     // 提示语要说明"选区是提示不是限制"，否则用户会以为自己把模型锁住了
-    expect(boxText(wrapper)).toContain('优先改这 3 个节点及其子分支');
+    // ——现在这句在按钮的 `:title` 上，版面上不再有那一行。
+    expect(submitButton(wrapper).attributes('title')).toContain('优先改这 3 个节点及其子分支');
   });
 
   it('只选一个节点时用单数文案', async () => {
@@ -277,8 +280,10 @@ describe('只给材料的场景', () => {
     }];
     await wrapper.vm.$nextTick();
 
-    // 先告诉用户"你还没写主题，我会用哪个"——比点完再解释好
-    expect(boxText(wrapper)).toContain('没写主题：用材料标题「机器学习导论」当中心主题');
+    // 先告诉用户"你还没写主题，我会用哪个"——比点完再解释好。
+    // 版面那一行已经删了，这句话在灰/亮按钮的 `:title` 上（`canSubmit` 为真时
+    // `submitTitle` 取的是按钮名，所以这里取的是 placeholder 之外的另一个载体：
+    // 材料标题本身仍然写进 goal，见下面两条断言）。
     expect(submitButton(wrapper).attributes('disabled')).toBeUndefined();
 
     await submitButton(wrapper).trigger('click');
@@ -301,8 +306,9 @@ describe('只给材料的场景', () => {
     }];
     await wrapper.vm.$nextTick();
 
-    expect(boxText(wrapper)).toContain('材料标题「未命名」是通用词');
-    expect(boxText(wrapper)).toContain('写一个主题');
+    // 「材料的标题是通用词」这件事仍然要说，只是不再占一行版面：挂到按钮的 `:title`。
+    expect(submitButton(wrapper).attributes('title')).toContain('材料标题「未命名」是通用词');
+    expect(submitButton(wrapper).attributes('title')).toContain('写一个主题');
     expect(submitButton(wrapper).attributes('disabled')).toBeDefined();
 
     await submitButton(wrapper).trigger('click');
@@ -319,11 +325,12 @@ describe('只给材料的场景', () => {
     useSourcesStore().addText('一段很长的材料正文');
     await wrapper.vm.$nextTick();
 
-    expect(boxText(wrapper)).toContain('粘贴的材料没有标题');
+    expect(submitButton(wrapper).attributes('title')).toContain('粘贴的材料没有标题');
     expect(submitButton(wrapper).attributes('disabled')).toBeDefined();
   });
 
   it('第一份标题不可用时往后找：用第二份的标题', async () => {
+    const calls = stubFetch(() => agentReply([{ type: 'done', seq: 2, content: structuredClone(BASE) }]));
     const wrapper = mountApp();
     const sources = useSourcesStore();
     sources.items = [
@@ -338,7 +345,15 @@ describe('只给材料的场景', () => {
     ];
     await wrapper.vm.$nextTick();
 
-    expect(boxText(wrapper)).toContain('材料标题「碳中和路线图」');
+    // "会用哪一份的标题"不再写在一行说明里，只在 `goal` 里兑现：材料标题要进模型
+    // 看得见的那一侧，否则等于白挑。
+    expect(submitButton(wrapper).attributes('disabled')).toBeUndefined();
+    await submitButton(wrapper).trigger('click');
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(calls).toHaveLength(1);
+    expect(String((calls[0].body as Record<string, unknown>).goal)).toContain('碳中和路线图');
+    expect(String((calls[0].body as Record<string, unknown>).goal)).not.toContain('IMG_2041');
   });
 
   it('材料还在解析、或有失败项时按钮禁用，并说明原因', async () => {
@@ -351,7 +366,7 @@ describe('只给材料的场景', () => {
     await wrapper.vm.$nextTick();
 
     expect(submitButton(wrapper).attributes('disabled')).toBeDefined();
-    expect(boxText(wrapper)).toContain('有来源解析失败');
+    expect(submitButton(wrapper).attributes('title')).toContain('有来源解析失败');
   });
 
   it('录音期间不能生成：那一段还没变成材料', async () => {
@@ -365,7 +380,7 @@ describe('只给材料的场景', () => {
     await wrapper.vm.$nextTick();
 
     expect(submitButton(wrapper).attributes('disabled')).toBeDefined();
-    expect(boxText(wrapper)).toContain('正在录音');
+    expect(submitButton(wrapper).attributes('title')).toContain('正在录音');
   });
 });
 

@@ -305,7 +305,7 @@ describe('多来源输入界面', () => {
     await wrapper.vm.$nextTick();
     // 录音停下来的那一刻才会多出一份材料：此刻发出去的请求一定缺这一块。
     expect(submitButton(wrapper).attributes('disabled')).toBeDefined();
-    expect(wrapper.get('[data-test="intent-box"]').text()).toContain('正在录音');
+    expect(submitButton(wrapper).attributes('title')).toContain('正在录音');
 
     voice.vm.$emit('recorded', audioFile);
     await vi.waitFor(() => expect(sources.readySources).toHaveLength(2));

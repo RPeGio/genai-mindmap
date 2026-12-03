@@ -99,15 +99,16 @@ afterEach(() => {
 });
 
 describe('画布右上角的「改这张图」入口', () => {
-  it('没有导图时它先当生成入口用，并说明"写个主题"', async () => {
+  it('没有导图时它先当生成入口用，灰按钮的悬停说明"写个主题"', async () => {
     const calls = stubFetch(() => agentReply([{ type: 'done', seq: 2 }]));
     const wrapper = mountApp();
     const input = wrapper.find(EDIT_INPUT);
     expect(input.exists()).toBe(true);
     // 合并之后这个框不再对"没图"禁用：没图时它自己就是生成入口
     expect((input.element as HTMLTextAreaElement).disabled).toBe(false);
-    expect(wrapper.get('[data-test="intent-box"]').text())
-      .toContain('写一个主题，或者添加材料');
+    // 那行说明已被删掉；"为什么点不动"挂在灰按钮的 `:title` 上。
+    expect(wrapper.get(SUBMIT).attributes('title')).toContain('写一个主题');
+    expect(wrapper.find('[data-test="intent-hint"]').exists()).toBe(false);
     // 空着点不动，也就不该发请求
     await wrapper.get(SUBMIT).trigger('click');
     await new Promise(resolve => setTimeout(resolve, 0));
@@ -322,15 +323,18 @@ describe('「改这张图」认选区', () => {
       .toBe('改选中的这 3 个节点…');
     expect(wrapper.get(SUBMIT).text()).toBe('改这 3 个节点');
     // 提示语要说明"选区是提示不是限制"，否则用户会以为自己把模型锁住了
-    expect(wrapper.text()).toContain('优先改这 3 个节点及其子分支');
+    // ——现在这句在按钮的 `:title` 上，版面上不再有那一行。
+    expect(wrapper.get(SUBMIT).attributes('title')).toContain('优先改这 3 个节点及其子分支');
   });
 
-  it('没选中时提示语是"先在画布上选中节点，或直接描述要改哪里"', async () => {
+  it('没选中时那句"先在画布上选中节点"挂在按钮的悬停说明上', async () => {
     const wrapper = mountApp();
     useMindMapStore().preview(structuredClone(BASE), 'right');
     await wrapper.vm.$nextTick();
 
-    expect(wrapper.text()).toContain('先在画布上选中节点，或直接描述要改哪里');
+    expect(wrapper.get(SUBMIT).attributes('title'))
+      .toContain('先在画布上选中节点，或直接描述要改哪里');
+    expect(wrapper.find('[data-test="intent-hint"]').exists()).toBe(false);
   });
 
   it('不回归：选了三个节点时，expand 仍然只发主选区那一个 id', async () => {

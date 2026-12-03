@@ -44,7 +44,7 @@ const chat = useChatStore();
 const structure = useStructureStore();
 const settingsStore = useSettingsStore();
 
-const emit = defineEmits<{ detail: []; submit: [goal: string] }>();
+const emit = defineEmits<{ detail: []; submit: [goal: string]; lift: [px: number] }>();
 
 /**
  * 摆放方式。默认 `dock`：贴视口底部、`absolute`（工作页）。
@@ -167,56 +167,13 @@ const materialLongEnough = computed(
  * 这个开关**这一次**真的会起作用：新建、且材料不够长。
  *
  * 只用来算 `prefs_applied`（写了偏好却没走这条路，不能记成"上次生效"）。
- * **不再拿它决定按钮可不可点**：开关写的是偏好，此刻点了也是给以后用的；
- * 而"这一次不生效"由旁边那行提示说明（见 `externalSearchState`）。早先把它
+ * **不拿它决定按钮可不可点**：开关写的是偏好，此刻点了也是给以后用的。早先把它
  * 绑成 `:disabled`，于是改图或带材料时那颗胶囊是死的——用户的原话是"智能
  * 搜索点击后无法启用"，它看起来就是坏了。
  */
 const externalSearchApplies = computed(
   () => intentState.value === 'create' && !materialLongEnough.value,
 );
-
-/**
- * 联网检索这一次会怎么走：**判据与文案都只有这一份**。
- *
- * 这件事原先在两处各写一遍——勾选框旁的提示，与提交行下面那句"没传材料，会先去
- * 外部搜资料"。开关关掉之后，前者说"不会联网"、后者仍然说"会去搜"，两行同时挂在
- * 一个面板上互相打脸，而后端（`tools.external_knowledge_off_reason`）只认开关：
- * 错的是后者。
- *
- * 所以判据只留这里：三态（关闭 / 材料太短 / 材料充足）外加"这次是改图"那一态，
- * 两个渲染点都读同一句 `line`。
- */
-type SearchState = {
-  kind: 'edit' | 'off' | 'short' | 'enough';
-  line: string;
-};
-
-const externalSearchState = computed<SearchState>(() => {
-  if (intentState.value !== 'create') {
-    // 改图这条路**一个字都不说**。
-    //
-    // 原来这里写的是「这次是改图，不走联网检索」——一句解释"你没做什么"。磁盘上传、
-    // 格式支持、外链失效、分辨率上限，这类"你不问我也会讲"的说明在整个面板里有
-    // 二十来处，用户的原话是"过度解释"。而这一句是其中最没信息量的：一个人在改图，
-    // 他不会去想联网检索这件事，除非有人先提起。
-    //
-    // 但字段不能省：`line` 是 `string`，调用方又把它拼进提交行的提示里，缺一句就
-    // 会拼出一个 `undefined`。给空串，两处渲染各自让空串消失。
-    return { kind: 'edit', line: '' };
-  }
-  if (materialLongEnough.value) {
-    // 这一态排在开关之前：材料够长时开关本来就不起作用，说"已关闭"会让人
-    // 以为关掉它是这次不联网的原因。
-    return { kind: 'enough', line: '这次带材料，不走联网检索' };
-  }
-  if (!prefs.externalSearchEnabled) {
-    return { kind: 'off', line: '已关闭：节点上不会有引用' };
-  }
-  return { kind: 'short', line: '会先联网搜一轮，资料会变成能点回原文的引用（约 4 秒）' };
-});
-
-const externalSearchHint = computed(() => externalSearchState.value.line);
 
 /**
  * 勾选即落库。写失败时把勾**拨回去**：`:checked` 绑的是 store，而 store 没变就等于
@@ -323,39 +280,33 @@ const selectionLabel = computed(
   () => (selectionCount.value > 0 ? `已选 ${selectionCount.value} 个节点` : ''),
 );
 
+/**
+ * 按钮灰着时**悬停**给出的原因（`submitTitle`）。
+ *
+ * 它以前同时还是版面上的一整行说明：空闲时说"写一个主题，或者添加材料。"、说
+ * "会带上这里附的材料一起生成。会先联网搜一轮，资料会变成能点回原文的引用（约
+ * 4 秒）"。用户对那一行的原话是"把可能出现在这里的说明全部删掉"——提交按钮、
+ * 主题框的占位符、材料芯片已经把这一屏要说的说完了，剩下的都是复述。
+ *
+ * 留在 `:title` 里是因为**灰按钮需要一句"为什么"**，而 tooltip 不出现在版面上：
+ * 不悬停的人看到的是一张干净的卡片，悬停的人得到原因。
+ */
 const intentHint = computed(() => {
   if (runBlocked.value) {
     return store.agentRunning ? '正在跑，等这一次结束。' : '正在生成，等这一次跑完再改。';
   }
-  // 材料那道闸门对**改图**同样成立（见 `canSubmit`）。原因必须写在同一条提示里：
-  // 否则改图时按钮灰着、下面这句还在说"先在画布上选中节点"，用户找不到为什么。
+  // 材料那道闸门对**改图**同样成立（见 `canSubmit`）：灰按钮的 tooltip 必须说原因，
+  // 否则改图时鼠标停上去得到的还是按钮名。
   if (sources.recording) return '正在录音：先松开「按住说话」，再提交。';
   if (materialProblem.value) return materialProblem.value;
   if (pastedMaterial.value && !typed.value) {
     // **粘贴进来的正文没有文件名**，`materialTitle` 从它身上抽不出主题，所以
     // 「不写主题」这条路在这一支上走不通——后端 `AgentRunRequest.goal` 是
     // `min_length=1`，空 goal 会在开流之前被 422 拒掉。
-    //
-    // 原先这句写的是"不写就用材料标题当中心主题"，与它下面那个灰按钮正好相反：
-    // 用户照着做，点不下去（验收记录 §四.1 的现场）。同样是"没写主题"，传文件的
-    // 那一支（下面那句「没写主题：用材料标题「…」当中心主题」）才是真的可以不写。
     return '正文已经当材料了，但它没有标题：写一句主题才能生成（比如「会议纪要」）。';
   }
   if (intentState.value === 'create') {
-    if (typed.value) {
-      // 「会不会联网」与勾选框旁那句读的是**同一份判据**（`externalSearchState`）。
-      // 这里曾自己写了一句"没传材料，会先去外部搜资料"，开关关掉之后它还在说会搜，
-      // 与旁边那行正好相反；两份文案各自演化过一次就足够了。
-      //
-      // `externalSearchHint` 现在可能是空串（材料够长 / 改图那几档不再解释），拼之前
-      // 得自己判断：拼成 `会带上这里附的材料一起生成。` 是完整的，`会带上这里附的材料
-      // 一起生成。undefined` 与后跟一个悬空句号都不是。
-      const tail = externalSearchHint.value;
-      if (sources.items.length) {
-        return tail ? `会带上这里附的材料一起生成。${tail}` : '会带上这里附的材料一起生成。';
-      }
-      return tail || '直接开写。';
-    }
+    if (typed.value) return '生成导图';
     if (materialTopicChoice.value.topic) {
       return `没写主题：用材料标题「${materialTopicChoice.value.topic}」当中心主题。`;
     }
@@ -363,17 +314,12 @@ const intentHint = computed(() => {
       ? `${materialTopicChoice.value.reason}——写一个主题，或者换一份标题像样的材料。`
       : '写一个主题，或者添加材料。';
   }
-  if (intentState.value === 'edit-all') {
-    // 只留"怎么开始"这一句。原来后面还挂着"（按住 Ctrl 点节点可以多选）"，与上面
-    // 那个多选提示重复，凑成一条要读完的说明。
-    return '先在画布上选中节点，或直接描述要改哪里。';
-  }
-  // 「别处要动也能动，清单里会标出来」是**机制解释**，不是用户此刻要知道的事：
-  // 提示行只回答"这一次会先动谁"。
+  if (intentState.value === 'edit-all') return '先在画布上选中节点，或直接描述要改哪里。';
   return selectionCount.value === 1
     ? '优先改这个节点及其子分支。'
     : `优先改这 ${selectionCount.value} 个节点及其子分支。`;
 });
+
 
 /**
  * 悬停提示：**能用就说这次会做什么，不能用就说差什么才能点。**
@@ -383,15 +329,6 @@ const intentHint = computed(() => {
  * 按钮灰着，用户找不出缺哪一样（手册还写着"主题可以不写"）。
  */
 const submitTitle = computed(() => (canSubmit.value ? intentButton.value : intentHint.value));
-
-/**
- * 提示行该不该用警示色。
- *
- * 原来是"只有材料那道闸门算警示"。可是**主题/材料标题不够**同样让按钮灰着——那时
- * 提示行用的是 `text-slate-400`，11px、灰色，读起来像页脚说明，用户不会把"按钮灰了"
- * 与它联系起来。
- */
-const intentHintWarn = computed(() => !!materialProblem.value || (!canSubmit.value && !runBlocked.value));
 
 /** 状态行只在"有一件事要讲"时出现。 */
 const showStatus = computed(() => store.status !== INITIAL_STATUS);
@@ -1130,7 +1067,43 @@ async function onPickMaterials(event: Event): Promise<void> {
   await sources.addFiles(selected);
 }
 
+/**
+ * 卡片实际占多高，报给页面：右下角那条缩放（`.app-zoom`）就贴在画布右下角，
+ * 而这张卡片是**底对齐、往上长**的（材料行、状态行、选项浮层都会让它变高）。
+ * 坞原来只上报了水平让位（`--composer-shift`，给右抽屉），垂直方向没人管，
+ * 窄屏上卡片一长就把 `[- 86% +]` 整块盖住——用户截图里只露出来一小截。
+ *
+ * 报的是**卡片高度 + 它下沿到画布底的间距**（`pb-4` = 16px），因为缩放条是
+ * `bottom: 8px` 定位的，要抬到卡片上沿之外得知道这两个数之和。
+ *
+ * `inline`（欢迎页）不报：那一屏的坞在文档流里、不在画布上压着，画布也不存在。
+ */
+const card = ref<HTMLElement | null>(null);
+const cardHeight = ref(0);
+let cardObserver: ResizeObserver | null = null;
+
+function measureCard(): void {
+  const el = card.value;
+  if (!el) return;
+  // `offsetHeight` 而不是 `getBoundingClientRect().height`：后者含 `translate-y-2`
+  // 的位移（淡出那 300ms 里会虚高 8px），这里要的是布局高度。
+  cardHeight.value = el.offsetHeight;
+}
+
+watch(
+  [cardHeight, faded, () => props.inline],
+  () => {
+    // 淡出之后卡片`opacity-0 pointer-events-none`，虽然还占着布局，但**看不见**——
+    // 这时候不该再让缩放条为它让位，否则右下角会一直空着一块。
+    const visible = !props.inline && !faded.value;
+    emit('lift', visible ? cardHeight.value + 16 : 0);
+  },
+  { immediate: true },
+);
+
 onBeforeUnmount(() => {
+  cardObserver?.disconnect();
+  cardObserver = null;
   stopElapsed();
   clearDismiss();
   document.removeEventListener('pointerdown', onDocumentPointerDown);
@@ -1162,6 +1135,14 @@ onMounted(() => {
   // 他打开面板才生效。同一个旋钮在刷新前后显示两个状态，是比多一次请求更糟的事。
   // 用 `loaded` 守住：欢迎页与工作页各挂一个 `ChatDock`，不该拉两次。
   if (!settingsStore.loaded && !settingsStore.loading) void settingsStore.load();
+  // 卡片高度变化（材料行出现、状态行展开、窄屏换行）都要重报一次，否则右下角
+  // 那条缩放会停在上一轮的让位上。`ResizeObserver` 在 jsdom 里没有，所以先判存在
+  // ——量不到高度就退化成"不抬"，界面上少一次让位，不是错误。
+  if (card.value && typeof ResizeObserver !== 'undefined') {
+    measureCard();
+    cardObserver = new ResizeObserver(measureCard);
+    cardObserver.observe(card.value);
+  }
 });
 
 defineExpose({
@@ -1196,6 +1177,7 @@ defineExpose({
         + (chat.open ? ' min-[900px]:pr-[calc(1rem+var(--side-panel-width)+var(--side-panel-gap))]' : '')"
   >
     <div
+      ref="card"
       data-test="chat-dock"
       :data-faded="faded ? 'true' : 'false'"
       class="pointer-events-auto w-full max-w-[760px] transition-all duration-300"
@@ -1453,22 +1435,25 @@ defineExpose({
           </div>
 
           <!--
-            提示行：空闲时说"这一次会发生什么"，运行中同一行就地变成进度。
-            位置固定在按钮行之上——换行不换位置，按钮就不会跳。
+            进度行：**只在运行中出现**，空闲时整块不渲染。
 
-            **这一行里不放按钮**：`[data-test="intent-box"] button` 取文档顺序第一个当
-            提交按钮，而这一行排在按钮行之前。运行中的"停止"就是提交按钮自己换的那副
-            样子（`.composer-submit.is-running`），不在这里另起一颗。
+            它以前是"空闲说这次会发生什么 / 运行中就地变成进度"的双面行，用户对这一面
+            的原话是"把可能出现在这里的说明全部删掉"。删掉之后空闲态不再有一行复述，
+            原因改挂在提交按钮的 `:title` 上（见 `intentHint`）——灰按钮仍能回答"为什么"，
+            但它不再占版面。
+
+            位置固定在按钮行之上：换行不换位置，按钮就不会跳。**这一行里不放按钮**：
+            `[data-test="intent-box"] button` 取文档顺序第一个当提交按钮，而这一行排在
+            按钮行之前。运行中的"停止"就是提交按钮自己换的那副样子
+            （`.composer-submit.is-running`），不在这里另起一颗。
           -->
           <p
-            v-if="!props.minimal"
-            :data-test="running ? 'run-status' : 'intent-hint'"
+            v-if="running && !props.minimal"
+            data-test="run-status"
             class="composer-hint"
-            :class="intentHintWarn ? 'is-warn' : ''"
             aria-live="polite"
           >
-            <span v-if="running" data-test="run-status-text">{{ statusText }}</span>
-            <template v-else>{{ intentHint }}</template>
+            <span data-test="run-status-text">{{ statusText }}</span>
           </p>
 
           <!-- 按钮行。视觉顺序靠 `order`，DOM 顺序靠"提交在最前"——后者是测试契约。 -->
@@ -1513,15 +1498,16 @@ defineExpose({
               </button>
               <!--
                 「智能搜索」：这颗开关写的是**偏好**，不是这一次生不生效。所以它只有
-                "正在跑"和"偏好正在存"两种情形下不可点。
+                "正在跑"、"偏好正在存"、"图已经在了（再搜也没有地方放引用）"三种情形下
+                不可点。
 
                 早先 `:disabled` 绑了 `externalSearchApplies`，于是带材料或改图时这颗
                 胶囊是死的——用户点它没反应、绿框也不出现，读起来就是"智能搜索无法启用"。
+                反过来，生成完之后它又一直亮着可点：那时整张图已经落地，再开一次也
+                不会有任何一次外网往返，那颗亮着的胶囊是空的。
 
-                `title` 不再挂 `externalSearchHint`：那一档常常是空串（改图、材料够长），
-                而 `title=""` 在浏览器里等于"这一颗没有 tooltip"，鼠标悬上去什么也没有，
-                看起来像半坏。开关自己的意思一直都成立，就用这一句；"这一次生不生效"
-                由旁边那行在需要时补。
+                `title` 只写开关自己的意思。原来它挂过一整句"会先联网搜一轮，资料会变成
+                能点回原文的引用（约 4 秒）"——那是版面说明，被用户划掉的那一类。
               -->
               <label
                 class="composer-pill"
@@ -1532,7 +1518,7 @@ defineExpose({
                   type="checkbox"
                   class="sr-only"
                   :checked="prefs.externalSearchEnabled"
-                  :disabled="runBlocked || prefs.saving === EXTERNAL_SEARCH_PREF_KEY"
+                  :disabled="runBlocked || intentState !== 'create' || prefs.saving === EXTERNAL_SEARCH_PREF_KEY"
                   data-test="external-search"
                   @change="toggleExternalSearch(($event.target as HTMLInputElement).checked, $event)"
                 />
@@ -1590,15 +1576,6 @@ defineExpose({
                 <span class="pill-lbl">{{ structure.busy ? '检查中…' : structureAlert > 0 ? `检查与建议 · ${structureAlert}` : '检查与建议' }}</span>
               </button>
             </div>
-            <!-- `v-if` 在空串上：那几档「不必解释」的路径给的是空串，留一个空 `<p>`
-                 会让按钮行下方一直占着一行字高，也留一个空的数据测点。 -->
-            <p
-              v-if="!props.minimal && externalSearchHint"
-              class="composer-inline-hint"
-              data-test="external-search-hint"
-            >
-              {{ externalSearchHint }}
-            </p>
             <button
               type="button"
               data-test="attach"
