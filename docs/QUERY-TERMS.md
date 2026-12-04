@@ -253,9 +253,11 @@ e.search_external(e.plan_terms("蒲公英的种子是如何传播的"), directio
 | 2 | `goal` > `INPUT_EXTRACT_MAX_SOURCE_CHARS`（2,000 字） | `topic`（**不截断**） | 检索词剥完还要截到 `QUERY_MAX_CHARS=50`；3,000 字文本的前 50 字由"谁先出现"决定。与 `_extract_source` 的"截断"那一档**刻意不同**：提取要的是"他说了什么"，前 2,000 字够；检索要的是"这件事叫什么"，只能由压缩产物代表 |
 | 3 | `topic` 比 `goal` 长 | `topic` | 与 `_extract_source` 同一判据（取更长的那一个）：用户只打了「AI」而模型补成「AI 学习路线」时，拿更短的那句检索是退步 |
 
-满足条件的四条之外才是 `goal`。**两条检索（外部 + 库）共用这一个字符串**——`_intake`
-里外部检索与 `_library_supplement` 拿的是同一个 `query_text`，一个用原话、一个用名词短语
-的话，材料入口这一步自己就先分叉了。
+满足条件的四条之外才是 `goal`。**三条检索（外部检索、库检索、分片那条路的整树兜底）
+共用这一个字符串**——`_intake` 里外部检索与 `_library_supplement` 拿的是同一个
+`query_text`；`_generate_deep` 的 `_retrieve_whole` 拿的是同一份 `retrieval_text`（它
+自己的 docstring 写着"多拼几个词只有好处"，要的正是召回，而原话比名词短语更接近用户问的
+那件事）。一个用原话、一个用名词短语的话，**同一次生成里两种检索打的就是两件事**。
 
 ### 7.2 A/B/C 三组读数（本机 deepseek-chat，真检索）
 
@@ -355,9 +357,13 @@ t._retrieval_topic("蒲公英种子的传播方式", ctx)   # 开关关着 → N
 
 | 判据 | 数 | 本次之后 |
 |---|---|---|
-| **A：`topic` 被传进"需要理解那句话在问什么"的函数** | **2** | **两处都改了**（外部检索 query、库检索 query，同一个 `_intake` 里的两条路） |
-| B：再加"需要关键词却拿到一个整句 / 名词短语" | 3 | 新增 1 处未改：`_library_supplement` 内部**仍不剥词**（§5 第 1 条） |
-| C：所有额外消费 `topic` 的位置（`_generate` 内的 9 处） | 9 | 7 处**形状正确、不该改**：`_plan_ask` / 结构 / `_slice_structure` / `_fill_details` / `_run_self_check` / `_fill_branch_digests` 的 `主题：` 行，以及 4 条面向用户的说明句 |
+| **A：`topic` 被传进"需要理解那句话在问什么"的检索 query** | **4** | **全部改了**：`_intake` 里的两条（外部检索 + 库检索，同一个 `query_text`），以及 `_generate_deep` 的两条（整树兜底的 `_retrieve_whole`、上报用的 `retrieval_queries`） |
+| B：再加"需要关键词却拿到一个整句 / 名词短语" | 5 | 新增 1 处未改：`_library_supplement` 内部**仍不剥词**（§5 第 1 条） |
+| C：所有把 `topic` 传出去的位置（`_generate` 里 10 处 + `_generate_deep` 里 13 处） | 23 | 其余 19 处**形状正确、不该改**：`主题：` / `整体主题：` 行的 5 次拼装、`_plan_ask` / `_slice_structure` / `_fill_details` / `_run_self_check` / `_fill_branch_digests` 五个消费者、`root_label = clip_label(args.topic)`，以及 8 条面向用户的说明句（"这张图只基于主题「X」生成"）。它们要的就是一个短中心词 |
+
+A 档那四条为什么一开始只数出两条：第一版是用 `ast` 扫 `_generate` 函数体里 `Name(id="topic")`
+的行号，而 `_generate_deep` 用的是 `args.topic`（`Attribute`，不是 `Name`），扫描器对它返回
+0——**一个静默漏掉的分支**。判据改对了（两种形状都收）才看见那两条。
 
 复算（`_generate` / `_generate_deep` / `_intake` 函数体内 `topic` 的每一个使用点）：
 
@@ -368,9 +374,16 @@ tree = ast.parse(src)
 for node in tree.body:
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in (
             "_generate", "_generate_deep", "_intake"):
-        hits = sorted({n.lineno for n in ast.walk(node)
-                       if isinstance(n, ast.Name) and n.id == "topic"})
-        print(node.name, len(hits), hits)
+        hits: set[int] = set()
+        for sub in ast.walk(node):
+            # 两种形状都要收：`_generate` 是 `topic`（`Name`），`_generate_deep` 是
+            # `args.topic`（`Attribute`）。只收前者时 `_generate_deep` 报 0，而那 0 是
+            # 假的——本轮第一版就是这么漏掉那两处检索 query 的。
+            if isinstance(sub, ast.Name) and sub.id == "topic":
+                hits.add(sub.lineno)
+            elif isinstance(sub, ast.Attribute) and sub.attr == "topic":
+                hits.add(sub.lineno)
+        print(node.name, len(hits), sorted(hits))
 ```
 
 A 档为什么只有 2：其余 7 处拿 `topic` 是**设计**——`主题：` 那一行必须短（它的长度直接
