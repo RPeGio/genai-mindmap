@@ -193,9 +193,9 @@ checkout 上文件 mtime 是 checkout 那一刻，"产物比补丁新"会永远�
 
 ### 9. 跨支重复 label 17 处
 
-- **状态**：已做
-- **probe**：`cross_reference_wired`
-- **判据**：三条一起看，**都不再是"=0"**（理由见 `docs/CROSS-BRANCH-DUPLICATES.md` §五：
+- **状态**：不做
+- **probe**：`none`
+- **判据**：历史读数（关系线撤掉之前量的）。2026-12 用户裁定去掉画布上那些带「依据」的虚线之后，`_generate` 里收 `relations` 的那一支整段撤掉、三份规则都改成「不要输出 relations」，所以这一条**退成不做**——原来那个探针读出的「事实为假」是当前意图，不是代码被翻回去。仍然有效的部分别一起删：跨支重复的**检出**还在（`optimization/cross_branch.py::cross_branch_duplicates` 与 `optimization/service.py::CROSS_BRANCH_UNLINKED`），下面第 3、5 两条照旧成立；只有第 4 条那类「没有 relations 指认」的判读失去了手段。以下三条是当年量的读数：三条一起看，**都不再是"=0"**（理由见 `docs/CROSS-BRANCH-DUPLICATES.md` §五：
   17 处里 8 处 amber 删了会丢信息、3 处 grey 是误报）：
   1. **三档可复算**：`python scripts/measure_cross_branch_duplicates.py --triage` 出
      `red 6 / amber 8 / grey 3`（旧树），且 `python scripts/_structure_audit.py` 的 D 只数
@@ -203,8 +203,11 @@ checkout 上文件 mtime 是 checkout 那一刻，"产物比补丁新"会永远�
      用例 `backend/tests/test_cross_branch_triage.py`（6 条）钉住三档与"同链不报、跨支仍报"。
   2. **每棵 red ≤1**：旧树 20 棵合计 red 6（全在 S02），重跑三次 S02 全为 **0**。
   3. **amber 有出口**：`agent/tools.py::CROSS_REFERENCE_RULES` 在**非 graph_mode 的结构
+  3. **amber 有出口**：`agent/tools.py::CROSS_REFERENCE_RULES` 在**非 graph_mode 的结构
      那一段**（system 末尾，紧挨输出形状）追加，上限 `CROSS_REFERENCE_MAX = 10`；真实生成时
-     `relations` 非空。**这个上限是量出来的，不是"画布口径"**——S02 两臂各 5 次
+     `relations` 非空。**这一半已撤**（2026-12 用户裁定去掉画布上那些带「依据」的虚线）：
+     规则改成「不要输出 relations」，`relations` 恒为空，`CROSS_REFERENCE_MAX` 只剩
+     测量脚本与历史用例在引用。下面是当年量的读数。**这个上限是量出来的，不是"画布口径"**——S02 两臂各 5 次
      （`scripts/measure_cross_reference_quota.py`）：上限 8 时模型 **5/5 次写满 8**、
      `relation_drops.limited` 全 0；上限 16 时写 9（4/5 次）。所以 8 会截掉 1–2 条，改成 10
      （实测上界 + 1 条余量；12 / 16 没有依据，从没有一次写到 11 以上）。改完 5 次读到
