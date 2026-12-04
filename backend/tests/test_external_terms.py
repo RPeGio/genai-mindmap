@@ -5,19 +5,25 @@
 教育话语传播 / 反僵尸与意识定义。根节点是对的（主题直接写进了 prompt），材料是
 错的，而树跟着材料长。
 
-这一组用例钉三件事：
+这一组用例钉四件事：
 
   1. **剥得出**：三个真实问句各剥成什么（逐字断言，因为它们就是验收读数）；
   2. **不该动的别动**：`垃圾分类` / `对比BM25和向量检索` 这类输入本来就是查询词，
      剥它们只有风险——`对比BM25和向量检索` 第一版被剥成 `对比 BM25 向量检索`
      （`和` 被当成虚词删了），那条回归从此钉在这里；
-  3. **闸会说话**：一致性闸丢了几份必须是一个能被报出来的数。
+  3. **闸会说话**：一致性闸丢了几份必须是一个能被报出来的数；
+  4. **检索打哪段文本**（`tools._retrieval_topic`）：剥词只在"输入是一句话"时有用，
+     而 `INPUT_EXTRACT` 打开之后主题是一个**名词短语**——对它剥词一个字都不动
+     （第 5 节）。所以检索那一路必须自己去找原话，否则 `plan_terms` 等于没装。
 """
 
 from __future__ import annotations
 
+import types
+
 import pytest
 
+from app.agent import tools as tools_module
 from app.knowledge import external
 
 
@@ -211,3 +217,78 @@ def test_select_hits_applies_the_gate_before_picking():
     # 保底 `CONSISTENCY_MIN_KEEP` 条：一条真证据 + 两条最不离题的噪声。
     assert len(picked) == external.CONSISTENCY_MIN_KEEP
     assert picked[0].title == "蒲公英的传播"
+
+
+# ---------------------------------------------- 5 检索的输入源：原话优先（不是 topic）
+
+def _ctx(goal: str) -> object:
+    """`_retrieval_topic` 只读 `ctx.request.goal`（鸭子类型足够，与 `_extract_source`
+    那组用例同一个替身写法：真请求的 pydantic 上限会挡住"超长"那一档）。"""
+    return types.SimpleNamespace(request=types.SimpleNamespace(goal=goal))
+
+
+#: 线上那一轮的两份文本：原句是**问句**（有骨架可剥），提取后是**名词短语**（没有）。
+RAW_QUESTION = "蒲公英的种子是如何传播的"
+COMPRESSED_TOPIC = "蒲公英种子的传播方式"
+
+
+def test_the_compressed_topic_has_nothing_to_strip_and_the_question_has():
+    """这条是这次改动的**因果**，不是形状：同一件事的两种投影，一个能剥一个不能。
+
+    上面第 1 节的断言只说明"问句能剥成三个词"；这里说明"名词短语剥不动"——两句话
+    合起来才是缺陷：剥词层装好了，但拿到它手里的是那个剥不动的形状。
+    """
+    assert external.plan_terms(COMPRESSED_TOPIC) == COMPRESSED_TOPIC  # 一个字都没动
+    assert external.plan_terms(RAW_QUESTION) == "蒲公英 种子 传播"
+
+
+def test_retrieval_takes_the_question_when_extract_is_on(monkeypatch):
+    """开关开着：检索打原话（于是上面那三个词真的被剥出来了）。"""
+    monkeypatch.setenv("MINDMAP_INPUT_EXTRACT", "1")
+    assert tools_module._retrieval_topic(COMPRESSED_TOPIC, _ctx(RAW_QUESTION)) \
+        == RAW_QUESTION
+
+
+def test_retrieval_is_byte_identical_when_extract_is_off(monkeypatch):
+    """开关关着：返回 None = 调用方仍用 topic。**这条是"关掉即逐字节不变"的那颗钉子**。"""
+    monkeypatch.delenv("MINDMAP_INPUT_EXTRACT", raising=False)
+    assert tools_module._retrieval_topic(COMPRESSED_TOPIC, _ctx(RAW_QUESTION)) is None
+    # 关着时主题本来就是原话（`_read_input` 原样返回），换与不换是同一串——上面那条
+    # 返回 None 保证连一行日志都不多打。
+    assert tools_module._retrieval_topic(RAW_QUESTION, _ctx(RAW_QUESTION)) is None
+
+
+@pytest.mark.parametrize("goal", ["", "   ", "\n\t "])
+def test_blank_goal_falls_back_to_the_topic(goal, monkeypatch):
+    monkeypatch.setenv("MINDMAP_INPUT_EXTRACT", "1")
+    assert tools_module._retrieval_topic(COMPRESSED_TOPIC, _ctx(goal)) is None
+
+
+def test_identical_text_is_not_a_second_source(monkeypatch):
+    monkeypatch.setenv("MINDMAP_INPUT_EXTRACT", "1")
+    assert tools_module._retrieval_topic(RAW_QUESTION, _ctx(RAW_QUESTION)) is None
+
+
+def test_topic_wins_when_it_is_richer(monkeypatch):
+    """`goal` 只打了「AI」、模型补成「AI 学习路线与阶段划分」→ 用 topic。
+
+    与 `_extract_source` 同一条判据（取更长的那一个）：拿更短的那句去检索是退步。
+    """
+    monkeypatch.setenv("MINDMAP_INPUT_EXTRACT", "1")
+    assert tools_module._retrieval_topic("AI 学习路线与阶段划分", _ctx("AI")) is None
+
+
+def test_over_long_goal_falls_back_to_the_topic_instead_of_being_truncated(monkeypatch):
+    """超长（贴了一整篇文章）→ 用 topic，**不截断**。
+
+    与 `_extract_source` 那一档刻意不同：检索词剥完还要截到 `QUERY_MAX_CHARS=50`，
+    一篇 3,000 字文本的前 50 字由"谁先出现"决定，不代表它的主题；而 topic 是模型对
+    全文的压缩。这一档现实里撞不到（真贴长文时材料入口已有材料，检索不发），留着
+    是为了撞到时行为是**定的**。
+    """
+    monkeypatch.setenv("MINDMAP_INPUT_EXTRACT", "1")
+    long_goal = "长" * (tools_module.INPUT_EXTRACT_MAX_SOURCE_CHARS + 50)
+    assert tools_module._retrieval_topic(COMPRESSED_TOPIC, _ctx(long_goal)) is None
+    # 边界内仍然换：上限是"超过"，不是"达到"。
+    at_limit = "长" * tools_module.INPUT_EXTRACT_MAX_SOURCE_CHARS
+    assert tools_module._retrieval_topic(COMPRESSED_TOPIC, _ctx(at_limit)) == at_limit

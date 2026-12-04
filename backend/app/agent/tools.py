@@ -7412,9 +7412,16 @@ class _Intake:
     ingested: dict[str, Any] | None = None
     graph_ingest_skip: tuple[str, ...] = ()
     library: _LibrarySupplement | None = None
+    # 这一次检索的 query 是从哪段文本剥出来的（`_retrieval_topic`）。默认值 `topic` /
+    # 空串 = **没有第二个输入源**，也就是加这条路径之前的样子：query 就是主题。
+    retrieval_from: str = "topic"
+    retrieval_query: str = ""
+    retrieval_chars: int = 0
 
 
-async def _intake(topic: str, ctx: RunContext) -> _Intake:
+async def _intake(
+    topic: str, ctx: RunContext, *, retrieval_topic: str | None = None,
+) -> _Intake:
     """材料入口三段：只喂有正文的来源、短材料退化、没有材料时先做外部检索。
 
     这三段原来长在 `_generate` 里，整树生成删掉之后搬进 `_generate_deep`；现在
@@ -7445,6 +7452,17 @@ async def _intake(topic: str, ctx: RunContext) -> _Intake:
     ——库命中不改 `sources`、也不改 `full_text_chars`（理由见 `_Intake` 的
     docstring），所以这一步对那两行**一个字节都不改**。开关关着时它是一次布尔
     判断、零查询、零网络。
+
+    **检索的输入源可以不是 `topic`**（`retrieval_topic`，`_retrieval_topic` 算）：
+    两条检索（外部 + 库）用的都是同一个字符串，而 `topic` 可能已经被 `_read_input`
+    压成一个名词短语——那个形状**没有可剥的东西**，整串丢给检索会撞上其中一个泛词
+    （实测：「蒲公英种子的传播方式」→ 混进两篇讲"知识传播"的论文）。所以调用方
+    可以把**原话**传进来只替换检索那一路；`topic` 仍然是 `主题：` 那一行与根节点。
+    None = 没有第二个来源（开关关着 / 没有比主题更长的原话），那时两个 query 与
+    改动之前逐字节相同。
+
+    **两条 query 必须同一份文本**：外部检索与库检索是"同一件事的两个语料"，一个
+    用原话、一个用名词短语的话，材料入口这一步自己就先分叉了。
     """
     picked = [source for source in _pick_sources(ctx, []) if (source.text or "").strip()]
     material_chars = sum(len((source.text or "").strip()) for source in picked)
@@ -7458,12 +7476,18 @@ async def _intake(topic: str, ctx: RunContext) -> _Intake:
         ).format(chars=material_chars,
                  hint=" ".join((source.text or "").strip() for source in short_material))
     external: _ExternalFetch | None = None
+    # 检索两路（外部 / 库）共用的文本与它的来路。`retrieval_topic` 为 None 时就是
+    # `topic`——那种情况下下面每一行的行为与加这条路径之前逐字节相同。
+    query_text = topic if retrieval_topic is None else retrieval_topic
+    retrieval_from = "topic" if retrieval_topic is None else "goal"
+    query = ""
     if not sources and external_knowledge_enabled():
         # 检索期间界面上什么都不动，看起来像卡死（实测中位 4.3 秒、最坏 20 秒）。
         # 一帧"开始"、一帧"结束"，结束帧**一定带 count**（包括 0）：前端靠
         # "有没有这个字段"区分开始与结束，`0` 与"还没结束"必须分得开。
         await _emit_stage(ctx, EXTERNAL_SEARCH_STAGE, "正在检索外部资料…")
-        external = await _external_sources(_external_query(topic, short_material), ctx)
+        query = _external_query(query_text, short_material)
+        external = await _external_sources(query, ctx)
         await _emit_stage(
             ctx, EXTERNAL_SEARCH_STAGE, _external_stage_text(external),
             count=len(external.sources),
@@ -7480,9 +7504,20 @@ async def _intake(topic: str, ctx: RunContext) -> _Intake:
     # `material_chars`：三源优先级里库是**第二**顺位，用户没给料但外部已经补上
     # 3000 字以上时，库再补一批不同主题的片段只会把两份互不相干的材料混进同一棵树。
     library = await _library_supplement(
-        topic, ctx, existing_chars=full_text_chars) if library_in_generate_enabled() else None
+        query_text, ctx, existing_chars=full_text_chars) if library_in_generate_enabled() else None
     out = _Intake(sources, short_material, material_chars, hint_block, external,
-                  full_text, full_text_chars, ingested, tuple(ingest_skip), library)
+                  full_text, full_text_chars, ingested, tuple(ingest_skip), library,
+                  retrieval_from, query, len(query_text))
+    # 检索换了输入源这件事必须留下读数：`主题：` 那一行仍然是 topic，而材料来自原话
+    # 的检索结果——这是"材料与主题轻微错位"唯一能被看见的地方（判据见 `_retrieval_topic`）。
+    # 只在真的换了时打（`retrieval_topic is not None`）：关着时这一行不存在，与旧的
+    # "连日志也逐字节相同"那条约定不冲突。
+    if retrieval_topic is not None:
+        logger.warning(
+            "检索输入源：原话 %d 字（%s…）→ 检索词 %r｜生成仍用 topic %d 字（%s）",
+            len(query_text), query_text[:18], query,
+            len(topic), topic[:18],
+        )
     # "这一次到底吃了几份材料"是好几条分支的判据（骨架条数、全塞、按章切），而它
     # 在日志里从来没有过一行：出问题时只能靠"界面上看到几份"与 SSE 里 external_search
     # 的 count 去推——那两处一个是请求给的、一个是检索报的，都不是**这一步的产物**。
@@ -7535,7 +7570,20 @@ async def _intake(topic: str, ctx: RunContext) -> _Intake:
 #
 # ## 谁消费它（"意图必须真的影响什么"）
 #
-#   - `topic` 换掉 `主题：` 那一行**与** `_intake` 的检索 query（同一份文本，两处都有用）；
+#   - `topic` 换掉 `主题：` 那一行（生成那一路：骨架与结构的 user、根节点）；
+#   - **检索那一路不吃 `topic`**，吃原话（`_retrieval_topic` → `_intake` 的
+#     `retrieval_topic`）。这里原来写的是"同一份文本，两处都有用"——那句话在实测里
+#     是**错的**，而它错的代价正好是这一步自己要防的那类损失（`docs/QUERY-TERMS.md`
+#     第 7 节）：
+#
+#       goal   "蒲公英的种子是如何传播的"（原句，有自己的骨架：如何 / 的 / 是）
+#       topic  "蒲公英种子的传播方式"（名词短语，**没有可剥的东西**）
+#         → `plan_terms` 对名词短语一个字都不动（设计如此：它本来就是查询词形状）
+#         → 整串丢给维基 → "传播方式"这种泛词决定结果集 → 混进 2 篇"知识传播"论文
+#         → 15 条一级分支里 2 条跑题（「AI时代知识传播重构」「数字化群众文化传播」）
+#
+#     同一份代码里 `_extract_source` 已经修过一次同类问题（提取看原话），那次改的是
+#     **输入源**；检索这一路没做。两句是一件事：**压缩后的产物不能当原始输入用**。
 #   - `intent` / `questions` / `constraints` 拼成 user 里的**一小段**（`_intent_block`），
 #     进骨架与结构这两次调用。
 #
@@ -7834,6 +7882,54 @@ def _too_short_to_extract(topic: str) -> str | None:
     return "short"
 
 
+def _retrieval_topic(topic: str, ctx: RunContext) -> str | None:
+    """这一次**检索**用哪段文本当输入源。`None` = 没有第二个来源，仍用 `topic`。
+
+    这是"输入源"这条教训在**检索**这一路上的第二次落地（第一次是 `_extract_source`
+    ——那次修的是"提取看什么"，这次是"检索用什么"）。两次的病因同一句话：**把压缩
+    后的产物当成原始输入用**。
+
+    实测（`docs/QUERY-TERMS.md` 第 7 节，同一台机器、同一份 deepseek-chat）：
+
+        goal   "蒲公英的种子是如何传播的"（13 字，问句）
+        topic  "蒲公英种子的传播方式"（11 字，名词短语，来自外层 agent 的重试）
+        检索打 topic   → 剥词一个字都没动（名词短语没有可剥的骨架）→ "传播方式"
+                         这类泛词决定了结果集 → 4 份里混进 2 篇讲"知识传播"的论文，
+                         15 条一级分支里 2 条跑题
+        检索打 goal    → `plan_terms` 剥出 "蒲公英 种子 传播" → 材料回到物种传播
+
+    三档回退，每一档都是 `None`（= 与改动前逐字节相同，连日志都不打）：
+
+      1. **开关关着**（`MINDMAP_INPUT_EXTRACT` 默认关）：这条路径属于那个开关——
+         关着时 `topic` 就是原话（`_read_input` 原样返回），外面还有几百条用例钉着
+         "关掉即逐字节不变"；
+      2. **`goal` 空 / 纯空白 / 与 `topic` 完全相同**：没有第二个来源可用；
+      3. **`goal` 超过 `INPUT_EXTRACT_MAX_SOURCE_CHARS`**：**用 `topic`，不截断**。
+         与 `_extract_source` 那一档刻意不同（那里截断）：提取要的是"他说了什么"，
+         前 2,000 字够；而检索词会被 `plan_terms` 剥完再截到 `QUERY_MAX_CHARS=50`，
+         超长文本的前 50 字由"谁先出现"决定——一篇 3,000 字的文本开头那几个词不代
+         表它的主题，而 `topic` 是模型对全文的压缩。这一档现实里撞不到（真贴长文
+         时材料入口已经有材料，检索根本不发），留着是为了撞到时行为是**定的**；
+      4. **`topic` 比 `goal` 长**：用 `topic`。与 `_extract_source` 同一条判据——
+         用户只打了「AI」而模型补成「AI 学习路线」时，拿更短的那句去检索是退步。
+
+    代价说明见 `_intake` 的 docstring 末段：换的只是检索那一路，`topic` 仍然是
+    `主题：` 那一行与根节点——材料来自原话、树按名词短语长，这个错位是有意的，
+    A/B/C 三组读数在 `docs/QUERY-TERMS.md` 第 7 节。
+    """
+    if not input_extract_enabled():
+        return None
+    goal = (ctx.request.goal or "").strip()
+    base = (topic or "").strip()
+    if not goal or goal == base:
+        return None
+    if len(goal) > INPUT_EXTRACT_MAX_SOURCE_CHARS:
+        return None
+    if len(base) > len(goal):
+        return None
+    return goal
+
+
 def _extract_source(topic: str, ctx: RunContext) -> tuple[str, str]:
     """这一次提取看哪段文本。返回 `(文本, 来源标记)`，标记进 `data["input"]["from"]`。
 
@@ -7976,9 +8072,13 @@ async def _read_input(topic: str, ctx: RunContext) -> _InputShape:
     差的那两条不是模型判错，是**输入里本来就没有**——压缩发生在工具被调用之前。
 
     位置在 `_generate` 的开头、`_intake` 之前：**它必须比检索更早**，因为 `_intake`
-    拿去查外部资料与库的那条 query 就是主题（`_external_query(topic, …)`），主题换了
-    那两条 query 跟着换。放在 service 层不行：那会让每一次 agent 循环都多一次调用，
-    而绝大多数轮次（改一个节点、删一条边）根本不需要它。
+    的检索输入源由这一步的产物决定（`_retrieval_topic` 拿 `topic` 与 `goal` 比）。
+    放在 service 层不行：那会让每一次 agent 循环都多一次调用，而绝大多数轮次
+    （改一个节点、删一条边）根本不需要它。
+
+    注意它**不**决定检索打哪句话：检索打的是原话（`_retrieval_topic`），而这一步
+    产出的是 `主题：` 那一行。两者刻意分开——这里正是"同一份文本两处都有用"这句话
+    被证伪的地方（第 7 节的蒲公英读数）。
 
     三条退化都**不失败**，只是退回原样并记下原因：开关关着（`off`）、太短（`short` /
     `empty`）、额度不够（`budget`）、调用或解析失败（`failed` / `unshaped` / `no_topic`）。
@@ -10621,7 +10721,10 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
     # ---- 材料入口（与 `_generate_deep` 同一份实现）------------------------------
     if ctx.model_calls_used >= ctx.request.budget.max_model_calls:
         return _fail("budget_exhausted", "本次运行的模型调用额度已用完，连骨架都出不了，无法生成。")
-    intake = await _intake(topic, ctx)
+    # 检索那一路吃**原话**（`_retrieval_topic`），生成那一路吃 `topic`：这两者是两个
+    # 输入源，不是一个。开关关着 / 没有更长的原话时它返回 None，那时这一步与改动
+    # 之前逐字节相同（连一行日志都不多——那条"关掉即一致"的约定包括日志）。
+    intake = await _intake(topic, ctx, retrieval_topic=_retrieval_topic(topic, ctx))
     sources = intake.sources
     short_material = intake.short_material
     material_chars = intake.material_chars
@@ -12230,6 +12333,16 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
             # `failed` / `unshaped` / `no_topic`。前两个是设计，后四个在上面有诊断。
             "skip": shape.skip,
             "threshold": INPUT_EXTRACT_MIN_CHARS,
+            # 检索那条路打的是哪段文本（`_retrieval_topic` → `_intake`）。`from`
+            # 是 `topic` 就等于"没有第二个来源"（与改动前相同），`goal` 才是这一次
+            # 换了输入源；`query` 是 `plan_terms` 剥完之后真正发出去的那串。这一位
+            # 必须报：`主题：` 那一行与材料来自两份不同的文本，肉眼在树上分辨不出来，
+            # 只有这里能读出"材料是按原话找的、树是按名词短语长的"。
+            "retrieval": {
+                "from": intake.retrieval_from,
+                "chars": intake.retrieval_chars,
+                "query": intake.retrieval_query,
+            },
         }
     if verify_data is not None:
         # 只有真的开了核对才有这个键（开关关着时 `data` 的键集与加这段之前逐字节
@@ -12464,7 +12577,13 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
     # 这里只读不占）。
     if ctx.model_calls_used >= ctx.request.budget.max_model_calls:
         return _fail("budget_exhausted", "本次运行的模型调用额度已用完，连骨架都出不了，无法分片生成。")
-    intake = await _intake(args.topic, ctx)
+    # 检索那一路的输入源与 `_generate` 同一条判据（`_retrieval_topic`）：这条路没有
+    # `_read_input`，`args.topic` 是外层 agent 填的（可能已经被压成名词短语），而
+    # `ctx.request.goal` 是用户原话。开关关着 / 原话没有更多信息时返回 None → 逐字节
+    # 与改动之前相同。**两条生成路共用同一份判据**，否则同一条 goal 在两条路上会
+    # 查到两批不同的材料。
+    intake = await _intake(args.topic, ctx,
+                           retrieval_topic=_retrieval_topic(args.topic, ctx))
     sources = intake.sources
     short_material = intake.short_material
     material_chars = intake.material_chars
