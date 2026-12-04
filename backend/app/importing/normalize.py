@@ -923,8 +923,7 @@ def _normalize_fishbone(raw: RawMap, warnings: list[ImportWarning]) -> FishboneC
     if relations_dropped:
         warnings.append(ImportWarning(
             code=RELATIONS_DROPPED,
-            message=(f"{relations_dropped} 条跨节点关系没有导入（端点找不到或类型不认识）；"
-                     f"其余 {len(relations)} 条已保留"),
+            message=f"{relations_dropped} 条关系没导入，{len(relations)} 条保留",
         ))
     return FishboneContent(
         title=title,

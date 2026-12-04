@@ -189,11 +189,9 @@ def clean_edges(
 
     diagnostics: list[Diagnostic] = []
     if dangling:
-        names = "、".join(edge.id for edge in dangling[:5])
-        more = f" 等 {len(dangling)} 条" if len(dangling) > 5 else ""
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.warn, code=EDGE_DANGLING,
-            message=(f"{len(dangling)} 条附加边指向不存在的节点（{names}{more}），"
+            message=(f"{len(dangling)} 条附加边指向了不存在的节点，"
                      "已丢弃；其余边照常保留"),
         ))
 
@@ -218,10 +216,9 @@ def clean_edges(
         accepted.append(edge)
 
     if long_cycles:
-        names = "、".join(edge.id for edge in long_cycles[:3])
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.warn, code=EDGE_CYCLE_TOO_LONG,
-            message=(f"{len(long_cycles)} 条附加边会形成超过 {MAX_EDGE_CYCLE_NODES} "
-                     f"个节点的环（{names}），已丢弃；其余边照常保留"),
+            message=(f"{len(long_cycles)} 条附加边会形成太长的圈，"
+                     "已丢弃；其余边照常保留"),
         ))
     return accepted, diagnostics

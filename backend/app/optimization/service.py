@@ -391,7 +391,7 @@ def _duplicate_diagnostics(root: Node) -> list[Diagnostic]:
                     level=DiagnosticLevel.warn,
                     code="DUPLICATE_LABEL",
                     node_id=node.id,
-                    message=f"同级节点「{key}」与前面的节点文字相同，请确认是否重复",
+                    message=f"同级节点「{key}」出现了两次，请确认是否重复",
                     evidence=seen[key],
                 ))
             else:
