@@ -77,7 +77,7 @@ describe('来源行上的反向引用', () => {
     ready('s2', 'b.pdf');
 
     return wrapper.vm.$nextTick().then(() => {
-      expect(wrapper.text()).not.toContain('没有被任何节点引用');
+      expect(wrapper.text()).not.toContain('未被引用');
       expect(wrapper.text()).not.toContain('个节点引用');
     });
   });
@@ -91,7 +91,7 @@ describe('来源行上的反向引用', () => {
 
     expect(wrapper.text()).toContain('被 2 个节点引用');
     // 未被引用的那份单独标出来
-    expect(wrapper.text()).toContain('没有被任何节点引用');
+    expect(wrapper.text()).toContain('未被引用');
     expect(wrapper.text()).toContain('矩阵的秩');
     expect(wrapper.text()).toContain('极大无关组');
   });

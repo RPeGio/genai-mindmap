@@ -325,7 +325,8 @@ def test_no_progress_warns_then_stops():
     assert events[-1].type == "done"
     assert len(_ends(events)) == NO_PROGRESS_ABORT
     assert [item.code for item in ctx.loop_diagnostics] == ["NO_PROGRESS"]
-    assert "连续" in ctx.loop_diagnostics[0].message
+    # 文案审计：这一句不再说"连续 N 次"这种内部计数，只告诉用户模型卡住了
+    assert ctx.loop_diagnostics[0].message == "模型好像卡住了，请重试"
     # 每一条 tool_start 都有配对的 tool_end：中止不能留下一行"执行中"
     starts = [event.call_id for event in events if event.type == "tool_start"]
     assert starts == [end.call_id for end in _ends(events)]

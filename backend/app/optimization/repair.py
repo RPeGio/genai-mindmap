@@ -128,10 +128,10 @@ AUTO_REPAIRABLE_CODES = ("DUPLICATE_LABEL", "SINGLE_CHILD", "HEADING_ONLY_BRANCH
 #: 不自动修的码 → 理由。与 `service.NOT_SUGGESTED` 同一条规矩：新增一个码时必须
 #: 在这里（或上面）做一个决定，否则用例会红。
 MANUAL_ONLY: dict[str, str] = {
-    "NEAR_DUPLICATE_LABEL": "「是不是同一件事」要人判：字面像不等于语义同（实测 40 对里 0 对真近义）",
+    "NEAR_DUPLICATE_LABEL": "「是不是同一件事」要人判：字面像不等于语义同",
     "SHALLOW_BRANCH": "补什么内容要模型：这一支缺的是信息，不是排版",
     "MISSING_DETAIL": "写什么说明要模型",
-    "DEPTH_LIMIT": "没有可执行的动作：契约禁止第 9 层（见 service.NOT_SUGGESTED）",
+    "DEPTH_LIMIT": "没有可执行的动作：契约禁止第 9 层",
     # 两个修法都自洽，选哪个取决于**材料里这件事出现了几次**——那是这一层拿不到的
     # 信息。合并会丢一个视角（材料本身两处时），加一条关系则保留那个视角。判据只
     # 负责把"这一对没被指认"说出来，取舍留给用户（见 service.NOT_SUGGESTED）。
@@ -669,9 +669,7 @@ def _merge_duplicate(content: MindMapContent, keep_id: str, drop_id: str
         code="DUPLICATE_LABEL",
         kind=RepairKind.merge_duplicate,
         node_id=drop_id,
-        message=(f"把「{drop.label.strip()}」并进了同级同名节点「{keep.label.strip()}」："
-                 f"子树取并集（{len(keep.children)} + {len(drop.children)} 个），"
-                 f"引用取并集（{len(merged.source_refs)} 条）"),
+        message="同名节点已合并，子树与引用取并集",
         undo=undo,
     ), None
 
@@ -692,11 +690,10 @@ def _collapse_chain(content: MindMapContent, parent_id: str, code: str
     merged, deferred = _absorb(outer, inner)
     if merged is None:
         return None, RepairSkip(code=code, node_id=parent_id,
-                                reason=(f"合并后超出契约上限（引用 ≤{MAX_SOURCE_REFS}、"
-                                        f"正文 ≤{MAX_NODE_DETAIL_CHARS} 字）"))
+                                reason="合并后超上限")
     # 两层的标题放不进一个两行盒子时，label 归内层（内容层）、外层那句进了 detail。
     # 这句话必须说出来：用户点开修复记录看到"标题变成了内层的那个"，需要一个解释。
-    fate = ("，原上级标题「{}」放不进两行、已写进说明".format(outer.label.strip())
+    fate = ("，原上级标题「{}」已写进说明".format(outer.label.strip())
             if deferred else "")
 
     if grandparent_id is None:

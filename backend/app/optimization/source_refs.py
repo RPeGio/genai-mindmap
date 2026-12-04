@@ -376,15 +376,14 @@ def verify_source_refs(content: DiagramContent, sources: list[Source], *,
                 diagnostics.append(Diagnostic(
                     level=DiagnosticLevel.warn, code="SOURCE_REF_OUTSIDE_EVIDENCE",
                     node_id=node.id,
-                    message=(f"来源 {ref.source_id}：引文确实在原文里，但落在父块中"
-                             "与本次查询无关的部分；已保留，可人工核对"),
+                    message="引文在原文里，但位置相关度低",
                     evidence=ref.quote,
                 ))
             verified.append(ref)
             if ref.page is not None:
                 diagnostics.append(Diagnostic(
                     level=DiagnosticLevel.info, code="SOURCE_PAGE_UNVERIFIED", node_id=node.id,
-                    message=f"来源 {ref.source_id} 的引文已匹配，但当前无逐页文本映射，页码尚未核验",
+                    message="引文已匹配，页码未核验",
                     evidence=ref.quote,
                 ))
         if remove_invalid:
@@ -392,7 +391,7 @@ def verify_source_refs(content: DiagramContent, sources: list[Source], *,
         if not verified:
             diagnostics.append(Diagnostic(
                 level=DiagnosticLevel.warn, code="UNSOURCED_NODE", node_id=node.id,
-                message=f"节点「{node.label}」没有可核验的原文引用；不代表节点内容错误",
+                message=f"节点「{node.label}」没有可核验的原文引用",
             ))
     return diagnostics
 
@@ -511,17 +510,14 @@ def annotate_nli(content: DiagramContent, sources: list[Source]) -> list[Diagnos
                 diagnostics.append(Diagnostic(
                     level=DiagnosticLevel.warn, code="SOURCE_REF_CONTRADICTED",
                     node_id=node.id,
-                    message=(f"节点「{node.label}」与来源 {ref.source_id} 的引文"
-                             f"语义相反（置信 {result['score']:.2f}）；"
-                             f"引用本身逐字匹配，问题出在语义方向"),
+                    message="引文与节点说法相反",
                     evidence=ref.quote,
                 ))
             else:
                 diagnostics.append(Diagnostic(
                     level=DiagnosticLevel.info, code="SOURCE_REF_NLI",
                     node_id=node.id,
-                    message=(f"来源 {ref.source_id} 引文语义判定："
-                             f"{result['label']}（{result['score']:.2f}）"),
+                    message=f"引文与节点说法{result['label']}",
                     evidence=ref.quote,
                 ))
 

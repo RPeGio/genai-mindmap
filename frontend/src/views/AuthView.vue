@@ -43,7 +43,7 @@ const submitLabel = computed(() => (mode.value === 'login' ? '登录' : '注册�
 const passwordHint = computed(() => {
   if (mode.value !== 'register') return '';
   if (!password.value) return '';
-  return password.value.length < 8 ? '密码至少 8 位' : '';
+  return password.value.length < 8 ? '至少 8 位' : '';
 });
 
 /**
@@ -130,7 +130,7 @@ onMounted(() => {
         :aria-expanded="settingsOpen"
         aria-haspopup="dialog"
         aria-label="模型设置"
-        title="模型设置（服务地址 / 密钥 / 模型名，改完立即生效）"
+        title="模型设置"
         @click="settingsOpen = !settingsOpen"
       >
         <Settings :size="18" :stroke-width="1.75" aria-hidden="true" />
@@ -148,7 +148,7 @@ onMounted(() => {
       <main class="auth-main">
         <a data-test="auth-back" class="auth-back" href="/" @click.prevent="router.push({ name: 'root' })">
           <ArrowLeft :size="16" :stroke-width="1.75" aria-hidden="true" />
-          返回主页以游客身份使用
+          返回主页
         </a>
 
         <h1 class="auth-title">欢迎使用 Genai-Mindmap</h1>
@@ -190,7 +190,7 @@ onMounted(() => {
                 name="username"
                 autocomplete="username"
                 spellcheck="false"
-                placeholder="3 到 32 位字母、数字或下划线"
+                placeholder="3~32 位字母/数字/下划线"
                 data-test="auth-username"
                 @input="auth.clearError()"
               >

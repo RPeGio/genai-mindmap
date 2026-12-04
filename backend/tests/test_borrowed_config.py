@@ -191,8 +191,8 @@ def test_the_provider_sends_the_saved_effort_on_a_paid_plan(monkeypatch, llm_env
     assert client.bodies_sent[0]["reasoning_effort"] == "medium"
 
 
-def test_an_unavailable_model_on_a_paid_plan_reads_as_a_config_error(monkeypatch, llm_env, guest):
-    """只有一个模型名、没有第二个候选：错误文案与候选序列存在时逐字一致。"""
+def test_an_unavailable_model_on_a_paid_plan_reports_the_upstream_reason(monkeypatch, llm_env, guest):
+    """只有一个模型名、没有第二个候选：直接报上游原因，不追加配置提示。"""
     store.save(base_url=BASE, api_key=KEY, model=MODEL)
 
     async def always_429(base: str, request_body: dict, headers: dict) -> dict:
@@ -201,7 +201,9 @@ def test_an_unavailable_model_on_a_paid_plan_reads_as_a_config_error(monkeypatch
     monkeypatch.setattr(generation_service, "_chat_once", always_429)
     with pytest.raises(generation_service.GenerationError) as caught:
         asyncio.run(chat_async("sys", "user"))
-    assert str(caught.value) == "模型服务返回 HTTP 429，请检查服务配置"
+    assert str(caught.value) == "模型服务返回 HTTP 429"
+    # 上下文超限、内容被拦这类失败与配置无关，不能再用一句话全指成"配错了"。
+    assert "请检查服务配置" not in str(caught.value)
 
 
 def test_the_provider_reports_the_upstream_reason_without_the_config_hint(

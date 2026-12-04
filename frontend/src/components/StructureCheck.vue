@@ -260,14 +260,6 @@ const shownChanges = computed(() => {
 const hiddenChanges = computed(() => (report.value?.changes.length ?? 0) - shownChanges.value.length);
 
 /** 没修的那几条，同类合并成一句：504 条里跳过的 3 条不该铺成三行。 */
-const skipLine = computed(() => {
-  const groups = new Map<string, number>();
-  for (const item of report.value?.skipped ?? []) {
-    const label = item.label || '未知';
-    groups.set(label, (groups.get(label) ?? 0) + 1);
-  }
-  return [...groups].map(([label, count]) => `${label} ${count} 处`).join('、');
-});
 
 /**
  * 「一键修复」。**只有这里会改图**，而且改完是**一步**撤销。
@@ -326,7 +318,7 @@ function repair(): void {
     -->
     <template v-if="!isLocalMap">
     <p v-if="check.neverRun" data-test="structure-empty" class="leading-relaxed text-ink-mute">
-      还没检查过。点「检查与建议」跑一次。
+      未检查
     </p>
     <p v-else-if="check.ran && !attention.length && !hints.length && !check.visibleSuggestions.length"
       data-test="structure-clean" class="leading-relaxed text-ink-mute">
@@ -341,7 +333,7 @@ function repair(): void {
       data-test="structure-stale"
       class="text-[11px] leading-relaxed text-ink-mute"
     >
-      这张图在检查之后又改过，下面的结论可能不准了。
+      结果已过期
     </p>
 
     <p v-if="check.error" data-test="structure-error" role="alert"
@@ -376,11 +368,11 @@ function repair(): void {
           data-test="repair-apply"
           class="rounded bg-accent-deep px-2 py-0.5 text-[11px] text-white disabled:opacity-40"
           :disabled="check.busy || check.repairing"
-          title="一次修到底；改完按一次 Ctrl+Z 就能整体退回"
+          title="全部修复（可撤销）"
           @click="repair"
         >{{ check.repairing ? '正在修…' : '一键修复' }}</button>
         <!-- 说清"点了会怎样"：步骤数在点之前是从诊断数来的，点之后以后端为准。 -->
-        <span class="text-[11px] text-ink-mute">改完可整体撤销</span>
+        <span class="text-[11px] text-ink-mute">可整体撤销</span>
       </div>
     </div>
 
@@ -401,7 +393,7 @@ function repair(): void {
         v-if="!check.repairReportCurrent"
         data-test="repair-report-stale"
         class="leading-relaxed text-[11px] text-warn"
-      >这张图在修复之后又改过（或者撤销了），下面这份清单说的是修复当时那一棵。</p>
+      >清单对应修复时的图</p>
       <ul v-if="shownChanges.length" data-test="repair-changes" class="flex flex-col gap-0.5">
         <li
           v-for="(item, index) in shownChanges"
@@ -423,13 +415,12 @@ function repair(): void {
       >{{ changesOpen ? '收起改动' : `展开全部 ${report.changes.length} 处改动（还有 ${hiddenChanges} 处）` }}</button>
       <!-- 没修的那几条必须说出来：静默跳过会让"点了一键修复却没变"变成查不出来的状态。 -->
       <p v-if="report.skipped.length" data-test="repair-skipped" class="leading-relaxed text-[11px] text-warn">
-        有 {{ report.skipped.length }} 处没修（{{ skipLine }}）。
+         {{ report.skipped.length }} 处未修复
       </p>
       <p class="leading-relaxed text-[11px] text-ink-mute">
-        按一次 Ctrl+Z 回到修复之前。
+        Ctrl+Z 撤销
       </p>
     </div>
-
     <!-- 建议：**只有点了「应用」才改图**，而且走的是 store 的编辑路径（可撤销）。 -->
     <ul v-if="shownSuggestions.length" class="flex flex-col gap-1">
       <li
@@ -464,7 +455,7 @@ function repair(): void {
               data-test="suggestion-apply"
               class="rounded bg-ink px-2 py-0.5 text-[11px] text-white disabled:opacity-40"
               :disabled="check.busy"
-              title="按这条建议改图；改完可以 Ctrl+Z 撤销"
+              title="应用此建议"
               @click="apply(note)"
             >应用</button>
             <button
@@ -544,7 +535,7 @@ function repair(): void {
             type="button"
             data-test="diagnostic-code-toggle"
             class="underline decoration-dotted underline-offset-2 hover:text-ink"
-            :title="`原码：${note.code || '（无码）'}`"
+            title="诊断码"
             :aria-expanded="codeVisible(note.key)"
             @click="toggleCode(note.key)"
           >{{ codeVisible(note.key) ? '收起原码' : '查看原码' }}</button>
@@ -579,7 +570,7 @@ function repair(): void {
         class="text-[11px] text-ink-mute underline decoration-dotted underline-offset-2 hover:text-ink"
         :aria-expanded="hintsOpen"
         @click="hintsOpen = !hintsOpen"
-      >{{ hintsOpen ? '收起提示' : `展开 ${hints.length} 条提示（结构常态，不影响使用）` }}</button>
+      >{{ hintsOpen ? '收起提示' : `${hints.length} 条提示` }}</button>
       <ul v-if="hintsOpen" class="mt-1 flex flex-col">
         <li
           v-for="note in hints"
@@ -601,7 +592,7 @@ function repair(): void {
               type="button"
               data-test="diagnostic-hint-code-toggle"
               class="ml-1 text-[10px] text-ink-mute underline decoration-dotted underline-offset-2 hover:text-ink"
-              :title="`原码：${note.code || '（无码）'}`"
+              title="诊断码"
               @click="toggleCode(note.key)"
             >查看原码</button>
           </div>

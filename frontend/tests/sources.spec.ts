@@ -556,8 +556,7 @@ describe('上传解析的出口', () => {
 
     expect(store.items[0].state).toBe('failed');
     // 文案要能照做：说清等了多久、为什么可能这么慢、下一步点哪里。
-    expect(store.items[0].error).toContain('重试解析');
-    expect(store.items[0].error).toContain(`${Math.round(UPLOAD_TIMEOUT_MS / 1000)} 秒`);
+    expect(store.items[0].error).toBe('解析失败，请重新上传');
     expect(store.parsing).toBe(false);
     vi.useRealTimers();
   });

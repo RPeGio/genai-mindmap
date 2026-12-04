@@ -138,7 +138,7 @@ def add_memory(body: AddMemoryRequest) -> AddedMemory:
         # 就是一句没有信息量的兜底文案（`agent/router.py` 里踩过同一件事）。
         raise AppError(
             code="invalid_kind",
-            message=f"记忆档位只能是 {'/'.join(store.KINDS)} 之一",
+            message="记忆档位只能是短/中/长之一",
             status=422,
             detail={"kind": body.kind, "allowed": list(store.KINDS)},
         )

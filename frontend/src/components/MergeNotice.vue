@@ -38,11 +38,11 @@ const conflicts = computed(() => props.report.conflicts ?? []);
  */
 const CONFLICT_LABELS: Record<string, string> = {
   field: '同一字段两边都改',
-  structure: '新节点 id 撞车',
-  order: '孩子顺序两边都动过',
-  move: '搬家撞车',
-  removed: '你删掉的那处，对方刚改过',
-  orphan: '被删的父下面还有新节点',
+  structure: '节点 ID 冲突',
+  order: '子节点顺序冲突',
+  move: '移动冲突',
+  removed: '删除与修改冲突',
+  orphan: '父节点已删',
   edge: '附加边没能落地',
   relation: '跨节点关系没能落地',
   top: '顶层设置两边都改',
@@ -51,8 +51,8 @@ const CONFLICT_LABELS: Record<string, string> = {
 function labelOf(item: MergeConflict): string {
   const name = CONFLICT_LABELS[item.kind] ?? item.kind;
   if (!item.node_id) return name;
-  const field = item.field ? `.${item.field}` : '';
-  return `${name}（${item.node_id}${field}）`;
+  if (!item.field) return name;
+  return `${name}（${item.field.slice(1)}）`;
 }
 </script>
 
@@ -91,7 +91,7 @@ function labelOf(item: MergeConflict): string {
       </li>
     </ul>
     <p v-if="report.truncated" class="mt-1 text-xs text-amber-700">
-      还有 {{ report.truncated }} 条没列出来。
+      另 {{ report.truncated }} 条未显示。
     </p>
   </div>
 </template>

@@ -190,7 +190,7 @@ describe('自动合并的回执', () => {
     expect(notice.text()).toContain('已自动合并');
     const conflicts = wrapper.find('[data-test="merge-conflicts"]');
     expect(conflicts.text()).toContain('同一字段两边都改');
-    expect(conflicts.text()).toContain('a.label');
+    expect(conflicts.text()).toContain('的 label 两边都改了');
     // 至少一处"对方那一处"的字样要能出现在屏幕上——那是 `lost` 的价值所在。
     expect(conflicts.text()).toContain('对方那一处记在这里');
 

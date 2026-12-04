@@ -276,7 +276,7 @@ def _check_value(key: str, value: str, existing: dict[str, Pref]) -> str:
         if text not in allowed:
             raise PrefError(
                 "pref_value_invalid",
-                f"{key} 只能取 {' / '.join(allowed)} 之一，收到 {text!r}。",
+                "这个值不允许",
                 status=400, detail={"allowed": list(allowed)},
             )
         return text
@@ -284,8 +284,7 @@ def _check_value(key: str, value: str, existing: dict[str, Pref]) -> str:
     if not key.startswith(NOTE_PREFIX):
         raise PrefError(
             "pref_key_unknown",
-            f"不认识的偏好键 {key!r}。可写的是 {', '.join(sorted(_ALLOWED))}，"
-            f"以及 {NOTE_PREFIX}* 开头的自由文本备注。",
+            "不认识的偏好项",
             status=400,
         )
 

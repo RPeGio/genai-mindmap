@@ -110,7 +110,7 @@ async function openSidePanel(wrapper: VueWrapper): Promise<void> {
   }
 }
 
-const ExportSelect = 'select[title="导出为文本格式"]';
+const ExportSelect = 'select[title="导出"]';
 
 const DIAGNOSTICS = [{
   level: 'warn', code: 'DUPLICATE_LABEL', node_id: 'c1', message: '同级有两个「子」',

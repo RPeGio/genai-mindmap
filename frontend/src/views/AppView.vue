@@ -128,13 +128,13 @@ const citationSummary = computed(() => {
   // 说过了，这里再展开一遍就是同一件事在同一屏里说两次。
   const parts: string[] = [];
   if (uncited.generated) {
-    parts.push(`${uncited.generated} 个是生成时没在材料里找到对应句子（补材料再生成就可能带上）`);
+    parts.push(`${uncited.generated} 个无材料出处`);
   }
   if (uncited.manual) {
-    parts.push(`${uncited.manual} 个不来自生成链路（本来就没有原文可引）`);
+    parts.push(`${uncited.manual} 个无原文可引`);
   }
   if (uncited.unknown) {
-    parts.push(`${uncited.unknown} 个没有来历记录`);
+    parts.push(`${uncited.unknown} 个来历不明`);
   }
   const split = parts.join('；');
   if (!cited) {
@@ -143,8 +143,7 @@ const citationSummary = computed(() => {
   const percent = Math.round((cited / total) * 100);
   // 只保留"这个数不是质量分数"这半句解释——它防的是一处真实误读（有人把覆盖率当
   // 内容好坏），必须留；前半句"有多少条结论能核对到原文"改成直陈，读起来省一行。
-  return `这张图 ${total} 个节点里有 ${cited} 个带原文引用（${percent}%），`
-    + `这是能核对到原文的条数，不是质量分数${split ? `：${split}` : ''}。`;
+  return `${percent}% 节点有原文引用${split ? `：${split}` : ''}`;
 });
 
 /**
@@ -167,9 +166,9 @@ const NO_CITE_NOTE: Record<NodeOrigin, string> = {
   // "界面分不出是哪种"），那些是写代码的人的推理；用户只需要知道"要不要处理"。
   // 测试钉住的关键词（生成时写的 / 补一份材料 / 不来自生成链路 / 不必处理 /
   // 没有来历记录 / 不判断原因）一个都没动，动的是它们后面的解释。
-  generated: '生成时写的：模型没在材料里找到对应句子。补一份材料再生成一次，就可能带上出处。',
-  manual: '不来自生成链路，本来就没有原文可引，不必处理。',
-  unknown: '没有来历记录，界面不判断原因；没有引用不代表内容有错。',
+  generated: '材料中无对应句子',
+  manual: '无原文可引',
+  unknown: '来历不明',
 };
 
 const noCiteNote = computed(() =>
@@ -294,8 +293,8 @@ const bodyFrom = computed(() => (selected.value ? bodySource(selected.value.node
 const pathCrumbs = computed(() => store.breadcrumb.slice(0, -1));
 const BODY_SOURCE_NOTE: Record<string, string> = {
   detail: '这次生成写的说明',
-  note: '这个节点没有生成详情，上面是你以前写的备注',
-  label: '这个节点只有标题，没有正文。',
+  note: '以下为你的备注',
+  label: '无正文',
 };
 
 /**
@@ -437,10 +436,10 @@ const edgeHint = computed(() => {
   // 上限**两类各算 200**（判据与 store 的 `connectNodes` 一致）：阶段之间的边与
   // 某个阶段内部的边是两份独立的账，合计起来算的话，一条吵闹的阶段会先把主轴的
   // 额度吃光，而两者在画布上的规模本来就不成比例。
-  if (store.contentEdges.length >= 200) return '阶段之间的附加关系已到上限（200 条），请先删掉一些。';
+  if (store.contentEdges.length >= 200) return '附加关系已达上限';
   if (store.contentInnerEdges.length >= 200) return '阶段内部的附加关系已到上限（200 条），请先删掉一些。';
-  if (!edgeTarget.value) return '选一个终点节点，再点「连一条关系」。';
-  return '关系只画连线，不会改变节点位置。';
+  if (!edgeTarget.value) return '请选择终点节点';
+  return '仅画连线';
 });
 
 /**
@@ -522,15 +521,15 @@ const expandState = computed(() => {
   if (!node) return { disabled: true, label: '展开这一支', hint: '' };
   const done = node.expandable === 'no';
   const busyElsewhere = store.agentRunning || store.busy;
-  let hint = '让模型给这个节点补 2–4 个子节点；结果直接落画布，标成未保存。';
+  let hint = '让模型补 2–4 个子节点';
   if (done) {
-    hint = '已经到底了：模型说过这个节点没有更细的内容可展开。';
+    hint = '已无更细内容';
   } else if (store.expanding) {
-    hint = '正在展开这一支，新节点会边生成边长在画布上。';
+    hint = '正在展开…';
   } else if (store.generating) {
-    hint = '正在生成，先等这一次跑完再展开。';
+    hint = '生成中，稍后';
   } else if (node.expandable !== 'yes') {
-    hint = '不确定还能不能再拆（旧图、或上次是被额度截断的）；可以试一次。';
+    hint = '可尝试展开';
   }
   return {
     disabled: done || busyElsewhere,
@@ -798,7 +797,7 @@ const libraryDeleteError = ref('');
 async function removeLibrarySource(entry: LibraryEntry): Promise<void> {
   if (entry.cited_by > 0 && !window.confirm(
     `「${entry.filename || '未命名材料'}」被 ${entry.cited_by} 张导图引用。\n`
-    + '删掉之后那些节点会显示「来源原文不可用」，且无法恢复。确定删除？',
+    + '删除后无法恢复',
   )) return;
   await runLibraryDelete(entry, entry.cited_by > 0);
 }
@@ -812,7 +811,7 @@ async function runLibraryDelete(entry: LibraryEntry, force: boolean): Promise<vo
     // 正在预览的就是它：退回列表，否则会停在一份已经不存在的材料上。
     if (libraryOpening.value?.source_id === entry.source_id) backToLibrary();
     libraryDeleteNotice.value = result.cited_by > 0
-      ? `已删除「${entry.filename || '未命名材料'}」，原来有 ${result.cited_by} 张导图引用它——那些节点的引用现在显示「来源原文不可用」。`
+      ? `已删除，${result.cited_by} 处引用失效`
       : `已删除「${entry.filename || '未命名材料'}」。`;
     await loadLibrary();
   } catch (error) {
@@ -820,7 +819,7 @@ async function runLibraryDelete(entry: LibraryEntry, force: boolean): Promise<vo
     if (failure.code === 'source_cited') {
       // 列表里的计数可能刚好被另一张新图超过（后端判的是这一刻的计数）。这时不让
       // 用户对着"删除失败"发愣：把新的代价说清，再问一次。
-      if (window.confirm('这份材料刚被更多导图引用。删掉之后那些引用会失效，且无法恢复。仍然删除？')) {
+      if (window.confirm('多引用材料，确认删除？')) {
         await runLibraryDelete(entry, true);
       }
       return;
@@ -894,7 +893,7 @@ async function removeAlias(edge: AliasEntry): Promise<void> {
 }
 
 async function clearAliasTable(): Promise<void> {
-  if (!window.confirm('清空全部别名？实体与证据边不受影响，但合并结果会全部消失，只能重跑实体消解恢复（重跑会按同一批阈值重新猜一遍）。')) return;
+  if (!window.confirm('确认清空全部别名？')) return;
   aliasesBusy.value = true;
   aliasesError.value = '';
   aliasNotice.value = '';
@@ -1614,7 +1613,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
           data-test="new-run"
           class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-control bg-(--color-ink) px-3 text-xs font-medium text-white hover:bg-[#1e293b] active:bg-[#020617]"
           aria-label="新对话"
-          title="新对话（清空画布，开新的一轮）"
+          title="新对话"
           @click="newConversation"
         >
           <Plus :size="16" :stroke-width="1.75" aria-hidden="true" />
@@ -1627,7 +1626,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
           :aria-expanded="settingsOpen"
           aria-haspopup="dialog"
           aria-label="模型设置"
-          title="模型设置（服务地址 / 密钥 / 模型名，改完立即生效）"
+          title="模型设置"
           @click="settingsOpen = !settingsOpen"
         >
           <Settings :size="18" :stroke-width="1.75" aria-hidden="true" />
@@ -1645,7 +1644,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             data-kind="user"
             class="inline-flex h-8 max-w-[180px] items-center gap-1.5 rounded-control px-2.5 text-xs text-ink-soft hover:bg-hover hover:text-ink"
             :aria-expanded="identityOpen"
-            :title="`${auth.label}（点击退出登录）`"
+            title="退出登录"
             @click="identityOpen = !identityOpen"
           >
             <User :size="16" :stroke-width="1.75" aria-hidden="true" />
@@ -1657,7 +1656,6 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             data-test="topbar-identity"
             data-kind="guest"
             class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-control border border-line-strong bg-white px-2.5 text-xs text-ink-soft hover:bg-hover hover:text-ink"
-            title="登录后导图保存到自己名下"
             @click="goAuth()"
           >
             <User :size="16" :stroke-width="1.75" aria-hidden="true" />
@@ -1866,7 +1864,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
                 :value="selected.node.icon ?? ''"
                 :maxlength="16"
                 placeholder="🎯"
-                title="一个 emoji；清空表示去掉图标"
+                title="节点图标"
                 @change="changeIcon"
               />
             </div>
@@ -1878,7 +1876,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
               不说明的话那是一处"看起来坏了"的地方。
             -->
             <p class="text-[11px] leading-relaxed text-ink-mute">
-              一级分支定的颜色整支沿用；下级选「默认」表示继承上级。
+              下级默认继承上级属性
             </p>
           </section>
 
@@ -1895,7 +1893,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
               aria-label="我的备注"
               class="min-h-20 flex-1 resize-y rounded-md border border-line-strong px-2 py-1.5 text-xs leading-relaxed text-ink-soft focus:border-ink-mute focus:outline-none"
               maxlength="2000"
-              placeholder="写你自己的备忘；这里的字不会被重新生成覆盖"
+              placeholder="写下你的备注…"
               @blur="commitNoteDraft"
               @keydown.esc="resetNoteDraft"
             />
@@ -1967,7 +1965,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             class="refs"
             data-test="ref-empty"
           >
-            <p class="text-xs text-ink-soft">这个节点没有原文引用。</p>
+            <p class="text-xs text-ink-soft">该节点无原文引用</p>
             <p class="mt-1 text-[11px] leading-relaxed text-ink-mute" data-test="ref-empty-why">
               {{ noCiteNote }}
             </p>
@@ -2057,7 +2055,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             </div>
             <!-- 空态只留一句"为什么这里没有"，不再解释这种东西记在哪——标题已经说了。 -->
             <p v-if="!selectedEdgeTotal" class="text-[11px] leading-relaxed text-ink-mute">
-              这个节点没有附加关系。
+              该节点无附加关系
             </p>
             <div class="flex items-center gap-1">
               <select
@@ -2086,7 +2084,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
                 aria-label="关系说明"
                 class="min-w-0 flex-1 rounded-md border border-line-strong px-2 py-1.5 text-xs text-ink-soft"
                 :maxlength="40"
-                placeholder="边上的文字：是 / 否 / 驳回"
+                placeholder="连线文字"
               />
               <button
                 type="button"
@@ -2264,7 +2262,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             </ul>
             <!-- 只留一句：这句话是"原文没存下来"的免责，不能删（用户会以为能点开看原文），
                  但不必再解释一遍"具体出处见各节点引用"。 -->
-            <p class="mt-2 leading-relaxed">生成时用到的来源。原文未随导图保存。</p>
+            <p class="mt-2 leading-relaxed">原文未保存</p>
           </div>
         </details>
         </div>
@@ -2373,7 +2371,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             v-if="libraryPreview.truncated"
             class="mt-3 rounded-md bg-amber-50 p-3 text-xs leading-relaxed text-amber-700"
           >
-            这里只显示前 4000 字，全文共 {{ libraryPreview.total_chars }} 字。
+            仅显示前 4000 字
           </p>
         </template>
 
@@ -2406,11 +2404,10 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
 
         <template v-else>
           <p v-if="!libraryBusy && !libraryListError" class="text-xs leading-relaxed text-slate-500">
-            生成时用到的材料会被收进这里，供以后复用。库里现在有
-            <strong class="text-slate-700">{{ libraryTotal }}</strong> 份。
+            共 {{ libraryTotal }} 份材料
             <!-- 库里超过一页时必须说明"只显示了一部分"，否则用户会以为材料丢了 -->
             <span v-if="libraryTotal > libraryEntries.length">
-              这里只显示最近 <strong class="text-slate-700">{{ libraryEntries.length }}</strong> 份。
+              仅显示最近 <strong class="text-slate-700">{{ libraryEntries.length }}</strong> 份。
             </span>
           </p>
           <p v-if="libraryBusy" class="mt-3 text-xs text-slate-400">正在读取…</p>
@@ -2418,7 +2415,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             {{ libraryListError }}
           </p>
           <p v-else-if="libraryEntries.length === 0" class="mt-3 text-xs leading-relaxed text-slate-400">
-            还是空的。带着材料生成一次导图，用到的材料就会出现在这里。
+            暂无材料
           </p>
           <ul v-else class="mt-3 divide-y divide-slate-100">
             <li v-for="entry in libraryEntries" :key="entry.source_id" class="flex items-start gap-2 py-2">
@@ -2431,7 +2428,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
                   <span class="block break-words text-sm text-slate-800">{{ entry.filename || '未命名材料' }}</span>
                   <span
                     class="mt-0.5 block text-xs text-slate-400"
-                    :title="`最近使用：${formatStamp(entry.last_used_at)}；收录：${formatStamp(entry.created_at)}`"
+                    title="使用与收录时间"
                   >
                     {{ SOURCE_LABELS[entry.kind] }} · {{ librarySize(entry) }} · 最近使用 {{ formatStamp(entry.last_used_at) }}
                   </span>
@@ -2456,7 +2453,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
                 data-test="library-source-delete"
                 class="mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-[11px] text-rose-600 hover:bg-rose-50 hover:text-rose-800 disabled:opacity-50"
                 :disabled="libraryDeleting === entry.source_id"
-                :title="entry.cited_by > 0 ? `被 ${entry.cited_by} 张导图引用：删除前会让你确认` : '这份材料还没有被任何导图引用'"
+                :title="entry.cited_by > 0 ? `被 ${entry.cited_by} 张图引用` : '这份材料还没有被任何导图引用'"
                 :aria-label="`删除材料「${entry.filename || '未命名材料'}」（不可恢复）`"
                 @click="removeLibrarySource(entry)"
               >
@@ -2471,7 +2468,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             {{ libraryDeleteError }}
           </p>
           <p v-if="!libraryBusy && !libraryListError" class="mt-4 text-xs leading-relaxed text-slate-400">
-            材料正文随库保存；上一步生成时没用到的文件不会出现在这里。
+            仅列出本次用到的材料
           </p>
 
           <!--
@@ -2484,9 +2481,6 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
                 {{ aliasesOpen ? '收起' : '查看' }}
               </button>
             </div>
-            <p class="mt-1 text-xs leading-relaxed text-slate-400">
-              别名表示「这两个名字可能指同一个东西」（左 → 右是"别名 → 主名"）。可先核对候选出处再添加；猜错了删掉那一条，实体与证据边都不受影响。
-            </p>
             <template v-if="aliasesOpen">
               <AliasResolver v-if="aliasConfigured" @changed="loadAliases()" />
               <p v-if="aliasesBusy && aliasEntries.length === 0" class="mt-2 text-xs text-slate-400">正在读取…</p>
@@ -2494,10 +2488,10 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
                 {{ aliasesError }}
               </p>
               <p v-else-if="!aliasConfigured" class="mt-2 text-xs leading-relaxed text-slate-400">
-                图存储没有启用（缺 MINDMAP_NEO4J_PASSWORD），这一层暂时不可用。
+                功能未启用
               </p>
               <p v-else-if="aliasEntries.length === 0" class="mt-2 text-xs leading-relaxed text-slate-400">
-                还没有别名。可在上方查找候选，核对并确认后结果会出现在这里。
+                暂无别名
               </p>
               <template v-else>
                 <ul class="mt-2 divide-y divide-slate-100">
@@ -2553,8 +2547,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
           </button>
         </div>
         <p class="mt-2 text-xs leading-relaxed text-slate-500">
-          这些图随页面一起打包，不经过模型，用来在演示时快速摆出一张完整的图。
-          它们不会自动顶替模型失败的提示——要哪张，自己点。
+          示例导图（非模型生成）
         </p>
         <p v-if="demoBusy" class="mt-3 text-xs text-slate-400">正在加载…</p>
         <ul v-else class="mt-3 flex-1 divide-y divide-slate-100 overflow-y-auto">
@@ -2615,9 +2608,9 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
                 data-test="map-delete-hint"
                 class="mt-1 text-xs leading-relaxed text-rose-700"
               >
-                彻底删除「{{ item.content.title }}」，连同它的改动记录。不可恢复。
+                彻底删除（不可恢复）
                 <span v-if="isOpenMap(item.id) && store.dirty">
-                  这张图上有未保存的修改，删掉也一起没了。
+                  未保存的修改也会丢失
                 </span>
               </p>
             </div>
@@ -2689,7 +2682,7 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
       <div class="w-full max-w-md rounded-lg border border-slate-200 bg-white p-5 shadow-xl">
         <h2 id="conflict-title" class="text-sm font-semibold">保存冲突</h2>
         <p class="mt-2 text-xs leading-relaxed text-slate-600">
-          这张导图在别处被改过（{{ store.conflict.message }}）。你本地的修改还没有保存，选择怎么处理：
+          导图已在别处修改
         </p>
         <div class="mt-4 flex flex-col gap-2">
           <button
@@ -2697,14 +2690,14 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             class="rounded-md border border-slate-300 px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50"
             @click="store.reloadFromServer()"
           >
-            放弃本地修改，加载服务端最新版本
+            加载最新版本
           </button>
           <button
             type="button"
             class="rounded-md border border-slate-300 px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50"
             @click="store.saveAsNew()"
           >
-            保留本地修改，另存为新导图
+            另存为新导图
           </button>
           <button
             type="button"

@@ -397,7 +397,13 @@ def test_the_search_is_skipped_when_articles_are_given():
 # ---------------------------------------------------------------- 6. 摘要话术
 
 
-def test_the_summary_says_unverified_is_kept_not_deleted():
+def test_the_summary_counts_the_three_states():
+    """摘要只数三个状态，不解释"会不会删"、也不教用户去核对。
+
+    文案审计按用户认可的清单压成一句：`summarize` 是 /check 之后唯一的结论，
+    先给数。"未证实（保留，未删除）"是在解释机制（`verify` 从不删节点，
+    本来就不会发生），"请你核对"是教操作；两条都从摘要里拿掉。
+    """
     report = _report(
         a={"state": "supported", "quote": QUOTE_POLICY, "article": 1},
         b={"state": "unverified", "quote": "", "article": None},
@@ -405,8 +411,10 @@ def test_the_summary_says_unverified_is_kept_not_deleted():
     )
     report.articles = 1
     text = verify_step.summarize(report, [_source()])
-    assert "未证实（保留，未删除）" in text
-    assert "相矛盾" in text and "请你核对" in text
+    assert text == "核对了 3 个节点：1 有支持、1 未证实、1 矛盾"
+    # 被删掉的两句内部解释不再出现。
+    assert "保留，未删除" not in text
+    assert "请你核对" not in text
 
 
 # ---------------------------------------------------------------- 7. 开关

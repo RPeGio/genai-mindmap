@@ -92,17 +92,17 @@ def _validate(body: AgentRunRequest) -> None:
     if body.intent == "create" and body.snapshot is not None:
         raise HTTPException(
             status_code=422,
-            detail={"code": "invalid_request", "message": "新建导图时不应带 snapshot"},
+            detail={"code": "invalid_request", "message": "新建时不需要当前快照"},
         )
     if body.intent != "create" and body.snapshot is None:
         raise HTTPException(
             status_code=422,
-            detail={"code": "invalid_request", "message": f"{body.intent} 必须带上当前导图快照"},
+            detail={"code": "invalid_request", "message": "修改导图需要先打开一张图"},
         )
     if body.intent == "expand" and len(body.selected_ids) != 1:
         raise HTTPException(
             status_code=422,
-            detail={"code": "invalid_request", "message": "展开节点时必须且只能选中一个节点"},
+            detail={"code": "invalid_request", "message": "请先选中一个节点"},
         )
 
 
@@ -402,8 +402,7 @@ async def stream_run(body: AgentRunRequest, request: Request) -> StreamingRespon
             # 指向本地零点——界面上写的就是"明天恢复"。
             raise AppError(
                 code="free_quota_exhausted",
-                message="今天的免费生成次数用完了。明天会恢复；也可以到右上角的"
-                        "「模型设置」里填自己的密钥，填了就不再受这个限制。",
+                message="今天的免费生成次数用完了。明天会恢复。",
                 status=429,
                 headers={"Retry-After": str(quota.seconds_until_tomorrow())},
             )
@@ -426,7 +425,7 @@ async def stream_run(body: AgentRunRequest, request: Request) -> StreamingRespon
                 quota.refund(ip)
             raise AppError(
                 code="run_not_found",
-                message="这次生成已经不在等待里了。换一个新的运行重新生成一次即可。",
+                message="这次生成已结束，请重新开始",
                 status=404,
             )
         if record.status == runs.STATUS_RUNNING:
@@ -443,8 +442,7 @@ async def stream_run(body: AgentRunRequest, request: Request) -> StreamingRespon
                 quota.refund(ip)
             raise AppError(
                 code="run_in_progress",
-                message="这次生成（同一个 run_id）已经在跑了，重复提交不会再开一次。"
-                        "等它结束，或到页面上读取它的结果。",
+                message="请等待这次生成结束",
                 status=409,
             )
         # `done`：把已有候选重放出来，一次模型调用都不发。

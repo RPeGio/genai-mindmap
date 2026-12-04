@@ -177,14 +177,14 @@ function hasChildren(count: number): boolean {
       -->
       <p v-if="noServerData" data-test="edit-ledger-unsaved" class="leading-relaxed text-ink-mute">
         <template v-if="isLocalMap">本机导图的过程记录只在线上导图上。</template>
-        <template v-else>这张图还没保存过。改动记录从第一次保存开始记——之前改的不会补记。</template>
+        <template v-else>保存后开始记录</template>
       </p>
 
       <template v-else>
         <p v-if="store.busy" data-test="edit-ledger-busy" class="text-slate-400">正在读取…</p>
 
         <p v-else-if="store.error" data-test="edit-ledger-error" class="leading-relaxed text-rose-600">
-          读不到改动记录：{{ store.error }}
+          读取失败
         </p>
 
         <template v-else>
@@ -199,7 +199,7 @@ function hasChildren(count: number): boolean {
             v-if="mindmap.dirty"
             data-test="edit-ledger-dirty"
             class="leading-relaxed text-amber-700"
-          >还有未保存的改动。保存之后它们才会出现在这里。</p>
+          >未保存的改动不计入</p>
 
           <!-- 摘要下面的几条读数：只有读得出方向时才各占一行。 -->
           <ul v-if="store.notes.length" class="flex flex-col gap-0.5 text-[11px] text-slate-500">
@@ -209,7 +209,7 @@ function hasChildren(count: number): boolean {
           <label
             v-if="selectedId"
             class="flex items-center gap-1 text-[11px] text-slate-500"
-            :title="'只看当前选中节点的改动'"
+            :title="'只看选中节点'"
           >
             <input
               v-model="onlySelected"
@@ -221,7 +221,7 @@ function hasChildren(count: number): boolean {
           </label>
 
           <p v-if="!lines.length" data-test="edit-ledger-empty" class="leading-relaxed text-slate-500">
-            这张图还没有任何改动记录。导入的图一条都没有——账本只记生成之后发生的事。
+            暂无改动记录
           </p>
 
           <p
@@ -229,7 +229,7 @@ function hasChildren(count: number): boolean {
             data-test="edit-ledger-filter-empty"
             class="leading-relaxed text-slate-500"
           >
-            这个节点在最近这些记录里没有改动（账本只读最近 {{ lines.length }} 行，更早的没显示）。
+            无改动记录
           </p>
 
           <ol v-else class="flex flex-col divide-y divide-slate-100">

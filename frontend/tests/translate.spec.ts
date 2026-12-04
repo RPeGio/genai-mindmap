@@ -364,6 +364,10 @@ describe('流式翻译：逐条呈现', () => {
     // 挂载即拉一次快照（**免费**）：用户得先看见"已经译了 63/80"才知道要不要花钱。
     expect(calls.loads).toHaveLength(1);
 
+    // 那条"译文不会跟着原文自动更新"的说明按审计删掉了：只留「重译 / 过期」这层机制，
+    // 不再在面板里解释译文与原文的关系。它删掉之后不该换个地方长回来。
+    expect(wrapper.find('[data-test="translate-expectation"]').exists()).toBe(false);
+
     await wrapper.get('[data-test="translate-run"]').trigger('click');
     await flushPromises();
 
@@ -420,14 +424,14 @@ describe('流式翻译：逐条呈现', () => {
     // 事件列表也一起没有了：译文在画布上逐条出现，不再靠一块报表。
     expect(wrapper.find('[data-test="translate-row"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="translate-stale-row"]').exists()).toBe(false);
-    // 预期纠正那句话还在（用户看到节点变回中文时的唯一解释）。
-    expect(wrapper.get('[data-test="translate-expectation"]').text())
-      .toContain('再点一次「翻译」');
+    // 那句「再点一次『翻译』」的预期纠正说明按审计删掉了：浮层只报「重译 / 过期」这层
+    // 事实，不再替用户推演译文会变成什么样。这条钉住它没有换个地方长回来。
+    expect(wrapper.find('[data-test="translate-expectation"]').exists()).toBe(false);
   });
 
   it('撞上限折半这件事在浮层上说得出（retries 来自流帧）', async () => {
     const handles: ReturnType<typeof controlledStream>[] = [];
-    const { pinia } = setupStore({ stream: handle => { handles.push(handle); } });
+    const { store, pinia } = setupStore({ stream: handle => { handles.push(handle); } });
     const wrapper = mountPanel(pinia);
     await flushPromises();
 
@@ -444,7 +448,10 @@ describe('流式翻译：逐条呈现', () => {
     const progress = wrapper.get('[data-test="translate-progress"]');
     expect(progress.text()).toContain('17');
     expect(progress.text()).toContain('40');
-    expect(progress.text()).toContain('长度上限');
+    // 自动缩批次是机制解释，按审计不进界面；但那个数仍然要如实记下来——
+    // 这条钉的正是"数据还在、只是不说"，所以两半都得断言。
+    expect(progress.text()).not.toContain('长度上限');
+    expect(store.translationProgress.retries).toBe(1);
 
     handles[0].close();
     await flushPromises();
@@ -458,7 +465,7 @@ describe('流式翻译：逐条呈现', () => {
     const wrapper = mountPanel(pinia);
     await flushPromises();
     const lag = wrapper.get('[data-test="translate-lag"]').text();
-    expect(lag).toContain('先保存');
+    expect(lag).toContain('还没保存');
     expect(lag).not.toContain('重新读一次');
   });
 
@@ -476,8 +483,10 @@ describe('流式翻译：逐条呈现', () => {
     await flushPromises();
 
     const note = wrapper.get('[data-test="translate-unsaved"]');
-    expect(note.text()).toContain('这是本机图');
-    expect(note.text()).toContain('保存到账号');
+    // 「本机图」与「还没保存」是两件事：前者是已经存在本机、后者是根本还没落过盘。
+    // 审计把这段压成一句「本机导图没有译文。」，所以这里钉的是它讲的是「本机」。
+    expect(note.text()).toContain('本机导图');
+    expect(note.text()).toContain('没有译文');
     expect(note.text()).not.toContain('这张图还没保存过');
     expect(calls.loads).toHaveLength(0);
     expect(calls.streams).toHaveLength(0);

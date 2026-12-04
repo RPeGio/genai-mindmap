@@ -149,7 +149,7 @@ describe('拆解方式选择器', () => {
     expect(options.length).toBe(THINKING_MODEL_OPTIONS.length);
     expect((select.element as HTMLSelectElement).value).toBe('default');
     // 旁边那一行短说明：用户得知道选了它会影响什么
-    expect(wrapper.get('[data-test="intent-box"]').text()).toContain('按这种方式拆解主题');
+    expect(wrapper.get('[data-test="intent-box"]').text()).toContain('拆解方式');
   });
 
   it('选了就随 create 请求发出去', async () => {
@@ -171,7 +171,7 @@ describe('图型说明文字', () => {
     const select = diagramSelect(wrapper);
 
     // 默认那一句：说清"不选"会发生什么
-    expect(wrapper.text()).toContain('按你的描述判断图型');
+    expect(wrapper.text()).toContain('按描述自动判断图型');
 
     await select.setValue('flowchart');
     expect(wrapper.text()).toContain('一级分支会按执行阶段排，判断节点带是/否分支');

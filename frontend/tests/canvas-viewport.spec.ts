@@ -272,11 +272,11 @@ describe('画布上的两个按钮', () => {
     const bounds = contentBounds(store.nodes)!;
     const seen = coverage(bounds, dimensions.value, currentViewport);
     expect(seen.height).toBeLessThan(0.999);
-    expect(wrapper.get('[data-test="view-clipped"]').text()).toContain('拖动可平移');
+    expect(wrapper.get('[data-test="view-clipped"]').text()).toContain('视野外');
   });
 
   it('装不下时说清楚"还能往哪看"', async () => {
     const wrapper = await mountWith(longTree());
-    expect(wrapper.get('[data-test="view-clipped"]').text()).toContain('拖动可平移');
+    expect(wrapper.get('[data-test="view-clipped"]').text()).toContain('视野外');
   });
 });

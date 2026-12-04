@@ -309,7 +309,7 @@ def _access_verdict(
     4. **无主历史行**（`owner == ''`）：`allow_unowned` 时放行。这一档只给部署方
        （`mindmaps/router.py::_deployer`），把迁移前的老内容交给这台机器上第一个注册
        的人，是唯一能自洽的归属答案。
-    5. 其余查成员表，**档位比较**（`rank_of(granted) >= ROLE_RANK[need]`）。`writer`
+    5. 其余查成员表，**档位比较**（`rank_of(granted) >= ROLE_RANK[need]`）。`write`
        的人能写、**不能删也不能管成员**；`manage` 的人三样都能。
 
     ## `allow_unowned` 为什么不是第五档角色

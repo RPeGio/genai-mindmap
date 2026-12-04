@@ -156,6 +156,12 @@ def duplicate_diagnostics(root: Node) -> list[Diagnostic]:
     **message 逐字冻结**：它原来写在 `agent/tools.py::_generate` 里，有诊断码就有
     下游（`AgentPanel` 渲染、`data["diagnostics"]`、用例断言），搬家时这段文案跟着
     搬，一个字都不改。
+
+    文案审计曾把它压成"几处内容重复，等你决定保留哪处"，**已回滚**：`Diagnostic`
+    只有 `message` 一个字段（没有结构化的重复清单），"各自是哪个 label、挂在哪个
+    父节点下"这条用户唯一能定位重复处的线索全在这句话里，压掉之后前端只剩标题
+    「跨分支重名」，点不到任何具体节点。两处必须一起改，否则同一个 code 会说出
+    两句不同的话。
     """
     duplicates = cross_branch_duplicates(root)
     if not duplicates:

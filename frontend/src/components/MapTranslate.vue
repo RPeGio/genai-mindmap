@@ -140,8 +140,8 @@ onBeforeUnmount(() => {
     </div>
 
     <p v-if="noServerData" data-test="translate-unsaved" class="mt-2 leading-relaxed text-slate-500">
-      <template v-if="isLocalMap">这是本机图。译文挂在服务端的导图 id 上——保存到账号，再来翻译。</template>
-      <template v-else>这张图还没保存过。译文挂在导图 id 上——先保存，再来翻译。</template>
+      <template v-if="isLocalMap">本机导图没有译文。</template>
+      <template v-else>请先保存</template>
     </p>
 
     <template v-else>
@@ -167,7 +167,7 @@ onBeforeUnmount(() => {
           data-test="translate-run"
           class="shrink-0 rounded bg-slate-900 px-2.5 py-1 text-[11px] text-white disabled:opacity-40"
           :disabled="store.translateBusy"
-          title="译成上面选的语言：没改过的跳过（幂等），原文改过的自动重译；译完一条画一条"
+          title="翻译（跳过已译条目）"
           @click="run"
         >
           翻译
@@ -177,10 +177,7 @@ onBeforeUnmount(() => {
       <!-- 进度：分母是**这一轮**要译多少条，不是这张图有多少条。 -->
       <div v-if="store.translationStreaming" data-test="translate-progress" class="mt-2">
         <p class="text-[11px] text-slate-600">
-          正在译：{{ progress.done }} / {{ Math.max(progress.considered, progress.done) }} 条
-          <span v-if="progress.retries" class="text-amber-700">
-            （撞过 {{ progress.retries }} 次长度上限，批次已自动缩小）
-          </span>
+          正在译 {{ progress.done }} / {{ Math.max(progress.considered, progress.done) }}
         </p>
         <div class="mt-1 h-1 overflow-hidden rounded bg-slate-100">
           <div class="h-full bg-slate-900 transition-all" :style="{ width: `${percent}%` }" />
@@ -206,9 +203,7 @@ onBeforeUnmount(() => {
         data-test="translate-summary"
         class="mt-2 leading-relaxed text-slate-600"
       >
-        {{ summary.langLabel }}：共 {{ summary.total }} 个节点，已译 {{ summary.translated }}，
-        没译 {{ summary.missing }}，原文已改 {{ summary.stale }}。
-        <span v-if="summary.glossaryTerms">术语表 {{ summary.glossaryTerms }} 条。</span>
+        已译 {{ summary.translated }} / 共 {{ summary.total }}
       </p>
 
       <label
@@ -224,36 +219,20 @@ onBeforeUnmount(() => {
         >
         <span>
           <span class="font-medium">画布上显示译文</span>
-          <span class="text-slate-500">——框里换成译文，悬停仍能读到原文；关掉就回到原文，图不变形。</span>
         </span>
       </label>
 
       <!--
         快照与内容对不上时必须说出来：`stale` 是读时算的，只对"读出来的那一刻那一版"
-        成立。上一版这里写的是"点「重新读一次」"——那个按钮已经没有了（保存成功会自动
-        重读），所以这句话改成说清"下一步是保存"。
+        成立。只说状态：界面没有"重新读取"这个动作（保存成功会自动重读），不能再写
+        "请重新读取"——那会指向一颗不存在的按钮。
       -->
       <p
         v-if="store.translationSnapshotLag"
         data-test="translate-lag"
         class="mt-2 rounded border border-amber-200 bg-amber-50/60 px-2 py-1 leading-relaxed text-[11px] text-amber-800"
       >
-        这份译文是照着版本 {{ store.translationSnapshotLag.mapVersion }} 的内容读出来的，
-        现在这一版是 {{ store.translationSnapshotLag.currentVersion }}<span
-          v-if="store.translationSnapshotLag.unsaved"
-        >，而且本地有未保存的改动</span>。下面的「原文已改」是那一刻的结论——
-        <span v-if="store.translationSnapshotLag.unsaved">先保存，它会在存成功后自动重算</span>
-        <span v-else>保存之后会自动重算</span>。
-      </p>
-
-      <!--
-        用户预期纠正：默认预期是"改了原文，译文跟着变"，而后端是**标出来、等你点翻译**。
-        这句话必须写在译文旁边，否则画布上那个退回原文的框会被读成 bug。
-      -->
-      <p data-test="translate-expectation" class="mt-2 leading-relaxed text-[11px] text-slate-500">
-        译文不会跟着你的修改自动更新：改过的原文会被标成「原文已改」，画布上那个框
-        <strong class="font-medium">先退回原文</strong>（免得你读到一句与现状不符的英文）。
-        再点一次「翻译」，它会把过期的那些补上——没过期的一条都不会重译。
+        译文不是最新一版<span v-if="store.translationSnapshotLag.unsaved">，本地改动还没保存</span>
       </p>
 
       <p
@@ -261,7 +240,7 @@ onBeforeUnmount(() => {
         data-test="translate-empty"
         class="mt-2 leading-relaxed text-slate-500"
       >
-        这条语向下还没有译文。点「翻译」译一次——译完一条画一条，不用等整张图。
+        暂无译文
       </p>
     </template>
   </section>

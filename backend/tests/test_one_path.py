@@ -566,8 +566,8 @@ def test_user_switch_off_skips_the_search_and_says_so(monkeypatch):
     # 两件事都不能出现："没搜到"的结论、以及关着时无效的那条建议
     assert "没有搜到外部资料" not in result.content
     assert "换一个更常见的主题词" not in result.content
-    # 有效动作写出来了（就在那句里，不是另起一句）
-    assert "要出处就打开联网检索再生成一次" in result.content
+    # 教操作句已删：开关关着这件事本身说清了就够，不再指使用户去打开它
+    assert "要出处就打开联网检索再生成一次" not in result.content
     # 同一句话不能出现两遍：常量本身就是完整句，拼接处再补一遍就成同义反复
     assert result.content.count("你关掉了联网检索") == 1
     # 键集不变：不多出 `external`（与闸门关着时逐字节相同的那条约定）

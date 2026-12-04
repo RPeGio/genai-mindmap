@@ -136,7 +136,7 @@ describe('展开按钮的三态', () => {
     const button = expandButton(wrapper);
     expect(button.text()).toBe('展开这一支');
     expect(button.attributes('disabled')).toBeUndefined();
-    expect(wrapper.find(EXPAND_SECTION).text()).toContain('直接落画布');
+    expect(wrapper.find(EXPAND_SECTION).text()).toContain('让模型补 2–4 个子节点');
   });
 
   it('expandable=no：按钮禁用，并说明已经到底了', async () => {
@@ -147,7 +147,7 @@ describe('展开按钮的三态', () => {
     const section = wrapper.find(EXPAND_SECTION);
     expect(expandButton(wrapper).attributes('disabled')).toBeDefined();
     // 灰着不解释等于让用户以为功能坏了
-    expect(section.text()).toContain('已经到底了');
+    expect(section.text()).toContain('已无更细内容');
   });
 
   it('旧图没有 expandable 字段：仍然可点，并说明只是不确定', async () => {
@@ -156,7 +156,7 @@ describe('展开按钮的三态', () => {
     await wrapper.vm.$nextTick();
 
     expect(expandButton(wrapper).attributes('disabled')).toBeUndefined();
-    expect(wrapper.find(EXPAND_SECTION).text()).toContain('不确定');
+    expect(wrapper.find(EXPAND_SECTION).text()).toContain('可尝试展开');
   });
 });
 
@@ -263,7 +263,7 @@ describe('展开中与生成中互斥', () => {
     await wrapper.vm.$nextTick();
 
     expect(expandButton(wrapper).attributes('disabled')).toBeDefined();
-    expect(wrapper.find(EXPAND_SECTION).text()).toContain('正在生成');
+    expect(wrapper.find(EXPAND_SECTION).text()).toContain('生成中，稍后');
     await store.expandSelected();
     expect(calls).toHaveLength(1);
 

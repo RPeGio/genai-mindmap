@@ -90,7 +90,7 @@ def parse(raw: bytes) -> RawMap:
     text = decode_text(raw)
     lines = text.splitlines()
     if not any(_START.match(line) for line in lines):
-        raise ParseFailure("不是 PlantUML mindmap：找不到 @startmindmap")
+        raise ParseFailure("不是有效的 PlantUML 导图")
 
     started = False
     nodes: list[tuple[int, RawNode]] = []

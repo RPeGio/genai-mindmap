@@ -181,7 +181,7 @@ describe('只有引文、没有坐标（quote-only 引用）', () => {
     await flushPromises();
 
     expect(wrapper.get('[data-test="ref-hit-index"]').text()).toContain('1 / 2');
-    expect(wrapper.get('[data-test="ref-note"]').text()).toContain('出现 2 次');
+    expect(wrapper.get('[data-test="ref-note"]').text()).toContain('按引文搜索定位');
   });
 
   it('「下一处」跳到第二处：两处的上下文确实不同', async () => {

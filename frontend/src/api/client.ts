@@ -636,7 +636,7 @@ export async function repairOptimization(content: DiagramContent): Promise<Repai
     body: JSON.stringify({ content }),
   });
   if (!body?.content) {
-    throw new ApiError(200, 'empty_repair', '后端没有返回修复结果，这次修复没有落地。');
+    throw new ApiError(200, 'empty_repair', '修复失败');
   }
   const applied = Array.isArray(body.applied) ? body.applied : [];
   return {
@@ -757,12 +757,10 @@ export async function uploadDocument(
       throw new ApiError(
         0,
         'upload_timeout',
-        `上传超过 ${Math.round(timeoutMs / 1000)} 秒还没有结果，这次解析没有完成。`
-        + '第一次解析 Word / PDF / PPT 要先加载解析器，可能要等一两分钟；'
-        + '也有可能这个文件太大。可以点「重试解析」，或者换一份更小的文件。',
+        '解析失败，请重新上传',
       );
     }
-    throw new ApiError(0, 'network_error', '无法连接后端，请确认服务已启动。');
+    throw new ApiError(0, 'network_error', '无法连接服务');
   } finally {
     clearTimeout(timer);
   }
@@ -772,7 +770,7 @@ export async function uploadDocument(
   const body = (await response.json().catch(() => null)) as CreateTextSourceResponse | null;
   if (!body?.source?.id) {
     // 契约里解析失败一定走 422；拿到空壳说明后端出了问题，别把 undefined 传给下一步。
-    throw new ApiError(response.status, 'empty_source', '后端没有返回解析结果，请重试。');
+    throw new ApiError(response.status, 'empty_source', '解析无结果，请重新上传');
   }
   // **整个应答而不是只 `source`**：带图 PDF 会多出 `attachments`（它内嵌的那些图，
   // 各自是一份独立的图片材料）。只把 `source` 传出去，那几张图就永远进不了生成请求
@@ -1108,7 +1106,7 @@ export async function importMindMap(
     // 契约里失败一定走 400；拿到空壳说明后端出了问题，别把 undefined 塞进画布。
     // 这里判的是"有没有 content"，不是"有没有 content.root"：导入的产物可能是
     // 鱼骨图或流程图，那两个顶层结构上没有 `root`。
-    throw new ApiError(response.status, 'empty_import', '后端没有返回解析结果，请重试。');
+    throw new ApiError(response.status, 'empty_import', '导入失败，请重试');
   }
   return body;
 }

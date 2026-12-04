@@ -359,8 +359,7 @@ def _shape_diagnostics(root: Node) -> list[Diagnostic]:
                     level=DiagnosticLevel.info,
                     code="HEADING_ONLY_BRANCH",
                     node_id=node.id,
-                    message=(f"一级分支「{node.label}」只有一个子节点「{only_child.label}」，"
-                             f"而其他分支最深的还有 {reference} 层：这一支可能只是个标题"),
+                    message=f"「{node.label}」这一支只有一个子节点，可能没写完",
                     evidence=only_child.id,
                 ))
             else:
@@ -392,7 +391,7 @@ def _duplicate_diagnostics(root: Node) -> list[Diagnostic]:
                     level=DiagnosticLevel.warn,
                     code="DUPLICATE_LABEL",
                     node_id=node.id,
-                    message=f"同级节点「{key}」与 {seen[key]} 文字相同，请确认是否重复",
+                    message=f"同级节点「{key}」出现了两次，请确认是否重复",
                     evidence=seen[key],
                 ))
             else:
@@ -419,8 +418,8 @@ def _near_duplicate_diagnostics(root: Node) -> list[Diagnostic]:
                     level=level,
                     code="NEAR_DUPLICATE_LABEL",
                     node_id=right.id,
-                    message=(f"同级节点「{right.label.strip()}」与「{left.label.strip()}」"
-                             f"{why}，请确认是否指的是同一件事"),
+                    message=(f"「{right.label.strip()}」与「{left.label.strip()}」"
+                             f"{why}，是同一件事吗"),
                     evidence=left.id,
                 ))
     return diagnostics
@@ -447,8 +446,7 @@ def _shallow_branch_diagnostics(root: Node) -> list[Diagnostic]:
                 level=DiagnosticLevel.info,
                 code="SHALLOW_BRANCH",
                 node_id=child.id,
-                message=(f"「{child.label}」这一支还没展开：它是「{node.label}」下的叶子，"
-                         f"而同级最深的一支往下还有 {deepest} 层"),
+                message=f"「{child.label}」这一支还没展开",
                 evidence=node.label,
             ))
     return diagnostics
@@ -624,7 +622,7 @@ def _cross_branch_unlinked_diagnostics(content: MindMapContent) -> list[Diagnost
         message=(
             f"有 {len(found)} 处同一件事写在了两条分支下，而图里没有一条关系指认它们"
             f"（{shown}{'…' if len(found) > 5 else ''}）：读者要自己判断这两处是不是"
-            "一回事。要么并成一处，要么加一条 references 并在 why 里说清它们的关系"
+            "一回事。要么并成一处，要么加一条关系并写明关系"
         ),
         evidence=" ".join(
             node_id for left, right in found[:MAX_EVIDENCE_IDS] for node_id in (left.id, right.id)
@@ -665,7 +663,7 @@ def _overlong_label_diagnostics(content: MindMapContent) -> list[Diagnostic]:
             f"{len(overlong)} 个节点的标题超过 {READABLE_LABEL_CHARS} 字，画布上"
             f"会被截成半句（{preview}"
             f"{'…' if len(overlong) > MAX_OVERLONG_PREVIEWS else ''}）；"
-            "完整标题在悬停提示里，长内容应该在 detail 里"
+            "完整标题在悬停提示里，长内容应该写进节点说明"
         ),
     )]
 
@@ -725,7 +723,7 @@ def suggest(
         suggestions.append(Suggestion(
             kind=kind,
             node_id=diag.node_id,
-            message=f"{_ACTION_OF_CODE[diag.code]}：{diag.message}",
+            message=_ACTION_OF_CODE[diag.code],
             evidence=diag.evidence,
         ))
 
@@ -1139,7 +1137,7 @@ def _first_candidate_parent(suggestion: Suggestion) -> str | None:
 
 _LINK_DETAIL: dict[str, str] = {
     "no_targets": "这张图没有可问的节点（还没有分点），补关系这一层没跑。",
-    "disabled": "补关系这一层关掉了（MINDMAP_OPTIMIZATION_LINK=0）。",
+    "disabled": "补关系这一层已关闭",
     "already_best": "补关系这一层问过了：模型认为这几处现在挂得都对。",
     "no_choices": "目标节点只有一个可挂的位置，没有别的挂法可建议。",
     "no_candidates": "模型这次没给出可用的挂法候选。",

@@ -497,7 +497,9 @@ def test_without_the_graph_the_plain_materials_still_get_a_rule(monkeypatch):
     assert _mixed_plain_rules(2) in system
     messages = [item for item in result.data["diagnostics"]
                 if item["code"] == "GRAPH_OUTLINE_UNAVAILABLE"]
-    assert messages and "2 份没有章节的材料没有分支指向它们" in messages[0]["message"]
+    # 文案审计：不再带脚本路径、也不再说"图谱这一档没补上"的运维口吻；
+    # "哪几份没有分支指向它们"这条事实必须留着（它优先于"图谱功能未启用"）。
+    assert messages and messages[0]["message"] == "图谱增强没补上那 2 份没有章节的材料"
 
 
 def test_the_diagnostic_says_how_many_materials_got_a_concept(monkeypatch):
@@ -513,7 +515,8 @@ def test_the_diagnostic_says_how_many_materials_got_a_concept(monkeypatch):
 
     diagnostic = _mixed_diagnostic(mixed)
     assert diagnostic.code == "GRAPH_OUTLINE_USED"
-    assert f"覆盖其中 {mixed.supplement.covered}/{mixed.plain} 份" in diagnostic.message
+    # 文案审计：只说"补了多少个概念"，不再报覆盖了几份/几个实体。
+    assert diagnostic.message == f"用图谱补了 {mixed.supplement.items} 个概念"
 
 
 def test_the_plan_rule_asks_for_a_reachable_floor():

@@ -464,7 +464,7 @@ function trapFocus(event: KeyboardEvent): void {
           >{{ view?.model || '（还没配好，请联系部署方）' }}</span>
         </div>
         <p class="text-[11px] leading-relaxed text-slate-500" data-test="settings-guest-hint">
-          当前正在使用免费体验额度，无法配置模型。注册账号后即可配置自己的模型与密钥。
+          注册后可配置模型
         </p>
       </section>
 
@@ -472,7 +472,7 @@ function trapFocus(event: KeyboardEvent): void {
       <div class="flex flex-col gap-3">
         <label class="flex flex-col gap-1">
           <span class="flex items-baseline justify-between gap-2">
-            <span class="text-xs font-medium text-slate-600">服务地址（兼容 OpenAI 格式）</span>
+            <span class="text-xs font-medium text-slate-600">服务地址</span>
             <span class="text-[11px] text-slate-400">{{ settingSourceLabel(view?.base_url_source ?? 'unset') }}</span>
           </span>
           <input
@@ -532,7 +532,7 @@ function trapFocus(event: KeyboardEvent): void {
             data-test="settings-key-unbound"
             class="rounded-md bg-amber-50 px-2 py-1.5 text-[11px] leading-relaxed text-amber-800"
           >
-            你换过服务地址，而库里那把密钥是为旧地址保存的。确认新地址可信之后，把密钥重新粘贴一次即可。
+            地址已变更，请重填密钥
           </span>
         </label>
 
@@ -583,7 +583,7 @@ function trapFocus(event: KeyboardEvent): void {
               type="button"
               data-test="settings-effort-edit"
               class="text-[11px] text-slate-500 underline decoration-dotted hover:text-slate-700"
-              title="编辑档位列表（改值、清空一格即删）"
+              title="编辑档位"
               @click="startEditing"
             >编辑</button>
           </span>
@@ -610,12 +610,12 @@ function trapFocus(event: KeyboardEvent): void {
                 autocomplete="off"
                 spellcheck="false"
                 data-test="settings-effort-input"
-                placeholder="档位值（原样发给供应商；清空一格 = 删除该档位）"
+                placeholder="档位值"
                 class="rounded-md border border-slate-300 px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-slate-500"
               />
             </div>
             <span class="text-[11px] leading-relaxed text-slate-400">
-              列表就是下拉的选项，也是发给供应商的档位参数值。全清空 = 恢复默认五档。
+              空列表恢复默认
             </span>
             <button
               type="button"
@@ -630,7 +630,7 @@ function trapFocus(event: KeyboardEvent): void {
             data-test="settings-effort-unknown"
             class="text-[11px] text-slate-400"
           >
-            该模型没有公开档位信息，沿用服务商默认。
+            使用服务商默认档位
           </p>
           <span v-if="!editingEfforts && effortOptions.length > 0" class="text-[11px] text-slate-400">
             思考强度过高可能导致生成时间大幅变长，建议 low。
@@ -676,7 +676,7 @@ function trapFocus(event: KeyboardEvent): void {
           data-test="settings-save-instance"
           class="mt-2 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-40"
           :disabled="settingsStore.saving"
-          :title="'把上面填的这几项存成全站共享配置'"
+          :title="'保存为共享配置'"
           @click="saveAsInstance"
         >存为共享配置</button>
       </section>
@@ -697,7 +697,7 @@ function trapFocus(event: KeyboardEvent): void {
           :disabled="settingsStore.testing"
           @click="runTest"
         >{{ settingsStore.testing ? '测试中…' : '测试连接' }}</button>
-        <span v-if="incomplete" class="text-[11px] text-slate-400">三项填齐后才是"已配置"状态。</span>
+        <span v-if="incomplete" class="text-[11px] text-slate-400">三项填齐即已配置</span>
       </div>
 
       <!-- 测试结论：成功绿、失败红。`status` 是**对端**的 HTTP 码，便于对照服务商文档；

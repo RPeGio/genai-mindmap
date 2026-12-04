@@ -134,12 +134,13 @@ class TestSwitchOnChangesTheJudgement:
         assert [item.code for item in diagnostics] == ["FISHBONE_CATEGORIES_UNFIXED"]
         assert diagnostics[0].level is DiagnosticLevel.info
         # 三条也在里面：自由类别下"少了人机料法环测"不是缺陷
-        assert "3 个原因维度" in diagnostics[0].message
-        assert "职责" in diagnostics[0].message
+        # 文案审计：只报"按主题定了几个维度"，不再逐条列骨名
+        assert diagnostics[0].message == "这次的一级分支是按主题定的 3 个原因维度"
+        assert "职责" not in diagnostics[0].message
 
     def test_extra_branch_message_names_the_cap_not_the_six(self, free_on):
-        from app.agent.tools import MAX_FISHBONE_BONES, _shape_output
-        from app.contracts.mindmap import MindMapContent
+        from app.agent.tools import _shape_output
+        from app.contracts.mindmap import MAX_FISHBONE_BONES, MindMapContent
 
         content = MindMapContent(
             title="协作",
@@ -152,7 +153,8 @@ class TestSwitchOnChangesTheJudgement:
             raw_plan={"problem": "为什么协作效率低"}, diagnostics=diagnostics)
         extra = [item for item in diagnostics if item.code == "FISHBONE_EXTRA_BRANCH"]
         assert extra, [item.code for item in diagnostics]
-        assert f"比 {MAX_FISHBONE_BONES} 个多了" in extra[0].message
+        # 文案审计：不再把根数上限（6）写进文案，口径是"多出的内容并入最后一根"
+        assert extra[0].message == "多出的内容并入最后一根骨"
         assert "比六类多了" not in extra[0].message
         assert len(shaped.bones) == MAX_FISHBONE_BONES
 

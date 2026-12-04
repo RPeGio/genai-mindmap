@@ -59,12 +59,7 @@ def available() -> bool:
 
 
 def install_hint() -> str:
-    return (
-        "解析 .doc / .ppt 需要 LibreOffice 做格式转换。安装方式：\n"
-        "  Linux:   sudo apt install -y libreoffice-writer libreoffice-impress\n"
-        "  Windows: winget install TheDocumentFoundation.LibreOffice\n"
-        "  或用 MINDMAP_SOFFICE_CMD 指定 soffice 的完整路径"
-    )
+    return "请先安装 LibreOffice"
 
 
 def convert_to_pdf(raw: bytes, suffix: str) -> bytes:
@@ -156,8 +151,7 @@ def read_xls(raw: bytes) -> str:
     try:
         import xlrd
     except ImportError as exc:  # pragma: no cover - 只在缺依赖的部署上触发
-        raise LegacyFormatUnavailable(
-            "解析 .xls 需要 xlrd，请执行 pip install xlrd") from exc
+        raise LegacyFormatUnavailable("暂不支持 .xls") from exc
 
     try:
         book = xlrd.open_workbook(file_contents=raw)

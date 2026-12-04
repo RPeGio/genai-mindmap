@@ -140,7 +140,7 @@ describe('importMindMap', () => {
   it('后端返回空壳时给一句可读的错，而不是把 undefined 塞进画布', async () => {
     stubFetch(() => jsonResponse({ warnings: [], source_format: 'json' }));
 
-    await expect(importMindMap(new File(['x'], 'a.json'))).rejects.toThrow(/没有返回解析结果/);
+    await expect(importMindMap(new File(['x'], 'a.json'))).rejects.toThrow(/导入失败，请重试/);
   });
 
   it('连不上后端时提示检查服务', async () => {
@@ -193,7 +193,7 @@ describe('ImportMindmap', () => {
     const text = wrapper.find('[data-test="import-panel"]').text();
     expect(text).toContain('1000');
     expect(text).toContain('引用已清空');
-    expect(text).toContain('未保存');
+    expect(text).toContain('已导入');
   });
 
   it('告警面板可以关闭', async () => {

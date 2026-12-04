@@ -162,7 +162,7 @@ describe('账本：这张图改过什么', () => {
     expect(text).not.toContain('amber');
     // 规则整理那一批折成了一条，不再逐条出现。
     expect(text).toContain('规则整理 · 3 处');
-    expect(text).toContain('删了 3 个节点（其中 1 整支） · 改了 1 处文字 · 搬了 1 处');
+    expect(text).toContain('删除 3 个节点 · 改了 1 处文字 · 搬了 1 处');
 
     // 五个动作 = 五行（七条事件，其中三条被折叠）。
     expect(wrapper.findAll('[data-test="edit-ledger-row"]')).toHaveLength(5);
@@ -207,8 +207,8 @@ describe('账本：这张图改过什么', () => {
       '· 模型给了 47 个节点 · 图上 6 处改动 · 1 / 2 次生成一字未改',
     );
     const notes = wrapper.findAll('[data-test="edit-ledger-note"]').map(item => item.text());
-    expect(notes).toContain('· 标题普遍被改短：平均 18.3 字 → 9.1 字（7 次）');
-    expect(notes).toContain('· 零散删掉的节点集中在第 3 层 · 5 个');
+    expect(notes).toContain('· 标题平均缩短 18.3→9.1 字');
+    expect(notes).toContain('· 删除集中在第 3 层');
   });
 
   it('账本可能没在记的时候才说话：正常时那一行不出现', async () => {
@@ -219,8 +219,8 @@ describe('账本：这张图改过什么', () => {
     const { wrapper } = await openLedger();
 
     const warning = wrapper.get('[data-test="edit-ledger-warning"]');
-    expect(warning.text()).toContain('账本可能没在记');
-    expect(warning.text()).toContain('昨天存过 3 张图，0 张收到改动记录');
+    expect(warning.text()).toContain('改动记录可能中断');
+    expect(warning.text()).not.toContain('昨天存过');
   });
 
   it('链路正常时健康读数一个字都不显示', async () => {
@@ -252,7 +252,7 @@ describe('账本：这张图改过什么', () => {
     mindmap.selectedId = 'c404';
     await flushPromises();
     expect(wrapper.get('[data-test="edit-ledger-filter-empty"]').text()).toContain(
-      '这个节点在最近这些记录里没有改动',
+      '无改动记录',
     );
   });
 
@@ -263,7 +263,7 @@ describe('账本：这张图改过什么', () => {
     await wrapper.get('[data-test="edit-ledger-toggle"]').trigger('click');
     await flushPromises();
 
-    expect(wrapper.get('[data-test="edit-ledger-unsaved"]').text()).toContain('从第一次保存开始记');
+    expect(wrapper.get('[data-test="edit-ledger-unsaved"]').text()).toContain('保存后开始记录');
     expect(api.listEditEvents).not.toHaveBeenCalled();
     expect(api.getEditSummary).not.toHaveBeenCalled();
     expect(api.getEditHealth).not.toHaveBeenCalled();
@@ -319,7 +319,7 @@ describe('账本：这张图改过什么', () => {
     await wrapper.get('[data-test="edit-ledger-toggle"]').trigger('click');
     await flushPromises();
 
-    expect(wrapper.get('[data-test="edit-ledger-dirty"]').text()).toContain('保存之后它们才会出现在这里');
+    expect(wrapper.get('[data-test="edit-ledger-dirty"]').text()).toContain('未保存的改动不计入');
   });
 
   it('换了图就清空：上一张图的账本不许留在屏幕上', async () => {
@@ -333,16 +333,16 @@ describe('账本：这张图改过什么', () => {
     await flushPromises();
 
     expect(api.listEditEvents).toHaveBeenLastCalledWith('m2', expect.any(Number));
-    expect(wrapper.get('[data-test="edit-ledger-empty"]').text()).toContain('还没有任何改动记录');
+    expect(wrapper.get('[data-test="edit-ledger-empty"]').text()).toContain('暂无改动记录');
   });
 
   it('读不到时说一句原因，而不是空着', async () => {
-    vi.mocked(api.listEditEvents).mockRejectedValue(new Error('网关超时'));
+    vi.mocked(api.listEditEvents).mockRejectedValue(new Error('读取失败'));
     vi.mocked(api.getEditSummary).mockResolvedValue(summaryOf());
     vi.mocked(api.getEditHealth).mockResolvedValue(healthOf());
     const { wrapper } = await openLedger();
 
-    expect(wrapper.get('[data-test="edit-ledger-error"]').text()).toContain('网关超时');
+    expect(wrapper.get('[data-test="edit-ledger-error"]').text()).toContain('读取失败');
   });
 
   it('健康读数坏掉不拖垮明细：它是辅助，不是主路径', async () => {

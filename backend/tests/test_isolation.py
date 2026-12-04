@@ -110,7 +110,8 @@ def test_only_the_creator_may_update_a_map():
     body = response.json()
     assert body["code"] == "map_forbidden"
     # 文案要给出**下一步**：读是共享的，所以"另存为"是真实可行的出路。
-    assert "创建者" in body["message"] and "另存为" in body["message"]
+    # 文案审计：不再点名"创建者"，只保留动作本身
+    assert body["message"] == "你没有改的权限，可以另存为"
     # A 自己改还是好的。
     assert alice.put(f"/api/mindmaps/{created['id']}",
                      json={"version": 1, "content": _tree("A 改的")}).status_code == 200

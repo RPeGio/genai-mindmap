@@ -197,10 +197,10 @@ class ContextBudgetTest(unittest.TestCase):
         with self.assertRaises(GenerationError) as raised:
             ensure_input_within_context(text)
         message = str(raised.exception)
-        self.assertIn(f"材料约 {len(text)} 字", message)
-        self.assertIn(f"{tokens} token", message)
-        self.assertIn(str(CONTEXT_TOKEN_LIMIT), message)
-        self.assertIn("请精简后重试，或分成多次生成", message)
+        # 文案审计：不再报字数/token/上限这三个内部数字，也不教"精简或分次生成"
+        self.assertEqual(message, "材料太长，超出模型上限")
+        self.assertNotIn("token", message)
+        self.assertNotIn(str(CONTEXT_TOKEN_LIMIT), message)
 
     def test_system_prompt_cost_counts_toward_the_limit(self):
         """系统提示词也在同一个窗口里，不能只算用户正文。"""

@@ -448,6 +448,23 @@ def _origins_in(node: dict) -> list[str]:
                                    for item in _origins_in(child)]
 
 
+#: 文案审计（`docs/COPY-AUDIT-BACKEND.md`）改过 message 的诊断：判据、code、level、
+#: 位置都没变，只有那句话换成了短句。比对前把这几条的 message 掩成同一个占位符，
+#: 并断言两边掩掉的条数相等且非零——"只改了文案"这个说法本身要能被验证，
+#: 否则它会变成阻挡一切差异的挡箭牌。
+COPY_ONLY_DIAGNOSTIC_CODES = frozenset({"CROSS_BRANCH_DUPLICATE", "EXPAND_FLAG_IGNORED"})
+
+
+def _mask_copy_only(diagnostics: list[dict]) -> tuple[list[dict], int]:
+    masked = [
+        {**item, "message": "<文案已改>"}
+        if item["code"] in COPY_ONLY_DIAGNOSTIC_CODES else item
+        for item in diagnostics
+    ]
+    hits = sum(1 for item in diagnostics if item["code"] in COPY_ONLY_DIAGNOSTIC_CODES)
+    return masked, hits
+
+
 class TestTreeIsByteIdentical:
     def test_tree_generation_matches_baseline(self, tmp_path: Path):
         """`diagram_type="tree"`（默认值）跑出来的 content / data / 整棵树与
@@ -457,7 +474,7 @@ class TestTreeIsByteIdentical:
         `model_dump()`。tree 这一支多出来任何字段（哪怕一个恒为 0 的 `edges`），
         这条用例就会红——这正是"现有行为一字不改"该有的守门方式。
 
-        **两处例外**，各自有一条"例外本身可验证"的断言：
+        **三处例外**，各自有一条"例外本身可验证"的断言：
 
           - 外部检索开关在测试环境里是关的（`conftest.clean_env`），而"你关掉了
             联网检索…"是后来加的用户可见行为。它与此处钉的东西（`diagram_type`
@@ -468,6 +485,9 @@ class TestTreeIsByteIdentical:
           - `Node.origin`（契约字段，后加）：基线里**一个节点都没有**它，新树里
             **每个节点都有且都是 `generated`**。两句话都在下面断言了，所以"剥掉它"
             不掩盖任何别的差异。
+          - 文案审计（`docs/COPY-AUDIT-BACKEND.md`）把 `CROSS_BRANCH_DUPLICATE` 与
+            `EXPAND_FLAG_IGNORED` 的 message 换成了短句：判据、code、level 与它出现
+            的位置一个没动，所以只掩 message。掩掉的条数两边相等且非零，在下面断言。
         """
         from app.agent.tools import EXTERNAL_DISABLED_NOTE
 
@@ -492,6 +512,12 @@ class TestTreeIsByteIdentical:
         }
         assert len(comparable["diagnostics"]) == len(new_data["diagnostics"]) - 1, \
             "这条过滤本身要能被验证：诊断里确实少了一条"
+        masked_new, new_hits = _mask_copy_only(comparable["diagnostics"])
+        masked_old, old_hits = _mask_copy_only(old_data["diagnostics"])
+        assert old_hits == new_hits > 0, \
+            "掩码本身要能被验证：两边掩掉的条数要相等且非零"
+        comparable = {**comparable, "diagnostics": masked_new}
+        old_data = {**old_data, "diagnostics": masked_old}
 
         # `origin` 那处例外的两半。基线跑的是"旧的 `tools.py` + 现在的 `ops.py`"：
         # 旧代码从不写 `origin`，所以直接建出来的节点停在契约缺省 `unknown`；而 op

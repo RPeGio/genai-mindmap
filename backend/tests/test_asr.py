@@ -217,7 +217,9 @@ class TranscribeTest(unittest.TestCase):
             client_cls.return_value.__enter__.return_value = fake
             with self.assertRaises(AsrError) as ctx:
                 transcribe_audio("a.wav", make_wav(1.0))
-        self.assertIn("AUDIO_DURATION_TOO_LONG", str(ctx.exception))
+        # 文案审计：供应商的 code/message 不再拼进上屏文案
+        self.assertEqual(str(ctx.exception), "语音识别失败")
+        self.assertNotIn("AUDIO_DURATION_TOO_LONG", str(ctx.exception))
 
     def test_network_error_becomes_asr_error(self):
         import httpx
@@ -228,7 +230,8 @@ class TranscribeTest(unittest.TestCase):
                 httpx.ReadTimeout("timed out")
             with self.assertRaises(AsrError) as ctx:
                 transcribe_audio("a.wav", make_wav(1.0))
-        self.assertIn("请求失败", str(ctx.exception))
+        # 文案审计：网络错误与 HTTP 错误现在共用同一句可读文案
+        self.assertEqual(str(ctx.exception), "语音识别失败")
 
 
 class StereoTest(unittest.TestCase):

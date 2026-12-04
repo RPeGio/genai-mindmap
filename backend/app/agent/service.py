@@ -540,8 +540,7 @@ def _tree_signature(ctx: RunContext) -> str:
 
 
 def _no_progress_message(no_progress: int, tool_calls: int) -> str:
-    return (f"连续 {no_progress} 次工具调用没有改动导图（本次已调用 {tool_calls} 次），"
-            f"模型可能在原地打转；到 {NO_PROGRESS_ABORT} 次会停止这次运行。")
+    return "模型好像卡住了，请重试"
 
 
 def _no_progress_frame(
@@ -584,7 +583,7 @@ def _no_progress_stop(
     界面上是同一种成功（都落进了画布），少字段就会出现"同样是生成成功，一次看得到
     模型名与思考过程，另一次什么都没有"——而用户完全不知道差别来自哪种收尾。
     """
-    message = (f"连续 {no_progress} 次工具调用没有改动导图，模型在原地打转，已停止。")
+    message = "模型卡住了，已停止"
     return _deliver_or_fail(
         ctx, seq, usage_total,
         code="no_progress", message=message, limit="no_progress",
@@ -661,11 +660,12 @@ def _log_failure(
 def _result_summary(result: ToolResult) -> dict[str, Any]:
     if result.ok:
         return result.data
-    # 注册表的旧错误只把原因写在 content 中；补给事件流后界面与日志才能说同一件事。
+    # 注册表的旧错误只把原因写在 content 中；事件流里只留一句人话，不带上
+    # `类型名: 原文` 那种排障用的内部格式。
     summary = dict(result.data)
     for key, fallback in (
         ("code", "tool_failed"),
-        ("message", result.content or "工具未返回具体失败原因。"),
+        ("message", "这次操作没有成功。"),
     ):
         if not isinstance(summary.get(key), str) or not summary[key].strip():
             summary[key] = fallback
@@ -705,8 +705,7 @@ def _budget_message(ctx: RunContext, limit: str, tool_calls: int) -> str:
     nodes = shapes.count_nodes(ctx.candidate) if ctx.candidate is not None else 0
     done = f"，树上是 {nodes} 个节点" if ctx.candidate is not None else "，还没产出导图"
     return (f"{base}（已执行 {tool_calls} 次工具调用{done}）。"
-            "这之前的改动都已进树里，之后的没有执行——把目标拆小一点再跑一次，"
-            "或者调大 max_seconds。")
+            "这之前的改动都已进树里，之后的没有执行——把目标拆小一点再跑一次。")
 
 
 def _deliver_or_fail(
@@ -1366,12 +1365,11 @@ async def _loop(
     tree_signature = _tree_signature(ctx)
     no_progress = 0
 
-    # 这一帧的 `detail` 是"意图 + 工具数"，说给排查和模型自己听的；`model_facing`
-    # 让步骤行只把它读成"还在跑"（原文里那句"N 个工具可用"对用户没有意义）。
+    # 这一帧的 `detail` 只说"正在准备"；`model_facing` 让步骤行只把它读成"还在跑"。
     yield StageEvent(
         seq=next(seq),
         stage="准备",
-        detail=f"{request.intent} 意图，{len(registry.names())} 个工具可用",
+        detail="正在准备…",
         model_facing=True,
     )
 
@@ -1523,9 +1521,8 @@ async def _loop(
                         continue
                 yield DoneEvent(
                     seq=next(seq), content=ctx.candidate, usage=usage_total, mode="model",
-                    # 没产出时把原话带上：页面上直接能看到模型说了什么，排障不用
-                    # 登服务器翻 journalctl。有产出就不填，那是正常结果。
-                    text="" if ctx.candidate is not None else _clip(said),
+                    # 没产出时不把模型原话交给界面：那是排障信息，不是给用户的结果。
+                    text="" if ctx.candidate is not None else "这次没有生成导图，请重试",
                     # 思考过程**成功时也留**：走 reasoner 时它正是用户勾「深度思考」
                     # 要看的东西，藏起来等于那个开关白勾了。截断上限见
                     # `REASONING_BYTE_LIMIT`（不是 `MODEL_TEXT_LIMIT`）。
@@ -1538,7 +1535,7 @@ async def _loop(
                     served_model=served_model,
                 )
             else:
-                message = f"模型以 {completion.finish_reason or '未知原因'} 结束，且没有调用任何工具"
+                message = "模型没有生成内容，请重试"
                 # 已经有树就交树（标 partial），没有才报错：`length` 截断、内容
                 # 过滤这些收尾方式，前面长出来的那棵树一样是能用的。
                 yield _deliver_or_fail(
@@ -1694,14 +1691,8 @@ async def _loop(
                 if summary["code"] != "duplicate_call":
                     failures += 1
                     if failures > budget.max_repairs:
-                        # 文案把两个数都写出来。原来只写"（上限 N 次）"，读起来像
-                        # "第 N 次就停"，而判据是 `>`——`max_repairs=1` 实际允许
-                        # 2 次失败。差一个的边界写在括号里没人看得懂，而它会让
-                        # 下一个人（包括写这行的人）误判成"阈值太紧"。
-                        message = (
-                            f"工具执行已失败 {failures} 次，"
-                            f"最多允许重试 {budget.max_repairs} 次，继续重试没有意义，已停止。"
-                        )
+                        # 两个数都不上屏：用户能做的就是重来一次，看这些数只会更困惑。
+                        message = "多次执行失败，已停止"
                         # 与其它五条收尾同规矩：已经长出来的树交出去，别让它白跑。
                         yield _deliver_or_fail(
                             ctx, seq, usage_total,

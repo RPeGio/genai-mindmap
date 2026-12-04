@@ -54,11 +54,15 @@ class GuessMimeTest(unittest.TestCase):
 
 class DescribeImageGuardTest(unittest.TestCase):
     def test_demo_mode_rejected_before_network(self):
-        """demo 模式不联网，和 PDF 视觉提取保持同一个约定。"""
+        """demo 模式不联网，和 PDF 视觉提取保持同一个约定。
+
+        文案审计：理由不再上屏（"demo 模式"是内部说法），只报"当前模式不做视觉提取"。
+        """
         with patch.dict("os.environ", {"MINDMAP_LLM_MODE": "demo"}, clear=False):
             with self.assertRaises(vision_pdf.VisionUnavailable) as ctx:
                 vision_pdf.describe_image(PNG)
-        self.assertIn("demo", str(ctx.exception))
+        self.assertEqual(str(ctx.exception), "当前模式不做视觉提取")
+        self.assertNotIn("demo", str(ctx.exception))
 
     def test_missing_credentials_rejected(self):
         env = {"MINDMAP_LLM_MODE": "model", "MINDMAP_LLM_BASE_URL": "",
@@ -122,8 +126,9 @@ class ParseImageTest(unittest.TestCase):
                 httpx.ReadTimeout("timed out")
             with self.assertRaises(vision_pdf.VisionUnavailable) as ctx:
                 vision_pdf.describe_image(PNG)
-        self.assertIn("请求失败", str(ctx.exception))
-        self.assertIn("ReadTimeout", str(ctx.exception))
+        # 文案审计：不再说"请求失败"这种底层说法，统一成"识图失败"；异常类型名也不上屏。
+        self.assertEqual(str(ctx.exception), "识图失败")
+        self.assertNotIn("ReadTimeout", str(ctx.exception))
 
 
 class FormatsTest(unittest.TestCase):

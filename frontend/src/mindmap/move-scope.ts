@@ -69,11 +69,10 @@ export function moveScopeProblem(
   if (!dragged || !target) return null;
 
   if (isContainerRoot(content, draggedId)) {
-    return `${containerNoun(kind)}本身不能移动；它下面挂的内容可以挪。`;
+    return `${containerNoun(kind)}本身不可移动`;
   }
   if (isContainerRoot(content, targetId)) {
-    return `${containerNoun(kind)}本身不能当落点：把节点拖到另一${containerNoun(kind)}上等于换归属，`
-      + '那要按内容判断，不能由一次拖动决定。';
+    return `${containerNoun(kind)}不能作为落点`;
   }
 
   const from = containerOfNode(content, draggedId);
@@ -81,19 +80,17 @@ export function moveScopeProblem(
   if (!from || !to) return null;
   if (from.id === to.id) return null;
 
-  return crossContainerReason(kind, from.label, to.label);
+  return crossContainerReason(kind, to.label);
 }
 
 /** 跨容器那句原因。三种图型各一套措辞——同一句话在流程图上说不通。 */
-function crossContainerReason(kind: ShapeKind, fromLabel: string, toLabel: string): string {
+function crossContainerReason(kind: ShapeKind, toLabel: string): string {
   const at = `「${toLabel}」`;
   if (kind === 'flowchart') {
-    return `「${fromLabel}」里的步骤不能直接拖进${at}：这一步身上那些「是 / 否」判定出边`
-      + '会留原阶段里、成为悬空边。要改归属，先在目标阶段里加一个步骤，再把原来的删掉。';
+    return '步骤不能跨阶段拖动';
   }
   if (kind === 'fishbone') {
-    return `「${fromLabel}」上的原因不能直接拖到${at}：鱼的类别是这张图的骨架，`
-      + '换归类要看内容判断。要改归属，请让模型改，或删掉它再在目标那一支加一个。';
+    return '类别不能手动拖动';
   }
   return `不能把它拖到${at}下面。`;
 }

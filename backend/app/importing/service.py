@@ -80,17 +80,17 @@ def parse_import(filename: str, raw: bytes) -> ImportResult:
         raise
     except RecursionError as exc:
         # 几千层嵌套的 XML/JSON 会把递归打穿。转成"文件的问题"，而不是 500。
-        raise ParseFailure("文件嵌套太深，解析时栈溢出；请检查它是否被工具反复嵌套过") from exc
+        raise ParseFailure("文件嵌套太深，读不了") from exc
     except ValidationError as exc:
         # 走到这里说明 normalize 产出的东西不合契约——是我们的 bug，不是文件的。
         # 记日志并回 400：用户至少拿到一句可读的话，而日志里有现场。
         logger.exception("导入归一化产出不合契约")
-        raise ParseFailure(f"导入结果没能通过契约校验：{exc.error_count()} 处不合法") from exc
+        raise ParseFailure(f"导入结果有 {exc.error_count()} 处不合法") from exc
 
     try:
         content, warnings = normalize(parsed, source_format=source_format)
     except ValidationError as exc:
         logger.exception("导入归一化产出不合契约")
-        raise ParseFailure(f"导入结果没能通过契约校验：{exc.error_count()} 处不合法") from exc
+        raise ParseFailure(f"导入结果有 {exc.error_count()} 处不合法") from exc
 
     return ImportResult(content=content, warnings=warnings, source_format=source_format)

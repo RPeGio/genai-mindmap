@@ -62,7 +62,7 @@ _MAX_RESPONSE_BYTES = 2_000_000
 # **这个数是默认值，不是唯一值**。DeepSeek 系列接受 65536，qwen 系列的上限是
 # 32768，混元/本地部署的兼容端点各不相同（当前线上用的 commandcode 端点实测也
 # 接受 65536，2026-11-16）。写死一个数意味着换一个模型就整条路
-# 报 400，而报错文案是"模型服务返回 HTTP 400，请检查服务配置"——用户无从知道
+# 报 400，而当时的报错文案是"模型服务返回 HTTP 400，请检查服务配置"——用户无从知道
 # 该改哪个环境变量。所以：
 #
 #   1. `MINDMAP_LLM_MAX_TOKENS` 覆盖它（`max_tokens_cap()` 读）；
@@ -662,12 +662,10 @@ def context_overflow_error(
     """上下文超限的错误对象。文案只有这一份实现。
 
     多个入口（同步生成、工具内生成、agent 循环）都在守同一道边界，各写一句
-    文案的结果是同一件事故在界面上有三种说法。文案必须可操作：现在多长、
-    换算成多少 token、上限多少、用户能做什么。
+    文案的结果是同一件事故在界面上有三种说法。用户只需要知道"装不下"，字数
+    与 token 换算是内部估算，不进这句话。
     """
-    return GenerationError(
-        f"{label}约 {chars} 字，估算 {tokens} token，超过模型上下文上限 {limit}。"
-        "请精简后重试，或分成多次生成。")
+    return GenerationError(f"{label}太长，超出模型上限")
 
 
 def ensure_input_within_context(
@@ -964,7 +962,7 @@ def _truncated_output_error() -> GenerationError:
     文案只有这一份：一次性响应与流式响应都会拦到同一种截断，两处各写一句的结果
     是同一个事故在日志与界面上有两种说法。
     """
-    return GenerationError("模型输出撞上长度上限被截断，结果不完整，请重试")
+    return GenerationError("输出被截断，请重试")
 
 
 def _choice_message(body: Any) -> tuple[str, bool]:
@@ -998,9 +996,7 @@ def _config_full() -> Any:
     key = resolved.api_key
     model = resolved.model
     if not base.startswith(("https://", "http://")) or not key or not model:
-        raise ModelNotConfigured(
-            "请在后端环境变量中配置模型地址、密钥和模型名称，"
-            "或在页面右上角的「模型设置」里填写")
+        raise ModelNotConfigured("模型配置不正确")
     return resolved
 
 
@@ -1290,8 +1286,8 @@ async def _chat_once(
 
     **`max_tokens` 超限的自动降级就在这里**：服务端用 400 回一句
     `Range of max_tokens should be [1, N]` 时，把 N 记下来（`learn_max_tokens`）
-    并用它重试**一次**。不降级的后果是"换一个模型就整条生成路径报错"，而错
-    文案指向的是"请检查服务配置"——配置本身是对的，只是上限不同。
+    并用它重试**一次**。不降级的后果是"换一个模型就整条生成路径报错"，而当时
+    的文案指向"请检查服务配置"——配置本身是对的，只是上限不同。
     """
     payload = json.dumps(request_body, ensure_ascii=False).encode("utf-8")
     try:
@@ -1338,11 +1334,11 @@ async def _chat_once(
             logger.warning("模型服务拒绝 max_tokens=%s（HTTP 400，%s），按服务端上限 %d 重试一次",
                            request_body.get("max_tokens"), downgraded.reason, downgraded.cap)
             return await _chat_once(base, downgraded.body, headers)
-        raise GenerationError(f"模型服务返回 HTTP {code}，请检查服务配置") from exc
+        raise GenerationError("模型服务暂时不可用") from exc
     except (httpx.RequestError, httpx.InvalidURL, OSError) as exc:
         raise GenerationError("无法连接模型服务或请求超时") from exc
     except (ValueError, KeyError, IndexError, TypeError) as exc:
-        raise GenerationError("模型返回内容不是符合约定的导图 JSON，请重试") from exc
+        raise GenerationError("模型返回格式不对，请重试") from exc
 
 
 @dataclass(frozen=True)
@@ -1520,10 +1516,11 @@ async def chat_async(
                 return streamed
         return await _chat_once(base, request_body, headers)
     except _ModelUnavailable as exc:
-        # "这个模型此刻不可用"在没有第二个候选可换时就是一次普通失败。
-        # 这条错误要与候选序列存在时付费档的行为逐字一致："请检查服务配置"
-        # 那句是给部署方的下一步。
-        raise GenerationError(f"{exc}，请检查服务配置") from exc
+        # "这个模型此刻不可用"在没有第二个候选可换时就是一次普通失败。文案与候选
+        # 序列存在时逐字一致（`test_borrowed_config.py` 钉着这一条）：直接报上游
+        # 原因。**不再追加"请检查服务配置"**——上下文超限、内容被拦这类失败与
+        # 配置无关，一句话把它们全指成"你配错了"。
+        raise GenerationError(str(exc)) from exc
 
 
 # 占位内容里那句"请你改我"。三种图型共用同一个文案：演示模式下这三个字就是界面
@@ -1641,9 +1638,7 @@ def _branch_shortfall(count: int) -> GenerationError:
     if count == 0:
         return GenerationError(
             "模型只返回了一个根节点，没有任何分支，请换一种说法或补充材料后重试")
-    return GenerationError(
-        f"模型只给了 {count} 条一级分支，少于要求的 {MIN_BRANCHES} 条；"
-        "请换一种说法，或补充更多材料后重试")
+    return GenerationError("分支太少，换个说法再试")
 
 
 def _clean_image(
@@ -1781,7 +1776,7 @@ def validate_generated_content(
                         diagnostics.append(Diagnostic(
                             level=DiagnosticLevel.warn, code="UNKNOWN_SOURCE_REF",
                             node_id=node.get("id") if isinstance(node.get("id"), str) else None,
-                            message=f"已移除引用：来源 {ref['source_id']} 不在本次输入中",
+                            message="有引用指向了不存在的来源",
                         ))
                     else:
                         kept.append(ref)
@@ -1799,33 +1794,27 @@ def validate_generated_content(
     try:
         content = MindMapContent.model_validate(raw)
     except ValidationError as exc:
-        raise GenerationError("模型返回内容不是符合约定的导图 JSON，请重试") from exc
+        raise GenerationError("模型返回格式不对，请重试") from exc
     if clipped_labels:
         # 聚合一条而不是逐节点报告：一棵 80 节点的树里出现十几条"标题太长"会把别的
         # 诊断淹掉，而用户能做的事只有一件——想要长内容就写进详情。
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.warn, code="LABEL_CLIPPED_TO_GENERATED",
-            message=(
-                f"{clipped_labels} 个节点的标题超过 {GENERATED_LABEL_MAX_CHARS} 字，已截短；"
-                "画布上只显示标题，长内容应该在 detail 里"
-            ),
+            message=(f"{clipped_labels} 个标题太长，已截短"),
         ))
     attached_images = _count_images(content.root)
     if attached_images:
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.info, code="IMAGE_ATTACHED",
-            message=(f"{attached_images} 个节点配了材料里的图（引用 + alt），"
-                     "导出时会变成图片链接；图本身留在材料里，没有复制"),
+            message=(f"{attached_images} 个节点配了图"),
         ))
     if images_dropped:
         # 与 `UNKNOWN_SOURCE_REF` 同一档（warn）但**聚合**成一条：一次 80 节点的
         # 生成里模型可能写坏十几条配图，逐条报会把别的诊断淹掉，而用户要做的事只有
         # 一件——看看材料里到底有没有那张图。
-        sample = "；".join(dict.fromkeys(images_dropped))[:200]
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.warn, code="IMAGE_DROPPED",
-            message=(f"{len(images_dropped)} 处配图已丢弃（{sample}）；"
-                     "只接受本次材料中图片来源的 id 或 http(s) 地址"),
+            message=(f"{len(images_dropped)} 处配图无效，已忽略"),
         ))
     if enforce_min_branches and len(content.root.children) < MIN_BRANCHES:
         raise _branch_shortfall(len(content.root.children))
