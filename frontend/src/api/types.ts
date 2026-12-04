@@ -1372,6 +1372,20 @@ export interface ModelSettings {
   instance: InstanceSettings | null;
   /** 库里那一行最后保存的时刻；没保存过是 `null`。 */
   updated_at?: string | null;
+  /**
+   * 「优先使用本站免费额度」的偏好（2026-12-04）。
+   *
+   * 真 = 即使自己存了密钥也先用免费档；免费额度当天用完时，这次生成回落到自己的
+   * 密钥（要分辨"这次实际用的是谁"，看 `api_key_source`，不是看这个字段——它明天
+   * 还会是 true）。
+   */
+  prefer_free: boolean;
+  /** 自己那把密钥还在库里（免费档下它不被使用，也**没有**被删掉）。 */
+  api_key_saved: boolean;
+  /** 本站公共免费档配好了没有；没配好时 `prefer_free` 没有落点，界面不显示开关。 */
+  free_tier_available: boolean;
+  /** 今天还剩几次免费生成；`null` = 这次没有免费档（不是"0 次"）。 */
+  free_quota_remaining?: number | null;
 }
 
 /**
@@ -1416,6 +1430,14 @@ export interface SaveModelSettingsRequest {
    * 与 `reasoning_effort` 同一次提交时，档位按**改完之后的列表**校验。
    */
   effort_options?: string[] | null;
+  /**
+   * 「优先使用本站免费额度」。省略 = 不改。
+   *
+   * `true` 要求库里已有一把自己的密钥——没有密钥就没有"改用它"的第二个选项，
+   * 后端会把 `true` 存成 `false`。保存一把新密钥会强制改回 `false`（在后端判，
+   * 不靠界面自觉）：用户刚打完密钥，意图显然是"用我自己的"。
+   */
+  prefer_free?: boolean | null;
   /** 显式清除已保存的密钥。与同时提交 `api_key` 冲突（400 `settings_clear_conflict`）。 */
   clear_api_key: boolean;
   /**

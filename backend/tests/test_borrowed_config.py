@@ -285,6 +285,80 @@ def test_max_tokens_is_the_budget_clamped_by_the_cap(monkeypatch, llm_env, guest
     assert _max_tokens(context()) == 2000
 
 
+# ---------------------------------------------------------------- 5. 先用免费额度
+
+OWN_BASE = "https://mine.example/v1"
+OWN_KEY = "sk-mine-0000"
+OWN_MODEL = "my-own-model"
+
+
+def test_the_preference_ignores_the_users_own_saved_config(llm_env, public_key, guest):
+    """存着自己的密钥，但勾了"先用免费额度"：走公共配置，自己的四个值全不算。
+
+    与"没密钥的人"走同一个 public 块，所以模型、深度模型、档位都是部署方那份——
+    这不是"把来源改个名，值还用用户的"：公共密钥只认识部署方那台端点。
+    """
+    store.save(base_url="https://mine.example/v1", api_key="sk-mine-0000",
+               model="my-own-model", deep_model="my-own-deep",
+               reasoning_effort="high")
+    store.save(prefer_free=True)
+
+    resolved = store.resolve()
+    assert resolved.api_key_source == store.SOURCE_PUBLIC
+    assert resolved.api_key == "public-key-0000"
+    assert resolved.base_url == BASE
+    assert resolved.model == MODEL
+    assert resolved.model_source == store.SOURCE_ENV
+    # 自己挑的档位不生效：档位发给生效的那个模型（部署方的）。
+    assert resolved.reasoning_effort is None
+
+
+def test_own_key_only_restores_the_users_config_for_this_request(
+        llm_env, public_key, guest):
+    """额度用完时的回落到不了库里：`own_key_only()` 只影响这一次请求。"""
+    store.save(base_url="https://mine.example/v1", api_key="sk-mine-0000",
+               model="my-own-model")
+    store.save(prefer_free=True)
+    assert store.resolve().api_key_source == store.SOURCE_PUBLIC
+
+    with store.own_key_only():
+        inside = store.resolve()
+    assert inside.api_key_source == store.SOURCE_SAVED
+    assert inside.api_key == "sk-mine-0000"
+    assert inside.base_url == "https://mine.example/v1"
+    assert inside.model == "my-own-model"
+    # 退出上下文之后偏好照旧生效：回落是"这一次"的事。
+    assert store.resolve().api_key_source == store.SOURCE_PUBLIC
+
+
+def test_saving_a_key_turns_the_preference_off(guest, llm_env, public_key):
+    """保存新密钥 = 一次明确的"我要用自己的配置"。
+
+    后端强制，不靠前端：面板在免费档里禁用了密钥输入框，但接口是公开的，
+    只靠界面保证等于没有保证。
+    """
+    store.save(base_url="https://mine.example/v1", api_key="sk-mine-0000",
+               model="my-own-model")
+    store.save(prefer_free=True)
+    assert store.saved().prefer_free is True
+
+    store.save(api_key="sk-mine-1111")
+    assert store.saved().prefer_free is False
+    assert store.resolve().api_key_source == store.SOURCE_SAVED
+
+
+def test_the_preference_needs_an_available_free_tier(llm_env, guest):
+    """没有公共密钥时偏好不生效：否则关掉开关也回不到一份能用的配置。"""
+    store.save(base_url="https://mine.example/v1", api_key="sk-mine-0000",
+               model="my-own-model")
+    store.save(prefer_free=True)
+
+    assert store.free_tier_available() is False
+    resolved = store.resolve()
+    assert resolved.api_key_source == store.SOURCE_SAVED
+    assert resolved.api_key == "sk-mine-0000"
+
+
 # ---------------------------------------------------------------- 替身
 
 

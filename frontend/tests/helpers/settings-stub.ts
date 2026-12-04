@@ -48,6 +48,11 @@ export function modelSettings(extra: Partial<ModelSettings> = {}): ModelSettings
     can_edit_instance: false,
     instance: null,
     updated_at: '2026-01-01T00:00:00.000Z',
+    // 2026-12-04 新增：默认形态是"有自己密钥、本站有免费档但没开偏好"。
+    prefer_free: false,
+    api_key_saved: true,
+    free_tier_available: false,
+    free_quota_remaining: null,
     ...extra,
   };
 }

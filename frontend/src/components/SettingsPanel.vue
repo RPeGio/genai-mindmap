@@ -99,6 +99,55 @@ const guestOnly = computed(() => authStore.kind === 'guest');
 const isFreeTier = computed(() => view.value?.api_key_source === SETTING_SOURCE_PUBLIC);
 
 /**
+ * 「先用免费额度」开关（2026-12-04）。
+ *
+ * 只有**已经存了自己密钥**的人需要这个开关：没存密钥的人本来就只有免费档一个
+ * 选项，给他一个"关掉"的开关只会关出一个生成不了的配置。游客干脆没有表单
+ * （见 `guestOnly`），所以开关挂在密钥那一栏下面，不另起一块。
+ *
+ * `prefer_free` 是偏好本身，`api_key_source === 'public'` 是它**这一次生效**的
+ * 结果——两者在"今天额度用完、这次回落到自己的密钥"时分叉：开关还开着（明天
+ * 继续用免费），而这次实际用的是自己的配置。界面必须同时显示这两件事，否则
+ * "余额 0 却生成成功"会被当成计数坏了。
+ */
+const preferFree = computed(() => view.value?.prefer_free === true);
+/** 自己那把密钥还在库里（免费档下它不被使用，但也没被删掉）。 */
+const keySaved = computed(() => view.value?.api_key_saved === true);
+/** 本站公共免费档配好了没有；没配好时这个开关没有落点。 */
+const freeTierAvailable = computed(() => view.value?.free_tier_available === true);
+/** 今天还剩几次；`null` = 这次没有免费档（不是"0 次"，0 次会说"用完了"）。 */
+const freeQuotaRemaining = computed(() => view.value?.free_quota_remaining ?? null);
+const freeQuotaUsedUp = computed(
+  () => freeTierAvailable.value && (freeQuotaRemaining.value ?? 0) <= 0,
+);
+/** 只有两种情况值得显示这个开关：有自己密钥、且本站有免费档。 */
+const preferFreeVisible = computed(() => keySaved.value && freeTierAvailable.value);
+/**
+ * 开关什么时候点不动：保存中；或者今天已经用完、而用户正想**打开**它。
+ *
+ * 已经开着、余额变成 0 的那种状态允许关掉——不让人关，等于把人锁在一个
+ * 注定回落的状态里，只能等第二天。
+ */
+const preferFreeLocked = computed(
+  () => settingsStore.saving || (freeQuotaUsedUp.value && !preferFree.value),
+);
+const preferFreeHint = computed(() => {
+  if (freeQuotaUsedUp.value && !preferFree.value) return '今天次数已用完，明天恢复。';
+  if (preferFree.value) return '当前用本站免费额度，你的密钥已保存但未启用。用完额度会自动改用你的密钥。';
+  return '开启后优先用本站免费额度，用完自动改用你自己的密钥。';
+});
+
+/** 切换偏好：单独一次 PUT，不混进下面的 dirty 表单（那个表单只发改过的字段）。 */
+async function togglePreferFree(): Promise<void> {
+  if (preferFreeLocked.value) return;
+  const saved = await settingsStore.save({
+    clear_api_key: false,
+    prefer_free: !preferFree.value,
+  });
+  if (saved) fillFrom(saved);
+}
+
+/**
  * 下拉的选项就是后端 `GET` 给的 `reasoning_effort_options`：非免费档是用户自己
  * 管的那份（没自定义过 = 内置默认五档），免费档是共享配置钉死的那份（只读）。
  * 空数组 = 界面不显示下拉（别自己编）。
@@ -511,15 +560,24 @@ function trapFocus(event: KeyboardEvent): void {
             :placeholder="apiKeyPlaceholder(view)"
             class="rounded-md border border-slate-300 px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-slate-500"
           />
-          <!-- 「清除已保存的密钥」这个按钮本身就说明了留空的含义，不再多写一行说明。 -->
-          <span v-if="canClearKey" class="flex items-center justify-end">
-            <button
-              type="button"
-              data-test="settings-clear-key"
-              class="rounded border border-rose-200 px-2 py-0.5 text-[11px] text-rose-700 hover:bg-rose-50 disabled:opacity-40"
-              :disabled="settingsStore.saving"
-              @click="clearKey"
-            >清除已保存的密钥</button>
+          <!-- 「清除已保存的密钥」这个按钮本身就说明了留空的含义，不再多写一行说明。
+               免费档下它是禁用的：库里那把密钥还在、只是当前不生效（公共密钥在跑），
+               这时点"清除"删的是一把用户可能明天还想用的密钥，而界面上看不出区别。 -->
+          <span v-if="canClearKey" class="flex flex-col items-end gap-1">
+            <span :title="isFreeTier && keySaved ? '当前在用免费额度，密钥已保存但未启用' : ''">
+              <button
+                type="button"
+                data-test="settings-clear-key"
+                class="rounded border border-rose-200 px-2 py-0.5 text-[11px] text-rose-700 hover:bg-rose-50 disabled:opacity-40"
+                :disabled="settingsStore.saving || (isFreeTier && keySaved)"
+                @click="clearKey"
+              >清除已保存的密钥</button>
+            </span>
+            <span
+              v-if="isFreeTier && keySaved"
+              data-test="settings-clear-key-hint"
+              class="text-[11px] text-slate-400"
+            >当前在用免费额度，密钥已保存但未启用</span>
           </span>
           <!--
             密钥与地址是绑定的：库里那把只为**存它时的那个地址**保存。地址一改，
@@ -535,6 +593,46 @@ function trapFocus(event: KeyboardEvent): void {
             地址已变更，请重填密钥
           </span>
         </label>
+
+        <!--
+          「优先使用本站免费额度」开关（2026-12-04）。
+          要点：余额按**每天 3 次**说（不按 IP/设备说，用户不关心桶的键）；
+          用完时开关置灰并说"明天恢复"；已经开着的人仍允许关掉。
+        -->
+        <div
+          v-if="freeTierAvailable"
+          data-test="settings-prefer-free-row"
+          class="flex flex-col gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1.5"
+        >
+          <div v-if="preferFreeVisible" class="flex items-center justify-between gap-2">
+            <span class="text-xs text-slate-700">优先使用本站免费额度</span>
+            <button
+              type="button"
+              role="switch"
+              data-test="settings-prefer-free"
+              class="relative h-5 w-9 shrink-0 rounded-full border transition-colors disabled:opacity-40"
+              :class="preferFree ? 'border-emerald-500 bg-emerald-500' : 'border-slate-300 bg-slate-200'"
+              :aria-checked="preferFree ? 'true' : 'false'"
+              :aria-label="preferFree ? '关闭免费额度优先' : '开启免费额度优先'"
+              :disabled="preferFreeLocked"
+              @click="togglePreferFree"
+            >
+              <span
+                class="absolute top-0.5 h-4 w-4 rounded-full bg-white shadow"
+                :class="preferFree ? 'left-4' : 'left-0.5'"
+              />
+            </button>
+          </div>
+          <p data-test="settings-free-remaining" class="text-[11px] text-slate-500">
+            剩余免费次数：{{ freeQuotaRemaining ?? 0 }}/每天 3 次<span v-if="freeQuotaUsedUp">；今天已用完，明天恢复</span>
+          </p>
+          <p
+            v-if="preferFreeVisible"
+            data-test="settings-prefer-free-hint"
+            class="text-[11px] leading-relaxed"
+            :class="freeQuotaUsedUp && !preferFree ? 'text-amber-700' : 'text-slate-500'"
+          >{{ preferFreeHint }}</p>
+        </div>
 
         <label class="flex flex-col gap-1">
           <span class="text-xs font-medium text-slate-600">模型名</span>

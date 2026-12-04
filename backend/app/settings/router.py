@@ -23,6 +23,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+from dataclasses import dataclass
 from typing import Literal
 
 from fastapi import APIRouter, Request
@@ -30,6 +31,7 @@ from pydantic import BaseModel, ConfigDict
 
 from app.auth import identity as identity_module
 from app.auth import store as auth_store
+from app.generation import quota
 from app.generation.service import _model_for
 from app.settings import probe as probe_module
 from app.settings import store
@@ -181,6 +183,54 @@ class ModelSettings(BaseModel):
     can_edit_instance: bool = False
     #: 全站共享那一行的内容。**只有部署方拿得到**（否则是 `null`）。
     instance: InstanceSettings | None = None
+    #: 库里存下来的"即使有自己的密钥也先用免费额度"这个选择。**与这次实际用
+    #: 哪份配置无关**：免费用完时 `resolve()` 会回落自己的密钥，但偏好不改。
+    prefer_free: bool = False
+    #: 自己那一行存了密钥（与生效来源无关）。免费额度生效时 `api_key_set` 为真
+    #: 是"公共密钥在"，这个字段回答的是"我自己的那把还在不在"——界面据此决定
+    #: 「清除已保存的密钥」该不该出现/能不能点。
+    api_key_saved: bool = False
+    #: 免费额度这一档现在可不可用（公共密钥在、部署方有端点）。决定"使用免费
+    #: 额度"开关出不出现在面板上。
+    free_tier_available: bool = False
+    #: 这个 IP 今天还剩几次免费生成；`null` = 免费额度不可用（或算不出来）。
+    #: 只在 `free_tier_available` 为真时有意义。
+    free_quota_remaining: int | None = None
+
+
+@dataclass(frozen=True)
+class _FreeQuota:
+    """面板要的那一组免费额度状态。一次请求只算一次（`remaining` 是一次 DB 查询）。
+
+    单独一个结构而不是往 `Resolved` 上加字段：`Resolved` 是"生成时用什么配置"，
+    这四个值里只有一个（`prefer_free` 的生效结果）与它有关；把 IP 维度的计数塞进
+    生成路径的返回值里，会让每一个调用 `resolve()` 的地方都白白多背一份"谁在问"。
+    """
+
+    prefer_free: bool
+    api_key_saved: bool
+    available: bool
+    remaining: int | None
+
+
+def _free_quota_state(request: Request) -> _FreeQuota:
+    """该不该扣次数、还剩几次——用**这一次请求的 IP** 算。
+
+    `remaining` 只在免费档可用时查库：不可用时面板根本不显示余额，多查一次库
+    只是给"库很忙"加一次不必要的往返。查不出来（库错误）时 `quota.remaining()`
+    自己退化成 limit，那是它写好的口径（宁可多给一次，也不要让人以为额度没了）。
+    """
+    row = store.saved()
+    available = store.free_tier_available()
+    remaining = (
+        quota.remaining(identity_module.client_ip(request.scope)) if available else None
+    )
+    return _FreeQuota(
+        prefer_free=row.prefer_free,
+        api_key_saved=bool(row.api_key),
+        available=available,
+        remaining=remaining,
+    )
 
 
 def _instance_view() -> InstanceSettings | None:
@@ -207,7 +257,9 @@ def _instance_view() -> InstanceSettings | None:
     )
 
 
-def _view(resolved: store.Resolved, *, updated_at: str | None) -> ModelSettings:
+def _view(
+    resolved: store.Resolved, *, updated_at: str | None, free: _FreeQuota
+) -> ModelSettings:
     """`Resolved` → 响应体。**密钥在这里被换成打码值，这是唯一一处出口**。"""
     effective = _model_for(resolved.base_url, resolved.model, True) if resolved.model else ""
     return ModelSettings(
@@ -223,22 +275,27 @@ def _view(resolved: store.Resolved, *, updated_at: str | None) -> ModelSettings:
         deep_model_effective=effective,
         llm_mode=store.llm_mode(),
         reasoning_effort=resolved.reasoning_effort,
-        reasoning_effort_options=list(_effort_options(resolved)),
+        reasoning_effort_options=list(_effort_options()),
         configured=_configured(resolved),
         updated_at=updated_at,
         can_edit_instance=_deployer(),
         instance=_instance_view(),
+        prefer_free=free.prefer_free,
+        api_key_saved=free.api_key_saved,
+        free_tier_available=free.available,
+        free_quota_remaining=free.remaining,
     )
 
 
-def _effort_options(resolved: store.Resolved) -> tuple[str, ...]:
+def _effort_options() -> tuple[str, ...]:
     """面板"思考强度"下拉的选项：**用户自己管的那份列表**。
 
     自己那行存过 `effort_options` 就用它（编辑态里改过任何一档就是这份），
     没存过就是 `DEFAULT_EFFORT_OPTIONS` 五档。借公共配置（`api_key_source ==
     "public"`）的人看到的也是这份：下拉是编辑自己那行用的底稿，他存了什么
     就编辑什么——只是生成时档位跟着部署方的配置走（`store.resolve()` 钉死），
-    面板据此不再显示"免费模型自动"这类只读态。
+    面板据此不再显示"免费模型自动"这类只读态。（`resolved` 参数在
+    2026-12-04 拿掉了：它从来没被用过，函数只看"自己那行存了什么"。）
     """
     return store.saved().effort_options or store.DEFAULT_EFFORT_OPTIONS
 
@@ -250,13 +307,17 @@ def _configured(resolved: store.Resolved) -> bool:
 
 
 @router.get("/model", response_model=ModelSettings)
-def read_model_settings() -> ModelSettings:
-    """当前生效的配置 + 每一项的来源。
+def read_model_settings(request: Request) -> ModelSettings:
+    """当前生效的配置 + 每一项的来源，加上面板要的免费额度状态。
 
     `changed` 之类的写入信息不在这里——`GET` 只回答"现在是什么"。
     """
     resolved = store.resolve()
-    return _view(resolved, updated_at=store.updated_at())
+    return _view(
+        resolved,
+        updated_at=store.updated_at(),
+        free=_free_quota_state(request),
+    )
 
 
 class SaveModelSettingsRequest(BaseModel):
@@ -286,6 +347,9 @@ class SaveModelSettingsRequest(BaseModel):
     #: 档位列表本身。`None` = 不改；给了就整表替换（去重保序、空白项丢弃、
     #: 单条 ≤16 字符、≤16 条；全清空 = 恢复内置默认五档）。
     effort_options: list[str] | None = None
+    #: "即使有自己的密钥也先用免费额度"（2026-12-04）。`None` = 不改；
+    #: 保存了新密钥或清空密钥时后端强制置 `false`——见 `store.save`。
+    prefer_free: bool | None = None
     #: 显式清除已经保存的密钥。与同时给 `api_key` 冲突（400）。
     clear_api_key: bool = False
     #: 写到哪一行。`user` 缺省，`instance` 仅部署方可用。别的值 422。
@@ -309,7 +373,9 @@ class SaveModelSettingsResponse(ModelSettings):
 
 
 @router.put("/model", response_model=SaveModelSettingsResponse)
-def save_model_settings(body: SaveModelSettingsRequest) -> SaveModelSettingsResponse:
+def save_model_settings(
+    body: SaveModelSettingsRequest, request: Request
+) -> SaveModelSettingsResponse:
     """保存。**改完立即生效**：所有出口每次调用都重新 `resolve()`，没有进程内缓存。
 
     `store.SettingsError`（`AppError` 子类）由 `core/errors.py` 的统一出口转成
@@ -331,11 +397,16 @@ def save_model_settings(body: SaveModelSettingsRequest) -> SaveModelSettingsResp
         deep_model=body.deep_model,
         reasoning_effort=body.reasoning_effort,
         effort_options=body.effort_options,
+        prefer_free=body.prefer_free,
         clear_api_key=body.clear_api_key,
         scope=body.scope,
     )
     return SaveModelSettingsResponse(
-        **_view(resolved, updated_at=store.updated_at()).model_dump(),
+        **_view(
+            resolved,
+            updated_at=store.updated_at(),
+            free=_free_quota_state(request),
+        ).model_dump(),
         changed=changed,
         notice=_notice_for(before, resolved.base_url),
     )

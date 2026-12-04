@@ -1047,6 +1047,15 @@ class DoneEvent(_EventBase):
     # 为什么是半棵树（"模型调用次数已用完（已执行 6 次工具调用，树上是 41 个节点）…"）。
     # 与 `partial` 成对出现；前端把它显示成告警文案，不要只给一个布尔值。
     partial_reason: str | None = None
+    # 这一轮有一件"降了级但成功了"的事要告诉用户（2026-12-04）。
+    #
+    # 现在只有一种：勾了"先用免费额度"、但今天这个 IP 的次数用完了，于是**静默
+    # 回落到你自己的密钥**跑完——结果是好的，用户却不知道这次为什么没用免费额度。
+    # 只写日志不够（线上没人看 journalctl），所以搭在 done 帧上。
+    #
+    # 缺省 None 而不是空串：`exclude_none=True` 会把它整条抹掉，没有降级的帧与
+    # 加这个字段之前**逐字节相同**——与 `partial` 同一个理由。
+    notice: str | None = None
 
 
 class ErrorEvent(_EventBase):
