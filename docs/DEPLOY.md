@@ -344,8 +344,8 @@ sudo bash deploy/install.sh --domain mindmap.example.com --version v0.4.7
 `--version` 只影响一处：它把 `MINDMAP_VERSION` 写进 `/etc/genai-mindmap/env`，后端
 `/api/health` 会原样返回，页面标题旁的小徽章显示的就是这个值。用 `git archive` 打的包里
 没有 `.git`，脚本自己 `git describe` 拿不到 tag，所以**打包/部署时要显式传它**；不传则
-回落到 `/opt/genai-mindmap/DEPLOYED_VERSION`，再回落到 `unknown`。看到徽章写着 `unknown`
-就说明这次没传版本号，而不是部署失败。
+落到 `unknown`（**不再回退去读任何文件**）。看到徽章写着 `unknown` 就说明这次没传版本号，
+而不是部署失败。
 
 脚本做六件事，都可重复执行：
 
@@ -539,14 +539,22 @@ sudo systemctl status genai-mindmap --no-pager
 服务已在跑时它什么都不做**，于是 `/opt` 换成新代码、进程里还是旧代码，健康检查一直报旧版本
 （v0.4.7 第一次部署就是这么卡住的）。现在起不来会直接把 journal 最后 20 行打出来。
 
-两条版本来源要说清：`/opt/genai-mindmap/DEPLOYED_VERSION` 是脚本从源码目录 `git describe --tags`
-自动写的（tar 包里没有 `.git` 时它是空的），`--version` 写的是 env 里的 `MINDMAP_VERSION`。
-不带 `--version` 重跑时会退回读 `DEPLOYED_VERSION`，再退回 `unknown`——所以在 tar 部署的机器上
-**每次都传 `--version`**，否则徽章会停在 `unknown`。
+版本只有一个来源：`--version` 写进 env 的 `MINDMAP_VERSION`。
+
+早期还有第二条路——`/opt/genai-mindmap/DEPLOYED_VERSION`，由 `install.sh` 从源码目录
+`git describe --tags` 自动写、不给 `--version` 时回退读它。它已经删掉了，原因是它**从来
+只在 git clone 部署里成立**：CD 用 `git archive` 打的包没有 `.git`，`git describe` 必然
+失败，于是文件从 CD 上线那天起再没被刷新过，线上那份一直停在 `v0.4.8-deploy-3-g40e7e02`。
+一个"看起来具体"的错版本比 `unknown` 更误导，所以不再有回退，也顺手在部署时
+`rm -f` 掉老机器上的残留文件。
+
+**所以每次部署都要传 `--version`**（`cd-apply.sh` 已经传了 tag），否则徽章会停在 `unknown`。
 
 前端有改动时再走一遍 9.4。改了契约（`backend/app/contracts/`）的那次更新，记得本机先 `pytest` 与 `npm test`——CI 绿了再发。
 
-某个 tag 要不要发布，也可以在服务器上直接看：`cat /opt/genai-mindmap/DEPLOYED_VERSION` 就是当前这台的版本。
+某个 tag 要不要发布，也可以在服务器上直接看：`grep '^MINDMAP_VERSION=' /etc/genai-mindmap/env`
+（或 `curl -s localhost:8000/api/health`），它才是当前这台的版本。`/opt/genai-mindmap/` 下
+**没有** `DEPLOYED_VERSION` 这个文件了——看到它说明那是台没重跑过新版 `install.sh` 的旧机器。
 
 ### 回滚
 

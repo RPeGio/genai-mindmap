@@ -138,10 +138,12 @@ if [[ "$REPO_DIR" != "$OPT_DIR" ]]; then
   chown -R "$APP_USER:$APP_USER" "$OPT_DIR"
 fi
 
-# 写一个版本标记，运维时不必猜"这台机器上跑的是哪一版"
-if git -C "$REPO_DIR" describe --tags --always >/dev/null 2>&1; then
-  git -C "$REPO_DIR" describe --tags --always > "$OPT_DIR/DEPLOYED_VERSION"
-fi
+# 清掉早期遗留的版本标记文件。它当年由这里 `git describe` 写出来，但 CD 用的是
+# `git archive` 打的包（包里没有 .git），于是 git describe 必然失败、这文件从
+# CD 上线那天起就再没被刷新过——线上那份一直停在 v0.4.8-deploy-3，与 /api/health
+# 报的真实版本互相矛盾，谁先看到谁的答案。版本唯一来源是 env 里的 MINDMAP_VERSION。
+# 留这一行是因为删掉文件的动作得能落到机器上：SSH 已按设计关闭，下次部署顺手清掉。
+rm -f "$OPT_DIR/DEPLOYED_VERSION"
 
 # 环境变量文件：密钥运行时注入，仓库里不存
 if [[ ! -f "$ENV_DIR/env" ]]; then
@@ -233,9 +235,9 @@ chmod 640 "$ENV_DIR/env"
 
 # 版本号也要落进环境变量：/api/health 原样带出，页面上显示的就是这一次部署的
 # 版本。每次都覆盖——只在首次写的话，重新部署后页面还挂着旧版本号，比没有更误导。
-if [[ -z "$VERSION" ]]; then
-  VERSION="$(cat "$OPT_DIR/DEPLOYED_VERSION" 2>/dev/null || true)"
-fi
+# 不给 --version 就是 unknown，**不再去猜**：旧的回退是读早期那个 DEPLOYED_VERSION
+# 标记文件，而它在 CD 上线后从未被刷新过，读到的永远是上一个世纪的值——猜错比不猜
+# 更糟，因为徽章上会显示一个看起来具体的版本号。
 VERSION="${VERSION:-unknown}"
 if grep -q '^MINDMAP_VERSION=' "$ENV_DIR/env"; then
   sed -i "s|^MINDMAP_VERSION=.*|MINDMAP_VERSION=$VERSION|" "$ENV_DIR/env"
