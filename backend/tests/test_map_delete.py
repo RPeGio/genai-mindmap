@@ -134,9 +134,9 @@ def test_only_the_creator_may_delete_a_map():
     assert response.status_code == 403
     body = response.json()
     assert body["code"] == "map_forbidden"
-    # 文案要给下一步：删不掉的人仍然可以导出或另存。
-    assert "创建者" in body["message"]
-    assert "导出" in body["message"] or "另存为" in body["message"]
+    # 文案审计：不再点名"创建者"，只留可执行的下一步
+    assert body["message"] == "你没有删的权限"
+    assert "创建者" not in body["message"]
     # A 自己删还是好的（证明 403 挡的是"别人"，不是"谁都不行"）。
     assert alice.delete(f"/api/mindmaps/{created['id']}").status_code == 204
 

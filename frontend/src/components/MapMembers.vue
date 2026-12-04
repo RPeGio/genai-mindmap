@@ -69,8 +69,8 @@ const ROLE_LABELS: Record<MemberRole, string> = {
 
 /** 档位的一句话说明：说清"这一档能做/不能做什么"，而不是复述名字。 */
 const ROLE_HINTS: Record<MemberRole, string> = {
-  read: '能看见这张图（别人本来也看得见），不能改',
-  write: '能改这张图的内容——两个人各改一次从这里开始',
+  read: '只读',
+  write: '可编辑',
   manage: '还能删除这张图、改这份名单',
 };
 
@@ -195,7 +195,7 @@ function labelOf(name: string | null | undefined, isOwner: boolean | undefined,
     <div class="fold-body flex flex-col gap-2">
       <p v-if="noServerData" data-test="members-unsaved" class="leading-relaxed text-ink-mute">
         <template v-if="isLocalMap">本机导图不参与成员授权。保存到账号后才可以。</template>
-        <template v-else>这张图还没保存过。保存之后才能给别人授权——成员挂在导图 id 上。</template>
+        <template v-else>保存后才能授权</template>
       </p>
 
       <template v-else>
@@ -254,7 +254,7 @@ function labelOf(name: string | null | undefined, isOwner: boolean | undefined,
             class="flex flex-col gap-1 border-t border-slate-100 pt-2"
             @submit.prevent="grant"
           >
-            <label class="text-[11px] text-ink-mute" for="members-username">加一个已注册的账号</label>
+            <label class="text-[11px] text-ink-mute" for="members-username">输入账号名</label>
             <div class="flex items-center gap-1">
               <input
                 id="members-username"
@@ -262,7 +262,7 @@ function labelOf(name: string | null | undefined, isOwner: boolean | undefined,
                 data-test="members-username"
                 type="text"
                 autocomplete="off"
-                placeholder="对方注册时用的账号名"
+                placeholder="账号名"
                 class="min-w-0 flex-1 rounded border border-line-strong px-1 py-0.5 text-[11px]"
               >
               <select
@@ -282,7 +282,7 @@ function labelOf(name: string | null | undefined, isOwner: boolean | undefined,
                 :disabled="acting || !username.trim()"
               >加</button>
             </div>
-            <p class="text-[11px] leading-relaxed text-ink-mute">{{ ROLE_HINTS[role] }}。</p>
+            <p class="text-[11px] leading-relaxed text-ink-mute">{{ ROLE_HINTS[role] }}</p>
           </form>
 
           <p
@@ -290,7 +290,7 @@ function labelOf(name: string | null | undefined, isOwner: boolean | undefined,
             data-test="members-readonly"
             class="leading-relaxed text-[11px] text-ink-mute"
           >
-            只有创建者与「可管理」成员能改这份名单。
+            无权限修改
           </p>
         </template>
       </template>

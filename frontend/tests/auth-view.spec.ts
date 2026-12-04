@@ -121,7 +121,7 @@ describe('登录 / 注册页', () => {
     expect(wrapper.find('[data-test="auth-password-hint"]').exists()).toBe(false);
 
     await wrapper.get('[data-test="auth-password"]').setValue('abc');
-    expect(wrapper.get('[data-test="auth-password-hint"]').text()).toBe('密码至少 8 位');
+    expect(wrapper.get('[data-test="auth-password-hint"]').text()).toBe('至少 8 位');
 
     await wrapper.get('[data-test="auth-password"]').setValue('abcdefgh');
     expect(wrapper.find('[data-test="auth-password-hint"]').exists()).toBe(false);
@@ -217,10 +217,10 @@ describe('登录 / 注册页', () => {
     expect(router.currentRoute.value.path).toBe('/app');
   });
 
-  it('「返回主页以游客身份使用」回 /，那里分流到欢迎页', async () => {
+  it('「返回主页」回 /，那里分流到欢迎页', async () => {
     const { wrapper, router } = await mountAuth();
     const back = wrapper.get('[data-test="auth-back"]');
-    expect(back.text()).toContain('返回主页以游客身份使用');
+    expect(back.text()).toContain('返回主页');
     await back.trigger('click');
     await flushPromises();
     // 走 `/` 而不是写死 `/welcome`：账号态的人从登录页点「返回」应当回到工作页，

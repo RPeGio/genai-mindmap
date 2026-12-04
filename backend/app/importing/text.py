@@ -40,7 +40,7 @@ def decode_text(raw: bytes) -> str:
             return raw.decode(encoding)
         except UnicodeDecodeError:
             continue
-    raise ParseFailure("文件编码认不出来：试过 UTF-8 / UTF-16（带 BOM）/ GB18030")
+    raise ParseFailure("文件编码认不出来")
 
 
 def parse_xml(text: str, what: str) -> ET.Element:

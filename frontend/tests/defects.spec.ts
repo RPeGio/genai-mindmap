@@ -170,7 +170,7 @@ describe('缺陷二：移除与删除并排', () => {
     // 第一次点了个寂寞）。
     const labels = wrapper.findAll('button').map(button => button.text());
     expect(labels).toContain('确认彻底删除');
-    expect(wrapper.text()).toContain('再点一次即永久删除');
+    expect(wrapper.text()).toContain('再点确认删除');
   });
 });
 
@@ -299,7 +299,7 @@ describe('缺陷三：拖到第 2 层节点下面', () => {
 
     expect(preview.ok).toBe(false);
     expect(preview.code).toBe('too-deep');
-    expect(preview.reason).toContain('删掉');
-    expect(preview.reason).toContain('浅一点');
+    expect(preview.reason).toContain('超出层数上限');
+    expect(preview.reason).toBe('超出层数上限');
   });
 });

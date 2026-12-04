@@ -27,10 +27,9 @@ describe('失败分类', () => {
     // 首选路径必须是面板：这个功能本身就是为了"不用登服务器改环境变量再重启"。
     // 只说环境变量会把有面板入口的用户指去找运维。
     expect(guide.next).toContain('模型设置');
-    // 面板没开时环境变量仍是兜底，三个名字要留着（那是他唯一能给运维的话）。
-    expect(guide.next).toContain('MINDMAP_LLM_BASE_URL');
-    expect(guide.next).toContain('MINDMAP_LLM_API_KEY');
-    expect(guide.next).toContain('MINDMAP_LLM_MODEL');
+    expect(guide.next).toContain('确认配置正常');
+    // 文案审计之后不再把三个环境变量名贴给用户：那是内部契约，不是他该看的东西。
+    expect(guide.next).not.toContain('MINDMAP_');
     const retry = guide.actions.find(item => item.kind === 'retry');
     expect(retry?.disabledReason).toBeTruthy();
   });
@@ -74,7 +73,9 @@ describe('失败分类', () => {
     const guide = guideForFailure({ code: '', message: '请在画布右上角的输入框里写下主题', canRetry: false });
 
     const retry = guide.actions.find(item => item.kind === 'retry');
-    expect(retry?.disabledReason).toContain('还没真正发出请求');
+    expect(retry?.disabledReason).toContain('请先修正输入');
+    // 旧文案那句"还没真正发出请求"已经把结论换成了动作，别再退回去讲机制。
+    expect(retry?.disabledReason).not.toContain('还没真正发出请求');
   });
 
   it('正在跑的时候重试也点不动', () => {
@@ -131,8 +132,10 @@ describe('失败分类', () => {
     expect(guide.title).not.toContain('还没配置');
     // 两条路都要给：等明天是零成本的，填密钥是当场能解决的。
     expect(guide.next).toContain('零点');
-    expect(guide.next).toContain('模型设置');
+    expect(guide.next).toContain('填自己的密钥');
     expect(guide.next).toContain('密钥');
+    // 文案审计把"去页面右上角点模型设置"那段教操作删了：这里只给动作，不再指路。
+    expect(guide.next).not.toContain('模型设置');
     const retry = guide.actions.find(item => item.kind === 'retry');
     expect(retry?.disabledReason).toContain('用完');
     // 复制仍然在：这张卡片出现时用户往往要去问维护的人。
@@ -151,7 +154,8 @@ describe('失败分类', () => {
     expect(withHeader.next).toContain('19 小时');
     expect(withHeader.next).not.toContain('零点');
     // 两条路仍然都在：等恢复是零成本的，填密钥是当场能做的。
-    expect(withHeader.next).toContain('模型设置');
+    expect(withHeader.next).toContain('填自己的密钥');
+    expect(withHeader.next).not.toContain('模型设置');
 
     // 公共配额那一档不带这个头，退回"每天零点"。
     const without = guideForFailure({
@@ -181,11 +185,11 @@ describe('失败分类', () => {
     // 这一档出现的唯一原因是页面里的 cookie 没了，原样重发还是 401——所以按死重试。
     expect(guide.retryable).toBe(false);
     expect(guide.title).toContain('身份');
-    // 先给动作：刷新会领到新身份。
+    // 先给动作：刷新会领到新身份，代价是画布上还没保存的内容会丢。
     expect(guide.next).toContain('刷新');
-    // 再说额度那条路，否则用户不知道"刷新之后还能不能免费用"。
-    expect(guide.next).toContain('游客');
-    expect(guide.next).toContain('注册');
+    expect(guide.next).toContain('内容会丢');
+    // 旧文案那段"游客 / 每天 3 次 / 注册"的机制解释已经删了，别把它钉回来。
+    expect(guide.next).not.toContain('游客');
     const retry = guide.actions.find(item => item.kind === 'retry');
     expect(retry?.disabledReason).toContain('刷新');
   });

@@ -102,10 +102,10 @@ export function planDrop(root: MindNode, intent: DropIntent): DropPlan {
   const dragged = findNode(root, draggedId);
   const target = findNode(root, targetId);
   if (!dragged || !target) {
-    return { ok: false, code: 'missing', reason: '节点不存在（可能已经被删掉了）' };
+    return { ok: false, code: 'missing', reason: '节点不存在' };
   }
   if (draggedId === root.id) {
-    return { ok: false, code: 'root-moved', reason: '中心主题不能移动；它固定在这张图的最外层' };
+    return { ok: false, code: 'root-moved', reason: '中心主题不可移动' };
   }
 
   // 环：目标在自己这支里（含目标就是自己，上面已经拦了）。这是**唯一**一种
@@ -114,7 +114,7 @@ export function planDrop(root: MindNode, intent: DropIntent): DropPlan {
     return {
       ok: false,
       code: 'descendant',
-      reason: `「${shortLabel(target)}」在它自己这一支里，挂上去会绕成一个环`,
+      reason: '会形成环',
     };
   }
 
@@ -134,7 +134,7 @@ export function planDrop(root: MindNode, intent: DropIntent): DropPlan {
     return {
       ok: false,
       code: 'root-as-sibling',
-      reason: '中心主题没有兄弟节点；把节点拖到它的右边可以挂成一级分支',
+      reason: '拖到右侧可成一级分支',
     };
   }
 
@@ -196,8 +196,7 @@ export function planDrop(root: MindNode, intent: DropIntent): DropPlan {
     return {
       ok: false,
       code: 'too-deep',
-      reason: `拖过去这一支就有 ${deepest} 层了，导图最多 ${LIMITS.depth} 层`
-        + '——把这一支里最深的几层删掉，或者换一个浅一点的目标挂',
+      reason: `超出层数上限`,
     };
   }
 
@@ -310,14 +309,14 @@ export type DetachPlan = DetachPlanOk | DetachPlanRejected;
 export function planDetach(root: MindNode, nodeId: string): DetachPlan {
   const node = findNode(root, nodeId);
   if (!node) {
-    return { ok: false, code: 'missing', reason: '节点不存在（可能已经被删掉了）' };
+    return { ok: false, code: 'missing', reason: '节点不存在' };
   }
   if (nodeId === root.id) {
     return { ok: false, code: 'root-moved', reason: '中心主题没有父节点，无从断开' };
   }
   const parent = findParent(root, nodeId);
   if (!parent) {
-    return { ok: false, code: 'missing', reason: '节点不存在（可能已经被删掉了）' };
+    return { ok: false, code: 'missing', reason: '节点不存在' };
   }
   if (parent.id === root.id) {
     return {
@@ -442,7 +441,7 @@ export function planInsert(root: MindNode, intent: InsertIntent): InsertPlan {
     zone = target.id === root.id ? 'child' : 'sibling-before';
     degraded = target.id === root.id
       ? '中心主题不能有父节点，改挂成一级分支'
-      : '新节点只能插在「' + shortLabel(target) + '」前面当兄弟（不能把它变成自己的子节点）';
+      : '只能作为兄弟节点';
   } else if (zone !== 'child' && target.id === root.id) {
     zone = 'child';
     degraded = '中心主题没有兄弟，改挂成一级分支';
@@ -496,7 +495,7 @@ export function planInsert(root: MindNode, intent: InsertIntent): InsertPlan {
 /** 新增之后那句状态文案。四档措辞不同，理由同 `dropMessage`。 */
 export function insertMessage(targetLabel: string, plan: InsertPlanOk): string {
   const at = `「${targetLabel}」`;
-  const tail = '输入文字后按回车确认（可撤销）';
+  const tail = '回车确认';
   const body = (() => {
     switch (plan.zone) {
       case 'child':

@@ -69,7 +69,6 @@ from app.contracts.mindmap import (
     GENERATED_LABEL_MAX_CHARS,
     MAX_EDGE_LABEL_CHARS,
     MAX_EDGES,
-    MAX_FISHBONE_BONES,
     MAX_FISHBONE_PROBLEM_CHARS,
     MAX_NODE_DETAIL_CHARS,
     MAX_NODE_ICON_CHARS,
@@ -843,14 +842,13 @@ AUTO_REPAIR_MAX_ITEMS = 30
 #     `tools.py` 逐字节比 `content`）要在比对前把这句剥掉。剥的时候需要一个**唯一
 #     的**真相，抄在用例里就是第三份字面量。
 #
-# 这句话为什么必须有："关掉了"的正确下一步是打开开关，"没搜到"的正确下一步是换个
-# 说法——共用一句会让关掉开关的人反复改主题去试一个根本不会发生的搜索。
+# 这句话为什么必须有："关掉了"与"搜到了但没命中"是两件事——前者换多少主题词都不会
+# 有引用，必须让用户看见原因是开关，而不是去反复改主题试一个不会发生的搜索。
 #
 # **句号在常量里**：它是"一句完整的、用户能直接看到的话"，不是半句。剥掉它做比对的
 # 用例（见上）因此只需要一个 `str.replace`，拼接处不再有第二处判断。
 EXTERNAL_DISABLED_NOTE = (
-    "你关掉了联网检索，这张图完全基于模型知识，节点没有出处；"
-    "要出处就打开联网检索再生成一次。"
+    "你关掉了联网检索，这张图完全基于模型知识，节点没有出处。"
 )
 
 # 材料总字数低于这个值时不走材料路径，改成"把短材料当主题提示 + 走外部检索/纯主题"
@@ -1582,12 +1580,10 @@ def _note_truncation(diagnostics: list[Diagnostic], raw: Any) -> bool:
     """
     if not getattr(raw, "partial", False):
         return False
-    recovered = getattr(raw, "recovered", 0)
     diagnostics.append(Diagnostic(
         level=DiagnosticLevel.warn, code="OUTPUT_TRUNCATED_RECOVERED",
         message=(
-            f"模型输出撞上长度上限被截断，已从被切断的 JSON 里回收 {recovered} 个完整节点；"
-            "这一批的后续内容缺失，整棵树可能比预期浅一层"
+            "输出被截断，尾部缺失"
         ),
     ))
     return True
@@ -3911,6 +3907,13 @@ INVENTORY_RULES = (
     # openalex 摘要时模型给的正是"2 份 → 2 支"，而它这 424 字里真有五六件事。
     "**材料的份数不是分支数**：行数只说编目，不说该切几块——两篇摘要里也可能讲着"
     "五六件互不相同的事，不要按行数把分支数对齐。"
+    # 第三句：材料是**证据**，不是**题目**。前两句管的是"别按篇目数切"，这一句管
+    # 的是"别按材料的内容方向切"——线上那几次跑题的形态正是后一种：主题是「蒲公英
+    # 的种子如何传播」，而材料是冬奥会开幕式 / 思想政治教育话语传播，树照着材料长，
+    # 于是根节点对、下面全跑。**它必须跟在清单之后**（与上面两条同一位置约束）：
+    # 先说"有几份"，再说"这几份怎么算"，最后说"它们只算证据"。
+    "**材料是证据，不是题目**：这张图要回答的是「主题」那一行里那件事；"
+    "材料只用来支撑这些分支，不按材料的篇目数分。"
 )
 
 
@@ -5994,8 +5997,7 @@ async def _fill_details(
             message=(
                 f"这次按材料规模要求每段说明写 {span.min_chars}–{span.max_chars} 字"
                 f"（材料 {material_chars} 字 / {len(targets)} 个待写节点 = 每节点"
-                f" {span.support:.1f} 字支撑，目标压缩比 {span.kappa:g}；"
-                f"开关 `{budget.DETAIL_SCALE_ENV}`）；不设该开关时恒为 "
+                f" {span.support:.1f} 字支撑）；不设该开关时恒为 "
                 f"{DETAIL_MIN_CHARS}–{DETAIL_MAX_CHARS} 字"
             ),
         ))
@@ -6009,7 +6011,7 @@ async def _fill_details(
             level=DiagnosticLevel.info, code="DETAIL_SENTENCES_OPEN",
             message=(
                 f"这次每段说明不设句数下限，只要求 {span.min_chars}–{span.max_chars} 字"
-                f"（开关 `{DETAIL_SENTENCES_ENV}`）；不设该开关时会要求至少 "
+                f"；不设该开关时会要求至少 "
                 f"{span.sentences} 句完整的话"
             ),
         ))
@@ -6052,8 +6054,7 @@ async def _fill_details(
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.warn, code="DETAIL_SKIPPED_NO_BUDGET",
             message=(
-                f"模型调用额度已用完，{len(targets)} 个节点的说明没有补写；"
-                "结构与引用都已完成，只是说明会偏短"
+            "额度用完，部分说明没写"
             ),
         ))
         return content, report
@@ -6694,29 +6695,27 @@ def _external_query(topic: str, short_sources: Sequence[Source]) -> str:
     粘进上传框），拼起来会得到 `rust 学习路线 rust 学习路线`——`QUERY_MAX_CHARS=50`
     还不知道会砍掉哪一半。
 
-    超长由抓取层自己截断（`external.QUERY_MAX_CHARS`），这里不重复一套长度规则。
+    **拼完之后还要过一层"问题 → 检索词"**（`external.plan_terms`）：主题是**用户
+    问的那句话**，而这一层要的是**给关键词库看的词**。这两者是同一个字符串只在
+    "用户本来就输入了一个词条"时成立——线上那轮 `蒲公英的种子是如何传播的` 就是
+    整句发给维基的 `list=search`，于是"传播""如何""的"一起决定了结果集。剥词是
+    纯规则、零模型调用，并且**剥不动就逐字节退回原句**（那三条闸在
+    `external.plan_terms` 的 docstring 里），所以这里不需要第二个开关。
 
-    **主题先过一遍 `external.keyword_query`：问句压成检索词。** 搜索引擎按关键词
-    匹配，整句扔进去只会让它对着"如何""的"这些字找共同点。2026-12-03 线上实测：
-    `生成式 AI 在思维导图产品里的三个落地场景` 整句送出去，抓回 8 份只在词面上
-    沾边的学术/新闻正文，骨架阶段直接采用那 8 篇的章节当分支，出来的树是
-    "政府发展规划与目标 / 游戏与强化学习 / 数学与算法"——一整棵树写的是维基条目
-    的目录，不是用户的主题。压成检索词之后同一句话 66.9 秒写出
-    "内容生成场景 / 对话交互场景 / 智能辅助决策场景"三个分支。
-
-    这一步是纯规则，不调模型：它跑在每次生成的检索之前，一次模型往返就是几秒
-    的等待。`碳中和`、`Rust 学习路线`、`transformer architecture` 这类本来就是
-    检索词，`keyword_query` 会原样返回，不至于把短语切碎。
+    超长由抓取层自己截断（`external.QUERY_MAX_CHARS`），这里不重复一套长度规则
+    ——但剥词先于截断（同样在 `plan_terms` 里），否则整句 80 字时被截掉的正好是
+    骨架之后的主题词。
     """
-    base = external_knowledge.keyword_query((topic or "").strip())
+    base = (topic or "").strip()
     hint = " ".join((source.text or "").strip() for source in short_sources).strip()
     if not hint:
-        return base
+        return external_knowledge.plan_terms(base)
     if hint in base:
-        return base
+        return external_knowledge.plan_terms(base)
     if base and base in hint:
-        return hint
-    return f"{base} {hint}".strip()
+        return external_knowledge.plan_terms(hint)
+    return external_knowledge.plan_terms(f"{base} {hint}".strip())
+
 
 
 def _search_stage_text(query: str) -> str:
@@ -7244,11 +7243,7 @@ def _library_supplement_diagnostic(
     """
     if not supplement.skip:
         if cite:
-            message = (
-                f"这次没有材料，从知识库里检索了 {len(supplement.hits)} 段相关原文"
-                f"（{len(supplement.sources)} 份来源 / {supplement.chars} 字 / "
-                f"{supplement.seconds:.1f} 秒），已作为独立的一节证据交给模型；"
-                "这些片段的出处与本次材料同等对待，引用可以照抄。")
+            message = f"从知识库补了 {len(supplement.hits)} 段材料"
         else:
             message = (
                 f"这次没有材料，从知识库里检索了 {len(supplement.hits)} 段相关原文"
@@ -7264,22 +7259,17 @@ def _library_supplement_diagnostic(
         return Diagnostic(
             level=DiagnosticLevel.warn, code="LIBRARY_SUPPLEMENT_SKIPPED",
             message=(
-                "这次没用知识库：库命中的相关性只能靠重排分数判断，而重排这次没有生效"
-                "（`MINDMAP_RERANK` 关着，或 reranker 调用失败）。没有这道门时实测一半"
-                "以上的命中是跑题块（「城市雨污分流改造」8 条里 6 条来自开发文档），"
-                "所以宁可不补。"),
+                "这次没用知识库：没法判断相关性"),
         )
     if supplement.skip == LIBRARY_SKIP_FEW_HITS:
         return Diagnostic(
             level=DiagnosticLevel.info, code="LIBRARY_SUPPLEMENT_SKIPPED",
-            message=(
-                f"这次没用知识库：检索到了片段，但过相关性门的只有 {len(supplement.hits)} "
-                f"段（至少要 {LIBRARY_MIN_HITS} 段）。一条孤证撑不起一节证据。"),
+            message="知识库可用片段太少，这次没用",
         )
     if supplement.skip == LIBRARY_SKIP_NO_HIT:
         return Diagnostic(
             level=DiagnosticLevel.info, code="LIBRARY_SUPPLEMENT_SKIPPED",
-            message="这次没用知识库：库里没有与这个主题相关的片段（检索返回空）。",
+            message="知识库没有相关内容",
         )
     if supplement.skip == LIBRARY_SKIP_ERROR:
         return Diagnostic(
@@ -7288,7 +7278,7 @@ def _library_supplement_diagnostic(
         )
     return Diagnostic(
         level=DiagnosticLevel.info, code="LIBRARY_SUPPLEMENT_SKIPPED",
-        message="这次没用知识库：库里没有可检索的材料。",
+        message="知识库还是空的",
     )
 
 
@@ -7429,9 +7419,16 @@ class _Intake:
     ingested: dict[str, Any] | None = None
     graph_ingest_skip: tuple[str, ...] = ()
     library: _LibrarySupplement | None = None
+    # 这一次检索的 query 是从哪段文本剥出来的（`_retrieval_topic`）。默认值 `topic` /
+    # 空串 = **没有第二个输入源**，也就是加这条路径之前的样子：query 就是主题。
+    retrieval_from: str = "topic"
+    retrieval_query: str = ""
+    retrieval_chars: int = 0
 
 
-async def _intake(topic: str, ctx: RunContext) -> _Intake:
+async def _intake(
+    topic: str, ctx: RunContext, *, retrieval_topic: str | None = None,
+) -> _Intake:
     """材料入口三段：只喂有正文的来源、短材料退化、没有材料时先做外部检索。
 
     这三段原来长在 `_generate` 里，整树生成删掉之后搬进 `_generate_deep`；现在
@@ -7462,6 +7459,17 @@ async def _intake(topic: str, ctx: RunContext) -> _Intake:
     ——库命中不改 `sources`、也不改 `full_text_chars`（理由见 `_Intake` 的
     docstring），所以这一步对那两行**一个字节都不改**。开关关着时它是一次布尔
     判断、零查询、零网络。
+
+    **检索的输入源可以不是 `topic`**（`retrieval_topic`，`_retrieval_topic` 算）：
+    两条检索（外部 + 库）用的都是同一个字符串，而 `topic` 可能已经被 `_read_input`
+    压成一个名词短语——那个形状**没有可剥的东西**，整串丢给检索会撞上其中一个泛词
+    （实测：「蒲公英种子的传播方式」→ 混进两篇讲"知识传播"的论文）。所以调用方
+    可以把**原话**传进来只替换检索那一路；`topic` 仍然是 `主题：` 那一行与根节点。
+    None = 没有第二个来源（开关关着 / 没有比主题更长的原话），那时两个 query 与
+    改动之前逐字节相同。
+
+    **两条 query 必须同一份文本**：外部检索与库检索是"同一件事的两个语料"，一个
+    用原话、一个用名词短语的话，材料入口这一步自己就先分叉了。
     """
     picked = [source for source in _pick_sources(ctx, []) if (source.text or "").strip()]
     material_chars = sum(len((source.text or "").strip()) for source in picked)
@@ -7475,11 +7483,16 @@ async def _intake(topic: str, ctx: RunContext) -> _Intake:
         ).format(chars=material_chars,
                  hint=" ".join((source.text or "").strip() for source in short_material))
     external: _ExternalFetch | None = None
+    # 检索两路（外部 / 库）共用的文本与它的来路。`retrieval_topic` 为 None 时就是
+    # `topic`——那种情况下下面每一行的行为与加这条路径之前逐字节相同。
+    query_text = topic if retrieval_topic is None else retrieval_topic
+    retrieval_from = "topic" if retrieval_topic is None else "goal"
+    query = ""
     if not sources and external_knowledge_enabled():
         # 检索期间界面上什么都不动，看起来像卡死（实测中位 4.3 秒、最坏 20 秒）。
         # 一帧"开始"、一帧"结束"，结束帧**一定带 count**（包括 0）：前端靠
         # "有没有这个字段"区分开始与结束，`0` 与"还没结束"必须分得开。
-        query = _external_query(topic, short_material)
+        query = _external_query(query_text, short_material)
         await _emit_stage(ctx, EXTERNAL_SEARCH_STAGE, _search_stage_text(query))
         external = await _external_sources(query, ctx)
         await _emit_stage(
@@ -7498,9 +7511,20 @@ async def _intake(topic: str, ctx: RunContext) -> _Intake:
     # `material_chars`：三源优先级里库是**第二**顺位，用户没给料但外部已经补上
     # 3000 字以上时，库再补一批不同主题的片段只会把两份互不相干的材料混进同一棵树。
     library = await _library_supplement(
-        topic, ctx, existing_chars=full_text_chars) if library_in_generate_enabled() else None
+        query_text, ctx, existing_chars=full_text_chars) if library_in_generate_enabled() else None
     out = _Intake(sources, short_material, material_chars, hint_block, external,
-                  full_text, full_text_chars, ingested, tuple(ingest_skip), library)
+                  full_text, full_text_chars, ingested, tuple(ingest_skip), library,
+                  retrieval_from, query, len(query_text))
+    # 检索换了输入源这件事必须留下读数：`主题：` 那一行仍然是 topic，而材料来自原话
+    # 的检索结果——这是"材料与主题轻微错位"唯一能被看见的地方（判据见 `_retrieval_topic`）。
+    # 只在真的换了时打（`retrieval_topic is not None`）：关着时这一行不存在，与旧的
+    # "连日志也逐字节相同"那条约定不冲突。
+    if retrieval_topic is not None:
+        logger.warning(
+            "检索输入源：原话 %d 字（%s…）→ 检索词 %r｜生成仍用 topic %d 字（%s）",
+            len(query_text), query_text[:18], query,
+            len(topic), topic[:18],
+        )
     # "这一次到底吃了几份材料"是好几条分支的判据（骨架条数、全塞、按章切），而它
     # 在日志里从来没有过一行：出问题时只能靠"界面上看到几份"与 SSE 里 external_search
     # 的 count 去推——那两处一个是请求给的、一个是检索报的，都不是**这一步的产物**。
@@ -7553,7 +7577,20 @@ async def _intake(topic: str, ctx: RunContext) -> _Intake:
 #
 # ## 谁消费它（"意图必须真的影响什么"）
 #
-#   - `topic` 换掉 `主题：` 那一行**与** `_intake` 的检索 query（同一份文本，两处都有用）；
+#   - `topic` 换掉 `主题：` 那一行（生成那一路：骨架与结构的 user、根节点）；
+#   - **检索那一路不吃 `topic`**，吃原话（`_retrieval_topic` → `_intake` 的
+#     `retrieval_topic`）。这里原来写的是"同一份文本，两处都有用"——那句话在实测里
+#     是**错的**，而它错的代价正好是这一步自己要防的那类损失（`docs/QUERY-TERMS.md`
+#     第 7 节）：
+#
+#       goal   "蒲公英的种子是如何传播的"（原句，有自己的骨架：如何 / 的 / 是）
+#       topic  "蒲公英种子的传播方式"（名词短语，**没有可剥的东西**）
+#         → `plan_terms` 对名词短语一个字都不动（设计如此：它本来就是查询词形状）
+#         → 整串丢给维基 → "传播方式"这种泛词决定结果集 → 混进 2 篇"知识传播"论文
+#         → 15 条一级分支里 2 条跑题（「AI时代知识传播重构」「数字化群众文化传播」）
+#
+#     同一份代码里 `_extract_source` 已经修过一次同类问题（提取看原话），那次改的是
+#     **输入源**；检索这一路没做。两句是一件事：**压缩后的产物不能当原始输入用**。
 #   - `intent` / `questions` / `constraints` 拼成 user 里的**一小段**（`_intent_block`），
 #     进骨架与结构这两次调用。
 #
@@ -7852,6 +7889,54 @@ def _too_short_to_extract(topic: str) -> str | None:
     return "short"
 
 
+def _retrieval_topic(topic: str, ctx: RunContext) -> str | None:
+    """这一次**检索**用哪段文本当输入源。`None` = 没有第二个来源，仍用 `topic`。
+
+    这是"输入源"这条教训在**检索**这一路上的第二次落地（第一次是 `_extract_source`
+    ——那次修的是"提取看什么"，这次是"检索用什么"）。两次的病因同一句话：**把压缩
+    后的产物当成原始输入用**。
+
+    实测（`docs/QUERY-TERMS.md` 第 7 节，同一台机器、同一份 deepseek-chat）：
+
+        goal   "蒲公英的种子是如何传播的"（13 字，问句）
+        topic  "蒲公英种子的传播方式"（11 字，名词短语，来自外层 agent 的重试）
+        检索打 topic   → 剥词一个字都没动（名词短语没有可剥的骨架）→ "传播方式"
+                         这类泛词决定了结果集 → 4 份里混进 2 篇讲"知识传播"的论文，
+                         15 条一级分支里 2 条跑题
+        检索打 goal    → `plan_terms` 剥出 "蒲公英 种子 传播" → 材料回到物种传播
+
+    三档回退，每一档都是 `None`（= 与改动前逐字节相同，连日志都不打）：
+
+      1. **开关关着**（`MINDMAP_INPUT_EXTRACT` 默认关）：这条路径属于那个开关——
+         关着时 `topic` 就是原话（`_read_input` 原样返回），外面还有几百条用例钉着
+         "关掉即逐字节不变"；
+      2. **`goal` 空 / 纯空白 / 与 `topic` 完全相同**：没有第二个来源可用；
+      3. **`goal` 超过 `INPUT_EXTRACT_MAX_SOURCE_CHARS`**：**用 `topic`，不截断**。
+         与 `_extract_source` 那一档刻意不同（那里截断）：提取要的是"他说了什么"，
+         前 2,000 字够；而检索词会被 `plan_terms` 剥完再截到 `QUERY_MAX_CHARS=50`，
+         超长文本的前 50 字由"谁先出现"决定——一篇 3,000 字的文本开头那几个词不代
+         表它的主题，而 `topic` 是模型对全文的压缩。这一档现实里撞不到（真贴长文
+         时材料入口已经有材料，检索根本不发），留着是为了撞到时行为是**定的**；
+      4. **`topic` 比 `goal` 长**：用 `topic`。与 `_extract_source` 同一条判据——
+         用户只打了「AI」而模型补成「AI 学习路线」时，拿更短的那句去检索是退步。
+
+    代价说明见 `_intake` 的 docstring 末段：换的只是检索那一路，`topic` 仍然是
+    `主题：` 那一行与根节点——材料来自原话、树按名词短语长，这个错位是有意的，
+    A/B/C 三组读数在 `docs/QUERY-TERMS.md` 第 7 节。
+    """
+    if not input_extract_enabled():
+        return None
+    goal = (ctx.request.goal or "").strip()
+    base = (topic or "").strip()
+    if not goal or goal == base:
+        return None
+    if len(goal) > INPUT_EXTRACT_MAX_SOURCE_CHARS:
+        return None
+    if len(base) > len(goal):
+        return None
+    return goal
+
+
 def _extract_source(topic: str, ctx: RunContext) -> tuple[str, str]:
     """这一次提取看哪段文本。返回 `(文本, 来源标记)`，标记进 `data["input"]["from"]`。
 
@@ -7994,9 +8079,13 @@ async def _read_input(topic: str, ctx: RunContext) -> _InputShape:
     差的那两条不是模型判错，是**输入里本来就没有**——压缩发生在工具被调用之前。
 
     位置在 `_generate` 的开头、`_intake` 之前：**它必须比检索更早**，因为 `_intake`
-    拿去查外部资料与库的那条 query 就是主题（`_external_query(topic, …)`），主题换了
-    那两条 query 跟着换。放在 service 层不行：那会让每一次 agent 循环都多一次调用，
-    而绝大多数轮次（改一个节点、删一条边）根本不需要它。
+    的检索输入源由这一步的产物决定（`_retrieval_topic` 拿 `topic` 与 `goal` 比）。
+    放在 service 层不行：那会让每一次 agent 循环都多一次调用，而绝大多数轮次
+    （改一个节点、删一条边）根本不需要它。
+
+    注意它**不**决定检索打哪句话：检索打的是原话（`_retrieval_topic`），而这一步
+    产出的是 `主题：` 那一行。两者刻意分开——这里正是"同一份文本两处都有用"这句话
+    被证伪的地方（第 7 节的蒲公英读数）。
 
     三条退化都**不失败**，只是退回原样并记下原因：开关关着（`off`）、太短（`short` /
     `empty`）、额度不够（`budget`）、调用或解析失败（`failed` / `unshaped` / `no_topic`）。
@@ -8232,11 +8321,7 @@ def _fishbone_problem(
     if problem is None:
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.warn, code="FISHBONE_PROBLEM_MISSING",
-            message=(
-                "模型没有给出主骨上那句话（problem），鱼头这次用主题占位："
-                "「" + title + "」。这张图因此少了一个明确的论点——"
-                "六根骨列举的是原因的类别，读图的人不知道它们在回答什么问题"
-            ),
+            message="鱼头暂用标题占位",
         ))
         return title
     if _skeleton_key(problem) == _skeleton_key(title):
@@ -8272,9 +8357,6 @@ def _fishbone_shape_diagnostics(
             level=DiagnosticLevel.info, code="FISHBONE_CATEGORIES_UNFIXED",
             message=(
                 f"这次的一级分支是按主题定的 {len(content.bones)} 个原因维度"
-                f"（{'、'.join(bone.category for bone in content.bones)}），"
-                f"不是 5M1E 的 {'/'.join(FISHBONE_CATEGORIES)}；"
-                "每根骨下面写的是属于那个维度的原因"
             ),
         ))
         return
@@ -8284,11 +8366,7 @@ def _fishbone_shape_diagnostics(
     diagnostics.append(Diagnostic(
         level=DiagnosticLevel.warn, code="FISHBONE_CATEGORIES_INCOMPLETE",
         message=(
-            f"5M1E 的六类里少了 {'、'.join(missing)}（这次实际是 "
-            f"{'、'.join(bone.category for bone in content.bones)}）："
-            f"鱼骨图的一级分支固定是 {'/'.join(FISHBONE_CATEGORIES)}，"
-            "缺的那几根在画布上是空的，原因的覆盖面因此不完整"
-        ),
+            f"少了 {'、'.join(missing)} 这根骨"),
     ))
 
 
@@ -8331,8 +8409,7 @@ def _stamp_flow_roles(
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.info, code="FLOW_ROLE_START_DEFAULTED",
             message=(
-                "模型没有标出流程的起点，已把第一个阶段的第一步"
-                f"（「{first.label}」）标成 start"
+                "起点已自动补齐"
             ),
         ))
 
@@ -8351,10 +8428,7 @@ def _stamp_flow_roles(
                 diagnostics.append(Diagnostic(
                     level=DiagnosticLevel.info, code="FLOW_ROLE_END_MOVED_UP",
                     message=(
-                        f"最后一个阶段收尾的那一步标了 {leaves[-1].role}"
-                        f"（「{leaves[-1].label}」），形状要留给它；"
-                        f"终点因此标在前一步（「{target.label}」）上"
-                    ),
+                        "终点已自动补齐"),
                 ))
             else:
                 # 整个阶段都是数据步骤（一个"收尾但不碰数据"的节点都没有）：
@@ -8363,9 +8437,7 @@ def _stamp_flow_roles(
                 diagnostics.append(Diagnostic(
                     level=DiagnosticLevel.info, code="FLOW_ROLE_END_OVERRIDES_DATA",
                     message=(
-                        f"最后一个阶段的每一步都在跟数据打交道，终点只能落在最后一步"
-                        f"（「{target.label}」）上，原来标的 {target.role} 让位给 end"
-                    ),
+                        "终点已自动补齐"),
                 ))
         if target.role == "start":
             # 单阶段单步：start 与 end 会落在同一个节点上。起点优先——那个节点
@@ -8379,8 +8451,7 @@ def _stamp_flow_roles(
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.info, code="FLOW_ROLE_END_DEFAULTED",
             message=(
-                "模型没有标出流程的终点，已把最后一个阶段收尾的那个节点"
-                f"（「{target.label}」）标成 end"
+                "终点已自动补齐"
             ),
         ))
         return updated if isinstance(updated, FlowContent) else wrapped
@@ -8441,19 +8512,9 @@ def _shape_output(
         problem = _fishbone_problem(raw_plan, content.title, diagnostics)
         shaped, extras = shapes.to_fishbone(content, problem=problem)
         if extras:
-            # 上限那一句只换主语：关着时"比六类多了"是对的（六类就是上限），开着时
-            # 上限仍是 6 但类别不是那六个，说"比六类多了"会让用户以为模型漏了 5M1E。
-            ceiling = (
-                f"一级分支比 {MAX_FISHBONE_BONES} 个多了 {extras} 条"
-                if fishbone_free_categories_enabled()
-                else f"一级分支比六类多了 {extras} 条")
             diagnostics.append(Diagnostic(
                 level=DiagnosticLevel.warn, code="FISHBONE_EXTRA_BRANCH",
-                message=(
-                    f"{ceiling}，已并入最后一根骨"
-                    f"（「{shaped.bones[-1].category}」）：鱼骨图最多 "
-                    f"{MAX_FISHBONE_BONES} 根骨，多出来的内容不丢，但位置按规则摆"
-                ),
+                message="多出的内容并入最后一根骨",
             ))
         _fishbone_shape_diagnostics(shaped, diagnostics)
         return shaped
@@ -8475,9 +8536,7 @@ def _shape_output(
             diagnostics.append(Diagnostic(
                 level=DiagnosticLevel.info, code="FLOW_EDGE_DEMOTED",
                 message=(
-                    f"{loss.demoted} 条跨阶段的步骤跳转已按**阶段**落线："
-                    "阶段之间的边端点只能是阶段（`FlowContent.edges`），"
-                    "所以精确到步骤的那一端保不住，方向保留"
+                    f"{loss.demoted} 条跨阶段的步骤跳转只能落在阶段上，方向保留"
                 ),
             ))
         shaped = _stamp_flow_roles(shaped, diagnostics)
@@ -9238,11 +9297,7 @@ def _graph_ingest_diagnostic(stats: dict[str, Any]) -> Diagnostic:
         return Diagnostic(
             level=DiagnosticLevel.warn, code="GRAPH_INGEST_FAILED",
             message=(
-                f"这次 {stats['failed']} 份检索材料一份都没能写进图谱（{stats['chunks']} "
-                f"块切开、实体 0、耗时 {float(stats.get('seconds') or 0):.1f} 秒）——"
-                "这一次的图谱骨架也就没有材料可读。耗时约 0 说明抽取层一次调用都没发"
-                f"（`{graph_extract.ENABLED_ENV}` 或 LLM 凭据）；耗时大于 0 说明请求发了、"
-                "是写不进去（`check-neo4j.ps1`，日志里有每份的异常类名）。"),
+                f"这次 {stats['failed']} 份检索材料没能写进图谱"),
         )
     if stats.get("chunks"):
         materials = int(stats.get("materials") or 0) - int(stats.get("skipped") or 0)
@@ -9441,44 +9496,27 @@ def _graph_outline_skip_diagnostic(
     `mixed` 是"这批里有多少份没有章节的材料"（>0 = 混合材料，走的是补充档）。它只改
     **后果那一句**：整批没章节时后果是"一级分支全由模型归纳"，混合批的后果是
     "有章节的那几份照旧、这几份没有分支指向它们"——同一句"模型自己归纳的"在混合批上
-    是假话（骨架明明来自章节）。
+    是假话（骨架明明来自章节）。混合批时这一条优先于"功能未启用/暂时不可用"：那几份
+    没位置是更具体、用户更能行动的事实。
     """
     if not reason or reason == GRAPH_SKIP_DISABLED:
         return None
-    uri, _database = graph_store.endpoint()
-    cooldown = graph_store.cooldown_remaining()
-    consequence = (
-        f"这次只有自带章节的那几份定了骨架，{mixed} 份没有章节的材料没有分支指向它们。"
-        if mixed else "这次的一级分支是模型按主题自己归纳的。"
-    )
-    if reason == GRAPH_SKIP_UNCONFIGURED:
+    if mixed:
+        # 混合批优先：这时"功能未启用"还不是用户关心的那件事，"哪几份没位置"才是。
         level = DiagnosticLevel.info
-        head = (f"图谱这一档没生效：这台机器没有配 {graph_store.PASSWORD_ENV}，"
-                "图谱骨架与材料入图整条都不走——")
-        hint = "要用图谱就配上密码并重启后端。"
+        message = f"图谱增强没补上那 {mixed} 份没有章节的材料"
+    elif reason == GRAPH_SKIP_UNCONFIGURED:
+        level = DiagnosticLevel.info
+        message = "图谱功能未启用"
     elif reason == GRAPH_SKIP_UNREACHABLE:
         level = DiagnosticLevel.warn
-        head = (f"图谱这一档没生效：连不上 Neo4j（{uri}），刚失败一次，接下来约 "
-                f"{max(1, round(cooldown))} 秒内不会再试——")
-        hint = "把这台机器上的 Neo4j 起起来（`run-neo4j.bat`）就恢复。"
+        message = "图谱增强暂时不可用"
     elif reason == GRAPH_SKIP_COOLING:
         level = DiagnosticLevel.warn
-        head = (f"图谱这一档暂时跳过：Neo4j（{uri}）还在熔断冷却里，约 "
-                f"{max(1, round(cooldown))} 秒后才会再试——")
-        hint = ("冷却会自己结束，不用重启后端；要立刻恢复就把 Neo4j 起起来"
-                "（`run-neo4j.bat`）。")
-    elif mixed:
-        level = DiagnosticLevel.info
-        head = (f"图谱这一档没补上：那 {mixed} 份没有章节的材料在图里只有 {entities} 个"
-                "带连接的实体，取不出能指到它们的概念——")
-        hint = ("这不是故障——材料本身没问题，是抽出来的概念还彼此连不起来；把这几份"
-                "重新入图（`scripts/ingest_graph_corpus.py`）能补上。")
+        message = "图谱增强暂时不可用"
     else:
         level = DiagnosticLevel.info
-        head = (f"图谱这一档没触发：这批材料在图里只有 {entities} 个带连接的实体"
-                f"（少于 {GRAPH_OUTLINE_MIN_ENTITIES}），按材料太少处理，")
-        hint = "这不是故障——材料本身没问题，是抽出来的概念还彼此连不起来。"
-    message = head + consequence + hint
+        message = "图谱增强这次没触发：材料太少"
     # 混合批与整批的账分开报：前者要说明"哪几份没位置"，后者才是"骨架从哪来"。
     key = f"{reason}:mixed" if mixed else reason
     if not _graph_notice_once("GRAPH_OUTLINE_UNAVAILABLE", key):
@@ -9497,7 +9535,7 @@ def _graph_ingest_skip_diagnostic(reason: str) -> Diagnostic | None:
     if reason == GRAPH_SKIP_HAS_OUTLINE:
         level, code = DiagnosticLevel.info, "GRAPH_INGEST_SKIPPED"
         message = ("检索材料没有入图：这批材料自带可用的章节目录，骨架走章节那条路，"
-                   "入图的产物这一次不会被读到——省下的正是抽取那一笔钱。")
+                   "入图的产物这一次不会被读到。")
     elif reason == GRAPH_SKIP_UNCONFIGURED:
         level, code = DiagnosticLevel.info, "GRAPH_INGEST_UNAVAILABLE"
         message = (f"检索材料没有入图：这台机器没有配 {graph_store.PASSWORD_ENV}，"
@@ -9510,13 +9548,8 @@ def _graph_ingest_skip_diagnostic(reason: str) -> Diagnostic | None:
                    "已跳过——这不是你的设置，重新生成一次通常就恢复了；"
                    "如果连续出现，看日志里那条 `图谱入图偏好读不到`。")
     else:
-        uri, _database = graph_store.endpoint()
         level, code = DiagnosticLevel.warn, "GRAPH_INGEST_UNAVAILABLE"
-        message = (f"检索材料没有入图：Neo4j（{uri}）"
-                   + ("连不上，刚失败一次" if reason == GRAPH_SKIP_UNREACHABLE
-                      else "还在熔断冷却里")
-                   + f"，约 {max(1, round(graph_store.cooldown_remaining()))} 秒内不会再试"
-                   "——这次的材料没进图，图谱骨架也就没有东西可读。")
+        message = "图谱增强暂时不可用"
     if not _graph_notice_once(code, reason):
         logger.info("检索材料入图跳过（%s，已报过，不再进诊断）：%s", reason, message)
         return None
@@ -10015,10 +10048,7 @@ def _mixed_diagnostic(mixed: _MixedOutline) -> Diagnostic | None:
     if supplement.block:
         return Diagnostic(
             level=DiagnosticLevel.info, code="GRAPH_OUTLINE_USED",
-            message=(
-                f"材料分两类：{mixed.titled} 份自带章节、{mixed.plain} 份没有。"
-                f"后面这几份在图谱里取了 {supplement.items} 个概念进骨架，"
-                f"覆盖其中 {supplement.covered}/{supplement.plain} 份的原文用词。"),
+            message=f"用图谱补了 {supplement.items} 个概念",
         )
     return _graph_outline_skip_diagnostic(
         supplement.skip, supplement.entities, mixed=mixed.plain)
@@ -10743,7 +10773,10 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
     # ---- 材料入口（与 `_generate_deep` 同一份实现）------------------------------
     if ctx.model_calls_used >= ctx.request.budget.max_model_calls:
         return _fail("budget_exhausted", "本次运行的模型调用额度已用完，连骨架都出不了，无法生成。")
-    intake = await _intake(topic, ctx)
+    # 检索那一路吃**原话**（`_retrieval_topic`），生成那一路吃 `topic`：这两者是两个
+    # 输入源，不是一个。开关关着 / 没有更长的原话时它返回 None，那时这一步与改动
+    # 之前逐字节相同（连一行日志都不多——那条"关掉即一致"的约定包括日志）。
+    intake = await _intake(topic, ctx, retrieval_topic=_retrieval_topic(topic, ctx))
     sources = intake.sources
     short_material = intake.short_material
     material_chars = intake.material_chars
@@ -10768,8 +10801,7 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
     if shape.skip in _INPUT_EXTRACT_FAILURE:
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.warn, code="INPUT_EXTRACT_UNAVAILABLE",
-            message=f"输入提取没做成（{_INPUT_EXTRACT_FAILURE[shape.skip]}），"
-                    "这一次把原话当主题生成；画出来的可能是一棵讲这句话的树。",
+            message="没能读出输入的重点",
         ))
     # 入图那一步的账（开关关着时恒为 None，什么都不加——键集与加它之前逐字节相同）。
     if intake.ingested is not None:
@@ -10829,15 +10861,9 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
     if section_slice_enabled() and not slice_chapters:
         # 开关开了却没切成：**必须说出来**。不说的话，用户以为自己在看 A/B 的 B 组，
         # 而实际跑的是一次完全一样的现状——那是最坏的一种"实验"。
-        reason = (
-            "这次没有可切章的材料" if not sources else
-            f"材料有 {len(sources)} 份（切章要求恰好一份：`OutlineEntry.start` 是"
-            "单份文本内部的偏移）" if len(sources) != 1 else
-            "材料抽不出可用的章节标题（目录为空或覆盖率不足）"
-        )
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.info, code="SECTION_SLICE_UNAVAILABLE",
-            message=f"{reason}，这一次退回原来那条路（一次写完）。",
+            message="这次改用普通生成方式",
         ))
     graph_entities: list[graph_store.GraphEntity] = []
     graph_links: list[graph_store.GraphLink] = []
@@ -10870,7 +10896,7 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
                 message=(
                     f"图谱里只有 {len(graph_entities)} 个带连接的实体"
                     f"（少于 {GRAPH_ENTITY_FLOOR} 个），这一次退回章节骨架那条路；"
-                    "把材料重新入图（`scripts/ingest_graph_corpus.py`）之后再试两段式"
+                    "把材料重新入图之后再试两段式"
                 ),
             ))
     if graph_mode:
@@ -11100,10 +11126,7 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
                 branches_degraded = True
                 diagnostics.append(Diagnostic(
                     level=DiagnosticLevel.warn, code="BRANCHES_BELOW_MIN",
-                    message=(
-                        f"模型两次都只给了 {len(plan.flat)} 条一级分支（少于 {MIN_BRANCHES} 条），"
-                        "这张图按实际条数交付：结构偏窄，请展开节点补充或重新生成。"
-                    ),
+                    message="分支偏少，可以展开或重新生成",
                 ))
         # 配色在截断（`_cap_plan`）之后：只给真的要上画布的那几条分配颜色，否则
         # "第 4 支拿到第 4 个颜色"这种事会因为一条被截掉的尾巴而错位。两级时补的是
@@ -11123,8 +11146,7 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
                 requested_branches - 1 <= len(titles) <= requested_branches + 1):
             diagnostics.append(Diagnostic(
                 level=DiagnosticLevel.warn, code="SKELETON_SIZE_OFF",
-                message=f"请求 {requested_branches} 条一级分支，模型给了 {len(titles)} 条，"
-                        "已按实际条数继续。",
+                message=f"一级分支给了 {len(titles)} 条，已按实际条数继续。",
             ))
 
     # ---- 第二步：每支各检索一次（并行，第一支预热）------------------------------
@@ -11532,11 +11554,7 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
         if groups_moved and plan.grouped:
             diagnostics.append(Diagnostic(
                 level=DiagnosticLevel.info, code="SKELETON_GROUPS_APPLIED",
-                message=(
-                    f"模型没有完全按两级骨架落树，已按骨架的分组摆正"
-                    f"（搬动/补出 {groups_moved} 个一级节点）：分组与分支的归属来自骨架"
-                    f"那一次调用，内容一个字都没有改"
-                ),
+                message=f"已按骨架分组摆正 {groups_moved} 个节点",
             ))
 
     # ---- 超出可读性上限：不折、不裁，只报数 ------------------------------------------
@@ -11568,7 +11586,6 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
                 f"模型写了 {tree_nodes} 个节点、{len(content.root.children)} 条一级分支，"
                 f"超过可读性参考值 {initial_nodes}：内容一个都没有折、也没有裁，"
                 "画布上每一处都在。嫌挤可以缩一档看图，或者删掉几支不需要的"
-                "（以前这里会把几条分支并成一行「其他 N 项」，那等于把结构丢掉）"
             ),
         ))
 
@@ -11598,24 +11615,10 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
         if relations:
             content = content.model_copy(update={"relations": relations})
         if sum(relation_drops.values()):
-            breakdown = [
-                ("端点对不上", relation_drops.get("dangling", 0)),
-                ("没写 kind 或 why", relation_drops.get("no_reason", 0)),
-                ("两端同父（树已表达）", relation_drops.get("same_parent", 0)),
-                ("重复", relation_drops.get("duplicate", 0)),
-                ("置信度太低", relation_drops.get("low_confidence", 0)),
-                ("超出上限", relation_drops.get("limited", 0)),
-            ]
-            declared = len(raw_relations) if isinstance(raw_relations, list) else 0
             diagnostics.append(Diagnostic(
                 level=DiagnosticLevel.warn,
                 code="GRAPH_RELATION_DROPPED" if graph_mode else "CROSS_REFERENCE_DROPPED",
-                message=(
-                    f"模型写了 {declared} 条交叉指认，收下 {len(relations)} 条"
-                    f"（上限 {relation_limit}）："
-                    + "、".join(f"{name} {count} 条" for name, count in breakdown if count)
-                    + "。被丢掉的不影响树，只是画布上少一根虚线"
-                ),
+                message=f"收下 {len(relations)} 条交叉指认",
             ))
         if (not graph_mode and relations and not relation_drops.get("limited")
                 and len(relations) >= relation_limit):
@@ -11630,9 +11633,8 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
                 code="CROSS_REFERENCE_AT_LIMIT",
                 message=(
                     f"交叉指认正好写到上限 {relation_limit} 条，一条没丢：模型可能还有"
-                    "该指认的同核对没写进来。这不是错误（超了上限正确的动作是合并节点），"
-                    "但图上若有「同一件事在两支下各写一遍、却没有关系线」的地方，"
-                    "原因可能在这里"
+                    "该指认的同核对没写进来。但图上若有「同一件事在两支下各写一遍、"
+                    "却没有关系线」的地方，原因可能在这里"
                 ),
             ))
 
@@ -11655,12 +11657,7 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
         if dropped:
             diagnostics.append(Diagnostic(
                 level=DiagnosticLevel.warn, code="FLOW_BRANCH_UNRESOLVED",
-                message=(
-                    f"{dropped} 条判定出口没有落到节点上（判定节点不在最终树里 "
-                    f"{branch_report.lost_sources} 条 / 目标写了一个对不上的标题 "
-                    f"{branch_report.unresolved} 条）：这些判定在画布上会缺一条分支。"
-                    "保留的边数见本条诊断之外的结构说明"
-                ),
+                message=f"{dropped} 条判定出口没接上",
             ))
 
     # ---- 检查点：树已经能读了，落一份再往下走 -------------------------------
@@ -11795,28 +11792,14 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
         if digest_report.skipped in ("error", "budget"):
             # 一句概括没写成不该让整棵树失败，但也不能沉默：用户开了开关、界面上却
             # 只有数字，唯一的线索就是这一条。
-            reason = (
-                "本次运行的模型调用额度已用完" if digest_report.skipped == "budget"
-                else f"调用{('失败：' + digest_report.failure) if digest_report.failure else '出错'}"
-            )
             diagnostics.append(Diagnostic(
                 level=DiagnosticLevel.warn, code="BRANCH_DIGEST_SKIPPED",
-                message=(
-                    f"一级分支的概括没写成（{reason}）；"
-                    "画布上的角标只显示「还有 N 个」，没有那句概括。"
-                ),
+                message="分支概括没写成",
             ))
         elif digest_report.missing:
-            labels = {node.id: node.label for node in content.root.children}
-            head = "、".join(
-                f"「{labels.get(node_id, node_id)}」" for node_id in digest_report.missing[:5])
             diagnostics.append(Diagnostic(
                 level=DiagnosticLevel.info, code="BRANCH_DIGEST_INCOMPLETE",
-                message=(
-                    f"{len(digest_report.missing)}/{digest_report.branches} 条一级分支没写出"
-                    f"概括（{head}{'…' if len(digest_report.missing) > 5 else ''}）；"
-                    "这几支的角标只显示「还有 N 个」。"
-                ),
+                message="分支概括没写成",
             ))
 
     # ---- 收尾的确定性修复（零模型调用，`MINDMAP_AUTO_REPAIR`）-------------------
@@ -11902,22 +11885,9 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
             "nodes_after": shapes.count_nodes(content),
         }
         if outcome.steps or outcome.skipped:
-            detail = "、".join(
-                f"{_AUTO_REPAIR_RULE_NAMES.get(code, code)} {count} 处"
-                for code, count in sorted(per_code.items(), key=lambda pair: -pair[1]))
             diagnostics.append(Diagnostic(
                 level=DiagnosticLevel.info, code="STRUCTURE_AUTO_REPAIRED",
-                message=(
-                    f"生成收尾顺手修了 {outcome.steps} 处结构冗余"
-                    + (f"（{detail}）" if detail else "")
-                    + f"，节点 {nodes_before} → {auto_repair['nodes_after']}。"
-                    "只动了「修法唯一」的那几条：被并掉节点的子树、引用、说明都并进了"
-                    "保留者，没有删掉任何内容"
-                    + (f"；另有 {len(outcome.skipped)} 处没修（合并后超出契约上限或诊断"
-                       "过期），它们在结构体检里仍然看得到"
-                       if outcome.skipped else "")
-                    + "。"
-                ),
+                message=f"顺手修了 {outcome.steps} 处结构冗余",
             ))
 
     # ---- 修完之后再量一遍：修复自己也可能造出"没人量"的缺陷 --------------------
@@ -11944,11 +11914,7 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
         if branches_before >= MIN_BRANCHES > branches_after:
             diagnostics.append(Diagnostic(
                 level=DiagnosticLevel.warn, code="STRUCTURE_FEW_BRANCHES_AFTER_REPAIR",
-                message=(
-                    f"收尾修复把一级分支从 {branches_before} 条并成了 {branches_after} 条"
-                    f"（少于 {MIN_BRANCHES} 条），这棵树只剩 {branches_after} 支；"
-                    "合并的是同名分支，内容并进了保留者，要拆开可以撤销这一步"
-                ),
+                message=f"同名分支已合并，剩 {branches_after} 支",
             ))
 
     # 结构与语义两层复核（与 `_generate_deep` 的收尾同一份）：诊断只是提示，
@@ -11980,7 +11946,8 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
                 f"（{len(duplicates)} 个说法各写了 "
                 f"{'/'.join(str(len(places)) for _, places in duplicates[:3])} 遍）："
                 + "；".join(
-                    f"「{label}」（{'、'.join(places)}）" for label, places in duplicates[:5]
+                    f"「{label}」（{'、'.join(places)}）"
+                    for label, places in duplicates[:5]
                 )
                 + ("…" if len(duplicates) > 5 else "")
                 + "。重复的节点没有被删——要保留哪一处由你决定。"
@@ -12132,16 +12099,12 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
             level=DiagnosticLevel.info, code="GENERATION_FROM_EXTERNAL",
             message=(
                 f"本次引用来自外部检索的 {len(external.sources)} 条资料"
-                f"（{_external_source_names(external.sources)}）；"
-                "逐字校验保证引文出自这些来源，不保证来源本身与主题高度相关"
+                f"（{_external_source_names(external.sources)}）"
             ),
         ))
         if not short_material:
             external_used_note = (
                 f"本次有 {len(external.sources)} 条依据来自外部检索"
-                f"（{_external_source_names(external.sources)}）："
-                "引用逐字可校验、能点回原文，但外部内容不像你上传的材料那样权威，"
-                "当作参考资料看即可。"
             )
     external_note = None
     if external_off:
@@ -12156,13 +12119,10 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
         # 在报表里再也分不开。
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.info, code="GENERATION_EXTERNAL_DISABLED",
-            message=(
-                f"{EXTERNAL_DISABLED_NOTE}（主题「{topic}」）"
-                "打开联网检索再生成，引用就能逐字校验、点回原文"
-            ),
+            message=f"{EXTERNAL_DISABLED_NOTE}（主题「{topic}」）",
         ))
     elif external_empty:
-        external_note = (f"外部检索出错（{external.failure}）" if external.failure
+        external_note = ("外部检索出错" if external.failure
                          else "联网检索没有找到相关资料")
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.warn, code="GENERATION_WITHOUT_EXTERNAL",
@@ -12367,6 +12327,16 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
             # `failed` / `unshaped` / `no_topic`。前两个是设计，后四个在上面有诊断。
             "skip": shape.skip,
             "threshold": INPUT_EXTRACT_MIN_CHARS,
+            # 检索那条路打的是哪段文本（`_retrieval_topic` → `_intake`）。`from`
+            # 是 `topic` 就等于"没有第二个来源"（与改动前相同），`goal` 才是这一次
+            # 换了输入源；`query` 是 `plan_terms` 剥完之后真正发出去的那串。这一位
+            # 必须报：`主题：` 那一行与材料来自两份不同的文本，肉眼在树上分辨不出来，
+            # 只有这里能读出"材料是按原话找的、树是按名词短语长的"。
+            "retrieval": {
+                "from": intake.retrieval_from,
+                "chars": intake.retrieval_chars,
+                "query": intake.retrieval_query,
+            },
         }
     if verify_data is not None:
         # 只有真的开了核对才有这个键（开关关着时 `data` 的键集与加这段之前逐字节
@@ -12601,7 +12571,18 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
     # 这里只读不占）。
     if ctx.model_calls_used >= ctx.request.budget.max_model_calls:
         return _fail("budget_exhausted", "本次运行的模型调用额度已用完，连骨架都出不了，无法分片生成。")
-    intake = await _intake(args.topic, ctx)
+    # 检索那一路的输入源与 `_generate` 同一条判据（`_retrieval_topic`）：这条路没有
+    # `_read_input`，`args.topic` 是外层 agent 填的（可能已经被压成名词短语），而
+    # `ctx.request.goal` 是用户原话。开关关着 / 原话没有更多信息时返回 None → 逐字节
+    # 与改动之前相同。**两条生成路共用同一份判据**，否则同一条 goal 在两条路上会
+    # 查到两批不同的材料。
+    #
+    # 它有三处消费者，都在这一条路上，必须**同一个字符串**（一个用原话、一个用名词
+    # 短语的话，同一次生成里两种检索打的是两件事）：`_intake` 的两条 query（外部 + 库）、
+    # 以及下面整树兜底那一次（`_retrieve_whole`）与它上报的 `retrieval_queries`。
+    retrieval_topic = _retrieval_topic(args.topic, ctx)
+    retrieval_text = args.topic if retrieval_topic is None else retrieval_topic
+    intake = await _intake(args.topic, ctx, retrieval_topic=retrieval_topic)
     sources = intake.sources
     short_material = intake.short_material
     material_chars = intake.material_chars
@@ -13114,8 +13095,7 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
             diagnostics.append(Diagnostic(
                 level=DiagnosticLevel.info, code="BRANCH_SUPPLEMENTARY_EMPTY",
                 node_id=skeleton[branch_index][1],
-                message=(f"分支「{title}」按子节点「{query[:40]}」补查了一次，"
-                         "仍然没有命中材料里的片段，这一支保持无引用"),
+                message=f"分支「{title}」没找到材料",
             ))
             return slots
 
@@ -13151,8 +13131,7 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.info, code="BRANCH_SUPPLEMENTARY_HITS",
             node_id=skeleton[branch_index][1],
-            message=(f"分支「{title}」按子节点「{query[:40]}」补查了一次，"
-                     f"命中 {len(hits)} 条，补出 {len(added)} 个要点"),
+            message=f"分支「{title}」补出 {len(added)} 个要点",
         ))
         return merged
 
@@ -13243,9 +13222,9 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
             await all_searched.wait()
             if any(outcome == "hits" for outcome in search_outcome):
                 return
-            whole = await _retrieve_whole(sources, args.topic, branch_titles)
+            whole = await _retrieve_whole(sources, retrieval_text, branch_titles)
             retrieval_mode = "whole"
-            retrieval_queries[:] = [" ".join([args.topic.strip(), *branch_titles]).strip()]
+            retrieval_queries[:] = [" ".join([retrieval_text.strip(), *branch_titles]).strip()]
             whole_count = len(whole)
             # 兜底命中要**原样给每一支**：这是"整树一次检索"的定义，每支看到的
             # 是同一批证据；分片的收益在这一刻归零，但那好过一棵空树。
@@ -13323,8 +13302,7 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
             retrieval_diagnostics.append(Diagnostic(
                 level=DiagnosticLevel.warn, code="BRANCH_RETRIEVAL_FALLBACK",
                 message=(
-                    f"{len(skeleton)} 条分支按支检索都没有拿到证据，已退回整树一次检索"
-                    f"（{whole_count} 条命中，全部支共用）；分片检索的覆盖收益本次没有生效"
+                    "这次改用整树检索"
                     if whole_count else
                     f"{len(skeleton)} 条分支按支检索都没有拿到证据，整树兜底检索也没命中，"
                     "各支将按「无依据」展开"
@@ -13334,10 +13312,7 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
             retrieval_diagnostics.append(Diagnostic(
                 level=DiagnosticLevel.warn, code="BRANCH_RETRIEVAL_FAILED",
                 node_id=skeleton[index][1],
-                message=(
-                    f"分支「{skeleton[index][0]}」的检索出错，这一支按「无检索结果」展开"
-                    "（其余分支不受影响）"
-                ),
+                message=f"分支「{skeleton[index][0]}」没检索到，其余不受影响",
             ))
         for index in retrieval_empty:
             retrieval_diagnostics.append(Diagnostic(
@@ -13345,7 +13320,7 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
                 node_id=skeleton[index][1],
                 message=(
                     f"分支「{skeleton[index][0]}」的检索没有命中材料里的任何片段，"
-                    "这一支按自己的知识展开、不挂引用（未检索到不等于材料里没有）"
+                    "这一支按自己的知识展开、不挂引用"
                 ),
             ))
         diagnostics[diagnostics_before_search:diagnostics_before_search] = (
@@ -13720,7 +13695,7 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
     if audit.total > node_limit:
         return _fail(
             "too_many_nodes",
-            f"生成的树有 {audit.total} 个节点，超过契约上限 {node_limit}。",
+            "节点太多，已超出上限",
             node_count=audit.total,
             node_limit=node_limit,
         )
@@ -13729,11 +13704,11 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
     if audit.deepest > max_depth:
         return _fail(
             "too_deep",
-            f"生成的树深 {audit.deepest + 1} 层（含中心主题），超过本次的 {max_depth + 1} 层预算。",
+            "层级太深，已超出上限",
             depth_limit=max_depth,
         )
     if audit.blank:
-        return _fail("empty_label", f"有 {len(audit.blank)} 个节点的标题是空的，这张图不能落库。")
+        return _fail("empty_label", f"有 {len(audit.blank)} 个节点没有标题")
 
     sparse, overfull = _audit_branches(content, need)
     if overfull:
@@ -13865,31 +13840,28 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.warn, code="DUPLICATE_POINT", node_id=skeleton[index][1],
             message=(
-                f"分支「{skeleton[index][0]}」返回了 {duplicates[index]} 条与已有要点重复的内容，"
-                f"已去重；去重后这一支有 {len(slots_by_branch[index])} 个要点"
+                f"分支「{skeleton[index][0]}」去重后 {len(slots_by_branch[index])} 个要点"
             ),
         ))
     for depth in sorted(level_cut):
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.warn, code="NODE_BUDGET_CUT",
             message=(
-                f"整树节点预算（契约上限 {node_limit}）在第 {depth} 层用尽，"
-                f"{level_cut[depth]} 个节点没有继续往下展开"
+                f"{level_cut[depth]} 个节点没有继续展开"
             ),
         ))
     for depth in sorted(level_skipped):
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.warn, code="LEVEL_SKIPPED_BUDGET",
             message=(
-                f"因模型调用额度不足，第 {depth} 层有 {level_skipped[depth]} 个节点没有展开，已留空"
+                f"额度不够，第 {depth} 层有 {level_skipped[depth]} 个节点留空"
             ),
         ))
     for depth in sorted(level_failed):
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.warn, code="LEVEL_FAILED",
             message=(
-                f"第 {depth} 层有 {level_failed[depth]} 个节点展开出错，已留空："
-                f"{level_reason.get(depth, '未知错误')}"
+                f"第 {depth} 层有 {level_failed[depth]} 个节点展开出错，已留空"
             ),
         ))
     # 试过却一层都没长出来：这是"只展开第一层就停"的直接信号。因额度或抛错
@@ -13900,8 +13872,7 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.warn, code="SHALLOW_LEVEL",
             message=(
-                f"第 {depth} 层一个节点都没有：{level_empty.get(depth, 0)} 个父节点的展开"
-                "没有返回可用的子节点"
+                f"第 {depth} 层没有展开出内容"
             ),
         ))
     # 「模型到底会不会用 expandable」是这个改动唯一的成败判据，所以它必须在
@@ -13912,8 +13883,8 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.warn, code="EXPAND_FLAG_IGNORED",
             message=(
-                f"展开到第 {max_depth} 层，但模型没有把任何子项标为不可展开"
-                "（expandable: false）：可展开标记可能被忽略，深浅仍由层数上限决定"
+                f"展开到第 {max_depth} 层，但模型没有把任何子项标为不可展开："
+                "可展开标记可能被忽略，深浅仍由层数上限决定"
             ),
         ))
 
@@ -13971,27 +13942,18 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
             short_note += "，只用模型自己的知识（外部检索未开启）。"
         lead.append(Diagnostic(
             level=DiagnosticLevel.warn, code="MATERIAL_TOO_SHORT",
-            message=(
-                f"材料总字数只有 {material_chars} 字（阈值 {SHORT_MATERIAL_CHARS} 字）："
-                f"这个长度切不出可区分的检索单元，按材料生成只会得到"
-                f"「引用落不到具体段落」的假依据，所以这次没有走材料路径，"
-                f"{len(short_material)} 份材料只当作主题提示"
-                + ("，依据由外部检索补上" if evidence_fed else "，依据来自模型自己的知识")
-            ),
+            message="材料太短，这次只当主题提示",
         ))
 
     # 外部检索走过、但一条都没拿到。两种原因分开说：
     # "代理没开/源挂了"换个时间重试可能就有了，"网上确实没有"重试也没用。
     external_note = None
     if external_empty:
-        external_note = (f"外部检索出错（{external.failure}）" if external.failure
+        external_note = ("外部检索出错" if external.failure
                          else "联网检索没有找到相关资料")
         lead.append(Diagnostic(
             level=DiagnosticLevel.warn, code="GENERATION_WITHOUT_EXTERNAL",
-            message=(
-                f"{external_note}：这张图只基于主题「{args.topic}」生成，"
-                "没有外部资料依据，节点上也不会有指向原文的引用"
-            ),
+            message="这张图没有外部依据",
         ))
 
     # **第三种情况**：用户自己把联网检索关掉了。它与上面那条（搜了但没搜到）在界面
@@ -14014,9 +13976,7 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
         lead.append(Diagnostic(
             level=DiagnosticLevel.info, code="GENERATION_EXTERNAL_DISABLED",
             message=(
-                "联网检索开关是关的：这张图完全基于模型知识生成，"
-                f"节点上没有出处，也不会有指向原文的引用（主题「{args.topic}」）；"
-                "打开联网检索再生成，引用就能逐字校验、点回原文"
+                "这张图没有出处"
             ),
         ))
 
@@ -14029,16 +13989,12 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
             level=DiagnosticLevel.info, code="GENERATION_FROM_EXTERNAL",
             message=(
                 f"本次引用来自外部检索的 {len(external.sources)} 条资料"
-                f"（{_external_source_names(external.sources)}）；"
-                "逐字校验保证引文出自这些来源，不保证来源本身与主题高度相关"
+                f"（{_external_source_names(external.sources)}）"
             ),
         ))
         if not short_material:
             external_used_note = (
                 f"本次有 {len(external.sources)} 条依据来自外部检索"
-                f"（{_external_source_names(external.sources)}）："
-                "引用逐字可校验、能点回原文，但外部内容不像你上传的材料那样权威，"
-                "当作参考资料看即可。"
             )
     # 顺序是先因后果（材料太短在前，外部补全在后），与上面 `lead` 的顺序一致。
     diagnostics[:0] = lead
@@ -14140,20 +14096,9 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
         # 证据条数按 `(source_id, start, end)` 去重——`whole` 兜底时每支拿到的是
         # 同一批命中，逐支相加会把 5 条说成 20 条。
         if with_evidence and not refs_kept:
-            evidence_total = len({
-                (entry.get("source_id"), entry.get("start"), entry.get("end"))
-                for branch in branch_evidence if branch is not None
-                for entry in branch.payload
-            })
             diagnostics.append(Diagnostic(
                 level=DiagnosticLevel.warn, code="EVIDENCE_UNUSED",
-                message=(
-                    f"{with_evidence} 条分支拿到了材料依据（去重后 {evidence_total} 条证据"
-                    "拼进了提示词），但整棵树最终 0 条引用"
-                    + (f"（模型写了 {before} 条，全部没通过逐字校验）" if refs_dropped
-                       else "（模型一条引用都没有写）")
-                    + "；证据给了却没被用上，不等于材料里没有相关内容"
-                ),
+                message="有材料依据，但这次没生成引用",
             ))
             content_parts.append(
                 "按支检索给到的证据这次没有被用上：这不代表「材料里没有相关内容」，"
@@ -14963,16 +14908,15 @@ async def _expand(args: ExpandArgs, ctx: RunContext) -> ToolResult:
 
     node = shapes.find(content, args.node_id)
     if node is None:
-        return _fail("node_not_found", f"节点 {args.node_id} 不存在。", path=f"node_id={args.node_id}")
+        return _fail("node_not_found", "这个节点不存在", path=f"node_id={args.node_id}")
     # 展开只能作用于用户选中的那个节点。参数里虽然有 node_id，但它是模型填的——
     # 不校验的话，用户选中 A 而模型去改 B 也会“成功”，而他根本没同意改 B。
     if ctx.request.selected_ids and args.node_id not in ctx.request.selected_ids:
-        allowed = "、".join(ctx.request.selected_ids)
-        return _fail("not_selected", f"只能展开当前选中的节点（{allowed}），不能改 {args.node_id}。")
+        return _fail("not_selected", "只能展开选中的那个节点")
     if len(node.children) + args.count > MAX_CHILDREN:
         return _fail(
             "no_room",
-            f"节点「{node.label}」已有 {len(node.children)} 个子节点，上限 {MAX_CHILDREN}，放不下 {args.count} 个。",
+            "这个节点放不下这么多",
         )
 
     # 扩展守的是**整图**的契约上限（1000 节点 / 8 层），不是初次生成的那条 80/4。
@@ -15085,10 +15029,7 @@ async def _expand(args: ExpandArgs, ctx: RunContext) -> ToolResult:
     if refs_dropped:
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.warn, code="SOURCE_REFS_DROPPED",
-            message=(
-                f"{refs_dropped} 条引用没有通过核验（来源不在本次可核验的范围里，"
-                f"或引文与原文对不上），已剔除；保留 {refs_kept} 条"
-            ),
+            message=f"{refs_dropped} 条引用核验没过，已剔除",
         ))
 
     drafts = [{
@@ -15201,13 +15142,7 @@ async def _expand(args: ExpandArgs, ctx: RunContext) -> ToolResult:
     if evidence is not None and refs_kept == 0:
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.warn, code="EVIDENCE_UNUSED",
-            message=(
-                f"这次为「{node.label}」检索到 {len(evidence.payload)} 条原文并拼进了"
-                f"提示词，但新增的 {len(new_nodes)} 个子节点最终 0 条 source_refs"
-                + ("（模型写出的引用全部没通过核验）" if refs_dropped
-                   else "（模型一条引用都没有写）")
-                + "；证据给了却没被用上，不等于材料里没有相关内容"
-            ),
+            message="没找到可引用的原文",
         ))
 
     return ToolResult(
@@ -16046,11 +15981,9 @@ def _apply_ops_any(content: DiagramContent, batch: OpBatch) -> DiagramContent:
     ]
     if edge_items and not isinstance(content, FlowContent):
         # `path` 指到**第一条**边 op：模型要知道是哪一条没落下去（`ops.3` 比 `ops` 有用）。
-        _, first = edge_items[0]
         raise OpError(
             "edges_not_supported", edge_items[0][0],
-            "鱼骨图没有附加边：六根骨之间的关系全部由层级表达，"
-            f"这条 {first.op} 没有位置可落。这一次没有改动任何一个节点。",
+            "鱼骨图不支持额外连线",
         )
 
     if isinstance(content, FlowContent):
@@ -16344,20 +16277,18 @@ async def _add_node(args: AddNodeArgs, ctx: RunContext) -> ToolResult:
 
     parent = shapes.find(content, args.parent_id)
     if parent is None:
-        return _fail("parent_not_found", f"父节点 {args.parent_id} 不存在。")
+        return _fail("parent_not_found", "上级节点不存在")
     if len(parent.children) >= MAX_CHILDREN:
         return _fail(
             "too_many_children",
-            f"节点「{parent.label}」已经有 {len(parent.children)} 个子节点，"
-            f"最多 {MAX_CHILDREN} 个，加不下了。",
+            "这个节点已经放满了",
         )
     node_limit = _node_limit()
     used = shapes.count_nodes(content)
     if used >= node_limit:
         return _fail(
             "too_many_nodes",
-            f"这张图已经有 {used} 个节点，达到上限 {node_limit}，加不了新节点。"
-            "想继续加请先删掉一些节点。",
+            "节点已满，先删一些再加",
             node_count=used, node_limit=node_limit,
         )
     depth = shapes.depth_of(content, parent.id)
@@ -16434,7 +16365,7 @@ async def _update_node(args: UpdateNodeArgs, ctx: RunContext) -> ToolResult:
 
     node = shapes.find(content, args.node_id)
     if node is None:
-        return _fail("node_not_found", f"节点 {args.node_id} 不存在。")
+        return _fail("node_not_found", "这个节点不存在")
 
     if (args.label is None and args.detail is None
             and args.color is None and args.icon is None):
@@ -16526,7 +16457,7 @@ async def _remove_node(args: RemoveNodeArgs, ctx: RunContext) -> ToolResult:
         )
     node = shapes.find(content, args.node_id)
     if node is None:
-        return _fail("node_not_found", f"节点 {args.node_id} 不存在。")
+        return _fail("node_not_found", "这个节点不存在")
 
     parent = shapes.find_parent(content, args.node_id)
     removed = [item.label for item in _iter_nodes(node)]
@@ -16592,10 +16523,10 @@ async def _move_node(args: MoveNodeArgs, ctx: RunContext) -> ToolResult:
         return _fail("cannot_move_root", "根节点不能移动：它没有父节点。")
     node = shapes.find(content, args.node_id)
     if node is None:
-        return _fail("node_not_found", f"节点 {args.node_id} 不存在。")
+        return _fail("node_not_found", "这个节点不存在")
     target = shapes.find(content, args.new_parent_id)
     if target is None:
-        return _fail("parent_not_found", f"新的父节点 {args.new_parent_id} 不存在。")
+        return _fail("parent_not_found", "上级节点不存在")
     # 环检测要先做，否则下面那个深度算法会在环上转不出来（子树的高度不再有限）。
     # `is_descendant` 含自己，"挂到自己"与"挂到自己的子孙"由同一句拦住。
     if _is_descendant(content, args.node_id, args.new_parent_id):
@@ -16692,8 +16623,7 @@ def _fail_edges_not_supported() -> ToolResult:
     """
     return _fail(
         "edges_not_supported",
-        "鱼骨图没有附加边：六根骨之间的关系全部由层级表达，没有「谁指向谁」这个槽位。"
-        "这一次没有任何内容被改动。",
+        "鱼骨图不支持额外连线",
     )
 
 

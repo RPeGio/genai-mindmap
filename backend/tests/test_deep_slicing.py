@@ -300,10 +300,10 @@ def test_evidence_given_but_unused_is_reported(monkeypatch):
     item = next(entry for entry in result.data["diagnostics"]
                 if entry["code"] == "EVIDENCE_UNUSED")
     assert item["level"] == "warn"
-    # 两个数都在：几条分支/几条（去重后的）证据，最后剩几条引用
-    assert f"{with_evidence} 条分支拿到了材料依据" in item["message"]
-    assert "最终 0 条引用" in item["message"]
-    assert "模型一条引用都没有写" in item["message"]
+    # 文案审计：诊断只说"有依据、没引用"，不再报几条分支/几条证据/最终几条引用
+    assert item["message"] == "有材料依据，但这次没生成引用"
+    assert "最终 0 条引用" not in item["message"]
+    assert "模型一条引用都没有写" not in item["message"]
     # content 里也要有一句：用户读到的只有它
     assert "按支检索给到的证据这次没有被用上" in result.content
     assert result.data["source_refs"]["kept"] == 0

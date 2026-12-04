@@ -41,7 +41,9 @@ def test_image_is_dropped_and_reported():
     codes = {warning.code for warning in result.warnings}
     assert SOURCE_REFS_CLEARED in codes
     message = next(w.message for w in result.warnings if w.code == SOURCE_REFS_CLEARED)
-    assert "1 张节点配图" in message
+    # 文案审计：这一句只报"引用清了"，不再数配图张数/来源摘要
+    assert message == "导入的引用已清空"
+    assert "配图" not in message
     # 树上一个 image 都不许剩：留着它会让整份导入在契约层 422。
     stack = [result.content.root] if hasattr(result.content, "root") else []
     while stack:
@@ -55,4 +57,5 @@ def test_a_document_without_images_gets_no_image_mention():
     result = parse_import("map.json", _document())
     message = next(w.message for w in result.warnings if w.code == SOURCE_REFS_CLEARED)
     assert "配图" not in message
-    assert "来源摘要" in message
+    # 文案审计后三种形状共用一句：不区分是引用、来源摘要还是配图被清掉
+    assert message == "导入的引用已清空"

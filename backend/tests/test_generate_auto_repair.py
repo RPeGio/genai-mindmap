@@ -164,14 +164,20 @@ def test_the_repair_reports_what_it_did_into_data_and_diagnostics():
     assert report["skipped"] == []
     # 每一步做了什么都在 `items` 里：诊断只说一句"N 处"，能查清改了哪些靠这一份。
     assert len(report["items"]) == report["steps"]
-    assert "并进" in report["items"][0]["message"] or "合成一层" in report["items"][0]["message"]
+    # 文案审计后每一条的措辞都收短了：合并那条只说"合并了、并集"，压链那条
+    # 只说"合成一层、标题是什么"
+    messages = [item["message"] for item in report["items"]]
+    assert "同名节点已合并，子树与引用取并集" in messages
+    assert any("已把两层合成一层" in text for text in messages)
     assert report["items_truncated"] == 0
 
     repaired = [item for item in result.data["diagnostics"]
                 if item["code"] == "STRUCTURE_AUTO_REPAIRED"]
     assert len(repaired) == 1, "修复要么一条诊断说清，要么不说；不许逐处刷屏"
-    assert "合并同级重名" in repaired[0]["message"]
-    assert "没有删掉任何内容" in repaired[0]["message"]
+    # 文案审计：诊断只说"修了几处"，不再列规则名、也不再补"没有删掉任何内容"。
+    assert repaired[0]["message"] == f"顺手修了 {report['steps']} 处结构冗余"
+    assert "合并同级重名" not in repaired[0]["message"]
+    assert "没有删掉任何内容" not in repaired[0]["message"]
 
 
 def test_the_published_tree_is_the_repaired_one():
@@ -239,7 +245,10 @@ def test_a_merge_that_would_break_the_contract_is_skipped_and_reported():
     assert "DUPLICATE_LABEL" in _codes(result)
     summary = [item for item in result.data["diagnostics"]
                if item["code"] == "STRUCTURE_AUTO_REPAIRED"][0]["message"]
-    assert "没修" in summary
+    # 文案审计：收尾修复的诊断只说修了几处；"哪一处没修"由 `skipped` 与结构体检
+    # 里那条 `DUPLICATE_LABEL` 承担（上面已经断言过它还在）
+    assert summary == f"顺手修了 {report['steps']} 处结构冗余"
+    assert "没修" not in summary
 
 
 # ------------------------------------------------- 2.5 修完之后也要有东西量
@@ -299,7 +308,9 @@ def test_repair_that_drops_branches_below_the_floor_is_reported():
                 if item["code"] == "STRUCTURE_FEW_BRANCHES_AFTER_REPAIR"]
     assert len(reported) == 1
     assert reported[0]["level"] == "warn"
-    assert f"少于 {MIN_BRANCHES} 条" in reported[0]["message"]
+    # 文案审计：不再报"少于 N 条"这个阈值，只报合并后剩几支
+    assert reported[0]["message"] == f"同名分支已合并，剩 {branches} 支"
+    assert str(MIN_BRANCHES) not in reported[0]["message"]
     # 内容没丢：被并掉那一支的子树还在树上（合并是同名并一，不是删除）。
     ids = _ids(ctx.candidate.model_dump())
     assert {"b0", "b0-0-0", "b1-0", "b2"} <= ids

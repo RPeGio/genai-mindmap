@@ -405,7 +405,9 @@ class LengthTest(unittest.TestCase):
                 provider_module.httpx, "AsyncClient", _client(recorder)):
             with self.assertRaises(provider_module.GenerationError) as caught:
                 _call_complete_tools(_noop_sink())
-        self.assertIn("长度上限截断", str(caught.exception))
+        # 文案审计：这句不再解释"撞上长度上限、本轮不执行工具调用"的机制，
+        # 只告诉用户输出被截断了
+        self.assertEqual(str(caught.exception), "输出被截断")
         # 硬失败不重试：再发一次只会再花一次钱，结论一样
         self.assertEqual(len(recorder.requests), 1)
 

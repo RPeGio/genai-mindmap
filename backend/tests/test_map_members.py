@@ -151,8 +151,9 @@ def test_a_stranger_still_gets_403():
 
     assert response.status_code == 403
     assert response.json()["code"] == "map_forbidden"
-    # 文案要给真实可行的下一步：让有权的人把你加进来（这一环之后第一次成立）。
-    assert "成员" in response.json()["message"]
+    # 文案审计：只说"没权限、可以另存为"，不再提"成员表/让有权的人加你"这类内部路径
+    assert response.json()["message"] == "你没有改的权限，可以另存为"
+    assert "成员" not in response.json()["message"]
 
 
 def test_a_writer_cannot_delete_the_map():

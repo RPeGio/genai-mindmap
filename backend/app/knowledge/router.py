@@ -160,15 +160,13 @@ def fetch_url_source(body: FetchUrlRequest):
     if not external.deepseek_fetch_enabled():
         raise AppError(
             "fetch_disabled",
-            "按链接抓取没有打开（需要设置 MINDMAP_EXTERNAL_DEEPSEEK_FETCH=1），"
-            "可以改成直接粘贴正文。",
+            "按链接抓取未开启，可以粘贴正文",
             status=409,
         )
     if not external.deepseek_configured():
         raise AppError(
             "fetch_unconfigured",
-            "按链接抓取还没有配置 key（MINDMAP_DEEPSEEK_TOOLS_API_KEY 或 "
-            "MINDMAP_LLM_API_KEY）。这一项要在部署时配好，可以先用粘贴正文。",
+            "按链接抓取没有配置，可以先用粘贴正文",
             status=503,
         )
     hit = external.fetch_url(body.url)
@@ -226,7 +224,7 @@ def delete_library_source(
         raise AppError(
             "source_cited",
             f"这份材料还被 {error.cited_by} 张导图引用：删掉之后那些节点会显示"
-            "「来源原文不可用」，且无法恢复。确实要删就带 force=true 再试一次。",
+            "「来源原文不可用」，且无法恢复。确实要删就再试一次。",
             status=409,
             detail={"cited_by": error.cited_by},
         ) from error
@@ -608,9 +606,9 @@ def apply_alias_preview(body: AliasApplyRequest):
         with _PREVIEW_LOCK:
             committed = job["status"] == "applied"
             if not committed:
-                job.update(status="failed", stage="写入结果未知，请先检查别名清单",
+                job.update(status="failed", stage="写入结果不确定",
                            finished_at=time.monotonic())
-        message = ("已提交写入，但无法读取结果；请刷新别名清单" if committed else
+        message = ("已提交，请刷新查看" if committed else
                    "写入结果未知，请先检查别名清单" if write_attempted else
                    "无法重新核对图谱出处，未执行写入")
         raise AppError("graph_unavailable", message, status=503) from exc
@@ -618,10 +616,10 @@ def apply_alias_preview(body: AliasApplyRequest):
         logger.warning("实体消解应用失败：%s", type(exc).__name__)
         with _PREVIEW_LOCK:
             if job["status"] != "applied":
-                job.update(status="failed", stage="写入结果未知，请先检查别名清单",
+                job.update(status="failed", stage="写入结果不确定",
                            finished_at=time.monotonic())
         message = ("写入结果未知，请先检查别名清单" if write_attempted else
-                   "无法重新核对材料出处，未执行写入")
+                   "没能核对出处，未写入")
         raise AppError("alias_apply_failed", message, status=500) from exc
     created = [AliasPair(alias=item.alias, canonical=item.canonical) for item in selected
                if (item.alias, item.canonical) in current]
@@ -680,7 +678,7 @@ def delete_alias(alias: str, canonical: str | None = Query(None)):
     except graph_store.GraphStoreNotConfigured as error:
         raise AppError(
             "graph_unavailable",
-            "图谱存储没有启用（未配置 MINDMAP_NEO4J_PASSWORD），别名这一层不可用。",
+            "图谱功能未启用",
             status=503,
         ) from error
     except graph_store.GraphStoreError as error:
@@ -710,7 +708,7 @@ def clear_aliases():
     except graph_store.GraphStoreNotConfigured as error:
         raise AppError(
             "graph_unavailable",
-            "图谱存储没有启用（未配置 MINDMAP_NEO4J_PASSWORD），别名这一层不可用。",
+            "图谱功能未启用",
             status=503,
         ) from error
     except graph_store.GraphStoreError as error:

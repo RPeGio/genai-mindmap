@@ -237,7 +237,7 @@ describe('上次的生成结果', () => {
 
     expect(store.content).toBeNull();
     expect(store.generatedSummary).toBeNull();
-    expect(wrapper.get('[role="status"]').text()).toContain('没有留下可用的内容');
+    expect(wrapper.get('[role="status"]').text()).toContain('上次结果不可用');
   });
 
   it('待处理提示对半棵树不写"生成完的"', async () => {

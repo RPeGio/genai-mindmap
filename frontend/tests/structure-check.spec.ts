@@ -207,7 +207,7 @@ describe('按 code 通用渲染：后端加码时前端不用改', () => {
     expect(panel.find('[data-test="diagnostic-code"]').exists()).toBe(false);
     expect(panel.text()).not.toContain('DUPLICATE_LABEL');
     const toggle = panel.get('[data-test="diagnostic-code-toggle"]');
-    expect(toggle.attributes('title')).toContain('DUPLICATE_LABEL');
+    expect(toggle.attributes('title')).toContain('诊断码');
 
     // 点开之后原码准确到位（不是只给个空壳）
     await toggle.trigger('click');
@@ -256,7 +256,7 @@ describe('按 code 通用渲染：后端加码时前端不用改', () => {
     // 走工具条），所以这里不给按钮，但也不能撒谎说"没有对应的动作"。
     const [expand] = normalizeSuggestions([{ kind: 'expand', node_id: 'n1', message: '这一支还只有一层' }]);
     expect(expand.applicable).toBe(false);
-    expect(expand.blockedReason).toContain('选中那个节点');
+    expect(expand.blockedReason).toContain('需手动展开');
 
     const [merge] = normalizeSuggestions([{ kind: 'merge', node_id: 'n1', message: '层级可以归并' }]);
     expect(merge.blockedReason).toContain('还没有对应的应用动作');
@@ -375,7 +375,7 @@ describe('建议的应用与忽略', () => {
     await structure.run({ withSuggest: true });
     const note = structure.visibleSuggestions[0];
     expect(note.applicable).toBe(false);
-    expect(note.blockedReason).toContain('删掉会丢内容');
+    expect(note.blockedReason).toContain('请先移动子节点');
     expect(structure.applySuggestion(note)).toBe(false);
     // 树一个节点都没少（r + n1 + n2 + n3 + 新加的那个）
     expect(store.nodeCount).toBe(5);
@@ -453,7 +453,7 @@ describe('建议的应用与忽略', () => {
 
     expect(await structure.run()).toBe('unsupported');
     expect(hits.check).toBe(0);
-    expect(structure.error).toContain('只支持思维导图');
+    expect(structure.error).toContain('暂仅支持思维导图');
   });
 });
 
@@ -477,7 +477,7 @@ describe('抽屉里的那块面板', () => {
     expect(wrapper.find('[data-test="diagnostic-list"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="diagnostic-hint-item"]').exists()).toBe(false);
     const toggle = wrapper.get('[data-test="diagnostic-hints-toggle"]');
-    expect(toggle.text()).toContain('展开 2 条提示');
+    expect(toggle.text()).toContain('2 条提示');
 
     await toggle.trigger('click');
     expect(wrapper.findAll('[data-test="diagnostic-hint-item"]')).toHaveLength(2);
@@ -520,7 +520,7 @@ describe('抽屉里的那块面板', () => {
 
     store.commitLabel('n2', '半监督学习');
     await wrapper.vm.$nextTick();
-    expect(wrapper.get('[data-test="structure-stale"]').text()).toContain('又改过');
+    expect(wrapper.get('[data-test="structure-stale"]').text()).toContain('结果已过期');
   });
 
   it('检查没跑成时只留一句提示，不改任何既有结论', async () => {
@@ -624,7 +624,7 @@ describe('入口文案与实际请求对得上', () => {
     expect(panel.attributes('aria-label')).toBe('检查与建议');
     expect(wrapper.get('[data-test="structure-run"]').text()).toBe('检查与建议');
     // 说明里写的也是这个名字：抄错一次，用户就会去找一个不存在的按钮。
-    expect(wrapper.get('[data-test="structure-empty"]').text()).toContain('点「检查与建议」');
+    expect(wrapper.get('[data-test="structure-empty"]').text()).toContain('未检查');
   });
 });
 
@@ -733,7 +733,7 @@ describe('生成落地之后自动跑一次检查', () => {
     expect(hits.suggest).toBe(0);
 
     const status = wrapper.get('[data-test="run-status-text"]').text();
-    expect(status).toContain('已落到画布');
+    expect(status).toContain('已生成 4 个节点');
     expect(status).toContain('1 处要注意');
   });
 

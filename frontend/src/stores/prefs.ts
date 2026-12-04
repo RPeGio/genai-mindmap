@@ -76,9 +76,9 @@ export function nextNoteKey(keys: Iterable<string>): string {
  * 直接对着 API 核对的，翻译一层反而多一处会漂的映射。
  */
 export function prefValueLabel(key: string, value: string): string {
-  if (key === ICON_PREF_KEY) return value === 'true' ? '给节点配图标' : '不给节点配图标';
+  if (key === ICON_PREF_KEY) return value === 'true' ? '节点图标：开' : '节点图标：关';
   if (key === EXTERNAL_SEARCH_PREF_KEY) {
-    return value === 'true' ? '没材料时先联网搜资料' : '没材料时不联网，直接生成';
+    return value === 'true' ? '无材料时联网检索：开' : '无材料时联网检索：关';
   }
   if (key === GRAPH_INGEST_PREF_KEY) {
     return value === 'true' ? '生成时把检索材料收进图谱' : '生成时不收进图谱';
@@ -88,7 +88,7 @@ export function prefValueLabel(key: string, value: string): string {
 
 /** 来源标签。用户要能分辨"这条是我自己设的"与"这是我同意了系统的建议"。 */
 export function prefSourceLabel(source: Pref['source']): string {
-  return source === 'suggestion_accepted' ? '系统建议（你已同意）' : '你设置的';
+  return source === 'suggestion_accepted' ? '来自系统建议' : '你设置的';
 }
 
 /** `2026-11-13T08:12:33.412Z` → `2026-11-13`。面板上只需要日期。 */

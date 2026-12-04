@@ -25,7 +25,7 @@ router = APIRouter(prefix="/optimization", tags=["逻辑优化"])
 # `stores/structure.ts` 已经在发请求前拦住了，所以这个雷只在接口层可见 ——
 # 换一个客户端（curl、将来的移动端）就会踩。422 比 500 诚实：`500` 说的是
 # "服务器坏了"，而事实是"这个输入不在这个接口的服务范围里"。
-_TREE_ONLY = "结构体检只支持树型导图（鱼骨与流程的判据不同，暂不支持）"
+_TREE_ONLY = "结构体检只支持树型导图"
 
 
 def _tree_content(content: DiagramContent) -> MindMapContent:

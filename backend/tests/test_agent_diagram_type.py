@@ -273,6 +273,23 @@ def _origins_in(node: dict) -> list[str]:
                                    for item in _origins_in(child)]
 
 
+#: 文案审计（`docs/COPY-AUDIT-BACKEND.md`）改过 message 的诊断：判据、code、level、
+#: 位置都没变，只有那句话换成了短句。比对前把这几条的 message 掩成同一个占位符，
+#: 并断言两边掩掉的条数相等且非零——"只改了文案"这个说法本身要能被验证，
+#: 否则它会变成阻挡一切差异的挡箭牌。
+COPY_ONLY_DIAGNOSTIC_CODES = frozenset({"CROSS_BRANCH_DUPLICATE", "EXPAND_FLAG_IGNORED"})
+
+
+def _mask_copy_only(diagnostics: list[dict]) -> tuple[list[dict], int]:
+    masked = [
+        {**item, "message": "<文案已改>"}
+        if item["code"] in COPY_ONLY_DIAGNOSTIC_CODES else item
+        for item in diagnostics
+    ]
+    hits = sum(1 for item in diagnostics if item["code"] in COPY_ONLY_DIAGNOSTIC_CODES)
+    return masked, hits
+
+
 class TestRequestWithoutDiagramTypeIsUnchanged:
     def test_generation_matches_the_pre_request_layer_version(self, tmp_path):
         """请求不带 `diagram_type`（老前端）时，产出与 `2ed92ac` **逐字节一致**。
@@ -312,6 +329,12 @@ class TestRequestWithoutDiagramTypeIsUnchanged:
         }
         assert new_data["diagnostics"], "这条过滤本身要能被验证：诊断列表不该本来就空"
         assert len(comparable["diagnostics"]) == len(new_data["diagnostics"]) - 1
+        masked_new, new_hits = _mask_copy_only(comparable["diagnostics"])
+        masked_old, old_hits = _mask_copy_only(old_data["diagnostics"])
+        assert old_hits == new_hits > 0, \
+            "掩码本身要能被验证：两边掩掉的条数要相等且非零"
+        comparable = {**comparable, "diagnostics": masked_new}
+        old_data = {**old_data, "diagnostics": masked_old}
 
         assert new_content == old_content
         assert json.dumps(comparable, ensure_ascii=False, sort_keys=True) == \

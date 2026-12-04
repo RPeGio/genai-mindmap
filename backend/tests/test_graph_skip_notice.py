@@ -14,11 +14,11 @@
 
 所以这里的断言不是措辞，是**判据**：
 
-  1. 四种原因各一条，且 `code` 只有两个（`GRAPH_OUTLINE_UNAVAILABLE` /
-     `GRAPH_INGEST_UNAVAILABLE` + `GRAPH_INGEST_SKIPPED`）——前端按 code 归组，
-     原因写在 message 里；
-  2. 四种原因**不合并**：它们的处置分别是"改配置 / 起服务 / 等着 / 什么都不用做"，
-     合并成一句"图谱不可用"等于让用户去猜；
+  1. 两个 code（`GRAPH_OUTLINE_UNAVAILABLE` / `GRAPH_INGEST_UNAVAILABLE` +
+     `GRAPH_INGEST_SKIPPED`）——前端按 code 归组；
+  2. 文案审计之后，四种原因不再各说一句长话：`UNREACHABLE` 与 `COOLING` 共用
+     「图谱增强暂时不可用」，具体的闸名、bolt 地址、退避秒数只进日志。去抖仍按
+     **原因**分开，所以"降级了"不会被并成"悄悄降级"；
   3. 开关是用户自己关的（`MINDMAP_GRAPH_OUTLINE=0`）→ **不报**：那不是降级，
      是选择；
   4. 同一个原因在同一个进程里只报一次（`_GRAPH_NOTICES`），第二次返回 `None`——
@@ -90,8 +90,8 @@ def _fake(monkeypatch, *, configured: bool = True, available: bool = True,
 # ---------------------------------------------------------------- 1. 四种原因
 
 
-def test_unconfigured_says_change_the_config(monkeypatch):
-    """没配密码：一句话说清"整条都不走"，并把那个环境变量名报出来。"""
+def test_unconfigured_says_the_graph_is_off(monkeypatch):
+    """没配密码：一句话说清"整条都不走"，不再报环境变量名。"""
     _fake(monkeypatch, configured=False)
     block, count, reason = _graph_outline_attempt([_material()])
 
@@ -99,12 +99,13 @@ def test_unconfigured_says_change_the_config(monkeypatch):
     diagnostic = _graph_outline_skip_diagnostic(reason, count)
     assert diagnostic is not None
     assert diagnostic.code == "GRAPH_OUTLINE_UNAVAILABLE"
-    assert graph_store.PASSWORD_ENV in diagnostic.message
-    # 处置是"改配置"，不是"起服务"——两种情形必须能靠 message 分辨。
-    assert "配" in diagnostic.message and "run-neo4j" not in diagnostic.message
+    # 文案审计：环境变量名不再上屏（用户点不到它），只留一句结论
+    assert diagnostic.message == "图谱功能未启用"
+    assert graph_store.PASSWORD_ENV not in diagnostic.message
+    assert "run-neo4j" not in diagnostic.message
 
 
-def test_unreachable_says_start_the_service(monkeypatch):
+def test_unreachable_says_the_graph_is_unavailable(monkeypatch):
     """连不上：`count` 与"图里没材料"都返回 0，只有熔断状态能分开它们。"""
     calls = _fake(monkeypatch, count=0, cooldown=31.0)
     block, count, reason = _graph_outline_attempt([_material()])
@@ -114,25 +115,27 @@ def test_unreachable_says_start_the_service(monkeypatch):
     diagnostic = _graph_outline_skip_diagnostic(reason, count)
     assert diagnostic is not None
     assert diagnostic.level.value == "warn"
-    assert "bolt://127.0.0.1:7687" in diagnostic.message
-    assert "run-neo4j.bat" in diagnostic.message     # 处置：起服务
-    assert "31" in diagnostic.message                # 退避剩多少秒
+    assert diagnostic.message == "图谱增强暂时不可用"
+    # 地址、启动脚本、退避秒数都只进日志，不再上屏
+    assert "bolt://127.0.0.1:7687" not in diagnostic.message
+    assert "31" not in diagnostic.message
 
 
-def test_cooling_says_wait(monkeypatch):
-    """熔断冷却：处置是"等着"，而且**不该**建议重启后端（那会把计数清零）。"""
+def test_cooling_says_the_graph_is_unavailable(monkeypatch):
+    """熔断冷却：与"连不上"同一句话——用户要做的都是等，不该去重启后端。"""
     _fake(monkeypatch, available=False, cooldown=28.0)
     block, count, reason = _graph_outline_attempt([_material()])
 
     assert (block, count, reason) == ("", 0, GRAPH_SKIP_COOLING)
     diagnostic = _graph_outline_skip_diagnostic(reason, count)
     assert diagnostic is not None
-    assert "28" in diagnostic.message
-    assert "冷却" in diagnostic.message and "不用重启后端" in diagnostic.message
+    assert diagnostic.message == "图谱增强暂时不可用"
+    assert "28" not in diagnostic.message
+    assert "不用重启后端" not in diagnostic.message
 
 
 def test_too_few_entities_is_not_a_fault(monkeypatch):
-    """实体不足：材料太少，属正常。message 里必须带**那个数**与阈值。"""
+    """实体不足：材料太少，属正常。message 只说"没触发"，不报实体数与阈值。"""
     _fake(monkeypatch, count=3)
     block, count, reason = _graph_outline_attempt([_material()])
 
@@ -140,9 +143,9 @@ def test_too_few_entities_is_not_a_fault(monkeypatch):
     diagnostic = _graph_outline_skip_diagnostic(reason, count)
     assert diagnostic is not None
     assert diagnostic.level.value == "info"
-    assert "3 个" in diagnostic.message
-    assert str(GRAPH_OUTLINE_MIN_ENTITIES) in diagnostic.message
-    assert "不是故障" in diagnostic.message
+    assert diagnostic.message == "图谱增强这次没触发：材料太少"
+    assert "3 个" not in diagnostic.message
+    assert str(GRAPH_OUTLINE_MIN_ENTITIES) not in diagnostic.message
 
 
 def test_switch_off_says_nothing(monkeypatch):
@@ -231,7 +234,9 @@ def test_ingest_cooling_is_reported(monkeypatch):
     diagnostic = _graph_ingest_skip_diagnostic(sink[0])
     assert diagnostic is not None
     assert diagnostic.level.value == "warn"
-    assert "45" in diagnostic.message
+    # 文案审计：退避秒数不再上屏
+    assert diagnostic.message == "图谱增强暂时不可用"
+    assert "45" not in diagnostic.message
 
 
 def test_ingest_with_outline_is_reported_as_saving(monkeypatch):
@@ -273,8 +278,9 @@ def test_ingest_all_failed_is_a_failure_not_a_done(monkeypatch):
 
     assert diagnostic.code == "GRAPH_INGEST_FAILED"
     assert diagnostic.level.value == "warn"
-    assert "一份都没能写进图谱" in diagnostic.message
+    assert diagnostic.message == "这次 2 份检索材料没能写进图谱"
     assert "抽进了图谱" not in diagnostic.message
+    assert "实体" not in diagnostic.message
 
 
 def test_ingest_partial_failure_keeps_the_done_line_but_says_so(monkeypatch):

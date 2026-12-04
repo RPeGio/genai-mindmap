@@ -91,8 +91,7 @@ class GateMiddleware:
                 status_code=401,
                 content={
                     "code": "auth_required",
-                    "message": "这个操作需要一个身份。刷新页面即可（会自动分配一个游客身份，"
-                               "每天有 3 次免费生成），或者注册账号。",
+                    "message": "刷新页面或注册账号后继续",
                     "detail": {"path": scope.get("path")},
                     "request_id": request_id,
                 },

@@ -220,10 +220,10 @@ def test_evidence_unused_is_reported_when_children_carry_no_refs():
     item = next(entry for entry in result.data["diagnostics"]
                 if entry["code"] == "EVIDENCE_UNUSED")
     assert item["level"] == "warn"
-    # 给了几条证据、剩下几条引用，两个数都在
-    assert f"检索到 {result.data['retrieval']['hits']} 条原文" in item["message"]
-    assert "最终 0 条 source_refs" in item["message"]
-    assert "模型一条引用都没有写" in item["message"]
+    # 文案审计：不再报"检索到 N 条原文 / 最终 0 条 source_refs"这类内部计数
+    assert item["message"] == "没找到可引用的原文"
+    assert "条原文" not in item["message"]
+    assert "source_refs" not in item["message"]
     assert result.data["refs"] == {"kept": 0, "dropped": 0}
     assert all(not child.source_refs for child in _risk(ctx.candidate).children)
     # `content` 那句话照旧在：它是模型下一轮读得到的唯一提示

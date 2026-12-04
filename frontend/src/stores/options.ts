@@ -86,7 +86,7 @@ const DIAGRAM_VALUES = Object.keys(DIAGRAM_TYPE_COPY) as DiagramType[];
 
 /** 下拉里的全部候选：`auto` 打头，其余按 `DIAGRAM_TYPE_COPY` 的书写顺序。 */
 export const DIAGRAM_TYPE_OPTIONS: { value: DiagramTypeChoice; label: string; hint: string }[] = [
-  { value: 'auto', label: '自动判断', hint: '按你的描述判断图型；判断不出时按思维导图生成。' },
+  { value: 'auto', label: '自动判断', hint: '按描述自动判断图型' },
   ...DIAGRAM_VALUES.map(value => ({
     value,
     label: diagramLabels[value],

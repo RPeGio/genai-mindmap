@@ -80,11 +80,11 @@ export const SETTING_SOURCE_PUBLIC = 'public';
 /** 来源标签。界面要能分辨"我在面板里设的"与"部署方在环境变量里设的"。 */
 export function settingSourceLabel(source: string): string {
   if (source === SETTING_SOURCE_SAVED) return '我的设置';
-  if (source === SETTING_SOURCE_INSTANCE) return '本站共享配置';
+  if (source === SETTING_SOURCE_INSTANCE) return '共享配置';
   if (source === SETTING_SOURCE_PUBLIC) return '本站免费额度';
   if (source === SETTING_SOURCE_FREE) return '免费模型';
   if (source === SETTING_SOURCE_ENV) return '环境变量';
-  if (source === SETTING_SOURCE_UNBOUND) return '地址换过，待重填';
+  if (source === SETTING_SOURCE_UNBOUND) return '待重填密钥';
   return '未设置';
 }
 
@@ -100,9 +100,9 @@ export function settingSourceLabel(source: string): string {
 export function apiKeyPlaceholder(settings: ModelSettings | null): string {
   if (!settings) return 'sk-…';
   if (settings.api_key_source === SETTING_SOURCE_UNBOUND) {
-    return '地址换过了，请重新粘贴密钥';
+    return '地址已变更，请重填密钥';
   }
-  if (settings.api_key_set) return `${settings.api_key_masked}（留空＝不改）`;
+  if (settings.api_key_set) return '留空不改';
   return 'sk-…';
 }
 

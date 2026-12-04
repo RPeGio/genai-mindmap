@@ -174,7 +174,7 @@ describe('欢迎页', () => {
 
     const status = wrapper.get('[data-test="welcome-status"]');
     expect(status.text()).toContain('免费体验');
-    expect(status.text()).toContain('登录后可用自己的模型');
+    expect(status.text()).toContain('登录后可自行配置模型');
     await status.trigger('click');
     await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/auth'));
   });

@@ -219,7 +219,7 @@ class OpenAICompatibleProvider:
                     return _parse_completion(buffer)
                 streamed = await _read_stream(client, base, body, headers, sink)
         except httpx.HTTPStatusError as exc:
-            raise GenerationError(f"模型服务返回 HTTP {exc.response.status_code}") from exc
+            raise GenerationError("模型服务暂时不可用") from exc
         except (httpx.RequestError, httpx.InvalidURL, OSError) as exc:
             raise GenerationError("无法连接模型服务或请求超时") from exc
         if streamed is None:
@@ -357,7 +357,7 @@ async def _read_stream(
     if not seen_any or not ended:
         return None
     if finish_reason == "length":
-        raise GenerationError("模型输出被长度上限截断，本轮不执行任何工具调用")
+        raise GenerationError("输出被截断")
     message: dict[str, Any] = {"role": "assistant", "content": "".join(text_parts)}
     calls, raw_calls = _assembled_tool_calls(pending)
     if calls is None:
@@ -459,7 +459,7 @@ def _parse_completion(buffer: bytearray) -> Completion:
         choice = payload["choices"][0]
         message = choice["message"]
     except (ValueError, KeyError, IndexError, TypeError) as exc:
-        raise GenerationError("模型返回的不是合法的 Chat Completions 响应") from exc
+        raise GenerationError("模型返回格式不对") from exc
 
     finish_reason = choice.get("finish_reason")
 
@@ -472,7 +472,7 @@ def _parse_completion(buffer: bytearray) -> Completion:
     # 这条路要的是一个**工具调用**，参数缺一半执行了就是脏数据，没有"回收一半"
     # 这种选项。两处的判断因此不能统一——统一成 salvage 会把半截参数放进树里。
     if finish_reason == "length":
-        raise GenerationError("模型输出被长度上限截断，本轮不执行任何工具调用")
+        raise GenerationError("输出被截断")
 
     calls: list[ToolCall] = []
     for raw in message.get("tool_calls") or []:

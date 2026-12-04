@@ -206,8 +206,8 @@ describe('面板：出现、点击、说清改了什么', () => {
     await flushPromises();
 
     const skipped = panel.get('[data-test="repair-skipped"]');
-    expect(skipped.text()).toContain('2 处没修');
-    expect(skipped.text()).toContain('同级重名 2 处');
+    expect(skipped.text()).toContain('2 处未修复');
+    expect(skipped.text()).not.toContain('重名');
   });
 
   it('0 步：不出现「已修复」块，也不压历史', async () => {
@@ -308,7 +308,7 @@ describe('接口层（不经过面板）：发什么、什么时候不落地', (
     // ★ 修复结果**没有**装进画布：用户刚改的那一笔还在，撤销栈也没多一步。
     expect(JSON.stringify(store.content)).toBe(edited);
     expect(store.undoDepth).toBe(1);
-    expect(structure.error).toContain('又改过');
+    expect(structure.error).toContain('图已变更，请重新检查');
   });
 
   it('第二次应用（后端 0 步）：内容不变、历史不多一格', async () => {
@@ -340,6 +340,6 @@ describe('接口层（不经过面板）：发什么、什么时候不落地', (
 
     await expect(structure.applyRepair()).resolves.toBe('unsupported');
     expect(hits.repair).toBe(0);
-    expect(structure.error).toContain('只支持思维导图');
+    expect(structure.error).toContain('暂仅支持思维导图');
   });
 });

@@ -213,3 +213,36 @@ git 因此判为二进制：`git diff` 显示 `Bin`，人读不出内容，**而
 **同一批 20 棵树能判 3.1pp** —— 那个瓶颈是我自己用假设造出来的。
 
 **判据**：一个数字进文档之前，问一句"它依赖哪些前提，那些前提在这里成立吗"。
+
+---
+
+## 密钥不能写成代码里的默认值（**已经发生两次**）
+
+同一个形状，两次：
+
+```python
+# 2026-11-28 一次，2026-12-04 一次
+os.environ.setdefault("MINDMAP_LLM_API_KEY", "sk-...")   # ← 真钥写在默认值里
+```
+
+**两次都是【已经 push 到 public 仓库】之后才被 CI 发现。**
+
+`backend/scripts/no_secrets_baseline.json` 只查**当前文件**，查不到"刚提交进去的历史"；
+而 CI 在 push **之后**才跑 —— 发现时密钥已经在 GitHub 上，可能在 fork、缓存与爬虫里。
+
+**所以这道闸必须在提交之前**：
+
+- 新增/修改 `backend/scripts/*.py` 时，**不要**给 `API_KEY` / `PASSWORD` / `TOKEN` 写默认值
+- 需要凭证就 `os.environ["X"]`（缺了**直接报错退出**），或从 `.gitignore` 覆盖的文件读
+- 提交前对改动文件自查一遍：`git diff --cached | Select-String "sk-|LTAI|PASSWORD="`
+
+**而泄漏之后**：
+
+1. **吊销是唯一止损** —— 改历史改不掉 fork、搜索引擎缓存与已下载的 clone
+2. 改历史（`git filter-repo --replace-text`）只在 revoke **之后**才有意义，而它会改所有 commit id、
+   让协作者的 fork 分叉 —— 所以"仓库是 public + 已 push"时，先 revoke，再从容决定要不要改
+3. `no_secrets_baseline.json` 里那条记 `pending-rotation`，换完钥再改 `revoked`；
+   **未处置不能写已处置**
+
+**判据**：写 `os.environ.setdefault("<X>_API_KEY", ...)` 之前，问一句
+"这个值如果印在公开网页上，我要不要立刻去吊销它"。答"要"就是不能写。

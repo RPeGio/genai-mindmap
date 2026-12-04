@@ -130,7 +130,7 @@ describe('就地输入框：出现与提交', () => {
     expect((box.element as HTMLElement).style.top).not.toBe('');
     // 提示语说的是"要怎么改"，不是"改成什么标题"——后者是双击那条路。
     const input = wrapper.get('[data-test="node-intent-input"]').element as HTMLTextAreaElement;
-    expect(input.placeholder).toContain('要怎么改');
+    expect(input.placeholder).toContain('描述要改什么');
   });
 
   it('Enter 提交：交给 store 的那一个节点 + 那句话', async () => {

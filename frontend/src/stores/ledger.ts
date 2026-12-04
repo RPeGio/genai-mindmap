@@ -256,7 +256,6 @@ function repairWords(row: EditEventRow): string {
 
 function repairDigest(batch: readonly EditEventRow[]): string {
   let removed = 0;
-  let removedBranches = 0;
   let relabeled = 0;
   let restyled = 0;
   let moved = 0;
@@ -264,7 +263,6 @@ function repairDigest(batch: readonly EditEventRow[]): string {
   for (const row of batch) {
     if (row.subtree_size) {
       removed += row.subtree_size;
-      if (row.subtree_size > 1) removedBranches += 1;
       continue;
     }
     if (row.field === 'color' || row.field === 'icon') {
@@ -283,9 +281,7 @@ function repairDigest(batch: readonly EditEventRow[]): string {
   }
   const parts: string[] = [];
   if (removed) {
-    parts.push(removedBranches
-      ? `删了 ${removed} 个节点（其中 ${removedBranches} 整支）`
-      : `删了 ${removed} 个节点`);
+    parts.push(`删除 ${removed} 个节点`);
   }
   if (relabeled) parts.push(`改了 ${relabeled} 处文字`);
   if (restyled) parts.push(`调了 ${restyled} 处样式`);
@@ -381,19 +377,18 @@ export function notesOf(summary: EditSummary): string[] {
   const shrunk = summary.label_shrunk;
   if (shrunk.count && shrunk.avg_before !== null && shrunk.avg_after !== null) {
     notes.push(
-      `标题普遍被改短：平均 ${shrunk.avg_before.toFixed(1)} 字 → ` +
-      `${shrunk.avg_after.toFixed(1)} 字（${shrunk.count} 次）`,
+      `标题平均缩短 ${shrunk.avg_before.toFixed(1)}→${shrunk.avg_after.toFixed(1)} 字`,
     );
   }
   const depths = Object.entries(summary.removed_depth ?? {});
   if (depths.length) {
     // 取"删得最多"的那一层：同分时取层号小的，读起来更稳定（不是随机顺序）。
-    const [layer, count] = depths.reduce((best, item) =>
+    const [layer] = depths.reduce((best, item) =>
       (item[1] > best[1] || (item[1] === best[1] && Number(item[0]) < Number(best[0])) ? item : best));
-    notes.push(`零散删掉的节点集中在第 ${layer} 层 · ${count} 个`);
+    notes.push(`删除集中在第 ${layer} 层`);
   }
   const unknown = summary.removed_subtree?.size_unknown;
-  if (unknown) notes.push(`${unknown} 条删除没记规模（加列之前的老数据）`);
+  if (unknown) notes.push(`${unknown} 条旧数据无规模`);
   return notes;
 }
 
@@ -408,8 +403,7 @@ export function notesOf(summary: EditSummary): string[] {
  */
 export function healthWarning(health: EditHealth | null): string {
   if (!health?.chain_suspect) return '';
-  return `账本可能没在记：昨天存过 ${health.saved_maps} 张图，` +
-    `${health.edited_maps} 张收到改动记录。这条链断了时，改动不会报错，只是不出现。`;
+  return '改动记录可能中断';
 }
 
 export const useLedgerStore = defineStore('ledger', () => {

@@ -360,7 +360,9 @@ def test_heading_like_branch_needs_deeper_siblings_to_be_worth_mentioning():
     ]))
     heading = _of_code(check(deep), "HEADING_ONLY_BRANCH")
     assert [item.node_id for item in heading] == ["b"]
-    assert "可能只是个标题" in heading[0].message
+    # 文案审计：断言里不再出现"可能只是个标题"这种对读者的猜测，改成说清"没写完"。
+    assert heading[0].message == "「物理」这一支只有一个子节点，可能没写完"
+    assert "可能只是个标题" not in heading[0].message
     assert _kinds(suggest(deep))["b"] is SuggestionKind.merge
 
 

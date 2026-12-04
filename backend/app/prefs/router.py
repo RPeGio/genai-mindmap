@@ -76,7 +76,7 @@ def get_pref(pref_key: str) -> service.Pref:
     if pref is None:
         raise HTTPException(
             status_code=404,
-            detail={"code": "pref_not_found", "message": f"没有这条偏好：{pref_key}"},
+            detail={"code": "pref_not_found", "message": "没有这条偏好"},
         )
     return pref
 

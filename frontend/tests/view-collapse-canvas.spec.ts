@@ -200,7 +200,7 @@ describe('节点上的两枚角标本身', () => {
     const chip = wrapper.get('[data-test="node-folded"]');
     // 数字是**没画出来的直接子节点数**：点一下当场冒出这么多，写大了第二次就没人信
     expect(chip.text()).toBe('+3');
-    expect(chip.attributes('title')).toContain('17 个节点没画');
+    expect(chip.attributes('title')).toContain('展开 3 个');
     expect(chip.attributes('aria-label')).toContain('还有 3 个子节点没显示');
     void chip.trigger('click');
     expect(wrapper.emitted('toggleFold')).toHaveLength(1);
@@ -214,7 +214,7 @@ describe('节点上的两枚角标本身', () => {
     expect(wrapper.find('[data-test="node-folded"]').exists()).toBe(false);
     const chip = wrapper.get('[data-test="node-collapse"]');
     expect(chip.text()).toBe('−');
-    expect(chip.attributes('title')).toContain('叠起这 3 个子节点');
+    expect(chip.attributes('title')).toContain('收起 3 个');
     // 用户自己展开过的：常驻不透明（不用 hover 才看得见）
     expect(chip.classes()).toContain('opacity-100');
     void chip.trigger('click');
