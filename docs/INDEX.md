@@ -161,6 +161,7 @@
 | ai-only | `docs/PROMPT-IMPERATIVES.md` | 提示词里那些祈使句：三问核查、10 条判定、以及一条落地的判据 | — |
 | reference | `docs/PROPOSAL-REPLACEMENTS.md` | 可直接贴进申报书的替换文字（一页版） | — |
 | reference | `docs/PROPOSAL.md` | 项目申报书原文（存档） | — |
+| reference | `docs/QUERY-TERMS.md` | 问题 → 查询：外部检索的剥词层与一致性闸 | — |
 | entry | `docs/QUICKSTART.md` | QUICKSTART：从 git clone 到浏览器里有一张图 | — |
 | reference | `docs/RAG-DECISIONS.md` | RAG 与召回：一轮评估记录与取舍 | — |
 | reference | `docs/REACHABILITY.md` | 第四档：函数被调用了，但那个组件从入口到不了 | — |
