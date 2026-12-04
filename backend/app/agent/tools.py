@@ -6695,8 +6695,20 @@ def _external_query(topic: str, short_sources: Sequence[Source]) -> str:
     还不知道会砍掉哪一半。
 
     超长由抓取层自己截断（`external.QUERY_MAX_CHARS`），这里不重复一套长度规则。
+
+    **主题先过一遍 `external.keyword_query`：问句压成检索词。** 搜索引擎按关键词
+    匹配，整句扔进去只会让它对着"如何""的"这些字找共同点。2026-12-03 线上实测：
+    `生成式 AI 在思维导图产品里的三个落地场景` 整句送出去，抓回 8 份只在词面上
+    沾边的学术/新闻正文，骨架阶段直接采用那 8 篇的章节当分支，出来的树是
+    "政府发展规划与目标 / 游戏与强化学习 / 数学与算法"——一整棵树写的是维基条目
+    的目录，不是用户的主题。压成检索词之后同一句话 66.9 秒写出
+    "内容生成场景 / 对话交互场景 / 智能辅助决策场景"三个分支。
+
+    这一步是纯规则，不调模型：它跑在每次生成的检索之前，一次模型往返就是几秒
+    的等待。`碳中和`、`Rust 学习路线`、`transformer architecture` 这类本来就是
+    检索词，`keyword_query` 会原样返回，不至于把短语切碎。
     """
-    base = (topic or "").strip()
+    base = external_knowledge.keyword_query((topic or "").strip())
     hint = " ".join((source.text or "").strip() for source in short_sources).strip()
     if not hint:
         return base
