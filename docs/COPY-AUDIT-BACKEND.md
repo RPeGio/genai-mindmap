@@ -70,7 +70,7 @@
 ### `backend/app/generation/service.py`
 
 - [x] `backend/app/generation/service.py` :1022 · [教操作] 「请在后端环境变量中配置模型地址、密钥和模型名称，或在页面右上角的「模型设置」里填写」 → **改成「模型配置不正确」**
-- [x] `backend/app/generation/service.py` :688 · [过长] 「材料约 {chars} 字，估算 {tokens} token，超过模型上下文上限 {limit}。请精简后重试，或分成多次生成。」 → **改成「材料太长，超出模型上限」**　〔已改〕
+- [x] `backend/app/generation/service.py` :688 · [过长] 「材料约 {chars} 字，估算 {tokens} token，超过模型上下文上限 {limit}。请精简后重试，或分成多次生成。」 → **改成「材料太长，超出模型上限」**　〔已是新文案〕
 - [x] `backend/app/generation/service.py` :1360 · [运维口吻] 「模型服务返回 HTTP {code}，请检查服务配置」 → **改成「模型服务暂时不可用」**
 - [x] `backend/app/generation/service.py` :1364 · [过长] 「模型返回内容不是符合约定的导图 JSON，请重试」 → **改成「模型返回格式不对，请重试」**
 - [x] `backend/app/generation/service.py` :1591 · [运维口吻] 「{failure}，请检查服务配置」 → **去掉「请检查服务配置」**　〔已改〕
