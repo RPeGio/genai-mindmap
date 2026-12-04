@@ -842,14 +842,13 @@ AUTO_REPAIR_MAX_ITEMS = 30
 #     `tools.py` 逐字节比 `content`）要在比对前把这句剥掉。剥的时候需要一个**唯一
 #     的**真相，抄在用例里就是第三份字面量。
 #
-# 这句话为什么必须有："关掉了"的正确下一步是打开开关，"没搜到"的正确下一步是换个
-# 说法——共用一句会让关掉开关的人反复改主题去试一个根本不会发生的搜索。
+# 这句话为什么必须有："关掉了"与"搜到了但没命中"是两件事——前者换多少主题词都不会
+# 有引用，必须让用户看见原因是开关，而不是去反复改主题试一个不会发生的搜索。
 #
 # **句号在常量里**：它是"一句完整的、用户能直接看到的话"，不是半句。剥掉它做比对的
 # 用例（见上）因此只需要一个 `str.replace`，拼接处不再有第二处判断。
 EXTERNAL_DISABLED_NOTE = (
-    "你关掉了联网检索，这张图完全基于模型知识，节点没有出处；"
-    "要出处就打开联网检索再生成一次。"
+    "你关掉了联网检索，这张图完全基于模型知识，节点没有出处。"
 )
 
 # 材料总字数低于这个值时不走材料路径，改成"把短材料当主题提示 + 走外部检索/纯主题"
@@ -8294,7 +8293,7 @@ def _stamp_flow_roles(
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.info, code="FLOW_ROLE_START_DEFAULTED",
             message=(
-                "模型没有标出流程的起点，起点已自动补齐"
+                "起点已自动补齐"
             ),
         ))
 
@@ -8313,7 +8312,6 @@ def _stamp_flow_roles(
                 diagnostics.append(Diagnostic(
                     level=DiagnosticLevel.info, code="FLOW_ROLE_END_MOVED_UP",
                     message=(
-                        "最后一个阶段收尾的那一步是数据步骤，形状要留给它；"
                         "终点已自动补齐"),
                 ))
             else:
@@ -8323,7 +8321,7 @@ def _stamp_flow_roles(
                 diagnostics.append(Diagnostic(
                     level=DiagnosticLevel.info, code="FLOW_ROLE_END_OVERRIDES_DATA",
                     message=(
-                        "最后一个阶段的每一步都在跟数据打交道，终点已自动补齐"),
+                        "终点已自动补齐"),
                 ))
         if target.role == "start":
             # 单阶段单步：start 与 end 会落在同一个节点上。起点优先——那个节点
@@ -8337,7 +8335,7 @@ def _stamp_flow_roles(
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.info, code="FLOW_ROLE_END_DEFAULTED",
             message=(
-                "模型没有标出流程的终点，终点已自动补齐"
+                "终点已自动补齐"
             ),
         ))
         return updated if isinstance(updated, FlowContent) else wrapped
