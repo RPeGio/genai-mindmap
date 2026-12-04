@@ -975,11 +975,15 @@ def test_external_query_merges_the_hint_without_repeating_it():
 
     去重不是洁癖：材料常常就是主题的复述（用户把主题粘进上传框），拼起来会得到
     `rust 学习路线 rust 学习路线`，而 `QUERY_MAX_CHARS=50` 还不知道会砍掉哪一半。
+
+    最后那条断言改过一次：主题先过 `external.keyword_query`（问句压成检索词，
+    见 `tests/test_external_query_shape.py`），所以 `帮我规划一下` 压成 `规划`
+    再与材料拼接。留 `帮我规划一下` 原样送出去，检索会对着"帮我""一下"找共同点。
     """
     short = [_short_material()]
     assert agent_tools._external_query(SHORT_TEXT, short) == SHORT_TEXT
     assert agent_tools._external_query("学习路线", short) == SHORT_TEXT
-    assert agent_tools._external_query("帮我规划一下", short) == "帮我规划一下 rust 学习路线"
+    assert agent_tools._external_query("帮我规划一下", short) == "规划 rust 学习路线"
     assert agent_tools._external_query("碳中和", []) == "碳中和"
     assert agent_tools._external_query("", [_short_material("了解一下")]) == "了解一下"
 
