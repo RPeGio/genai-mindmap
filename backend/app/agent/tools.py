@@ -12582,8 +12582,13 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
     # `ctx.request.goal` 是用户原话。开关关着 / 原话没有更多信息时返回 None → 逐字节
     # 与改动之前相同。**两条生成路共用同一份判据**，否则同一条 goal 在两条路上会
     # 查到两批不同的材料。
-    intake = await _intake(args.topic, ctx,
-                           retrieval_topic=_retrieval_topic(args.topic, ctx))
+    #
+    # 它有三处消费者，都在这一条路上，必须**同一个字符串**（一个用原话、一个用名词
+    # 短语的话，同一次生成里两种检索打的是两件事）：`_intake` 的两条 query（外部 + 库）、
+    # 以及下面整树兜底那一次（`_retrieve_whole`）与它上报的 `retrieval_queries`。
+    retrieval_topic = _retrieval_topic(args.topic, ctx)
+    retrieval_text = args.topic if retrieval_topic is None else retrieval_topic
+    intake = await _intake(args.topic, ctx, retrieval_topic=retrieval_topic)
     sources = intake.sources
     short_material = intake.short_material
     material_chars = intake.material_chars
@@ -13222,9 +13227,9 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
             await all_searched.wait()
             if any(outcome == "hits" for outcome in search_outcome):
                 return
-            whole = await _retrieve_whole(sources, args.topic, branch_titles)
+            whole = await _retrieve_whole(sources, retrieval_text, branch_titles)
             retrieval_mode = "whole"
-            retrieval_queries[:] = [" ".join([args.topic.strip(), *branch_titles]).strip()]
+            retrieval_queries[:] = [" ".join([retrieval_text.strip(), *branch_titles]).strip()]
             whole_count = len(whole)
             # 兜底命中要**原样给每一支**：这是"整树一次检索"的定义，每支看到的
             # 是同一批证据；分片的收益在这一刻归零，但那好过一棵空树。

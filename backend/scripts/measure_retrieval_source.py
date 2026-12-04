@@ -40,11 +40,15 @@ sys.path.insert(0, HERE)  # `_pg_tmp` 在同目录
 
 # 与 run-backend-all.bat 同一套（差一处：`MINDMAP_LIBRARY_IN_GENERATE=0` —— 库那条路
 # 与这次的两个变量无关，开着只会多一个加噪来源）。
+#
+# **凭证一律从环境读，这里一个默认值都不写**：`MINDMAP_LLM_API_KEY` 与带口令的
+# `MINDMAP_PG_DSN` 都进不了提交的文件（`scripts/check_no_secrets.py` 的「当前文件」
+# 那一档会红，而它红了 CI 的第一步就停）。本机的取值在 `run-backend-all.bat` 里——
+# 那个文件被 `.gitignore` 覆盖，属于"别进仓库"，不是"改掉"。
 os.environ.setdefault("MINDMAP_LLM_MODE", "model")
 os.environ.setdefault("MINDMAP_LLM_BASE_URL", "https://api.deepseek.com")
 os.environ.setdefault("MINDMAP_LLM_MODEL", "deepseek-chat")
 os.environ.setdefault("MINDMAP_LLM_MODEL_DEEP", "deepseek-reasoner")
-os.environ.setdefault("MINDMAP_LLM_API_KEY", "sk-fcd2d940be104062aaf07489913ca5f8")
 os.environ.setdefault("MINDMAP_RERANK", "0")
 os.environ.setdefault("MINDMAP_PROFILE_RERANK", "0")
 os.environ.setdefault("MINDMAP_SECTION_SLICE", "1")
@@ -63,8 +67,20 @@ os.environ.setdefault("MINDMAP_LIBRARY_IN_GENERATE", "0")
 # `_retrieval_topic` 的第一道闸就是这个开关；A 组把它打桩成"没有第二个来源"。
 os.environ.setdefault("MINDMAP_INPUT_EXTRACT", "1")
 os.environ.setdefault("MINDMAP_INPUT_SELFCHECK", "1")
-# 临时库的集群（`_pg_tmp` 会在这个集群里建一个一次性库并删掉）。
-os.environ.setdefault("MINDMAP_PG_DSN", "postgresql://postgres:postgres@127.0.0.1:5432/mindmaps")
+
+# 临时库的集群：`_pg_tmp` 会在这个集群里建一个一次性库并删掉。只认环境，不猜默认——
+# 两个都没设时报清楚缺什么，而不是连一个不存在的库然后报 PoolTimeout。
+_BASE_DSN = (os.environ.get("MINDMAP_TEST_DSN") or os.environ.get("MINDMAP_PG_DSN")
+             or "").strip()
+if not _BASE_DSN:
+    print("缺 MINDMAP_PG_DSN（或 MINDMAP_TEST_DSN）：脚本要在它所在的集群里建临时库。\n"
+          "  本机的取值在 run-backend-all.bat 里（那个文件不进仓库）。", file=sys.stderr)
+    raise SystemExit(2)
+if not os.environ.get("MINDMAP_LLM_API_KEY", "").strip():
+    print("缺 MINDMAP_LLM_API_KEY：这一轮要真跑 9 次生成。\n"
+          "  本机的取值在 run-backend-all.bat 里（那个文件不进仓库）。", file=sys.stderr)
+    raise SystemExit(2)
+os.environ["MINDMAP_PG_DSN"] = _BASE_DSN
 
 from _pg_tmp import temp_database  # noqa: E402
 
