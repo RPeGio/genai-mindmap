@@ -1,5 +1,9 @@
 docling>=2.145,<3
-fastapi>=0.115,<1
+# ★ 上限钉在 0.166：0.165.1 起 openapi.json 的 UploadFile 字段多出 `format: binary`，
+#   而 `openapi.json` 是按 0.165.0 及以前生成的（CI run #345 绿），于是
+#   tests/test_openapi_snapshot.py 的逐字节比对会红（run #348）。
+#   要升过 0.166 就必须同时重导快照：scripts/export_openapi.py + 前端 schema.d.ts。
+fastapi>=0.115,<0.166
 httpx>=0.27,<1
 pydantic>=2,<3
 pymupdf>=1.24,<2
