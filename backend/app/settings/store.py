@@ -686,6 +686,67 @@ FREE_QUOTA_FALLBACK_NOTICE = (
     "今天的免费额度用完了，这次改用你自己的密钥生成。明天会恢复免费额度。"
 )
 
+#: 公共免费档的思考强度默认值。没在面板里表过态的人 = 要它多想（= 开），
+#: 对应 DeepSeek 的 `low`——与 ChatDock 那颗按钮"未设置也算开"是同一句话。
+_FREE_EFFORT_DEFAULT = "low"
+
+#: 面板那五档（外加可自定义）落进 **DeepSeek 官方档位域**的翻译表。
+#:
+#: DeepSeek 只认 `none` / `low` / `high` / `max`（2026-12-04 实测，见
+#: `scripts/probe_deepseek_free.py` 与交接单的「探针结论」）。面板里另外三个
+#: 值的含义与它最近的档一一对应：`off` = 不要思考 = `none`；`minimal` 比 low 浅，
+#: 落到 `low`；`medium` / `xhigh` 落在 `low` 与 `max` 之间，按 DeepSeek 的
+#: 四档取最近的 `high`。不翻译的后果是一次 400——而 400 的文案指向"服务配置"。
+_DEEPSEEK_EFFORT_ALIASES = {
+    "off": "none",
+    "minimal": "low",
+    "medium": "high",
+    "xhigh": "high",
+}
+
+
+def _public_provider_is_deepseek(base_url: str, model: str) -> bool:
+    """公共免费档是不是 DeepSeek 官方。
+
+    判据只看地址与模型名里的方言标记（与 `generation.service._model_for` 的
+    `deepseek-reasoner` 兜底同一口径）。不是 DeepSeek（老部署的 Command Code /
+    OpenCode）时，下面两个新规则都不生效，行为与改造前逐字节一致。
+    """
+    return "deepseek" in f"{base_url} {model}".lower()
+
+
+def effort_for_provider(base_url: str, model: str, effort: str | None) -> str | None:
+    """把面板字面值翻译成服务商认识的值；空串仍是 `None`（= 不发这个键）。
+
+    与 `_free_effort` 共用同一张别名表，但分工不同：免费档在 `resolve()` 里
+    翻译（那里要先决定"跟随用户的开关还是部署方钉死的档"），付费档在请求边界
+    翻译（`generation.service.chat_async` 与 `agent.provider`）。两处都翻译，
+    `off` 才不会漏到 DeepSeek 上变成一次 400。
+    """
+    word = _norm_text(effort)
+    if not word:
+        return None
+    if not _public_provider_is_deepseek(base_url, model):
+        return word
+    return _DEEPSEEK_EFFORT_ALIASES.get(word, word)
+
+
+def _free_effort(base_url: str, model: str, own: str, pinned: str) -> str | None:
+    """免费档这一次请求真正发出去的思考强度。
+
+    **跟随用户自己那个开关**（`model_settings.reasoning_effort`），而不是部署方
+    钉死的那一档：2026-12-04 起公共档是 DeepSeek 免费档，`none` / `low` 是免费
+    额度里用户可选的两档；钉死部署方那一档会让面板/对话框那颗「深度思考」按钮
+    变成死开关（历史 bug 形态见 ChatDock 的注释）。
+
+    非 DeepSeek 的公共档保持旧规则（部署方那行挑的档位），因为那些端点的档位域
+    不是我们验过的，跟着用户存值走可能把 `off` 发成一次 400。
+    """
+    if not _public_provider_is_deepseek(base_url, model):
+        return _norm_text(pinned) or None
+    word = _norm_text(own) or _FREE_EFFORT_DEFAULT
+    return _DEEPSEEK_EFFORT_ALIASES.get(word, word) or None
+
 
 def resolve() -> Resolved:
     """生效的模型配置。**全仓唯一一处定义"库 > 环境变量"的地方**。
@@ -792,33 +853,39 @@ def resolve() -> Resolved:
             if public:
                 api_key, api_key_source = public, SOURCE_PUBLIC
 
-    # 借公共免费密钥的人：**模型、深度模型与档位全部跟公共配置走**，自己那行存的
-    # 三个值一律忽略（2026-12-03 起；此前这里是"把模型名换成 /models 里现问的免费
-    # 模型"，那条路已整体废除，见 docs/FREE-MODELS.md 顶部的废弃说明）。
+    # 借公共免费密钥的人：**模型名与深度模型跟公共配置走**，自己那行存的值一律
+    # 忽略（2026-12-03 起；此前这里是"把模型名换成 /models 里现问的免费模型"，
+    # 那条路已整体废除，见 docs/FREE-MODELS.md 顶部的废弃说明）。
     #
     # 为什么钉死，三个理由，每个都对应一次真实故障：
-    #   1. 借公共额度的人不付费，"用哪个模型、开多大思考"是部署方的口径——他把
-    #      每天那几次免费额度花在哪个模型上，得由付钱的人说了算。
+    #   1. 借公共额度的人不付费，"用哪个模型"是部署方的口径——他把每天那几次
+    #      免费额度花在哪个模型上，得由付钱的人说了算。
     #   2. **"用户填了模型名但没 key、拿公共 key 发到不认识的模型上"**：公共 key
     #      是部署方那台端点的钥匙，它只认识部署方配的模型名。用户自己在面板里填
     #      个名字（key 留空借公共的），请求就会 404 `Model not found`——而 404
     #      不在候选回退集合里（那是"换一个模型重发有没有用"的判据），整单直接
     #      失败。线上实测过这个形状（2026-12-03，`recursive/flint-v1.0:free`
     #      已在供应商端点下架而目录还在）。
-    #   3. 档位同理：档位是发给**生效的那个模型**的参数，模型被钉成部署方的，
-    #      用户给自己（从未生效的）模型挑的档位发过去就是一次实测会 400 的请求。
+    #   3. **思考强度自 2026-12-04 起不再钉死**：公共档换成 DeepSeek 免费档后，
+    #      `none` / `low` 是用户可以选的（跟随他存的 `reasoning_effort`，见
+    #      `_free_effort`）。钉死会让「深度思考」按钮变成死开关——这正是这次
+    #      交接单要修的产品缺陷。非 DeepSeek 的老公共档仍按部署方那行钉死。
     #
     # 判据是 `api_key_source == SOURCE_PUBLIC`，不是"没有自己的密钥"：`saved`
     # 的人按他自己的意思走（他的钱、他的模型、他的档位），一个字都不动。
-    # model/deep_model 的取法是"部署方那行 → 环境变量"，与 `_pick` 的回落顺序
-    # 同一份实现（own 传空串即是），来源相应报 `instance` / `env`——不再有
-    # `free` 这个来源。档位取部署方那行挑的（`instance.reasoning_effort`）；
-    # 档位没有环境变量那一档，没挑过就是 `None` = 请求里不发这个键。
+    # model 的取法是"部署方那行 → 环境变量"，与 `_pick` 的回落顺序同一份实现
+    # （own 传空串即是），来源相应报 `instance` / `env`——不再有 `free` 这个来源。
     if api_key_source == SOURCE_PUBLIC:
         model, model_source = _pick("", instance.model, MODEL_ENV, normalize=_norm_text)
         deep_model, deep_model_source = _pick(
             "", instance.deep_model, DEEP_MODEL_ENV, normalize=_norm_text)
-        reasoning_effort = _norm_text(instance.reasoning_effort) or None
+        reasoning_effort = _free_effort(
+            base_url, model, stored.reasoning_effort, instance.reasoning_effort)
+        # 免费档的「深度思考」**不改模型**：DeepSeek 免费档只有 `deepseek-flash`
+        # 一个，切到 `deepseek-reasoner`（`_model_for` 的方言兜底）等于偷偷换一个
+        # 不在免费额度里的模型发请求。档位的深与浅才是用户能表达的那个旋钮。
+        if _public_provider_is_deepseek(base_url, model):
+            deep_model, deep_model_source = model, model_source
     else:
         # 自己（或部署方那行）挑过的思考档位。档位是**对生效的那个模型**发的，所以
         # 它跟"这次用谁的配置"走，而不跟"模型名写在哪一行"走：面板的下拉是按生效

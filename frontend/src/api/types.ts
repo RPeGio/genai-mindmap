@@ -1256,6 +1256,16 @@ export type AgentEvent =
        * 而"额度用完"与"工具卡死"对用户意味着完全不同的下一步。
        */
       partial_reason?: string | null;
+      /**
+       * 这一轮**降过级**的说明，一句人话（交接单 ②③）。
+       *
+       * 两种来源：免费额度当天用完、自动改用用户自己的密钥；模型不认所选思考
+       * 强度、这次按它的默认档生成。它们都不是失败——树照样交付，只是和用户
+       * 点选的东西不完全一样，不说就是静默改变行为。
+       *
+       * 缺字段＝这一轮没有降级，不是"一切正常"（正常轮不会发这条）。
+       */
+      notice?: string | null;
     }
   | { type: 'error'; seq: number; code: string; message: string; limit?: string; retry_after?: number };
 

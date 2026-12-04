@@ -491,9 +491,9 @@ export { agentToolLabel, agentToolName } from '../mindmap/tool-labels';
  * 用户点了接受才发现树缺一块。两种信号都收进同一个列表。
  */
 export interface AgentWarning {
-  /** partial=分片没跑完；diagnostic=后端给的某条具体诊断 */
-  kind: 'partial' | 'diagnostic';
-  /** 诊断码（如 BRANCH_FAILED）；partial 项固定为 PARTIAL */
+  /** partial=分片没跑完；diagnostic=后端给的某条具体诊断；notice=这一轮降过级（交接单 ②③） */
+  kind: 'partial' | 'diagnostic' | 'notice';
+  /** 诊断码（如 BRANCH_FAILED）；partial 项固定为 PARTIAL，降级说明固定为 DEGRADED */
   code: string;
   message: string;
 }
@@ -5769,6 +5769,14 @@ export const useMindMapStore = defineStore('mindmap', () => {
             // 界面据此写"未知"，不拿请求名冒充答案——那正是这个字段要拆开的原因。
             runServedModel.value = event.served_model ?? null;
             lastReasoning.value = event.reasoning ?? '';
+            // 降级说明（交接单 ②③）：免费额度用完改用自己密钥、模型不认所选思考
+            // 强度已按默认档生成。这类情形树照样交付，静默不说等于偷偷改了用户的选择。
+            // 缺字段＝这一轮没降级（正常轮不发这条），与"说了是空串"不是一回事。
+            if (event.notice) {
+              recordWarnings([
+                { kind: 'notice', code: 'DEGRADED', message: event.notice },
+              ]);
+            }
             // 半棵树也是交付：后端在预算耗尽、工具超时、连续失败、空转收尾时不发
             // `error` 了，而是交出手上那棵树，用 `partial` 标明它没长完。**必须收进
             // 告警**——否则用户看到一棵树落到画布上，会当它是模型认为的完整答案。

@@ -657,7 +657,7 @@ function trapFocus(event: KeyboardEvent): void {
             data-test="settings-model-free-hint"
             class="text-[11px] leading-relaxed text-slate-500"
           >
-            借用本站共享配置，模型名与思考强度由共享配置决定；填自己的密钥后即可用自己的模型。
+            借用本站共享配置，模型名由共享配置决定；思考强度跟随「深度思考」开关。
           </span>
         </label>
 
@@ -671,7 +671,7 @@ function trapFocus(event: KeyboardEvent): void {
           <span
             data-test="settings-effort-free"
             class="rounded-md border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs text-slate-700"
-          >免费模式：跟随本站共享配置{{ view?.reasoning_effort ? `：${view.reasoning_effort}` : '' }}</span>
+          >免费模式：思考强度跟随「深度思考」开关（关闭 = none，开启 = low）</span>
         </label>
         <div v-else class="flex flex-col gap-1">
           <span class="flex items-baseline justify-between gap-2">

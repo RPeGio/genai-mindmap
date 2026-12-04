@@ -1040,18 +1040,19 @@ describe('游客是只读视图', () => {
  * 免费模式（`api_key_source === 'public'`）：借用本站公共密钥的人。
  *
  * 早先免费档 UI 判 `model_source === 'free'`，而那个来源已废除——后端不再做
- * "免费模型发现/替换"，借用者的模型名与思考强度都钉死为本站共享配置。这一组用例
+ * "免费模型发现/替换"，借用者的模型名钉死为本站共享配置。2026-12-04 起思考
+ * 强度不再钉死（公共档是 DeepSeek，`none`/`low` 跟随用户那颗开关）。这一组用例
  * 钉住新判据下的三件事：档位只读展示、模型名输入框禁用并说明原因、非免费模式
  * 一个字节都不变。
  */
 describe('免费模式（公共密钥）的只读展示', () => {
-  it('档位只读："免费模式：跟随本站共享配置：<档位>"，下拉不出现', async () => {
+  it('档位只读：思考强度跟随「深度思考」开关，下拉不出现', async () => {
     stubBackend({
       current: {
         api_key_source: 'public',
         api_key_set: false,
         api_key_masked: '',
-        model: 'z-ai/glm-5.3-flash',
+        model: 'deepseek-flash',
         model_source: 'instance',
         reasoning_effort: 'low',
         reasoning_effort_options: ['off', 'low', 'medium', 'high', 'max'],
@@ -1060,7 +1061,10 @@ describe('免费模式（公共密钥）的只读展示', () => {
     const wrapper = mountApp();
     await openPanel(wrapper);
 
-    expect(text(wrapper, '[data-test="settings-effort-free"]')).toBe('免费模式：跟随本站共享配置：low');
+    // 2026-12-04 起公共免费档是 DeepSeek：思考强度由用户那颗开关决定
+    // （off → none、其余落到 low），面板不再钉死部署方那一档。
+    expect(text(wrapper, '[data-test="settings-effort-free"]'))
+      .toBe('免费模式：思考强度跟随「深度思考」开关（关闭 = none，开启 = low）');
     // 可编辑的下拉整个不出现：免费模式下它是个假入口
     expect(has(wrapper, '[data-test="settings-effort"]')).toBe(false);
   });
@@ -1071,7 +1075,7 @@ describe('免费模式（公共密钥）的只读展示', () => {
         api_key_source: 'public',
         api_key_set: false,
         api_key_masked: '',
-        model: 'z-ai/glm-5.3-flash',
+        model: 'deepseek-flash',
         model_source: 'instance',
         reasoning_effort: 'low',
         reasoning_effort_options: ['off', 'low', 'medium', 'high', 'max'],
@@ -1082,11 +1086,11 @@ describe('免费模式（公共密钥）的只读展示', () => {
 
     const model = wrapper.get('[data-test="settings-model"]');
     expect(model.attributes('disabled')).toBeDefined();
-    expect((model.element as HTMLInputElement).value).toBe('z-ai/glm-5.3-flash');
+    expect((model.element as HTMLInputElement).value).toBe('deepseek-flash');
     expect(text(wrapper, '[data-test="settings-model-free-hint"]'))
-      .toContain('借用本站共享配置，模型名与思考强度由共享配置决定');
+      .toContain('借用本站共享配置，模型名由共享配置决定');
     expect(text(wrapper, '[data-test="settings-model-free-hint"]'))
-      .toContain('填自己的密钥后即可用自己的模型');
+      .toContain('思考强度跟随「深度思考」开关');
   });
 
   it('非免费模式逐字节不变：模型名可编辑、没有免费档说明行，档位走下拉', async () => {

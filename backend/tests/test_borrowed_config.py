@@ -359,6 +359,87 @@ def test_the_preference_needs_an_available_free_tier(llm_env, guest):
     assert resolved.api_key == "sk-mine-0000"
 
 
+# ---------------------------------------------------------------- 6. 免费档换 DeepSeek
+
+DEEPSEEK_BASE = "https://api.deepseek.com"
+DEEPSEEK_MODEL = "deepseek-flash"
+
+
+@pytest.fixture
+def deepseek_env(monkeypatch):
+    """公共免费档换成 DeepSeek 官方之后的部署方那份（地址 + 模型 + 部署方 key）。"""
+    monkeypatch.setenv("MINDMAP_LLM_BASE_URL", DEEPSEEK_BASE)
+    monkeypatch.setenv("MINDMAP_LLM_API_KEY", "deploy-key-0000")
+    monkeypatch.setenv("MINDMAP_LLM_MODEL", DEEPSEEK_MODEL)
+    yield
+
+
+def test_the_free_tier_follows_the_users_thinking_switch(deepseek_env, public_key, guest):
+    """公共档是 DeepSeek 时，思考强度**跟随用户自己那个开关**，不再钉死。
+
+    这是交接单 ④ 的产品口径：`off` = 不要思考 = DeepSeek 的 `none`；其余按面板
+    档位翻译。钉死部署方那一档会让对话框上那颗「深度思考」变成死开关。
+    """
+    store.save(reasoning_effort="off")
+    assert store.resolve().api_key_source == store.SOURCE_PUBLIC
+    assert store.resolve().reasoning_effort == "none"
+
+    store.save(reasoning_effort="low")
+    assert store.resolve().reasoning_effort == "low"
+
+
+def test_the_free_tier_defaults_to_low_when_the_user_never_chose(deepseek_env, public_key, guest):
+    """没挑过档位 = 默认开（`low`），与 ChatDock「未设置也算开」同一句话。"""
+    resolved = store.resolve()
+    assert resolved.reasoning_effort == "low"
+
+
+@pytest.mark.parametrize("stored, sent", [
+    ("minimal", "low"),
+    ("medium", "high"),
+    ("xhigh", "high"),
+    ("max", "max"),
+    ("none", "none"),
+])
+def test_the_free_tier_translates_the_panel_words_to_deepseek(
+        deepseek_env, public_key, guest, stored, sent):
+    """面板五档（可自定义）落进 DeepSeek 的 none/low/high/max 四档。
+
+    实测见 `scripts/probe_deepseek_free.py`：`off`/`minimal`/`medium`/`xhigh`
+    原样发过去就是一次 400，而 400 在界面上只能读成"模型服务出错"。
+    """
+    # 这些字面值不在默认五档里，得先把它进"用户自己那份档位表"才能存进去。
+    store.save(reasoning_effort=stored,
+               effort_options=["off", "minimal", "low", "medium", "high", "xhigh", "max", "none"])
+    assert store.resolve().reasoning_effort == sent
+
+
+def test_the_free_tiers_deep_thinking_never_changes_the_model(
+        monkeypatch, deepseek_env, public_key, guest):
+    """免费档的「深度思考」**不改模型**：只有 `deepseek-flash` 在免费额度里。
+
+    不改的话 `_model_for` 的方言兜底会切到 `deepseek-reasoner`——一个不在免费
+    档里的模型名，等于偷偷换口径发请求。
+    """
+    store.save(reasoning_effort="low")
+    resolved = store.resolve()
+    assert resolved.deep_model == DEEPSEEK_MODEL
+    assert resolved.deep_model_source == resolved.model_source
+    assert store.deep_override() == (DEEPSEEK_MODEL, resolved.model_source)
+    assert generation_service._model_for(
+        DEEPSEEK_BASE, resolved.model, True) == DEEPSEEK_MODEL
+
+
+def test_a_paid_user_keeps_his_own_effort_even_on_the_deepseek_endpoint(
+        deepseek_env, guest):
+    """付费路径一个字都不动：档位原样存、原样发（③ 在请求边界才做方言映射）。"""
+    store.save(base_url=DEEPSEEK_BASE, api_key="sk-mine-0000",
+               model=DEEPSEEK_MODEL, reasoning_effort="off")
+    resolved = store.resolve()
+    assert resolved.api_key_source == store.SOURCE_SAVED
+    assert resolved.reasoning_effort == "off"
+
+
 # ---------------------------------------------------------------- 替身
 
 

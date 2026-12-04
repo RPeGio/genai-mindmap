@@ -316,6 +316,15 @@ const partialWarning = computed(
 );
 const diagnostics = computed(() => store.agentWarnings.filter(item => item.kind === 'diagnostic'));
 
+/**
+ * 这一轮**降过级**的说明（交接单 ②③）。
+ *
+ * 与诊断分开：诊断说的是"结果本身哪里可能不对"，降级说的是"这次和你选的
+ * 不完全一样，但结果没坏"——免费额度用完改用自己密钥、模型不认所选思考强度。
+ * 它不该被折叠进诊断列表：那两类对用户下一步的影响方向相反。
+ */
+const notices = computed(() => store.agentWarnings.filter(item => item.kind === 'notice'));
+
 /** 最多列三条诊断：再往下列就不是提个醒，而是让用户读长文了。 */
 const DIAGNOSTIC_LIMIT = 3;
 
@@ -508,9 +517,18 @@ function cancel() {
       <p v-if="partialWarning" class="font-medium">
         部分完成<span class="font-normal">：{{ partialWarning.message }}</span>
       </p>
+      <p v-else-if="notices.length" class="font-medium">
+        这次生成有降级说明
+      </p>
       <p v-else class="font-medium">
         这次生成有 {{ diagnostics.length }} 条诊断提示
       </p>
+      <p
+        v-for="item in notices"
+        :key="`notice-${item.message}`"
+        data-test="agent-notice"
+        class="mt-1 text-[11px] break-words"
+      >{{ item.message }}</p>
       <ul v-if="shownDiagnostics.length" class="mt-1 flex flex-col gap-0.5 text-[11px]">
         <li v-for="item in shownDiagnostics" :key="`${item.code}|${item.message}`" class="break-words">
           {{ item.message }}

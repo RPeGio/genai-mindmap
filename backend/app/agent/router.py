@@ -44,7 +44,13 @@ from app.auth import owner as owner_module
 from app.contracts.source import SourceIdentity
 from app.core.errors import AppError
 from app.generation import quota
-from app.generation.service import FreeQuotaExhausted, GenerationError, ModelNotConfigured
+from app.generation.service import (
+    FreeQuotaExhausted,
+    GenerationError,
+    ModelNotConfigured,
+    effort_fallback_notice,
+    reset_effort_fallback,
+)
 from app.knowledge.remember import remember_sources
 from app.memory import summarize as memory_summarize
 from app.settings import store as settings_store
@@ -211,6 +217,11 @@ async def _frames(
     它要在**本生成器里**把 `settings_store.own_key_only()` 拉起来——`resolve()`
     是循环里每次调用都重新跑的，早于第一次迭代设置才覆盖得到全部模型出口。
     `notice` 就是那句要随 done 帧告诉用户的话（见 `DoneEvent.notice`）。
+
+    **降级说明要能合并**：这一帧上可能同时有"免费额度用完、改用自己的密钥"与
+    "该模型不支持所选思考强度"两条（后者来自 `generation.service` 的请求边界
+    兜底，是循环中途才发生的，`notice` 这个入参看不到它）。所以 done 帧上的
+    最终文案在这里统一拼，上游只负责提供自己那一条。
     """
     # 手动 enter/exit 而不是 `with`：这段逻辑要跨整个函数体（含 `except`
     # 与 `finally`），套一层 `with` 会把 130 行整体缩进，diff 全是空白。
@@ -218,6 +229,9 @@ async def _frames(
     force_own = settings_store.own_key_only() if fallback_to_own else None
     if force_own is not None:
         force_own.__enter__()
+    # 每轮从"没降过级"开始：同一个任务里连续跑两次生成（测试、或者重放）时，
+    # 上一轮删过 reasoning_effort 的痕迹不能漏到这一轮的 done 帧上。
+    reset_effort_fallback()
     seq = 0
     # 登记"本进程正在跑这一轮"。`sweep_abandoned()` 靠它分清"活着但静默"与"进程
     # 已经没了"：一轮生成长时间不出帧是正常的（单次模型调用最长能到 `max_seconds`
@@ -313,12 +327,18 @@ async def _frames(
                     reasoning = event.reasoning or None
                     partial = event.partial
                     partial_reason = event.partial_reason
-                    if notice:
+                    effort_notice = effort_fallback_notice()
+                    final_notice = notice
+                    if effort_notice:
+                        # 两条降级说明都发生了就都告诉用户，中间用中文分号隔开。
+                        final_notice = (f"{final_notice}；{effort_notice}"
+                                        if final_notice else effort_notice)
+                    if final_notice:
                         # 只改这一份交给编码器的副本：`captured["observed"]` 与
                         # `runs.finish()` 存的还是上游原帧。`notice` 不进 runs 表
-                        # （终态重放时它已经过期了——那时候额度可能又有了），
-                        # 所以重放帧上没有这句话，这是有意的。
-                        event = event.model_copy(update={"notice": notice})
+                        # （终态重放时它已经过期了——那时候额度可能又有了、模型
+                        # 也可能已经换了），所以重放帧上没有这句话，这是有意的。
+                        event = event.model_copy(update={"notice": final_notice})
                     captured["observed"] = event.content
                 elif isinstance(event, ErrorEvent):
                     resolved = runs.STATUS_FAILED

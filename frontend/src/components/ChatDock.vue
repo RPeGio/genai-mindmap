@@ -12,7 +12,7 @@ import { INITIAL_STATUS, useMindMapStore } from '../stores/mindmap';
 import { useChatStore } from '../stores/chat';
 import { useGenerationOptions, DIAGRAM_TYPE_OPTIONS, THINKING_MODEL_OPTIONS } from '../stores/options';
 import { usePrefsStore, DIAGRAM_PREF_KEY, EXTERNAL_SEARCH_PREF_KEY, GRAPH_INGEST_PREF_KEY, THINKING_PREF_KEY } from '../stores/prefs';
-import { SETTING_SOURCE_PUBLIC, useSettingsStore } from '../stores/settings';
+import { useSettingsStore } from '../stores/settings';
 import { useSourcesStore } from '../stores/sources';
 import { useStructureStore } from '../stores/structure';
 import type { DiagramTypeChoice, SourceKind } from '../api/types';
@@ -413,18 +413,6 @@ const effortWord = computed(() => (settingsStore.settings?.reasoning_effort ?? '
 const deepThinking = computed(() => effortWord.value !== 'off');
 
 /**
- * 免费模式：这次生成借的是**本站的公共密钥**（`api_key_source === 'public'`）。
- *
- * 判据只用这一条：早先还看 `model_source === 'free'`，但那个来源已废除——后端不再
- * 做"免费模型发现/替换"，借用者的模型名与思考强度都钉死为本站共享配置。密钥来源
- * 才是"这次要不要扣部署方的次数"的真正载体（见 `stores/settings.ts` 的
- * `SETTING_SOURCE_PUBLIC`）。
- */
-const freeMode = computed(
-  () => settingsStore.settings?.api_key_source === SETTING_SOURCE_PUBLIC,
-);
-
-/**
  * 点一下要写进去的档位。
  *
  * 开启写 `low` 而不是"保持原档位"：按钮只回答"开不开"，具体多深由面板那个下拉决定。
@@ -444,19 +432,13 @@ const deepOnWord = computed(() => {
  * 切换。写库而不是只改本地：下一次打开页面、另一个标签页、以及生成请求，
  * 读的都是同一处。失败时 `settings` 不变，按钮就停在原处——不谎报"已切换"。
  *
- * 免费模式挡在写库之前：借公共密钥的人对档位**没有任何表决权**（后端把思考强度
- * 钉死为本站共享配置，写下去也不会生效），产品决定这一档关不掉深度思考。所以点击
- * 只弹一句提示就返回——不写库、不发请求。历史 bug 形态正是"点了没任何反馈"：
- * 请求发出去被后端忽略，按钮永远亮着，用户不知道为什么。
+ * **免费模式下也照写**：2026-12-04 起公共免费档换成 DeepSeek（`deepseek-flash`），
+ * 它的思考强度就是用户可以选的 `none` / `low` 两档，`resolve()` 会把用户存的
+ * `off` 翻译成 `none`、其余落到 `low`（见 `settings.store._free_effort`）。所以
+ * 借用公共密钥的人对"这次要不要多想"**有表决权**，这个按钮不再是死开关。
  */
 async function toggleDeepThinking(): Promise<void> {
   if (runBlocked.value) return;
-  if (freeMode.value) {
-    // `error` 不是说"出故障了"，是说"这次点击没有生效"：alert 角色让读屏立即播报，
-    // 文案按产品口径固定。
-    emit('notice', 'error', '免费模式下无法关闭深度思考');
-    return;
-  }
   await settingsStore.save({
     clear_api_key: false,
     reasoning_effort: deepThinking.value ? 'off' : deepOnWord.value,

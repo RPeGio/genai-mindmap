@@ -625,6 +625,59 @@ def quota_watch_enabled() -> bool:
     return _quota_watch.get()
 
 
+# ---------------------------------------------------------------------------
+# 思考强度跨 provider 兜底（交接单 ③，2026-12-05）
+# ---------------------------------------------------------------------------
+# 面板里的档位字面量是"人话"：`off` / `minimal` / `low` / `medium` / `high` /
+# `max` / `xhigh`。不是每个兼容端点都认这套（DeepSeek 只认 none/low/high/max，
+# 而且"用默认档"时它更希望干脆别发这个键）。判据取**协议形状**：400 + 正文里
+# 出现 `reasoning_effort` 这个键名（不是正文散文）→ 删掉这个键重试一次。
+_EFFORT_KEY = "reasoning_effort"
+_EFFORT_FALLBACK_NOTICE = "该模型不支持所选的思考强度，这次已按它的默认档生成。"
+#: 这次生成里有没有发生过"思考强度被服务端拒掉、已去掉该参数重试"。
+#: 只在 done 帧上读一次（`agent/router.py`），不进 runs 表——重放时它已经过期。
+_effort_fallback: ContextVar[bool] = ContextVar("generation_effort_fallback", default=False)
+
+
+def effort_sent(base_url: str, model: str, effort: str | None) -> str | None:
+    """这次请求要发的档位：翻译成服务商认识的值；空串仍然是 `None`（不发）。"""
+    return _settings_store.effort_for_provider(base_url, model, effort)
+
+
+def mark_effort_fallback() -> None:
+    """记下"这次生成降过思考强度"。两个发请求的出口在删键重试时各调一次。"""
+    _effort_fallback.set(True)
+
+
+def effort_fallback_notice() -> str:
+    """请求边界降过级时返回给 done 帧的说明；没发生就是空串。"""
+    return _EFFORT_FALLBACK_NOTICE if _effort_fallback.get() else ""
+
+
+def reset_effort_fallback() -> None:
+    """把"降过级"的痕迹清掉（每次生成开始时可调，避免跨 run 残留）。"""
+    _effort_fallback.set(False)
+
+
+def drop_unsupported_effort(request_body: dict[str, Any], response: Any) -> bool:
+    """400 且正文点名声明的思考强度 → 从请求体里删掉这个键，返回 True。
+
+    两个请求出口（`_chat_once` / `provider._attempt`）共用这一个判据，避免
+    "只改了一条路"——这是 AGENTS.md 第一条反复咬人的形状。**只删键、不替服务商
+    选档**：没发档位时它的行为就是它自己的默认档，比我们再猜一个值靠谱
+    （DeepSeek 实测不带键 = high）。
+    """
+    if _EFFORT_KEY not in request_body:
+        return False
+    if getattr(response, "status_code", None) != 400:
+        return False
+    if _EFFORT_KEY not in _error_body(response):
+        return False
+    request_body.pop(_EFFORT_KEY, None)
+    mark_effort_fallback()
+    return True
+
+
 class ModelNotConfigured(GenerationError):
     """模型地址/密钥/模型名没配齐。
 
@@ -1212,6 +1265,16 @@ async def _chat_streamed(
                     # 相同的结论。
                     raise _ModelUnavailable(
                         f"模型服务返回 HTTP {response.status_code}")
+                if getattr(response, "status_code", 200) >= 400:
+                    # 400 的正文是"是不是它不认 reasoning_effort"的唯一依据；
+                    # 流式响应在读之前 `.text` 会抛（与上面 `_quota_exhausted_error`
+                    # 同一处置）。mock 出来的响应对象可能没有 `aread`，取不到就算了。
+                    reader = getattr(response, "aread", None)
+                    if reader is not None:
+                        try:
+                            await reader()
+                        except Exception:  # noqa: BLE001 — 读错误体失败不影响主流程
+                            pass
                 response.raise_for_status()
                 async for line in response.aiter_lines():
                     # 有的兼容端点写 `data:{...}` 不带空格，两种都要认
@@ -1253,6 +1316,12 @@ async def _chat_streamed(
                         callback = None
     except GenerationError:
         raise
+    except httpx.HTTPStatusError as exc:
+        # 400 + 正文点名声明的思考强度：把这个键从**调用方的**请求体里删掉，
+        # 返回 None 让上层退回一次性路径重试（`_chat_once` 里是同一判据，两处
+        # 都做是为了少一次无谓的流式往返）。
+        drop_unsupported_effort(request_body, exc.response)
+        return None
     except Exception:  # noqa: BLE001 — 含 httpx 各类错误，一律退回一次性请求
         return None
     # 截断判定与一次性路径同源（`_parse_choice` 是唯一实现）。
@@ -1329,6 +1398,11 @@ async def _chat_once(
             # 上游明确说"这个模型此刻不可用"。交给 `chat_async` 变回一条
             # 带下一步的普通失败。
             raise _ModelUnavailable(f"模型服务返回 HTTP {code}") from exc
+        rejected_effort = request_body.get(_EFFORT_KEY)
+        if drop_unsupported_effort(request_body, exc.response):
+            logger.warning("模型服务不接受 reasoning_effort=%s（HTTP 400），去掉该参数重试一次",
+                           rejected_effort)
+            return await _chat_once(base, request_body, headers)
         downgraded = _downgrade_max_tokens(request_body, exc.response)
         if downgraded is not None:
             logger.warning("模型服务拒绝 max_tokens=%s（HTTP 400，%s），按服务端上限 %d 重试一次",
@@ -1500,9 +1574,10 @@ async def chat_async(
     }
     # 设置面板里那个「思考强度」是用户（或部署方，借公共配置时）对这一轮的表态。
     # 空档位是 `None`：那表示没人在面板里挑过，走服务商默认——请求体与不发档位
-    # 的部署逐字节一致。
-    if resolved.reasoning_effort:
-        request_body["reasoning_effort"] = resolved.reasoning_effort
+    # 的部署逐字节一致。字面值先翻译成服务商认识的值（DeepSeek 不认 `off` 等）。
+    effort = effort_sent(base, model, resolved.reasoning_effort)
+    if effort:
+        request_body["reasoning_effort"] = effort
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
     # 额度判定挂在"这次用的是不是公共免费密钥"上（见 `mark_quota_watch`）。
     mark_quota_watch(resolved)

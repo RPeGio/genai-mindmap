@@ -1400,15 +1400,21 @@ describe('thinking 全链路：请求体与折叠展示', () => {
     expect(fetchMock).toHaveBeenCalled();
   });
 
-  it('免费模式（公共密钥）下点「深度思考」：只弹提示，不写库不发请求', async () => {
-    // 判据是 `api_key_source === 'public'`：后端已废除"免费模型发现/替换"，
-    // `model_source` 不再出现 `'free'`，借用者的思考强度被共享配置钉死（low ≠ off，
-    // 所以按钮始终是开的）。
-    const settings = modelSettings({ api_key_source: 'public' });
+  it('免费模式（公共密钥）下点「深度思考」：照常写库，档位由用户开关决定', async () => {
+    // 2026-12-04 起公共免费档换成 DeepSeek：思考强度是用户能选的两档
+    // （`off` → 后端翻译成 `none`，其余落到 `low`），所以在免费模式下这颗按钮
+    // **不再是死开关**——它写库、并把 `off` 存进去。
+    let settings = modelSettings({ api_key_source: 'public', reasoning_effort: 'low' });
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (isPrefsRequest(url)) return prefsReply(url);
-      if (isSettingsRequest(url)) return settingsReply(url, init, settings);
+      if (isSettingsRequest(url)) {
+        const reply = settingsReply(url, init, settings);
+        if ((init?.method ?? 'GET').toUpperCase() === 'PUT') {
+          settings = modelSettings({ api_key_source: 'public', reasoning_effort: 'off' });
+        }
+        return reply;
+      }
       if (url.endsWith('/health')) return { ok: true, status: 200, json: async () => ({ version: 'test' }) } as unknown as Response;
       return streamReply([{ type: 'done', seq: 2, content: TREE, mode: 'model' }]);
     });
@@ -1422,11 +1428,20 @@ describe('thinking 全链路：请求体与折叠展示', () => {
     await wrapper.get('[data-test="deep-thinking"]').trigger('click');
     await flushPromises();
 
-    // 左下角 ToastStack 立刻给出这句话（历史 bug 形态正是"点了没任何反馈"）
-    expect(wrapper.get('[data-test="notice"]').text()).toBe('免费模式下无法关闭深度思考');
-    // 一次 PUT 都没发：免费模式不写库、不发请求
-    expect(fetchMock.mock.calls.filter(([, init]) => String(init?.method ?? 'GET').toUpperCase() === 'PUT')).toHaveLength(0);
+    // 一次 PUT 发出去，body 里是 off（面板/后端都认这个字面值）
+    const puts = fetchMock.mock.calls.filter(
+      ([input, init]) => isSettingsRequest(String(input))
+        && String(init?.method ?? 'GET').toUpperCase() === 'PUT');
+    expect(puts).toHaveLength(1);
+    expect(JSON.parse(String(puts[0][1]?.body ?? '{}'))).toMatchObject({
+      clear_api_key: false,
+      reasoning_effort: 'off',
+    });
+    // 按钮跟着落到"关"，不再弹"免费模式下无法关闭深度思考"那句提示
+    expect(wrapper.get('[data-test="deep-thinking"]').attributes('aria-pressed')).toBe('false');
+    expect(wrapper.find('[data-test="notice"]').exists()).toBe(false);
   });
+
 });
 
 /**
