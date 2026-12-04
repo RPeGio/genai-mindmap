@@ -62,7 +62,7 @@ _MAX_RESPONSE_BYTES = 2_000_000
 # **这个数是默认值，不是唯一值**。DeepSeek 系列接受 65536，qwen 系列的上限是
 # 32768，混元/本地部署的兼容端点各不相同（当前线上用的 commandcode 端点实测也
 # 接受 65536，2026-11-16）。写死一个数意味着换一个模型就整条路
-# 报 400，而报错文案是"模型服务返回 HTTP 400，请检查服务配置"——用户无从知道
+# 报 400，而当时的报错文案是"模型服务返回 HTTP 400，请检查服务配置"——用户无从知道
 # 该改哪个环境变量。所以：
 #
 #   1. `MINDMAP_LLM_MAX_TOKENS` 覆盖它（`max_tokens_cap()` 读）；
@@ -1286,8 +1286,8 @@ async def _chat_once(
 
     **`max_tokens` 超限的自动降级就在这里**：服务端用 400 回一句
     `Range of max_tokens should be [1, N]` 时，把 N 记下来（`learn_max_tokens`）
-    并用它重试**一次**。不降级的后果是"换一个模型就整条生成路径报错"，而错
-    文案指向的是"请检查服务配置"——配置本身是对的，只是上限不同。
+    并用它重试**一次**。不降级的后果是"换一个模型就整条生成路径报错"，而当时
+    的文案指向"请检查服务配置"——配置本身是对的，只是上限不同。
     """
     payload = json.dumps(request_body, ensure_ascii=False).encode("utf-8")
     try:
@@ -1517,9 +1517,10 @@ async def chat_async(
         return await _chat_once(base, request_body, headers)
     except _ModelUnavailable as exc:
         # "这个模型此刻不可用"在没有第二个候选可换时就是一次普通失败。文案与候选
-        # 序列存在时逐字一致（`test_borrowed_config.py` 钉着这一条）：用户看到的
-        # 是同一件事——服务这会儿不给我们用，去看一眼配置有没有填错。
-        raise GenerationError(f"{exc}，请检查服务配置") from exc
+        # 序列存在时逐字一致（`test_borrowed_config.py` 钉着这一条）：直接报上游
+        # 原因。**不再追加"请检查服务配置"**——上下文超限、内容被拦这类失败与
+        # 配置无关，一句话把它们全指成"你配错了"。
+        raise GenerationError(str(exc)) from exc
 
 
 # 占位内容里那句"请你改我"。三种图型共用同一个文案：演示模式下这三个字就是界面
