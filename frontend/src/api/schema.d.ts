@@ -1598,12 +1598,18 @@ export interface components {
         };
         /** Body_create_file_source_api_ingestion_files_post */
         Body_create_file_source_api_ingestion_files_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_import_mindmap_api_mindmaps_import_post */
         Body_import_mindmap_api_mindmaps_import_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** ChangePasswordRequest */
