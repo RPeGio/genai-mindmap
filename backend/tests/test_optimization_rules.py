@@ -531,11 +531,10 @@ def test_verbatim_cross_branch_names_are_visible_from_check():
     # 汇总一条（与 `MISSING_DETAIL` 同一条取舍），不落单个节点：跨支这一对没有
     # "哪一个节点错了"这回事。
     assert found[0].node_id is None
-    # 文案审计：只报"几处、等你决定"，不再把折叠空白后的 key 摊到消息里，也不补
-    # "重复的节点没有被删"这种口径解释。
-    assert found[0].message == "2 处内容重复，等你决定保留哪处"
-    assert "内核模块编写4次" not in found[0].message
-    assert "重复的节点没有被删" not in found[0].message
+    # message 里的名字是**折叠空白之后**的那个说法（判据的 key），不是节点上的原文
+    # ——两者差一个空格，是同一条判据的既有写法，搬家时不动它。
+    assert "内核模块编写4次" in found[0].message
+    assert "重复的节点没有被删" in found[0].message
 
 
 def test_cross_branch_judgement_has_exactly_one_implementation():

@@ -1,5 +1,13 @@
 docling>=2.145,<3
-fastapi>=0.115,<1
+# fastapi 的上界封在快照生成的那个版本：`backend/openapi.json` 是与 CI 逐字节
+# 比对的快照，而 fastapi 改过 JSON schema 的生成行为——0.165.1（2026-12-04 上游
+# patch）把文件上传参数的 `"format": "binary"` 去掉了，宽松 pin 下 CI 装到新版
+# 当场红（快照没变、代码没变、只是依赖漂了）。不写 `==` 是因为
+# tests/test_dependencies.py 禁绝对锁定（依赖冲突时无法解析）。升级 fastapi 的
+# 规矩：抬上界的**同一个提交**里重导 openapi.json
+# （python scripts/export_openapi.py）并跑 frontend 的 npm run gen:api，
+# 三处不同步就是"类型静默落后于后端"。
+fastapi>=0.115,<0.165.1
 httpx>=0.27,<1
 pydantic>=2,<3
 pymupdf>=1.24,<2

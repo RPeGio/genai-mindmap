@@ -397,10 +397,13 @@ def test_the_search_is_skipped_when_articles_are_given():
 # ---------------------------------------------------------------- 6. 摘要话术
 
 
-def test_the_summary_counts_what_was_verified():
-    """文案审计：摘要只说"核对了几个、各是什么结论"，不再解释"保留、未删除"这类口径。
+def test_the_summary_says_unverified_is_kept_not_deleted():
+    """摘要要说清"未证实 ≠ 删掉"，以及矛盾的那几条要人自己核。
 
-    "未证实不等于删掉"仍是产品口径（report 里那条还在），但它不该占摘要的位置。
+    文案审计曾把它压成"核对了 N 个节点：X 有支持…" —— **已回滚**：`summarize`
+    是用户在 /check 之后唯一能读到的结论，"保留，未删除"与"请你核对"是两条
+    不同的后果（前者让人放心不用管，后者要人动手），压成同一句会让用户以为
+    矛盾的那些也被自动处理了。
     """
     report = _report(
         a={"state": "supported", "quote": QUOTE_POLICY, "article": 1},
@@ -409,11 +412,8 @@ def test_the_summary_counts_what_was_verified():
     )
     report.articles = 1
     text = verify_step.summarize(report, [_source()])
-    assert text == "核对了 3 个节点：1 有支持、1 未证实、1 矛盾"
-    assert "保留，未删除" not in text
-    assert "矛盾" in text
-    # 旧口径里那句"请你核对"是把判断推回给读者，现在不再出现在摘要里。
-    assert "请你核对" not in text
+    assert "未证实（保留，未删除）" in text
+    assert "相矛盾" in text and "请你核对" in text
 
 
 # ---------------------------------------------------------------- 7. 开关

@@ -550,10 +550,22 @@ def summarize(report: VerifyReport, sources: Sequence[Source]) -> str:
     """
     states = report.states
     if report.skipped == "no_articles":
-        return "核对没有做：这次联网搜索一篇正文都没拿到"
+        return "核对没有做：这次联网搜索一篇正文都没拿到（不代表节点是编的，只是没核对）"
     if report.skipped == "no_nodes":
-        return "没有可核对的节点"
+        return "核对没有做：这棵树没有可判的节点"
     if not report.judged:
-        return "核对没有结果"
-    return (f"核对了 {report.judged} 个节点：{states[SUPPORTED]} 有支持、"
-            f"{states[UNVERIFIED]} 未证实、{states[CONTRADICTED]} 矛盾")
+        return "核对没有做：模型没有给出任何一条可用的判定"
+    where = _source_names(sources)
+    parts = [f"已用一次联网搜索核对 {report.judged} 个节点"
+             f"（{report.articles} 篇正文{'' if not where else '，来自 ' + where}）"]
+    if states[SUPPORTED]:
+        parts.append(f"{states[SUPPORTED]} 个在正文里找得到支持"
+                     + (f"（其中 {report.attached} 个已挂上逐字引用）"
+                        if report.attached else ""))
+    if states[UNVERIFIED]:
+        parts.append(f"{states[UNVERIFIED]} 个未证实（保留，未删除）")
+    if states[CONTRADICTED]:
+        parts.append(f"{states[CONTRADICTED]} 个与正文相矛盾（保留并标出，请你核对）")
+    if report.invalid:
+        parts.append(f"{report.invalid} 个节点没被判到")
+    return "；".join(parts) + "。"

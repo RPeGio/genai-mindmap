@@ -104,7 +104,6 @@ from app.generation.service import (
     EXTERNAL_TRUST_RULES,
     MIN_BRANCHES,
     GenerationError,
-    apply_free_tier_ceiling,
     chat_async,
     detail_prompt,
     estimate_input_tokens,
@@ -1601,13 +1600,10 @@ def _max_tokens(ctx: RunContext) -> int:
     夹的是 `max_tokens_cap()` 而不是字面常量：那个函数把
     `MINDMAP_LLM_MAX_TOKENS` 与服务端 400 里学到的上限取小（见它的 docstring）。
     qwen 系列只认 32768 时，配一个环境变量就能让这条出口跟着降下来。
-
-    再夹一次免费档的 16000（`apply_free_tier_ceiling`）：不发请求的地方也读这个
-    数，用它反推"这次装得下几个节点"。少这一道时免费档会按 65536 规划批次，而
-    实际只发 16000，规划出的节点数根本写不完。
+    不发请求的地方（`_nodes_per_call` 反推"这次装得下几个节点"）也读这个数，
+    规划的与实际发的必须同值。
     """
-    return apply_free_tier_ceiling(
-        min(ctx.request.budget.max_output_tokens, max_tokens_cap()))
+    return min(ctx.request.budget.max_output_tokens, max_tokens_cap())
 
 
 async def _chat(
@@ -11829,8 +11825,15 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.warn, code="CROSS_BRANCH_DUPLICATE",
             message=(
-                f"{sum(len(places) for _, places in duplicates)} 处内容重复，"
-                "等你决定保留哪处"
+                f"{sum(len(places) for _, places in duplicates)} 个节点跨分支重复"
+                f"（{len(duplicates)} 个说法各写了 "
+                f"{'/'.join(str(len(places)) for _, places in duplicates[:3])} 遍）："
+                + "；".join(
+                    f"「{label}」（{'、'.join(places)}）"
+                    for label, places in duplicates[:5]
+                )
+                + ("…" if len(duplicates) > 5 else "")
+                + "。重复的节点没有被删——要保留哪一处由你决定。"
             ),
         ))
 

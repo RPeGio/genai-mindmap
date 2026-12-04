@@ -955,7 +955,8 @@ describe('store 与纯函数', () => {
     // `instance` 会让用户以为可以随便用。
     expect(settingSourceLabel('public')).toBe('本站免费额度');
     // 免费档也单独一档：模型名会变成一个不认识的 id，得能分辨这是部署方开的功能
-    // 还是自己配错了。
+    // 还是自己配错了。（2026-12 起 `'free'` 来源已废除，`model_source` 不再出现它；
+    // 标签只为旧响应兜底保留。）
     expect(settingSourceLabel('free')).toBe('免费模型');
     expect(settingSourceLabel('env')).toBe('环境变量');
     expect(settingSourceLabel('unset')).toBe('未设置');
@@ -994,9 +995,10 @@ describe('store 与纯函数', () => {
 
 describe('游客是只读视图', () => {
   it('游客是只读视图：看得见在用哪个模型，看不见输入框', async () => {
+    // `model_source: 'free'` 已废除：借用者的模型名现在挂在共享配置（`instance`）上。
     stubBackend({
       auth: { guest_id: 'g-123' },
-      current: { model: 'nemotron-3.5-super-vl-free', model_source: 'free' },
+      current: { model: 'z-ai/glm-5.3-flash', model_source: 'instance' },
     });
     const wrapper = mountApp();
     // 测试不走 `main.ts` 的启动序，身份要自己问一次——与真实浏览器里"进页面先
@@ -1004,7 +1006,7 @@ describe('游客是只读视图', () => {
     await useAuthStore().probe();
     await openPanel(wrapper);
 
-    expect(text(wrapper, '[data-test="settings-guest-model"]')).toBe('nemotron-3.5-super-vl-free');
+    expect(text(wrapper, '[data-test="settings-guest-model"]')).toBe('z-ai/glm-5.3-flash');
     expect(text(wrapper, '[data-test="settings-guest-hint"]')).toContain('注册后可配置模型');
     expect(has(wrapper, '[data-test="settings-base-url"]')).toBe(false);
     expect(has(wrapper, '[data-test="settings-api-key"]')).toBe(false);
@@ -1015,7 +1017,7 @@ describe('游客是只读视图', () => {
   it('游客在只读视图里点保存不发请求（也没东西可改）', async () => {
     const backend = stubBackend({
       auth: { guest_id: 'g-123' },
-      current: { model: 'nemotron-3.5-super-vl-free', model_source: 'free' },
+      current: { model: 'z-ai/glm-5.3-flash', model_source: 'instance' },
     });
     const wrapper = mountApp();
     await useAuthStore().probe();
@@ -1024,5 +1026,75 @@ describe('游客是只读视图', () => {
     await wrapper.get('[data-test="settings-save"]').trigger('click');
     await flushPromises();
     expect(backend.puts).toHaveLength(0);
+  });
+});
+
+/**
+ * 免费模式（`api_key_source === 'public'`）：借用本站公共密钥的人。
+ *
+ * 早先免费档 UI 判 `model_source === 'free'`，而那个来源已废除——后端不再做
+ * "免费模型发现/替换"，借用者的模型名与思考强度都钉死为本站共享配置。这一组用例
+ * 钉住新判据下的三件事：档位只读展示、模型名输入框禁用并说明原因、非免费模式
+ * 一个字节都不变。
+ */
+describe('免费模式（公共密钥）的只读展示', () => {
+  it('档位只读："免费模式：跟随本站共享配置：<档位>"，下拉不出现', async () => {
+    stubBackend({
+      current: {
+        api_key_source: 'public',
+        api_key_set: false,
+        api_key_masked: '',
+        model: 'z-ai/glm-5.3-flash',
+        model_source: 'instance',
+        reasoning_effort: 'low',
+        reasoning_effort_options: ['off', 'low', 'medium', 'high', 'max'],
+      },
+    });
+    const wrapper = mountApp();
+    await openPanel(wrapper);
+
+    expect(text(wrapper, '[data-test="settings-effort-free"]')).toBe('免费模式：跟随本站共享配置：low');
+    // 可编辑的下拉整个不出现：免费模式下它是个假入口
+    expect(has(wrapper, '[data-test="settings-effort"]')).toBe(false);
+  });
+
+  it('模型名输入框禁用并带说明：框里是共享配置的名字，不是被盖住的自己的', async () => {
+    stubBackend({
+      current: {
+        api_key_source: 'public',
+        api_key_set: false,
+        api_key_masked: '',
+        model: 'z-ai/glm-5.3-flash',
+        model_source: 'instance',
+        reasoning_effort: 'low',
+        reasoning_effort_options: ['off', 'low', 'medium', 'high', 'max'],
+      },
+    });
+    const wrapper = mountApp();
+    await openPanel(wrapper);
+
+    const model = wrapper.get('[data-test="settings-model"]');
+    expect(model.attributes('disabled')).toBeDefined();
+    expect((model.element as HTMLInputElement).value).toBe('z-ai/glm-5.3-flash');
+    expect(text(wrapper, '[data-test="settings-model-free-hint"]'))
+      .toContain('借用本站共享配置，模型名与思考强度由共享配置决定');
+    expect(text(wrapper, '[data-test="settings-model-free-hint"]'))
+      .toContain('填自己的密钥后即可用自己的模型');
+  });
+
+  it('非免费模式逐字节不变：模型名可编辑、没有免费档说明行，档位走下拉', async () => {
+    // 给上档位选项：默认 payload 的 `reasoning_effort_options` 是空数组（不渲染
+    // 下拉），钉"照旧走下拉"得先让它有下拉可走。
+    stubBackend({
+      current: { reasoning_effort: 'low', reasoning_effort_options: ['off', 'low', 'medium', 'high', 'max'] },
+    });
+    const wrapper = mountApp();
+    await openPanel(wrapper);
+
+    expect(has(wrapper, '[data-test="settings-effort-free"]')).toBe(false);
+    expect(has(wrapper, '[data-test="settings-model-free-hint"]')).toBe(false);
+    expect(wrapper.get('[data-test="settings-model"]').attributes('disabled')).toBeUndefined();
+    // 非免费档的可编辑下拉照旧
+    expect(has(wrapper, '[data-test="settings-effort"]')).toBe(true);
   });
 });

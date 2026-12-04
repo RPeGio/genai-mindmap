@@ -49,15 +49,11 @@ import os
 import time
 from contextlib import closing
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from app.core.errors import AppError
 from app.db.conn import Connection, Row
 from app.db.errors import DatabaseError
-
-if TYPE_CHECKING:  # 仅注解：运行时这层 import 会与 generation.free_models 成环
-    from app.generation import free_models
 
 logger = logging.getLogger(__name__)
 
@@ -99,14 +95,6 @@ SOURCE_INSTANCE = "instance"
 #: 它不是"没配"：面板要能说清"你换过地址，密钥需要重新填一次"，而 `unset` 那句话
 #: （去配一个）会让用户以为密钥丢了。见 `resolve()` 里那段判定。
 SOURCE_UNBOUND = "unbound"
-#: 借用**免费档**：自己和部署方那行都没有密钥，但部署方配了 Command Code 的端点，
-#: 而那份 coding plan 里此刻有标 `:free` 的模型。
-#:
-#: 与 `instance` 分开是必须的：`instance` 说的是"部署方付这笔钱"，而这一档
-#: **不花钱**、有每日次数上限、而且模型名不是用户在面板里填的那个——它是运行时
-#: 现问列表选出来的。合并成一个来源会让面板显示一个用户从没填过的模型名，
-#: 而且额度用完之后那句"次数用完了"就无处可挂。
-SOURCE_FREE = "free"
 #: 用的是**部署方配的公共免费密钥**（`MINDMAP_FREE_TIER_API_KEY`），不是谁的私钥。
 #:
 #: 必须与 `instance` / `env` 分开，因为它是唯一一档**有次数上限**的：这份密钥是
@@ -277,31 +265,12 @@ class Resolved:
     api_key_source: str = SOURCE_UNSET
     model_source: str = SOURCE_UNSET
     deep_model_source: str = SOURCE_UNSET
-    #: 走免费档时**首选那个模型**要一起发出去的思考档位；其余情况是 None
-    #:（= 不传这个字段，请求体与加这个字段之前逐字节相同）。
+    #: 这次生成要发出去的思考档位；`None` = 不发这个键（请求体与不发档位的部署
+    #: 逐字节相同，走服务商默认）。
     #:
-    #: **它是每模型各自的，不是全局配置**：OpenCode 的目录里每个模型自带
-    #: `capabilities.reasoning`（`effort` 档位列表 / `toggle`），`none` 能不能发
-    #: 由目录说了算（`generation/free_models.py::FreeModel.effort`）。Command
-    #: Code 那侧的目录不带这个信息，按 `FALLBACK_EFFORT="low"` 兜底——那是实测
-    #: 出来的下限（不发它，免费模型把 max_tokens 全部烧在 reasoning 上：
-    #: `max_tokens=1400` 的一次调用 56.9 秒、`reasoning_tokens=1311`、正文空串、
-    #: `finish_reason=length`，而 provider 对 length 直接判失败；发 `low` 之后
-    #: 同一次调用 8.9 秒、正文正常、还调了工具）。
-    #:
-    #: 候选序列里**后续模型**的档位由调用方从候选记录里现取（两个出口都这么做），
-    #: 这里只负责首选那个——`Resolved` 只有一个模型名，也只有一个档位。
+    #: 它跟"这次用谁的配置"走：自己配了密钥的人发他自己挑的那档；借公共配置
+    #:（`api_key_source == SOURCE_PUBLIC`）的人发部署方在共享那行挑的那档。
     reasoning_effort: str | None = None
-
-    @property
-    def free_tier(self) -> bool:
-        """这次是不是走"不收费"的那一档。
-
-        **别用 `reasoning_effort is not None` 来判断它**：档位是每模型各自的，
-        有的免费模型（目录里没给档位的那几个）根本不发这个键，`None` 在免费档里
-        是合法值。判"这一档"的唯一口径是 `model_source == SOURCE_FREE`。
-        """
-        return self.model_source == SOURCE_FREE
 
 
 def _connect(*, timeout: float | None = None) -> Connection:
@@ -587,24 +556,6 @@ def _binding_of(stored: Ready, api_key_source: str) -> str:
     return ""
 
 
-def _free_model(base_url: str) -> free_models.FreeModel | None:
-    """当前首选的免费模型（含它自己的思考档位）；没开或一个都没有时返回 None。
-
-    返回**整条记录**而不是裸 id：思考档位是每模型各自的（OpenCode 目录里
-    `capabilities.reasoning` 说的是"这一个模型"能不能关思考），`resolve()` 要把它
-    填进 `Resolved.reasoning_effort`，后续候选的档位则由两个模型出口从记录里现取。
-
-    这层薄封装的唯一作用是**把运行时 import 放在函数里**：`generation.free_models`
-    要回来读本模块（`free_tier_endpoint()`），运行时顶层互相 import 就成环；
-    注解里的名字走的是下面的 `TYPE_CHECKING` import，那不参与运行时。
-    """
-    from app.generation import free_models
-
-    if not free_models.enabled():
-        return None
-    return free_models.current(base_url)
-
-
 def host_of(base_url: str) -> str:
     """`base_url` 的主机名（小写，不含端口与路径）；解析不了时返回空串。
 
@@ -638,32 +589,6 @@ def bound_host(resolved: Resolved) -> str:
     return _binding_of(anchor, resolved.api_key_source) or _host_of(resolved.base_url)
 
 
-def free_tier_endpoint() -> tuple[str, str]:
-    """免费档用的那台端点与密钥：**部署方那一份**，不做任何免费档替换。
-
-    给 `generation.free_models._fetch()` 用。它不能用 `resolve()`——那条路上
-    `resolve()` 会反过来调 `free_models`，直接无限递归。
-
-    取值口径就是实例行 → 环境变量（跳过当前用户那一行）：免费模型是"部署方的
-    coding plan 里那些"，与某个用户自己填的供应商无关。用户填了自己的密钥时
-    `resolve()` 根本不会走免费档，所以这里也不需要关心他。
-
-    密钥**优先用公共那把**（`MINDMAP_FREE_TIER_API_KEY`）：免费模型的名单是
-    那把钥匙所属 coding plan 的事实。没有它才退回实例行/环境变量那把——那种
-    部署是"部署方自己的密钥顺便开着免费档"，名单照样是同一个端点问出来的。
-    """
-    from app.generation import quota
-
-    instance = saved(INSTANCE_OWNER)
-    base = _norm_base(instance.base_url) or _norm_base(os.getenv(BASE_URL_ENV, ""))
-    key = (
-        quota.public_key()
-        or _norm_text(instance.api_key)
-        or _norm_text(os.getenv(API_KEY_ENV, ""))
-    )
-    return base, key
-
-
 def resolve() -> Resolved:
     """生效的模型配置。**全仓唯一一处定义"库 > 环境变量"的地方**。
 
@@ -687,7 +612,7 @@ def resolve() -> Resolved:
     直接读实例行——这正是我们要的：没有身份的人借用公共配置。
     """
     # 函数内 import：`generation.quota` 读环境变量与库，反过来 `generation.service`
-    # 又要读本模块，顶层互相 import 有环的风险（与 `_free_model` 同一个理由）。
+    # 又要读本模块，顶层互相 import 有环的风险（与 `_connect` 同一个理由）。
     from app.auth.identity import current_identity
     from app.generation import quota
 
@@ -721,8 +646,8 @@ def resolve() -> Resolved:
         if bound and bound != host:
             api_key, api_key_source = "", SOURCE_UNBOUND
 
-    # 公共免费密钥：部署方在 `MINDMAP_FREE_TIER_API_KEY` 里放一把"只给免费模型用"
-    # 的钥匙，没有自己密钥的人借它生成，每人每天有次数上限（`generation/quota.py` 记账）。
+    # 公共免费密钥：部署方在 `MINDMAP_FREE_TIER_API_KEY` 里放一把**公共**钥匙，
+    # 没有自己密钥的人借它生成，每 IP 每天有次数上限（`generation/quota.py` 记账）。
     #
     # **地址也必须是部署方的**，这是这一档唯一的安全前提：公共密钥是"部署方那把
     # 钥匙"，它只认识部署方配的那台端点。把调用方自己写的 `base_url` 与它配对，
@@ -740,47 +665,40 @@ def resolve() -> Resolved:
             if public:
                 api_key, api_key_source = public, SOURCE_PUBLIC
 
-    # 免费档：**自己没有密钥、借的是部署方的**时候，把模型名换成当前免费的那个。
+    # 借公共免费密钥的人：**模型、深度模型与档位全部跟公共配置走**，自己那行存的
+    # 三个值一律忽略（2026-12-03 起；此前这里是"把模型名换成 /models 里现问的免费
+    # 模型"，那条路已整体废除，见 docs/FREE-MODELS.md 顶部的废弃说明）。
     #
-    # 判据是 `api_key_source` 落在 `instance` / `env` / `public` 上，而不是"没有密钥"：
-    # 免费模型也一样要 key（实测无 key 401 `UNAUTHORIZED`），只是那次调用不收费。所以
-    # 这一档的语义是"用部署方那把钥匙、但走它不收费的模型"。
+    # 为什么钉死，三个理由，每个都对应一次真实故障：
+    #   1. 借公共额度的人不付费，"用哪个模型、开多大思考"是部署方的口径——他把
+    #      每天那几次免费额度花在哪个模型上，得由付钱的人说了算。
+    #   2. **"用户填了模型名但没 key、拿公共 key 发到不认识的模型上"**：公共 key
+    #      是部署方那台端点的钥匙，它只认识部署方配的模型名。用户自己在面板里填
+    #      个名字（key 留空借公共的），请求就会 404 `Model not found`——而 404
+    #      不在候选回退集合里（那是"换一个模型重发有没有用"的判据），整单直接
+    #      失败。线上实测过这个形状（2026-12-03，`recursive/flint-v1.0:free`
+    #      已在供应商端点下架而目录还在）。
+    #   3. 档位同理：档位是发给**生效的那个模型**的参数，模型被钉成部署方的，
+    #      用户给自己（从未生效的）模型挑的档位发过去就是一次实测会 400 的请求。
     #
-    # 什么时候不换：
-    #   - `saved`：用户填了自己的密钥，按用户的意思走，免费档与他的钱无关；
-    #   - `unset` / `unbound`：连端点或密钥都没有，免费档也发不出请求，此时该报的
-    #     是"去配模型"，不是"换一个免费模型试试"。
-    #
-    # **免费档是慢的**（实测吞吐约 24.6 tok/s，一张四十节点的图要几分钟），所以
-    # 打开它是一次明确的行为选择：部署方用自己的行填密钥就能退出这一档。
-    #
-    # **档位跟着模型走**（`FreeModel.effort`）：`Resolved.reasoning_effort` 只回答
-    # "首选那个模型该发什么"，候选序列里后续模型的档位由两个模型出口（`chat_async`
-    # 与 `agent/provider`）从候选记录里现取。判"这次是不是免费档"用
-    # `Resolved.free_tier`（`model_source == SOURCE_FREE`），**别用
-    # `reasoning_effort is not None`**——目录里没给档位的免费模型它就是 None。
-    reasoning_effort: str | None = None
-    if api_key and api_key_source in (SOURCE_INSTANCE, SOURCE_ENV, SOURCE_PUBLIC):
-        free_record = _free_model(base_url)
-        if free_record is not None:
-            model, model_source = free_record.id, SOURCE_FREE
-            reasoning_effort = free_record.effort
-            deep_model, deep_model_source = "", SOURCE_FREE
-
-    # 自己（或部署方那行）挑过的思考档位。档位是**对生效的那个模型**发的，所以
-    # 它跟"这次用谁的配置"走，而不跟"模型名写在哪一行"走：面板的下拉是按生效
-    # 模型的目录选项渲染的，用户挑了就期望它生效——哪怕模型名是环境变量给的。
-    # 免费档例外：它把模型整个换成了目录里的免费模型，档位由那一条目录记录决定
-    #（上面那段已经赋值），用户挑过的档位是给"他自己的模型"挑的，此刻并不在用。
-    #
-    # 没有自己行的人（游客/匿名）借用部署方那行时，部署方挑过的档位跟着借走：
-    # 那是他给"这份共享配置"挑的。空串 = 没挑过，None = 请求里不发这个键。
-    #
-    # **免费档不参与这段回落**：上面那段已经把档位定成"目录为那个模型声明的值"，
-    # 目录没声明就是 None（那四个无档位模型），此时必须**不发键**——发一个目录
-    # 没声明的档位实测 400。用户自己存的档位是给他自己的模型挑的，此刻不在用，
-    # 回落进来会得到一个"看起来有档位、实际一调就 400"的配置。
-    if reasoning_effort is None and model_source != SOURCE_FREE:
+    # 判据是 `api_key_source == SOURCE_PUBLIC`，不是"没有自己的密钥"：`saved`
+    # 的人按他自己的意思走（他的钱、他的模型、他的档位），一个字都不动。
+    # model/deep_model 的取法是"部署方那行 → 环境变量"，与 `_pick` 的回落顺序
+    # 同一份实现（own 传空串即是），来源相应报 `instance` / `env`——不再有
+    # `free` 这个来源。档位取部署方那行挑的（`instance.reasoning_effort`）；
+    # 档位没有环境变量那一档，没挑过就是 `None` = 请求里不发这个键。
+    if api_key_source == SOURCE_PUBLIC:
+        model, model_source = _pick("", instance.model, MODEL_ENV, normalize=_norm_text)
+        deep_model, deep_model_source = _pick(
+            "", instance.deep_model, DEEP_MODEL_ENV, normalize=_norm_text)
+        reasoning_effort = _norm_text(instance.reasoning_effort) or None
+    else:
+        # 自己（或部署方那行）挑过的思考档位。档位是**对生效的那个模型**发的，所以
+        # 它跟"这次用谁的配置"走，而不跟"模型名写在哪一行"走：面板的下拉是按生效
+        # 模型渲染的，用户挑了就期望它生效——哪怕模型名是环境变量给的。
+        #
+        # 没有自己行的人（游客/匿名）借用部署方那行时，部署方挑过的档位跟着借走：
+        # 那是他给"这份共享配置"挑的。空串 = 没挑过，None = 请求里不发这个键。
         reasoning_effort = _norm_text(stored.reasoning_effort) or None
         if reasoning_effort is None and model_source == SOURCE_INSTANCE:
             reasoning_effort = _norm_text(instance.reasoning_effort) or None
@@ -805,14 +723,15 @@ def deep_override() -> tuple[str, str]:
     → 部署方那行 → 环境变量）必须与其余三个字段同源，否则"面板里填了深度模型"
     会对工具内部那几次调用无效，而界面上 `done.model` 显示的是外层那一次——又是
     "看起来对了，只有产物是错的"。
-    """
-    from app.auth.identity import current_identity
 
-    owner = owner_of(current_identity())
-    stored = saved(owner)
-    instance = Ready() if owner == INSTANCE_OWNER else saved(INSTANCE_OWNER)
-    return _pick(
-        stored.deep_model, instance.deep_model, DEEP_MODEL_ENV, normalize=_norm_text)
+    实现是**直接转发 `resolve()`**而不是自己再回落一遍：`resolve()` 对借公共
+    配置的人（`api_key_source == SOURCE_PUBLIC`）把 `deep_model` 钉到部署方那份，
+    单独再写一遍回落就会漏掉这档——"深度模型"于是成为唯一一个跟着用户旧值走
+    的字段。`resolve()` 不回调本函数，没有环；`saved()` 有读缓存，多这一次
+    `resolve()` 付出的只是内存里的几个字典查询。
+    """
+    resolved = resolve()
+    return resolved.deep_model, resolved.deep_model_source
 
 
 def updated_at() -> str | None:
@@ -1161,7 +1080,6 @@ __all__ = [
     "Resolved",
     "SOURCE_ENV",
     "SOURCE_FALLBACK",
-    "SOURCE_FREE",
     "SOURCE_INSTANCE",
     "SOURCE_PUBLIC",
     "SOURCE_SAVED",
@@ -1174,7 +1092,6 @@ __all__ = [
     "clear",
     "deep_override",
     "ensure_schema",
-    "free_tier_endpoint",
     "host_of",
     "llm_mode",
     "mask_api_key",

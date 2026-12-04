@@ -93,7 +93,7 @@ function retryBlocker(input: FailureInput, pointless?: string): string | undefin
   // 「正在跑」排在「没发出过请求」前面：这两个条件同时成立时（上一轮的失败卡片
   // 还没被新一轮清掉），用户最需要知道的是"再等一下"，而不是"这一轮什么都没发"。
   if (input.running) return '正在跑，等这一轮结束。';
-  if (!input.canRetry) return '请先修正输入';
+  if (!input.canRetry) return '这一轮还没真正发出请求；改好上面的输入再点生成。';
   return undefined;
 }
 
@@ -110,7 +110,7 @@ function freeQuotaWhen(input: FailureInput): string {
     return '免费额度每天零点恢复，明天再来就行。';
   }
   const hours = seconds / 3600;
-  if (hours >= 1) return `免费额度 ${Math.round(hours)} 小时后重置`;
+  if (hours >= 1) return `免费额度约 ${Math.round(hours)} 小时后恢复，那之后再来就行。`;
   return '免费额度马上就会恢复，隔一分钟再来就行。';
 }
 
@@ -134,7 +134,10 @@ function explain(input: FailureInput): FailureGuide {
       // 只说环境变量会把有面板入口的用户指去找运维，而他要找的那个开关就在页面上。
       return {
         title: '模型还没配置好',
-        next: '模型未配置，请到「模型设置」确认配置正常',
+        next:
+          '不是网络或额度问题。打开页面右上角的「模型设置」，填好地址、密钥和模型名，'
+          + '保存后直接重试，不用重启。没有那个入口说明这个部署没开面板，'
+          + '让部署的人配 MINDMAP_LLM_BASE_URL / MINDMAP_LLM_API_KEY / MINDMAP_LLM_MODEL。',
         actions: [retryAction(retryBlocker(input, '配置没改之前，重试还是同一个结果。')), COPY_ACTION],
         retryable: false,
       };
@@ -152,10 +155,11 @@ function explain(input: FailureInput): FailureGuide {
       return {
         title: '今天的免费次数用完了',
         next:
-          `${freeQuotaWhen(input)}填自己的密钥可继续`,
+          `${freeQuotaWhen(input)}想现在继续，`
+          + '打开页面右上角的「模型设置」填自己的密钥——填了就不再受这个限制。',
         actions: [
           retryAction(
-            retryBlocker(input, '今日免费额度已用完'),
+            retryBlocker(input, '免费额度今天已经用完了，重试不会多出次数。'),
           ),
           COPY_ACTION,
         ],
@@ -168,7 +172,10 @@ function explain(input: FailureInput): FailureGuide {
       // 否则用户会以为是自己刚才哪个按钮点坏了。
       return {
         title: '这一页的身份过期了',
-        next: '身份失效，请刷新（内容会丢）',
+        next:
+          '刷新一下页面就好：刷新时会自动分配一个游客身份（每天有 3 次免费生成），'
+          + '想长期保存自己的图就注册一个账号。已经画在画布上的内容刷新后会丢，'
+          + '先点「保存」——不过保存同样需要身份，所以这里只能重来。',
         actions: [retryAction(retryBlocker(input, '刷新页面才能拿到新身份，重试还是会被拦。')), COPY_ACTION],
         retryable: false,
       };
@@ -177,42 +184,44 @@ function explain(input: FailureInput): FailureGuide {
     case 'too_many_failures':
       return {
         title: '连续出错太多次，先停下了',
-        next: '目标太复杂，请简化目标后重试',
+        next:
+          '同一个步骤反复失败。先看一眼材料是不是都解析好了，再把目标说小一点重试。',
         actions: [retryAction(retryBlocker(input)), COPY_ACTION],
         retryable: true,
       };
     case 'unexpected_finish':
       return {
         title: '回复被截断了',
-        next: '内容超限或被过滤',
+        next:
+          '不是网络断了，是长度上限或内容过滤。把目标说得更具体再试；老是出现就把下面的原话发给维护的人。',
         actions: [retryAction(retryBlocker(input)), COPY_ACTION],
         retryable: true,
       };
     case 'generation_failed':
       return {
         title: '模型这一轮出错了',
-        next: '遇限流或临时故障，稍后重试',
+        next: '多半是限流或临时故障，重试有意义；连着两次都这样，隔一会儿再试。',
         actions: [retryAction(retryBlocker(input)), COPY_ACTION],
         retryable: true,
       };
     case 'agent_failed':
       return {
         title: '服务端出错了',
-        next: '请重试，反复出现请联系网站管理员',
+        next: '不是你的操作问题。重试一次通常能过；反复出现就把下面的原话发给维护的人。',
         actions: [retryAction(retryBlocker(input)), COPY_ACTION],
         retryable: true,
       };
     case 'no_progress':
       return {
         title: '模型卡住了',
-        next: '目标过于复杂，请拆分成小目标再试',
+        next: '它连着很多步没有产出新内容。把目标拆成几件小事分别试，比一次说一大段更容易成功。',
         actions: [retryAction(retryBlocker(input)), COPY_ACTION],
         retryable: true,
       };
     case 'run_in_progress':
       return {
         title: '这一轮已经在跑了',
-        next: '已有生成任务在运行，请稍候',
+        next: '重复提交不会再开第二次。等它结束，或者到页面右侧读它的结果。',
         actions: [retryAction(retryBlocker(input, '等服务端那一轮结束再试。')), COPY_ACTION],
         retryable: false,
       };
@@ -226,7 +235,7 @@ function explain(input: FailureInput): FailureGuide {
     case NO_CONTENT:
       return {
         title: '模型这次没有产出导图',
-        next: '模型未返回任何导图，请修改主题措辞后重试',
+        next: '它回了一段话却没生成图。把主题写得更像"要一张什么结构的图"，或者直接重试一次。',
         actions: [retryAction(retryBlocker(input)), COPY_ACTION],
         retryable: true,
       };
@@ -234,7 +243,9 @@ function explain(input: FailureInput): FailureGuide {
     case STREAM_INTERRUPTED:
       return {
         title: '连接中断了',
-        next: '结果可能不完整',
+        next:
+          '结果可能不完整。已经长出来的部分如果没落到画布，重试一次；'
+          + '重新生成会再花掉同样多的模型额度。',
         actions: [retryAction(retryBlocker(input)), COPY_ACTION],
         retryable: true,
       };
@@ -273,7 +284,7 @@ function explainBudget(input: FailureInput): FailureGuide {
     : limit === 'max_model_calls' ? '模型调用次数' : '时间';
   return {
     title: `${what}不够用`,
-    next: `触及${what}上限，请缩小目标`,
+    next: `这一次的${what}上限之内没能把图长完。把目标写小一点（比如一次只做一两个分支）再重试。`,
     actions,
     retryable: true,
   };

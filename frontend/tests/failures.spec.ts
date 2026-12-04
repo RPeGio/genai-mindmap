@@ -26,9 +26,11 @@ describe('失败分类', () => {
     expect(guide.title).toContain('模型还没配置好');
     // 首选路径必须是面板：这个功能本身就是为了"不用登服务器改环境变量再重启"。
     // 只说环境变量会把有面板入口的用户指去找运维。
-    expect(guide.next).toContain('「模型设置」');
-    // 面板是唯一出路：环境变量名不再出现在给用户的话里（那是给运维看的）。
-    expect(guide.next).not.toContain('MINDMAP_LLM_');
+    expect(guide.next).toContain('模型设置');
+    // 面板没开时环境变量仍是兜底，三个名字要留着（那是他唯一能给运维的话）。
+    expect(guide.next).toContain('MINDMAP_LLM_BASE_URL');
+    expect(guide.next).toContain('MINDMAP_LLM_API_KEY');
+    expect(guide.next).toContain('MINDMAP_LLM_MODEL');
     const retry = guide.actions.find(item => item.kind === 'retry');
     expect(retry?.disabledReason).toBeTruthy();
   });
@@ -72,7 +74,7 @@ describe('失败分类', () => {
     const guide = guideForFailure({ code: '', message: '请在画布右上角的输入框里写下主题', canRetry: false });
 
     const retry = guide.actions.find(item => item.kind === 'retry');
-    expect(retry?.disabledReason).toContain('请先修正输入');
+    expect(retry?.disabledReason).toContain('还没真正发出请求');
   });
 
   it('正在跑的时候重试也点不动', () => {
@@ -129,7 +131,7 @@ describe('失败分类', () => {
     expect(guide.title).not.toContain('还没配置');
     // 两条路都要给：等明天是零成本的，填密钥是当场能解决的。
     expect(guide.next).toContain('零点');
-    expect(guide.next).toContain('填自己的密钥');
+    expect(guide.next).toContain('模型设置');
     expect(guide.next).toContain('密钥');
     const retry = guide.actions.find(item => item.kind === 'retry');
     expect(retry?.disabledReason).toContain('用完');
@@ -149,7 +151,7 @@ describe('失败分类', () => {
     expect(withHeader.next).toContain('19 小时');
     expect(withHeader.next).not.toContain('零点');
     // 两条路仍然都在：等恢复是零成本的，填密钥是当场能做的。
-    expect(withHeader.next).toContain('填自己的密钥');
+    expect(withHeader.next).toContain('模型设置');
 
     // 公共配额那一档不带这个头，退回"每天零点"。
     const without = guideForFailure({
@@ -182,9 +184,8 @@ describe('失败分类', () => {
     // 先给动作：刷新会领到新身份。
     expect(guide.next).toContain('刷新');
     // 再说额度那条路，否则用户不知道"刷新之后还能不能免费用"。
-    // 额度那条路已经不在话术里：现在只说刷新，不承诺刷新后还能免费用。
-    expect(guide.next).not.toContain('游客');
-    expect(guide.next).not.toContain('注册');
+    expect(guide.next).toContain('游客');
+    expect(guide.next).toContain('注册');
     const retry = guide.actions.find(item => item.kind === 'retry');
     expect(retry?.disabledReason).toContain('刷新');
   });

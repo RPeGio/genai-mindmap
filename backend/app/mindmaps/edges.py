@@ -127,19 +127,24 @@ def edge_diagnostics(
         dangling = [edge for edge in edges
                     if edge.source not in node_ids or edge.target not in node_ids]
         if dangling:
+            names = "、".join(edge.id for edge in dangling[:5])
+            more = f" 等 {len(dangling)} 条" if len(dangling) > 5 else ""
             diagnostics.append(Diagnostic(
                 level=DiagnosticLevel.warn, code=EDGE_DANGLING,
-                message=f"{len(dangling)} 条连线指向了不存在的节点",
+                message=(f"{len(dangling)} 条附加边指向不存在的节点（{names}{more}），"
+                         "这些边不会被画出来"),
             ))
     if len(edges) > MAX_EDGES:
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.warn, code=EDGE_LIMIT,
-            message="连线太多，画布会很挤",
+            message=(f"附加边有 {len(edges)} 条，超过建议上限 {MAX_EDGES} 条；"
+                     "画布上已经很难读清，多出来的连线建议合并成节点"),
         ))
     if has_long_cycle(edges):
         diagnostics.append(Diagnostic(
             level=DiagnosticLevel.warn, code=EDGE_CYCLE_TOO_LONG,
-            message="有一个圈绕得太远",
+            message=(f"存在一个超过 {MAX_EDGE_CYCLE_NODES} 个节点的环：回退路径绕得太远，"
+                     "画布上会绕成一团，看不出从哪里回到哪里"),
         ))
     return diagnostics
 

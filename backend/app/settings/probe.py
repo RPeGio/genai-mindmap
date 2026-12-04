@@ -4,16 +4,16 @@
 生成侧都是同一种——"模型服务出错了"，而那要等到一次几十秒的生成跑完、烧掉一次
 调用才看得到，且看不出错在哪一层。这里用 `max_tokens=1` 发一次请求，把三层各自
 的判据分开：连不上 = 地址；401/403 = 密钥；404 = 地址路径或模型名；其余按状态码
-带一句原话。
+说一句。**上游响应体一个字都不回传给界面**，所以这里也没有"截一段正文"那套机制。
 
 **它不写库、不改任何状态**：面板上的流程是"填 → 测 → 存"，测试用面板里**当前
 输入框**的值（`router` 那层把空字段填成已生效值），所以"我还没存但想先验一下"
 是走得通的。
 
 **密钥不进日志、不进错误文案**：上游的 401 正文常常带一段 key（OpenAI 系列会写
-`Incorrect API key provided: sk-abc***`）。`_redact()` 把出现的明文 key 换成打码值，
-再把正文截到 200 字——既留下能查的信息，又不把密钥写进响应体（界面会显示它，
-用户一截图就出去了）。
+`Incorrect API key provided: sk-abc***`）。所以错误文案**只按状态码分类**，不转述
+上游原话——原话里带什么由上游决定，我们无法保证它不含密钥；唯一能保证的方式是
+压根不把响应体放进响应（界面会显示 `message`，用户一截图就出去了）。
 
 **思考档位的枚举不从这里来**（2026-11-28 二次修订）：曾有一版"两步探测"——第一步
 带一个校验器不认的档位哨兵，从拒绝文案里把合法档位枚举拿回来。实测它只对
@@ -40,10 +40,6 @@ TIMEOUT_SECONDS = 15.0
 #: `max_tokens=1`：只要能拿到一个 200 就证明三层都对。多花一个 token 没有任何
 #: 额外信息，而推理模型的 thinking 段也会被这个上限压住。
 PROBE_MAX_TOKENS = 1
-
-#: 错误正文最多回多少字。够看清"model not found"这类原话，又不至于把一页 HTML
-#: 错误页塞进界面。
-_SNIPPET_CHARS = 200
 
 
 @dataclass(frozen=True)
@@ -158,40 +154,13 @@ def _refuse(base_url: str) -> str | None:
     return None
 
 
-def _redact(text: str, key: str) -> str:
-    """把正文里出现的明文密钥换成打码值，并截断。
+def _message_for_status(status: int) -> str:
+    """状态码 → 一句能指导下一步的话。
 
-    替换的是**整串**而不是"看起来像 key 的部分"：只有我们自己知道这次用的是哪
-    把密钥，靠模式匹配（`sk-…`）会漏掉自建端点的口令。空 key 时不做替换（替换空
-    串会在每个字符之间插入打码值）。
+    签名里**不要再加回 `snippet`**：那个参数已经不参与任何一条分支，留着它会让下一个
+    人以为"正文还会显示"，于是把 `_redact` / `_body_snippet` 一并复活——而那条路正是
+    "上游原话可能带着密钥进响应体"的来源。
     """
-    snippet = (text or "").strip()
-    if key and snippet:
-        snippet = snippet.replace(key, "…")
-    if len(snippet) > _SNIPPET_CHARS:
-        snippet = snippet[:_SNIPPET_CHARS] + "…"
-    return snippet
-
-
-def _body_snippet(response: httpx.Response) -> str:
-    try:
-        payload = response.json()
-    except (ValueError, json.JSONDecodeError):
-        return (getattr(response, "text", "") or "").strip()
-    # OpenAI 兼容的错误体是 `{"error": {"message": "..."}}`；有的端点直接给
-    # `{"message": "..."}`。两种都取，取不到就把整段 JSON 字面量截断显示。
-    if isinstance(payload, dict):
-        error = payload.get("error")
-        if isinstance(error, dict) and isinstance(error.get("message"), str):
-            return error["message"]
-        if isinstance(payload.get("message"), str):
-            return payload["message"]
-        return json.dumps(payload, ensure_ascii=False)
-    return json.dumps(payload, ensure_ascii=False)
-
-
-def _message_for_status(status: int, snippet: str) -> str:
-    """状态码 → 一句能指导下一步的话。上游响应体原文不再附在后面。"""
     if status in (401, 403):
         return "密钥不对或无权限"
     if status == 404:
@@ -253,9 +222,8 @@ async def probe(base_url: str, api_key: str, model: str) -> ProbeResult:
 
     latency = int((time.monotonic() - started) * 1000)
     if response.status_code != 200:
-        snippet = _redact(_body_snippet(response), api_key)
         return ProbeResult(ok=False, model=model, status=response.status_code,
-                           message=_message_for_status(response.status_code, snippet),
+                           message=_message_for_status(response.status_code),
                            latency_ms=latency)
 
     # 200 就够了吗？不够——有的兼容端点在模型名不认识时会回 200 + 空 choices。

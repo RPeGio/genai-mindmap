@@ -12,11 +12,6 @@
 同一个错误类型、同样的 2MB 响应上限）。刻意复用它的 `_config_full()` 而不是
 自己再读一遍环境变量：两处各写一份，迟早会出现「生成接口能连、agent 连不上」
 这种排查半天的分歧。
-
-**免费档的候选序列也在这里**：`resolve()` 把模型名换成 `:free` 那个之后，
-这一层要负责"上游偶发 429 就换下一个免费模型再试一次"。放在这个文件而不是
-`service.py` 的循环里，因为那里一次只认一个模型名——它拿到的是已经解析好的
-`Completion`，不知道自己被换过。
 """
 from __future__ import annotations
 
@@ -28,20 +23,20 @@ from typing import Any
 import httpx
 
 from app.agent.contracts import Completion, RunBudget, ToolCall
-from app.generation import free_models as _free_models
 from app.generation.service import (
     CONTEXT_TOKEN_LIMIT,
-    FREE_MAX_OUTPUT_TOKENS,
-    FREE_MIN_OUTPUT_TOKENS,
     UNAVAILABLE_STATUSES,
     GenerationError,
-    # 完整配置（含免费档那两样：`reasoning_effort` 与"这次走的是免费模型"）。
+    # 完整配置（含 `reasoning_effort` 与额度判定要用的 `api_key_source`）。
     # 三元组版本给其余调用方，这里要的是完整的那份——理由见 `_config_full()`。
     _config_full,
     # 「这个模型暂时不可用」的异常类型同源，见下面 `_UNAVAILABLE_STATUSES` 的注释。
     _ModelUnavailable,
     # 按"响应正文里有没有 FreeUsageLimitError"判定每日额度用完，见它的 docstring。
+    # 只在借公共免费密钥的调用上生效（`mark_quota_watch` / `quota_watch_enabled`）。
     _quota_exhausted_error,
+    mark_quota_watch,
+    quota_watch_enabled,
     # 模型名的判定与「深度思考」那三档优先级只有一份实现，在 generation 那边：
     # 工具内部的 `chat_async` 也要用同一套名字（两条出口同一个开关）。这里只是
     # 复用，不重新定义——两处各写一份的结果已经出现过一次：勾上深度思考只换了
@@ -136,10 +131,6 @@ class OpenAICompatibleProvider:
         # 一个是"我要的"，一个是"它给的"，实测这两个不一样（请求 `deepseek-chat`、
         # 服务 `deepseek-flash`）。把它们合成一个，界面上就再也看不出路由发生。
         self.served_model: str | None = None
-        # 这一次运行里已经被上游拒过的免费模型。放在实例上而不是模块级：
-        # "哪个模型坏了"是这一次运行的事实，模块级会让并发请求互相污染
-        # （A 撞上 429，B 就永远拿不到那个模型）。
-        self._tried: set[str] = set()
 
     async def complete_tools(
         self,
@@ -150,64 +141,35 @@ class OpenAICompatibleProvider:
     ) -> Completion:
         resolved = _config_full()
         base, key = resolved.base_url, resolved.api_key
-        # 判"这次走的是不收费的模型"用 `resolved.free_tier`（`model_source ==
-        # SOURCE_FREE`）。**别用 `reasoning_effort is not None`**：免费档的思考档位
-        # 现在是每模型各自的（OpenCode 目录 `capabilities.reasoning`），目录里没给
-        # 档位的免费模型它就是 None——那是合法值，不是"没走免费档"。
-        free_tier = resolved.free_tier
-        if free_tier:
-            # 免费档把模型名钉死在免费那个上，**不走 `_model_for`**：那一档可能
-            # 换成深度模型（显式配置或 `DEEP_MODEL_FALLBACK`），而深度模型不在免费
-            # 名单里——照它发出去就是用部署方的钱生成，与"免费额度"这个承诺相反。
-            # 首发那个的档位已在 `Resolved.reasoning_effort`（`resolve()` 从同一条
-            # 记录取的）；候选序列里的后续模型**各自的档位**从记录现取。
-            plan: list[tuple[str, str | None]] = [
-                (resolved.model, resolved.reasoning_effort)]
-            # 同一次运行内的候选序列：上游偶发 429（实测同一时刻连发三次也可能
-            # 全 200），换一个免费模型往往就通了。已经在这轮里失败过的不再重试。
-            plan += [(record.id, record.effort) for record in _free_models.candidates(
-                base, tried=self._tried | {resolved.model})]
-        else:
-            # 付费档也带上档位：设置面板里那个「思考强度」是**用户对这一次的明确表态**，
-            # 只在免费档生效等于把它变成了"只有一种部署形态下有用"的旋钮——用户把档位
-            # 从 `low` 调到 `high`、按钮亮着，请求里却一个字都没变。
-            #
-            # 空档位仍是 `None`：那表示没人在面板里挑过，走服务商默认。所以"没挑过"的
-            # 部署发出去的请求体与加这行之前逐字节一致（`_attempt` 里 `if reasoning_effort`
-            # 才加那个键）。
-            plan = [(_model_for(base, resolved.model, self.deep_thinking),
-                     resolved.reasoning_effort)]
+        # 额度判定挂在"这次用的是不是公共免费密钥"上（见 `mark_quota_watch`）。
+        mark_quota_watch(resolved)
+        # 档位跟着走：设置面板里那个「思考强度」是**用户（或部署方，借公共配置时）
+        # 对这一次的明确表态**。空档位仍是 `None`：那表示没人在面板里挑过，走服务商
+        # 默认——所以"没挑过"的部署发出去的请求体与加这行之前逐字节一致
+        # （`_attempt` 里 `if reasoning_effort` 才加那个键）。
+        model = _model_for(base, resolved.model, self.deep_thinking)
+        effort = resolved.reasoning_effort
 
         # 输入侧的物理边界。放在发请求之前、且只算一次：它只与消息和工具定义有关，
-        # 与用哪个模型无关，换模型重试不必重算。
+        # 与用哪个模型无关。
         used = _estimate_request_tokens(messages, tools)
         if used > CONTEXT_TOKEN_LIMIT:
             raise context_overflow_error(
                 chars=sum(len(str(message.get("content") or "")) for message in messages),
                 tokens=used, limit=CONTEXT_TOKEN_LIMIT, label="本轮对话上下文")
 
-        failure: Exception | None = None
-        for model, effort in plan:
-            try:
-                completion = await self._attempt(
-                    base=base, key=key, model=model, messages=messages, tools=tools,
-                    budget=budget, reasoning_effort=effort, free_tier=free_tier,
-                )
-            except _ModelUnavailable as exc:
-                # 只有"这个模型此刻不可用"才轮到下一个候选。连不上、超时、响应
-                # 不合法这些换模型也一样，继续试只是把同一个失败重复几遍。
-                self._tried.add(model)
-                logger.warning("模型 %s 暂时不可用，换下一个候选：%s", model, exc)
-                failure = exc
-                continue
-            # 响应里的 `model` 记在实例上，与 `model_name` 并存：`_loop` 收尾时都要。
-            self.served_model = completion.served_model
-            return completion
-        # 候选全试完还是不行：抛最后一个真实原因，不要包装成"没有候选"
-        # （用户看到的文案该说清是 429 还是连不上）。
-        if failure is not None:
-            raise GenerationError(str(failure)) from failure
-        raise GenerationError("当前没有可用的免费模型")
+        try:
+            completion = await self._attempt(
+                base=base, key=key, model=model, messages=messages, tools=tools,
+                budget=budget, reasoning_effort=effort,
+            )
+        except _ModelUnavailable as exc:
+            # 只有一个模型名、没有第二个候选可换：把它变回一条普通失败，
+            # 用户看到的文案该说清是 429 还是连不上。
+            raise GenerationError(str(exc)) from exc
+        # 响应里的 `model` 记在实例上，与 `model_name` 并存：`_loop` 收尾时都要。
+        self.served_model = completion.served_model
+        return completion
 
     async def _attempt(
         self,
@@ -219,7 +181,6 @@ class OpenAICompatibleProvider:
         tools: list[dict[str, Any]],
         budget: RunBudget,
         reasoning_effort: str | None,
-        free_tier: bool,
     ) -> Completion:
         """发一次请求。只有"上游明确说这个模型此刻不可用"才抛 `_ModelUnavailable`。
 
@@ -236,18 +197,6 @@ class OpenAICompatibleProvider:
         """
         self.model_name = model
         requested = budget.max_output_tokens
-        if free_tier:
-            # 免费档的实测代价：`max_tokens=1400` 时两个免费模型都会把 1400 全花在
-            # thinking 上，正文一个字没写就 `finish_reason=length`。所以给它一个
-            # 下限；**也要给上限**，理由见 `FREE_MAX_OUTPUT_TOKENS`——只抬下限时
-            # 调用方要的 65536 会原样发出去，免费模型按额度大小决定思考多久，
-            # 一轮就能吃掉几百秒。`max_tokens_cap()` 仍是最终上限。
-            #
-            # 夹不夹看的是 free_tier，**不是有没有 effort**：目录里没给档位的免费
-            # 模型（effort=None，请求里没有那个键）同样会把 token 烧在思考上——
-            # 夹住的是"给思考的预算"，键只是"告诉它按哪档想"。
-            requested = max(requested, FREE_MIN_OUTPUT_TOKENS)
-            requested = min(requested, FREE_MAX_OUTPUT_TOKENS)
         body: dict[str, Any] = {
             "model": model,
             "messages": messages,
@@ -255,9 +204,7 @@ class OpenAICompatibleProvider:
             "max_tokens": min(requested, max_tokens_cap()),
         }
         if reasoning_effort:
-            # 只在这个模型有自己的档位时加这个键（档位跟着模型走，见
-            # `free_models.FreeModel.effort`）；自配端点收不到一个它可能不认识的
-            # 参数。
+            # 只在有人挑过档位时加这个键；自配端点收不到一个它可能不认识的参数。
             body["reasoning_effort"] = reasoning_effort
         # 没有工具时不要挂空的 tools 数组：部分兼容端点会因此返回 400。
         if tools:
@@ -297,12 +244,13 @@ async def _read_whole(
         if response.status_code in _UNAVAILABLE_STATUSES:
             # **先把错误体读进来，再判"是不是免费额度用完"**：流式响应在读之前
             # `.text` 会抛 `ResponseNotRead`（`_quota_exhausted_error` 会把它吞成
-            # "没有正文"，判据就永远落空）。OpenCode 免费档用完回的就是 429，
-            # 先按"不可用"换候选会把同一个账号级的桶再撞十来次。
+            # "没有正文"，判据就永远落空）。公共免费密钥用完回的就是 429，
+            # 先按"不可用"处理会丢掉"到明天几点恢复"这个界面要用的事实。
             await response.aread()
-            exhausted = _quota_exhausted_error(response)
-            if exhausted is not None:
-                raise exhausted
+            if quota_watch_enabled():
+                exhausted = _quota_exhausted_error(response)
+                if exhausted is not None:
+                    raise exhausted
             raise _ModelUnavailable(f"模型服务返回 HTTP {response.status_code}")
         response.raise_for_status()
         buffer = bytearray()
@@ -355,9 +303,10 @@ async def _read_stream(
             # **先把错误体读进来，再判"是不是免费额度用完"**（`_read_whole` 同一
             # 处置，理由见那里——流式响应在读之前 `.text` 会抛 `ResponseNotRead`）。
             await response.aread()
-            exhausted = _quota_exhausted_error(response)
-            if exhausted is not None:
-                raise exhausted
+            if quota_watch_enabled():
+                exhausted = _quota_exhausted_error(response)
+                if exhausted is not None:
+                    raise exhausted
             raise _ModelUnavailable(f"模型服务返回 HTTP {response.status_code}")
         response.raise_for_status()
         size = 0

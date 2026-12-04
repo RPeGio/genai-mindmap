@@ -58,6 +58,10 @@ export const SETTING_SOURCE_INSTANCE = 'instance';
  *
  * 界面上必须说出来：免费档是慢的（实测约 24.6 tok/s），而且受每日次数限制。用户
  * 看到模型名变成一个不认识的 id 时，得能分辨这是"部署方开了免费档"还是"我配错了"。
+ *
+ * **2026-12 起 `'free'` 来源已废除**：后端不再做"免费模型发现/替换"，`model_source`
+ * 不会再出现这一档。常量与 `settingSourceLabel` 里的标签只为旧响应兜底保留；**别再
+ * 拿它判免费模式**——判据是 `api_key_source === 'public'`（见下）。
  */
 export const SETTING_SOURCE_FREE = 'free';
 /**
@@ -66,6 +70,10 @@ export const SETTING_SOURCE_FREE = 'free';
  * 与 `instance`/`env` 必须分开，理由只有一个：这是唯一一档**有次数上限**的来源。
  * 用户看到"本站共享配置"会以为可以随便用，看到这一档才该知道"每天几次，用完就没了"。
  * 合并来源会让"这次要不要扣次数"在界面上无从解释。
+ *
+ * 前端"免费模式"的**唯一判据**就是 `api_key_source === 'public'`（ChatDock 的深度
+ * 思考开关与设置面板的免费档展示都按它走）；`'free'` 那一档已废除，别再判
+ * `model_source`。借用者的模型名与思考强度由本站共享配置钉死，写回不生效。
  */
 export const SETTING_SOURCE_PUBLIC = 'public';
 
