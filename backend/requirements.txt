@@ -4,6 +4,12 @@ docling>=2.145,<3
 #   tests/test_openapi_snapshot.py 的逐字节比对会红（run #348）。
 #   要升过 0.166 就必须同时重导快照：scripts/export_openapi.py + 前端 schema.d.ts。
 fastapi>=0.115,<0.166
+# ★ 上限钉在 1.46：fastapi 0.165.1 的 telemetry 调已弃用的 `opentelemetry._logs.get_logger`
+#   多参数签名，而 opentelemetry-api 1.46.0 把这个兼容层收窄成单参数（弃用警告见 CI 日志），
+#   于是任何走 TestClient 的请求都在 fastapi/telemetry/_asgi.py:332 抛 TypeError——CI 的
+#   Test 步骤因此挂了四百多条（run 47392367691）。1.45.3 实测正常。要升过 1.46 得先确认
+#   fastapi 已经改走 `opentelemetry.logs` 新入口。
+opentelemetry-api>=1.44,<1.46
 httpx>=0.27,<1
 pydantic>=2,<3
 pymupdf>=1.24,<2
