@@ -129,6 +129,7 @@
 | reference | `docs/GRAPH-SCALE.md` | 图该多大：节点数要不要随材料量伸缩 | — |
 | reference | `docs/GRAPH-TWO-PASS.md` | 图谱两段式：用知识图谱定节点，而不是章节骨架 | — |
 | reference | `docs/GRAPH-ZERO-VERDICT.md` | 「图检索零收益」的复现与真相 | — |
+| reference | `docs/HANDOFF-2026-12-04-FREE-QUOTA-AND-DEEPSEEK.md` | 交接文档：免费额度开关（②）+ DeepSeek 免费档切换（④）+ 思考强度兜底（③） | — |
 | reference | `docs/HANDOFF.md` | 交接文档（需要对方知悉或确认的决策） | — |
 | reference | `docs/IMPORT.md` | 导入：把别人的导图变成我们的三种图型之一 | — |
 | entry | `docs/INDEX.md` | 文档索引：人读前两节，机器读第三节 | — |
