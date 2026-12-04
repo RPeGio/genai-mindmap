@@ -3899,6 +3899,13 @@ INVENTORY_RULES = (
     # openalex 摘要时模型给的正是"2 份 → 2 支"，而它这 424 字里真有五六件事。
     "**材料的份数不是分支数**：行数只说编目，不说该切几块——两篇摘要里也可能讲着"
     "五六件互不相同的事，不要按行数把分支数对齐。"
+    # 第三句：材料是**证据**，不是**题目**。前两句管的是"别按篇目数切"，这一句管
+    # 的是"别按材料的内容方向切"——线上那几次跑题的形态正是后一种：主题是「蒲公英
+    # 的种子如何传播」，而材料是冬奥会开幕式 / 思想政治教育话语传播，树照着材料长，
+    # 于是根节点对、下面全跑。**它必须跟在清单之后**（与上面两条同一位置约束）：
+    # 先说"有几份"，再说"这几份怎么算"，最后说"它们只算证据"。
+    "**材料是证据，不是题目**：这张图要回答的是「主题」那一行里那件事；"
+    "材料只用来支撑这些分支，不按材料的篇目数分。"
 )
 
 
@@ -6682,17 +6689,27 @@ def _external_query(topic: str, short_sources: Sequence[Source]) -> str:
     粘进上传框），拼起来会得到 `rust 学习路线 rust 学习路线`——`QUERY_MAX_CHARS=50`
     还不知道会砍掉哪一半。
 
-    超长由抓取层自己截断（`external.QUERY_MAX_CHARS`），这里不重复一套长度规则。
+    **拼完之后还要过一层"问题 → 检索词"**（`external.plan_terms`）：主题是**用户
+    问的那句话**，而这一层要的是**给关键词库看的词**。这两者是同一个字符串只在
+    "用户本来就输入了一个词条"时成立——线上那轮 `蒲公英的种子是如何传播的` 就是
+    整句发给维基的 `list=search`，于是"传播""如何""的"一起决定了结果集。剥词是
+    纯规则、零模型调用，并且**剥不动就逐字节退回原句**（那三条闸在
+    `external.plan_terms` 的 docstring 里），所以这里不需要第二个开关。
+
+    超长由抓取层自己截断（`external.QUERY_MAX_CHARS`），这里不重复一套长度规则
+    ——但剥词先于截断（同样在 `plan_terms` 里），否则整句 80 字时被截掉的正好是
+    骨架之后的主题词。
     """
     base = (topic or "").strip()
     hint = " ".join((source.text or "").strip() for source in short_sources).strip()
     if not hint:
-        return base
+        return external_knowledge.plan_terms(base)
     if hint in base:
-        return base
+        return external_knowledge.plan_terms(base)
     if base and base in hint:
-        return hint
-    return f"{base} {hint}".strip()
+        return external_knowledge.plan_terms(hint)
+    return external_knowledge.plan_terms(f"{base} {hint}".strip())
+
 
 
 def _external_source_names(sources: Sequence[Source]) -> str:

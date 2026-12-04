@@ -345,6 +345,25 @@ TEXT_MAX_CHARS = 8000
 # `all:` 是一条检索式，两者在 50 字以上都只会返回噪声或空。
 QUERY_MAX_CHARS = 50
 
+# `plan_terms` 的两道闸。**没有"剥完至少要保留原句百分之几"这一道**——试过，
+# 数据把它否掉了：`光合作用是如何把阳光变成植物的食物的`（19 字）正解是
+# `光合作用`（4 字，留存率 0.21），而剥残的那类（`为什么会这样呢` → `会这样`）
+# 留存率 0.50。两个方向正好相反，任何阈值都只能二选一。原因在判据本身：覆盖率
+# 量的是"删了多少"，而删得多**恰恰可能是对的**（长问句的展开从句本来就该整段
+# 丢掉）。真正要判的是"留下的是不是这句话的焦点"，见 `_cut_tail_clause`。
+#
+# 所以闸改成两条与"多少"无关的：
+#
+#   1. **剩内容字**（`QUERY_CORE_MIN_CHARS`）：剥空了不算；
+#   2. **残片闸**（`QUERY_RESIDUE_MIN_CHARS`）：句首是疑问/请求标记时，剥完必须
+#      剩一个完整短语。`如何学习英语` → `学习英语`（4 字，过）、`为什么会这样呢`
+#      → `会这样`（3 字，退回原句）、`请告诉我碳中和是什么意思` → `碳中和`（3 字，
+#      退回）。这一条与 `query_plan._guard_corrected` 的 `QUESTION_FOCUS` 是同
+#      一族判据（问的是"问题还在不在"，不是"改了多少字"），只是方向相反：那边
+#      防改写把问题退化成主题词，这里防剥词把问题剥成主语残片。
+QUERY_CORE_MIN_CHARS = 2
+QUERY_RESIDUE_MIN_CHARS = 4
+
 WIKIPEDIA_API = "https://zh.wikipedia.org/w/api.php"
 ARXIV_API = "http://export.arxiv.org/api/query"
 OPENALEX_API = "https://api.openalex.org/works"
@@ -1791,6 +1810,45 @@ DEDUPE_THRESHOLD = 0.60
 DIVERSITY_LAMBDA = 0.25
 
 
+# 一致性闸（`_trim_to_evidence`）：**一批材料彼此是不是同一个"证据强度档"**。
+#
+# 这道闸的第一版是任务书里那种写法——拿每条的「标题 + 前 200 字」两两算 Jaccard，
+# 找最大的那一簇。实测把它否掉了：**好材料自己也达不到 0.6 覆盖**。剥词之后
+# `蒲公英 种子 传播` 那批 8 条全是同题材（种子传播 / 蒲公英的种子教案 / 种子的
+# 传播之路 / 種子 / 果实 / 花），而它们两两的 token Jaccard 最高只有 0.11、最大簇
+# 覆盖 0.38——"讲同一件事的几篇"在词面上本来就长得不像（这正是 `DEDUPE_THRESHOLD`
+# 那段注释里"同主题不同文的最高一对在 0.40 以下"的同一批事实）。用 0.6 去卡它，
+# 每批好材料都会被砍到只剩一两份。
+#
+# 能分辨的是**分数断层**。三组真实读数（`limit=8`，`score_hit` 降序）：
+#
+#   线上原句 `蒲公英的种子是如何传播的`：0.050 0.044 0.040 0.040 0.020 0.020
+#                                        0.015 0.020   ← 整批低水位，没有一条说得上话
+#   线上原句 `光合作用是如何把…食物`   ：0.073 0.058 0.029 0.029 0.026 0.015 …
+#   剥词后 `蒲公英 种子 传播`          ：0.787 0.729 0.685 0.671 0.438 0.438 0.438 0.335
+#   剥词后 `光合作用`                  ：0.875 0.787 0.744 0.715 0.700 0.700 0.700 0.685
+#   剥词后 `生成式 AI 产品里 落地场景` ：0.671 0.642 0.102 0.044 0.049 0.024 …
+#
+# 两个方向都读得出来：跨领域噪声的分数**整批塌在 0.05 以下**（它们与 query 只有
+# "传播""植物"这种词的巧合），而真证据起步就是 0.3 以上。所以判据是两条：
+#
+#   1. **水位**（`CONSISTENCY_MIN_SCORE`）：整批最高分都不到 0.10 时，这批里没有
+#      一条能当依据——只留前 `CONSISTENCY_MIN_KEEP` 条（宁少不滥），一份不给会让
+#      "这次没搜到材料"与"搜到但全跑题"混成同一句话；
+#   2. **断层**（`CONSISTENCY_RELATIVE`）：低于本批最高分一半的尾巴是"陪跑的"，
+#      砍掉。它挡的是 `生成式 AI` 那一批：前 3 条是"生成式 AI + 场景"的论文，
+#      后 5 条是泛 AI 维基（中国人工智能产业 / Google DeepMind / 人工智能安全），
+#      19 棵树里最容易出事的就是这种"两条真料带五条泛料"的批。
+#
+# 与 MMR（`DIVERSITY_LAMBDA`）**不冲突**：MMR 保的是"同一档证据里的不同侧面"，
+# 这道闸管的是"哪一档才算证据"。所以它必须在 MMR 之前、在 `_dedupe` 之后，并且
+# **候选不足 `CONSISTENCY_MIN_KEEP` 条时整段不动**——三条材料的池子里没有"断层"
+# 这回事，硬判会把 `碳中和` 那类同分多样性批砍成一条。
+CONSISTENCY_MIN_SCORE = 0.10
+CONSISTENCY_RELATIVE = 0.5
+CONSISTENCY_MIN_KEEP = 3
+
+
 def _occurrences(query: str, text: str) -> int:
     """query 的词面在一段文字里出现的**次数**。
 
@@ -1918,6 +1976,42 @@ def _dedupe(
     return kept, dropped
 
 
+def _trim_to_evidence(
+    query: str, hits: Sequence[ExternalHit],
+) -> tuple[list[ExternalHit], dict[str, Any]]:
+    """把一批候选裁到"同一档证据"上（判据与三组读数见 `CONSISTENCY_MIN_SCORE`）。
+
+    输入必须**已按分数降序**（`_select_hits` 里就是），所以留下的永远是前缀：
+    断层的定义是"后面那些的分数只有最高分的一半以下"，而降序排列让它在序列上
+    就是一刀切下去，不需要真去做聚类。
+
+    返回 `(留下的, 诊断)`。诊断进 debug 日志与测量脚本——"这次丢了几份"必须是
+    一个**能被报出来的数**，否则这道闸是"静默地少给了材料"。
+    """
+    total = len(hits)
+    diagnostics: dict[str, Any] = {"candidates": total, "kept": total, "dropped": 0,
+                                   "gate": "too-few", "best": 0.0}
+    if total <= CONSISTENCY_MIN_KEEP:
+        return list(hits), diagnostics
+    best = score_hit(query, hits[0])
+    diagnostics["best"] = best
+    if best < CONSISTENCY_MIN_SCORE:
+        # 水位闸：整批都没有像样证据。留前三条而不是留零条——"材料全跑题"对上游
+        # 是一个比"没有材料"更真的事实（`_intake` 会因此仍走"有材料"那条路，
+        # 引用仍能落到具体段落上，只是模型看到的是三条最不离题的）。
+        cut = CONSISTENCY_MIN_KEEP
+        diagnostics["gate"] = "low-water"
+    else:
+        floor = best * CONSISTENCY_RELATIVE
+        above = sum(1 for hit in hits if score_hit(query, hit) >= floor)
+        cut = max(CONSISTENCY_MIN_KEEP, above)
+        diagnostics["gate"] = "cliff" if cut < total else "same-band"
+    cut = min(cut, total)
+    diagnostics["kept"] = cut
+    diagnostics["dropped"] = total - cut
+    return list(hits[:cut]), diagnostics
+
+
 def _select_hits(
     query: str, hits: Sequence[ExternalHit], limit: int, *,
     threshold: float = DEDUPE_THRESHOLD, diversity: float = DIVERSITY_LAMBDA,
@@ -1947,6 +2041,15 @@ def _select_hits(
     unique, dropped = _dedupe(scored, threshold=threshold)
     if dropped:
         logger.debug("外部检索：内容去重并掉 %d 条（阈值 %.2f）", dropped, threshold)
+    # 一致性闸（`_trim_to_evidence`）在去重之后、MMR 之前：去重管"同一条资料回来
+    # 两次"，一致性管"这几条是不是同一档证据"，MMR 管"同一档里的不同侧面"。次序
+    # 反过来会让 MMR 先把噪声抬进候选（它还占着多样性折扣），再被一致性砍掉。
+    unique, consistency = _trim_to_evidence(query, unique)
+    if consistency["dropped"]:
+        logger.debug(
+            "外部检索：一致性闸（%s）候选 %d 条，最高分 %.2f，留 %d 条，丢 %d 条",
+            consistency["gate"], consistency["candidates"], consistency["best"],
+            consistency["kept"], consistency["dropped"])
     picked: list[ExternalHit] = []
     pool = list(unique)
     while pool and len(picked) < limit:
@@ -2165,6 +2268,214 @@ def _phrase_terms(text: str) -> frozenset[str]:
             continue
         phrases.add(core[:MIN_PHRASE_CHARS])
     return frozenset(phrases)
+
+
+# ---------------------------------------------------------------- 问题 → 查询词
+#
+# 检索这一层的输入从来不是"问题"，而是**检索词**。源站没有"这句话在问什么"这个
+# 概念：维基的 `list=search` 会把「蒲公英的种子是如何传播的」按词面拆开去匹配，
+# 于是"传播"这个满语料都是的词决定了结果集——线上那一轮 8 条命中里 4 条讲的是
+# 别的事（冬奥会开幕式 / 人工智能时代思想政治教育话语传播 / 反僵尸与意识定义）。
+# 问句的骨架（如何 / 是…的 / 吗 / 的）在词面上全是噪声，而在句意上是**唯一说明
+# "这是问句"的东西**：把骨架也交给关键词库，等于让源站拿"如何""的"去匹配。
+#
+# 这一层就是"问题"与"查询"之间缺的那一步翻译：纯规则、零模型调用、零开关。
+# 与 `query_plan.plan_query` **刻意不共用**：那条路服务的是库检索，会改写整句
+# （纠错 + 子查询 + HyDE），一次最少一个模型往返，而这里要的只是把骨架摘掉；
+# `external.py` 里"不复用 plan_query"那条结论（见模块 docstring 的检索一节）
+# 就是因为两边绑死之后，一边的失败模式会变成另一边的上限。
+#
+# 两条铁律，各有一个反例：
+#
+#   1. **先判证据、再动手**。没有可剥的骨架就一个字都不动——`垃圾分类`、
+#      `对比BM25和向量检索`、`碳中和技术路径` 本来就是查询词，剥它们只会把
+#      "BM25 和 向量检索" 的并列"和"当成虚词删掉（实测第一版正是这么错的）；
+#   2. **剥过头就退回原句**（`QUERY_TERMS_MIN_KEEP`）。纯规则剥词没有词性标注，
+#      它唯一能保证的是"删掉的都是子序列"，保证不了"留下来的还够定位题材"。
+
+# 单字虚词**只在段首或段尾**剥。中段一个都不删，因为中文的复合词到处是这些字：
+# `中和`（碳中和）、`在线`（在线教育）、`就业`、`被动手`、`把手`、`向量`。第一版
+# 把 `在/中/里/把/被/向/对/从/将` 当分隔符，`碳中和技术路径` 当场被劈成 `碳 技术
+# 路径`——那是把一个真词条拆成两个词去搜，比不剥更差。
+_HEAD_FILLER = frozenset("的了着过吗呢吧啊呀嘛哦么这那我你他她它们请")
+_TAIL_FILLER = frozenset("的了着过吗呢吧啊呀嘛哦么")
+
+# 多字结构：中段也删。它们不会长在实词内部（`是如何` / `是什么意思` 不是构词成分），
+# 所以这一档可以放心地做子串替换。**按长度降序**处理，否则 `是什么` 会先被 `什么`
+# 吃掉、留下一个孤零零的 `是`。
+_FILLER_PHRASES = (
+    # 疑问骨架
+    "是什么意思", "有什么意义", "有什么作用", "是怎么", "是怎样", "是如何",
+    "怎么样", "怎么办", "为什么", "是什么", "有哪些", "是哪些", "多少个",
+    "可不可以", "能不能", "如何", "怎么", "怎样", "为何", "哪些", "什么",
+    "多少", "是否", "能否",
+    # 请求式（用户对助手说的话，不是对知识库说的话）
+    "请问", "请帮", "帮我", "告诉我", "介绍一下", "解释一下", "说明一下",
+    "说说", "讲讲", "想想", "一下",
+    # 代词
+    "我们", "你们", "他们", "她们", "它们",
+    # 量词 / 泛名词
+    "三个方面", "两个方面", "三个", "两个", "几个", "一些", "各种", "各个",
+    "每个",
+)
+_SORTED_PHRASES = tuple(sorted(_FILLER_PHRASES, key=len, reverse=True))
+
+# 疑问标记之后最多还能剩这么多字，超过就把它当成**展开从句**整段丢掉，只留标记
+# 之前的那半句（`_cut_tail_clause`）。这条规则是实测逼出来的第二次改法：
+#
+# 第一版只做"删骨架"，`光合作用是如何把阳光变成植物的食物的` 剥成
+# `光合作用 把阳光变成植物 食物`——四个词的长串丢给维基 `list=search`，源站照样
+# 按泛词匹配，"阳光/植物/食物"三个泛词主导了结果集，8 条命中变成"海洋栖息地 /
+# 富营养化 / 南极气候变化 / 地球历史"，**比原句更差**。剥词的目的不是"少几个虚词"，
+# 是让查询**短到源站能精确命中一个词条**：同一个库里 `光合作用` 单查一次就命中
+# 维基的「光合作用」词条（标题精确），而长串永远走 `list=search` 那条泛词路。
+#
+# 6 的来历是两个真样本的分界：`光合作用｜把阳光变成植物的食物` 是 10 字（切），
+# `蒲公英的种子｜传播的` 是 3 字（不切，因为"如何在传播什么"是同一个问题的主语
+# 加谓语，丢掉"传播"就丢了问句的焦点）。
+_CLAUSE_MARKERS = tuple(sorted((
+    "是什么意思", "有什么意义", "是如何", "是怎么", "是怎样",
+    "如何", "怎么", "怎样", "为什么", "为何", "哪些", "什么", "多少",
+), key=len, reverse=True))
+QUERY_TAIL_MAX_CHARS = 6
+
+# "这句话里有可剥的骨架吗"的证据表。**它与 `_FILLER_PHRASES` 不是同一张表**：
+# 有些结构（`的`、`在`、`里`）能剥但不足以说明"这是一句问题"——`蒲公英的种子`
+# 里的 `的` 剥了是改进，可一旦拿 `的` 当证据，`深度学习 路线` 这类似是而非的
+# 输入也会被动，而它们是**已经是查询词**的形态，动它们只有风险没有收益。
+_QUESTION_EVIDENCE = (
+    "如何", "怎么", "怎样", "为什么", "为何", "哪些", "什么", "多少", "是否",
+    "能否", "怎么样", "?", "？", "吗", "呢",
+    "帮我", "请帮", "请问", "告诉我", "介绍一下", "解释一下", "说说", "讲讲",
+    "三个", "两个", "几个", "一些", "各种", "方面",
+)
+
+# 一段输入里的"词块"：ASCII 词（含 `C++` / `c#` / `node.js` 这类符号）与连续 CJK
+# 段。与 `_CJK_RUN_RE` 同一个字符区间，只是多切出 ASCII 那一半——剥词要把两部分
+# 分开处理（英文原样保留，中文才动），整段当成一串就没法区分。
+_QUERY_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+#/-]*|[\u4e00-\u9fff]+")
+
+
+def _has_question_shape(text: str) -> bool:
+    """这句话里有没有"可剥的骨架"。没有就整句原样返回。
+
+    `endswith("的")` 单独成一条：中文问句常常把谓语省成"…的"（`蒲公英的种子是
+    如何传播的` 结尾那个 `的` 就是语气助词），而名词短语不会以 `的` 收尾
+    （`垃圾分类`、`对比BM25和向量检索`、`碳中和技术路径` 都不满足）。
+    """
+    body = text.strip()
+    if body.endswith("的"):
+        return True
+    return any(mark in body for mark in _QUESTION_EVIDENCE)
+
+
+def _starts_with_marker(text: str) -> bool:
+    """整句是不是**以疑问/请求标记开头**（`如何学习英语`、`为什么会这样呢`、
+    `请告诉我…`）。这一档剥完之后只剩"标记之后的残片"，所以要多一道
+    `QUERY_RESIDUE_MIN_CHARS`：句首标记说明句子里没有主语，去掉标记之后剩下的
+    如果只是一两个字的谓语（`会这样`），那句话本身就没有主题可查。
+    """
+    body = _compact(text)
+    if body.startswith(("请", "帮我", "告诉我", "解释")):
+        return True
+    return any(body.startswith(marker) for marker in _CLAUSE_MARKERS)
+
+
+def _compact(text: str) -> str:
+    """去掉全部空白，只为量长度（`对比 BM25 和向量检索` 与带空格的写法同一个数）。"""
+    return "".join((text or "").split())
+
+
+def _cut_tail_clause(text: str) -> str:
+    """`X 是如何 <长从句> 的` → `X`。返回切完的文本（没命中标记就原样返回）。
+
+    只在**从句够长**（`QUERY_TAIL_MAX_CHARS`）且**前半句还剩内容**（≥2 字）时切。
+    两个条件缺一不可：
+      - 从句不长（`蒲公英的种子` + `传播的`）时切掉的是问句焦点，`蒲公英 种子 传播`
+        才对；
+      - 前半句是空的（`如何学习英语`）时切完什么都不剩，那是把查询删没了。
+
+    多个标记同时出现时取**位置最靠前**的那个（而不是表里最长的）：`产品是怎么做出
+    来的` 里 `怎么` 在前、`是怎么` 也在，按长度优先会先命中 `是怎么`，两者位置相同；
+    但 `为什么它如何工作` 这种叠用只有靠"位置最前"才有确定答案。
+    """
+    best: tuple[int, str] | None = None
+    for marker in _CLAUSE_MARKERS:
+        index = text.find(marker)
+        if index >= 0 and (best is None or index < best[0]):
+            best = (index, marker)
+    if best is None:
+        return text
+    index, marker = best
+    head, tail = text[:index], text[index + len(marker):]
+    if len(_compact(tail)) < QUERY_TAIL_MAX_CHARS:
+        return text
+    if len(_compact(head)) < 2:
+        return text
+    return head
+
+
+def _query_terms(text: str) -> str:
+    """剥掉问句骨架，留下检索词。**不做长度判断、不退回原句**——那两件事在
+    `plan_terms` 里，这一层只负责"能剥的都剥掉"，好让闸门看到剥完的真样子。
+    """
+    pieces: list[str] = []
+    for token in _QUERY_TOKEN_RE.findall(text):
+        if not ("\u4e00" <= token[0] <= "\u9fff"):
+            # 英文/数字/技术术语原样保留：`BM25`、`C++`、`GPT-4` 本身就是查询词，
+            # 而英文的疑问骨架（how / what / the）不在这里剥——英文库的分词器
+            # 对整句的容忍度远高于中文，剥它没有量过的收益。
+            pieces.append(token)
+            continue
+        # 先切从句再按 `的` 分段：反过来会让从句里那个 `的` 先把句子切碎，
+        # 切尾规则就看不到完整的前半句（`光合作用是如何把阳光变成植物的食物`
+        # 会先被切成 `光合作用是如何把阳光变成植物` + `食物`）。
+        token = _cut_tail_clause(token)
+        # `的` 当分隔符而不是删掉：`蒲公英的种子` 在关键词库里是**两个**词，
+        # 粘成 `蒲公英种子` 反而查不到（维基的词条就叫`蒲公英`）。
+        for part in token.split("的"):
+            for phrase in _SORTED_PHRASES:
+                if phrase in part:
+                    part = part.replace(phrase, " ")
+            for chunk in part.split():
+                start, end = 0, len(chunk)
+                while start < end and chunk[start] in _HEAD_FILLER:
+                    start += 1
+                while end > start and chunk[end - 1] in _TAIL_FILLER:
+                    end -= 1
+                chunk = chunk[start:end]
+                # 单字块不留：中文单字在关键词库里没有区分力（`海` 这种整句就是
+                # 一个字的输入走不到这里——它没有骨架，`plan_terms` 原样返回）。
+                if len(chunk) >= 2:
+                    pieces.append(chunk)
+    return " ".join(pieces)
+
+
+def plan_terms(text: str) -> str:
+    """一句话（可能是问句）→ 关键词库能用的检索词。**纯函数、零 IO**。
+
+    三道闸，任一不过就返回原句（逐字节），所以"不剥"永远是一个安全出口：
+
+      1. **有没有骨架**（`_has_question_shape`）：`垃圾分类` / `对比BM25和向量
+         检索` / `碳中和技术路径` 这种本来就是查询词的输入，出口与入口逐字节
+         相同——这是那条回归用例钉住的东西，也是"剥词"这件事的**唯一**授权来源；
+      2. **剩内容字**（`QUERY_CORE_MIN_CHARS`）：剥空了不算；
+      3. **残片闸**（`QUERY_RESIDUE_MIN_CHARS`）：句首是标记时，剥完必须剩一个
+         完整短语（理由与反例见 `QUERY_CORE_MIN_CHARS` 上面那段）。
+
+    返回的串仍受 `QUERY_MAX_CHARS` 约束，但**先剥再截**：整句 80 字时先截会把
+    真正的主题词截掉（`的` 之后才是主题的情况很常见），剥完再截通常一次都不会
+    触发截断。
+    """
+    raw = (text or "").strip()
+    if not raw or not _has_question_shape(raw):
+        return raw
+    terms = _query_terms(raw).strip()
+    if len(_compact(terms)) < QUERY_CORE_MIN_CHARS:
+        return raw
+    if _starts_with_marker(raw) and len(_compact(terms)) < QUERY_RESIDUE_MIN_CHARS:
+        return raw
+    return terms[:QUERY_MAX_CHARS].strip()
 
 
 def _hit_blob(hit: ExternalHit) -> str:
