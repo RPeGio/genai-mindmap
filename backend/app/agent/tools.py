@@ -555,6 +555,13 @@ LIBRARY_SKIP_NO_HIT = "no_hit"
 LIBRARY_SKIP_NO_RERANK = "no_rerank"
 LIBRARY_SKIP_FEW_HITS = "few_hits"
 LIBRARY_SKIP_ERROR = "error"
+# 过门的父块**被相关性判官全部丢掉**（`external.judge_and_filter`，与外部检索共用
+# `MINDMAP_EXTERNAL_JUDGE`）。它与 `no_hit` 是两件事，必须分开报：`no_hit` 是"库里
+# 没有这个词"，这里是"库里有、但讲的是别的事"——后者正是「蒲公英的传播」那种情形
+# （库里补上 4 段开发文档，判官一段都不留）。折成 `no_hit` 会让"判掉了"与"没搜到"
+# 在诊断里长得一模一样，而它们该促成的动作完全不同（前者该检查库的语料构成，
+# 后者该补语料）。
+LIBRARY_SKIP_JUDGED = "judged"
 
 
 # ---------------------------------------------------------------- 外部知识检索开关
@@ -7258,18 +7265,37 @@ class _LibrarySupplement:
 
     所以这一节里"给模型看块、给校验器看全文"是刻意的分工，不是重复取数。
 
+    **两个列表必须同时裁**（`_library_supplement` 里判官那一步）：只裁 `hits` 会让
+    `sources` 里留着一段"prompt 里看不到、校验时却认"的原文——那既解释不了模型为什么
+    没引用它，也让"这次用了几份来源"这个读数虚高；只裁 `sources` 更糟，`_library_
+    evidence_section` 还在拼那些块的名字，而收尾校验已经查不到它们的全文。
+
     `skip` 为空串表示补上了；其余取值见 `LIBRARY_SKIP_*`。`chunks` / `sources` /
     `seconds` 三个数只给诊断用——"这次用了库"与"这次没用"必须能分辨。
+
+    `judged` 是相关性判定那一步的账（`external.judge_and_filter` 的报告，形状与
+    `_ExternalFetch.judge` 同一份）：`None` = 没判（开关关着 / 只有一份候选 / 降级），
+    非 None 时 `dropped` 就是"库补进来但被判无关丢掉了几段"。**裁前**的读数单独
+    存在 `raw_chunks` / `raw_chars` 里：`hits` 与 `chars` 恒按**裁后**算（见 `chars`
+    的注释），没有这两个数就说不清"补了 4 段、裁掉 4 段"。
     """
 
     hits: list[EvidenceHit]
     sources: list[Source]
     skip: str = ""
     seconds: float = 0.0
+    judged: dict[str, Any] | None = None
+    raw_chunks: int = 0
+    raw_chars: int = 0
 
     @property
     def chars(self) -> int:
-        """过门父块的合计字数（**不是**整份来源的字数）。"""
+        """过门父块的合计字数（**不是**整份来源的字数）。
+
+        **恒按当前的 `hits` 算**：判官裁完之后它就是裁后的字数，这是刻意的——
+        `_library_evidence_section` 的表头、诊断文案与日志都读这一个属性，任何一处
+        缓存"裁前的快照"都会让日志拿骰子之前的数骗人。裁前的读数在 `raw_chars`。
+        """
         return sum(hit.end - hit.start for hit in self.hits)
 
 
@@ -7285,6 +7311,11 @@ def _library_supplement_diagnostic(
     `cite` 只有 `_generate` 那边是 True。`_generate_deep` 把库片段**只给骨架**看
     （一级分支从哪儿来），它的引用路径（按支证据 / 章内证据）一条都没接库——所以
     那边的诊断不能承诺"引用可以照抄"，否则用户会看到一句代码做不到的话。
+
+    **判官裁过就报裁后的数**（`len(supplement.hits)` / `supplement.chars` 都是裁后），
+    并把裁前与理由一起说出来：`从知识库补了 2 段材料（判相关性后留 2 段 / 丢 2 段：
+    m1 讲的是部署 / m3 讲的是预算）`。只说"补了 4 段"是拿判之前的数骗人——那 4 段里
+    有 2 段根本没进 prompt。
     """
     if not supplement.skip:
         if cite:
@@ -7295,6 +7326,10 @@ def _library_supplement_diagnostic(
                 f"（{len(supplement.sources)} 份来源 / {supplement.chars} 字 / "
                 f"{supplement.seconds:.1f} 秒），已交给模型用来定一级分支；"
                 "这条生成路的引用来自按支检索，所以这一次不会有库片段的引用。")
+        judged = supplement.judged
+        if judged and judged.get("dropped"):
+            message += (f"（判相关性前 {supplement.raw_chunks} 段 / {supplement.raw_chars} 字，"
+                        f"丢了 {judged['dropped']} 段：{_judge_note(judged, label='', unit='段')}）")
         return Diagnostic(
             level=DiagnosticLevel.info, code="LIBRARY_SUPPLEMENT", message=message)
     if supplement.skip == LIBRARY_SKIP_ENOUGH_MATERIAL:
@@ -7306,7 +7341,23 @@ def _library_supplement_diagnostic(
             message=(
                 "这次没用知识库：没法判断相关性"),
         )
+    if supplement.skip == LIBRARY_SKIP_JUDGED:
+        # 库里有命中、判官说它讲的是别的事。**必须与"库里没有"分开**：前者该去看库的
+        # 语料构成，后者该补语料，而两者在旧文案里长得一模一样。
+        detail = _judge_note(supplement.judged, label="", unit="段")
+        return Diagnostic(
+            level=DiagnosticLevel.info, code="LIBRARY_SUPPLEMENT_SKIPPED",
+            message=(f"知识库有 {supplement.raw_chunks} 段命中，但都与这次的主题无关，"
+                     f"这次没用{detail}"),
+        )
     if supplement.skip == LIBRARY_SKIP_FEW_HITS:
+        if supplement.judged and supplement.judged.get("dropped"):
+            return Diagnostic(
+                level=DiagnosticLevel.info, code="LIBRARY_SUPPLEMENT_SKIPPED",
+                message=(f"知识库补上来的材料判完只剩 {len(supplement.hits)} 段，"
+                         f"撑不起一节证据，这次没用"
+                         f"{_judge_note(supplement.judged, label='', unit='段')}"),
+            )
         return Diagnostic(
             level=DiagnosticLevel.info, code="LIBRARY_SUPPLEMENT_SKIPPED",
             message="知识库可用片段太少，这次没用",
@@ -7327,12 +7378,82 @@ def _library_supplement_diagnostic(
     )
 
 
+def _library_judge_candidates(
+    hits: Sequence[EvidenceHit], sources: Sequence[Source],
+) -> list[external_knowledge.JudgeCandidate]:
+    """库父块 → 判官候选（`external.JudgeCandidate`，与外部检索同一个形状）。
+
+    标题是"文件名｜第 x–y 字"：库命中的块**没有标题**，只有坐标，而"讲的是不是这件事"
+    这件事全在正文里，所以 `snippet` 必须给（`hit.quote`，判官自己截
+    `JUDGE_SNIPPET_CHARS`）。标题不带序号而带坐标，是让模型能看出"同一个文件的几段"
+    ——它仍然要逐段给裁决（同一份文档里一段讲预算、一段讲部署，相关性不一样），
+    但"这四段来自同一份材料"是判"整批都跑题"的重要线索。
+
+    `id` 用 `source_id:start-end` 而不是序号：它是**稳定身份**，判完要按它把父块与
+    所属来源一起裁（`_judge_library_hits`），序号一旦错位就会裁掉隔壁那一段。
+    """
+    names = {source.id: (source.filename or "") for source in sources}
+    candidates: list[external_knowledge.JudgeCandidate] = []
+    for hit in hits:
+        name = " ".join(names.get(hit.source_id, "").split()) or hit.source_id[:8]
+        candidates.append(external_knowledge.JudgeCandidate(
+            id=f"{hit.source_id}:{hit.start}-{hit.end}",
+            title=f"{name}｜第 {hit.start}–{hit.end} 字",
+            snippet=hit.quote,
+        ))
+    return candidates
+
+
+async def _judge_library_hits(
+    hits: list[EvidenceHit], sources: list[Source], goal: str, ctx: RunContext,
+) -> tuple[list[EvidenceHit], list[Source], dict[str, Any] | None]:
+    """库补进来的父块 → 判相关性 → **`hits` 与 `sources` 一起裁**。返回 `(块, 来源, 账)`。
+
+    这是"判官覆盖库"这件事的全部实现，它与外部那一路共用
+    `external.judge_and_filter`（同一份判据、同一个 `JUDGE_KEEP_SCORE`、同一份
+    `JUDGE_ZERO_GENRES`、同一个开关 `MINDMAP_EXTERNAL_JUDGE`）。分开写两份判官会让
+    两边慢慢长歪，而"判了外部、没判库"正是这一轮要修的缺口。
+
+    **两个列表必须同时裁**（理由见 `_LibrarySupplement` 的 docstring）：`sources` 只留
+    还在 `kept` 里的块用到的那些，顺序不变（下游按顺序拼文件名）。
+
+    三种"不裁"的出口，行为与没有这个功能逐字节相同：
+
+      - 开关关着（`judge_enabled()` 为假）→ 一次调用都不发；
+      - 判定失败 / JSON 不合法 / 超时 → `judge_and_filter` 返回原候选的副本，`report`
+        里的 `dropped` 是 0，这里原样返回入参列表（同一批对象、同一顺序）；
+      - 过了门却**只剩一份**也照判（`LIBRARY_MIN_HITS=2` 那道闸在后面，判官不该自己
+        再造一条"份数太少就不判"的下界：一份同样可能跑题，而"判无关就一份不留"是
+        用户 2026-12 的裁定）。
+
+    `chat` 走 `_chat(ctx, …)`：与这次生成里其它工具内调用同一个模型出口与同一个账本
+    （`tests/test_model_exit_single_path.py` 钉着那条规矩）。
+    """
+    if not hits or not external_knowledge.judge_enabled():
+        return hits, sources, None
+    candidates = _library_judge_candidates(hits, sources)
+    kept, report = await external_knowledge.judge_and_filter(
+        goal, candidates,
+        chat=lambda system, user, **kwargs: _chat(ctx, system, user, **kwargs),
+        # 措辞与外部那一路分开：库检索是"主题 + 向量 + BM25"的混合检索，不是纯字面。
+        # 这句只进 user，`JUDGE_SYSTEM` 两条路共用。
+        source_label="本地知识库", retrieval_note="按主题检索回来的",
+    )
+    if report is None or len(kept) == len(candidates):
+        return hits, sources, report
+    survived = {candidate.id for candidate in kept}
+    kept_hits = [hit for candidate, hit in zip(candidates, hits)
+                 if candidate.id in survived]
+    live = {hit.source_id for hit in kept_hits}
+    return kept_hits, [source for source in sources if source.id in live], report
+
+
 async def _library_supplement(
     topic: str, ctx: RunContext, *, existing_chars: int,
 ) -> _LibrarySupplement:
     """生成前查一次库，返回**过门的父块**与它们所属的整份来源。
 
-    四道闸，每一道都是"少查一次"而不是"查了再丢"：
+    四道闸 + 一道语义闸，每一道都是"少查一次"而不是"查了再丢"：
 
       1. 开关（`MINDMAP_LIBRARY_IN_GENERATE`，默认关）——关着时这个函数只做一次
          布尔判断，零查询、零网络；
@@ -7340,7 +7461,16 @@ async def _library_supplement(
          `LIBRARY_SUPPLEMENT_CHARS` 那段注释；
       3. 库可用（`library_available()`，它自己会剔掉外部检索那批，见那里的 docstring）；
       4. 相关性门（`rerank_score >= LIBRARY_RELEVANCE_GATE`），重排不可用时按失败处理
-         ——理由与三档实测见 `LIBRARY_RELEVANCE_GATE` 上面的注释。
+         ——理由与三档实测见 `LIBRARY_RELEVANCE_GATE` 上面的注释；
+      5. **相关性判官**（`_judge_library_hits`，与外部检索共用 `MINDMAP_EXTERNAL_JUDGE`）：
+         过了第 4 道门只是"这一块与主题有关键词层面的相似"，而**向量与 BM25 都会把
+         "讲了同样的词"当成"讲的是同一件事"**——库里的语料是这个项目自己的文档
+         （开发文档 / 验收记录），「蒲公英的传播」照样能靠"传播 / 分布 / 扩散"这些泛词
+         召回 4 段开发记录。第 4 道门对它们没有分辨力（rerank 分可以很高），口径上它
+         与外部检索是**同一个病**，所以这里用同一个判官、同一个阈值、同一份体裁清单。
+
+    位置：判官在**取回整份原文之后、`ctx.record_evidence` 之前**（那一步在下面）——
+    两头都堵着东西，理由写在判官那一段的注释里。
 
     检索本身放在线程池里：`search_parent` 是同步函数，里面有一次 embedding 往返
     （0.9–1.4 秒），直接在事件循环里跑会把这期间的所有并发堵死。
@@ -7348,7 +7478,7 @@ async def _library_supplement(
     **命中区间记进 `ctx.evidence`、来源记进 `ctx.library_sources`**：模型照这一节
     抄的引用必须在收尾校验时查得到原文（`_verify_sources`），也必须参与
     `SOURCE_REF_OUTSIDE_EVIDENCE` 那道"引的这句在命中的那段里吗"。两件都在这里做，
-    调用点不用管。
+    调用点不用管——**记的是裁后的那一批**。
     """
     if not library_in_generate_enabled():
         # 调用点（`_intake`）已经判过开关，这里再判一次是给"直接调用本函数"留的
@@ -7392,18 +7522,57 @@ async def _library_supplement(
     # 记进 `ctx.library_sources`，于是 `_verify_sources` 收尾时认这些来源。
     before = set(ctx.library_sources)
     _remember_library_hits(kept, ctx)
-    sources = [source for source_id, source in ctx.library_sources.items()
-               if source_id not in before]
-    if not sources:
+    loaded = [source for source_id, source in ctx.library_sources.items()
+              if source_id not in before]
+    if not loaded:
         # 命中的来源一份都取不回来（库被换掉 / 被清空）：保留 `hits` 只为让诊断说出
         # 真实条数，但**不参与生成**——没有整份原文，模型的引用一定过不了校验。
         return _LibrarySupplement(kept, [], LIBRARY_SKIP_NO_LIBRARY, seconds)
+
+    # ---- 判相关性：**在 `ctx.record_evidence` 之前**，也就在进 prompt 之前 ----------
+    #
+    # 顺序是这一步唯一的硬约束，两头都堵着东西：
+    #   - 记在 `ctx.evidence` 之后 → 被丢的块仍占着证据区间，收尾校验于是要求模型引用
+    #     一段它根本看不见的原文（引不出来，而且日志里看不出为什么）；
+    #   - 记在进 prompt 之后（或在消费侧裁）→ `_library_evidence_section` 已经把块拼进
+    #     user 了，裁了也白裁。
+    #
+    # `raw_chunks` / `raw_chars` 是**裁前**读数，只进日志与诊断：`hits` / `chars` 恒按
+    # 裁后算（`chars` 是 property），否则日志会拿判之前的数骗人。
+    raw_chunks = len(kept)
+    raw_chars = sum(hit.end - hit.start for hit in kept)
+    kept, sources, judged = await _judge_library_hits(kept, loaded, query, ctx)
+    if judged is None:
+        # 没判（开关关着）：没有"裁前读数"这回事，两个数归零——留着它们会让日志
+        # 读出一个不存在的对比（`raw_chunks=4 / 留 4`看起来像判过而全留）。
+        raw_chunks = raw_chars = 0
+    if len(sources) != len(loaded):
+        # 整份被封存的来源从 `ctx.library_sources` 里退掉：留着它会让收尾校验认一份
+        # prompt 里根本没有的来源（`_verify_sources` 只问"有没有原文"，不问"给没给
+        # 模型看"）。退掉之后，模型若凭想象引了它，会被判 `SOURCE_TEXT_UNAVAILABLE`
+        # 剔掉——那正是"这段材料这次没给它"该有的结果。
+        live = {source.id for source in sources}
+        for source in loaded:
+            if source.id not in live:
+                ctx.library_sources.pop(source.id, None)
+    if not kept:
+        # 过门的块被**全部**判掉：这次没有库材料。它不是 `no_hit`（库里有、但讲的是
+        # 别的事），也不是 `few_hits`（不是"太少"，是"一段都对不上"）。
+        return _LibrarySupplement([], [], LIBRARY_SKIP_JUDGED, seconds,
+                                  judged, raw_chunks, raw_chars)
+    if len(kept) < LIBRARY_MIN_HITS:
+        # 判完不足 `LIBRARY_MIN_HITS` 段，与"检索只回来一条"同一条判据：一条孤证撑
+        # 不起一节证据。判官的存在不改变这条判据——它判的是"这段讲的是不是这件事"，
+        # 不判"一节证据够不够用"。
+        return _LibrarySupplement(kept, [], LIBRARY_SKIP_FEW_HITS, seconds,
+                                  judged, raw_chunks, raw_chars)
 
     ctx.record_evidence([
         EvidenceSpan(hit.source_id, hit.start, hit.end, hit.leaf_start, hit.leaf_end)
         for hit in kept
     ])
-    return _LibrarySupplement(kept, sources, "", seconds)
+    return _LibrarySupplement(kept, sources, "", seconds, judged,
+                              raw_chunks, raw_chars)
 
 
 # 日志里的控制字符（C0 + DEL + Unicode 行/段分隔符）。它们在一条日志里没有任何正当
@@ -7438,7 +7607,9 @@ def _filename_list(sources: Sequence[Source]) -> str:
     return "、".join(names) or "（无）"
 
 
-def _judge_note(report: dict[str, Any] | None) -> str:
+def _judge_note(
+    report: dict[str, Any] | None, *, label: str = "判相关性", unit: str = "份",
+) -> str:
     """相关性判定那一步的日志尾巴。**返回空串 = 这一步没做**（与旧日志逐字节相同）。
 
     三种"做了"的形状各有各的话：
@@ -7448,6 +7619,11 @@ def _judge_note(report: dict[str, Any] | None) -> str:
         证据，不能与"没判"混成同一句话）
       - `｜判相关性：跳过（调用未给出可用裁决）`（降级，一份都没裁）
 
+    `label` / `unit` 是给**库那一路**的：它判的是"段"而不是"份"，日志里必须能分辨
+    "外边丢了 6 份"与"库里丢了 4 段"。两个默认值拼出来正是外部那一路原来的那句话，
+    所以外部日志**逐字节不变**。`label` 传空串时去掉前缀与括号，供诊断文案内嵌
+    （那里已经有一层括号了，再套一层读不出层次）。
+
     理由取模型给的那句话（≤20 字），缺失时退回标题前 12 字：**这条日志的用处是让人
     复核"丢得对不对"**，而一个只有 id 的日志复核不了任何东西。全判无关时这句话就是
     `丢 6 份（…）`——**0 份材料也要写清是"判掉了"**，否则它与"这次没搜到"在日志里
@@ -7455,14 +7631,16 @@ def _judge_note(report: dict[str, Any] | None) -> str:
     """
     if not report:
         return ""
+    head = f"｜{label}：" if label else ""
     reason = report.get("reason")
     if reason:
-        return f"｜判相关性：跳过（{reason}）"
+        return f"{head}跳过（{reason}）"
     items = report.get("items") or ()
     if not items:
-        return f"｜判相关性：全留 {report.get('kept', 0)} 份"
+        return f"{head}全留 {report.get('kept', 0)} {unit}"
     body = " / ".join(f"{key} {why}" for key, why, _title in items)
-    return f"｜判相关性：丢 {len(items)} 份（{body}）"
+    text = f"丢 {len(items)} {unit}（{body}）"
+    return head + text if label else f"丢 {len(items)} {unit}：{body}"
 
 
 @dataclass(frozen=True)
@@ -7564,6 +7742,15 @@ async def _intake(
     docstring），所以这一步对那两行**一个字节都不改**。开关关着时它是一次布尔
     判断、零查询、零网络。
 
+    两个"够不够"的数都按**裁后**算，且都不是在本函数里另存的快照：
+
+      - `full_text_chars`（→ 库那道闸的 `existing_chars`）取自 `sources`，而
+        `sources` 是外部判官裁完的那批（`_external_sources` 里判官排在转 `Source`
+        之前），所以它天然是裁后的；
+      - 库那一批的字数由 `_LibrarySupplement.chars` 这个 property 现算，判官裁完
+        `hits` 之后它自动变成裁后的数；裁前的读数单独存在 `raw_chars` / `raw_chunks`
+        里，只进日志与诊断。**任何一处缓存"裁前的字数"，日志就会拿判之前的数骗人。**
+
     **检索的输入源可以不是 `topic`**（`retrieval_topic`，`_retrieval_topic` 算）：
     两条检索（外部 + 库）用的都是同一个字符串，而 `topic` 可能已经被 `_read_input`
     压成一个名词短语——那个形状**没有可剥的东西**，整串丢给检索会撞上其中一个泛词
@@ -7655,15 +7842,19 @@ async def _intake(
                 judge=_judge_note(None if external is None else external.judge),
             )))
     else:
+        # 库那一路的读数全在这一行里：`{lib}` 是**裁后**的段数，`{lib_judge}` 是判官
+        # 的账（裁前段数 / 丢了几段 / 为什么）。两个数必须同时在场——只报"补 0 段"
+        # 分不清"库里有但被判掉"与"库里有但过不了分数门"，而这两件事该促成的动作相反。
         logger.warning(_one_line(
             "材料入口：{count} 份 / {chars} 字（外部检索 {external}，入图 {ingest}，库 {lib}）｜"
-            "{names}{judge}".format(
+            "{names}{judge}{lib_judge}".format(
                 count=len(out.sources), chars=full_text_chars,
                 external="未走" if external is None else f"补 {len(external.sources)} 份",
                 ingest="未做" if ingested is None else "已做",
                 lib="未补" if library.skip else f"补 {len(library.hits)} 段",
                 names=_filename_list(out.sources),
                 judge=_judge_note(None if external is None else external.judge),
+                lib_judge=_judge_note(library.judged, label="库判相关性", unit="段"),
             )))
     return out
 

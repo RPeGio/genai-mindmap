@@ -78,9 +78,10 @@ relevant 可以为空数组。
 {"relevant": ["id"...], "irrelevant": [{"id": "...", "why": "不超过 20 字"}]}
 ```
 
-**只给标题，不给正文。** 实测那 6 份里决定判定的是标题（"第八届（天津）年会"、
+**外部那一路只给标题，不给正文。** 实测那 6 份里决定判定的是标题（"第八届（天津）年会"、
 "文化IP在高校心理健康教育"），正文则是 8000 字截断之后的噪声；给正文会让 prompt
-大两个数量级而判据没有变强。
+大两个数量级而判据没有变强。（**库那一路相反**：父块的标题只有文件名，必须给正文摘录
+——见下一节。）
 
 **"拿不准的放进 relevant"这句话是有意的。** 见第六节：误丢不可见，误留可见。
 
@@ -203,12 +204,94 @@ relevant"（把误杀的默认动作改成"留"），以及误丢这件事被写
 钉住它的是 `test_the_judge_reads_the_same_text_as_retrieval`：断言判官拿到的 goal 是
 原话，且**不是**压缩后的 `topic`。
 
+## 库检索那一路：同一个判官、两套形状
+
+判官起初只接在**外部检索**上，而库补进来的材料照样进提示词。于是"材料被排除"这句话
+只对了一半。线上实测（`蒲公英的传播`）：
+
+```
+材料入口：0 份 / 0 字（外部检索 补 0 份，入图 未做，库 补 4 段）
+        ｜判相关性：丢 6 份（m1 公益活动 / m2 教案 / m3 心理教育 / m4 教学设计 / m5 年会 / m6 志愿）
+```
+
+外部那 6 份全丢、真的没进提示词；而库补的那 4 段是**这个项目自己的文档**（部署 / 验收 /
+检索 / 计费），一段都没被问过，直接进了 prompt。
+
+### 形状：一个通用入口，两层映射
+
+判官现在吃的不是 `ExternalHit`，是一个三元组（`external.JudgeCandidate`）：
+
+```python
+JudgeCandidate(id=..., title=..., snippet=...)
+```
+
+两条来源各写一层映射，判据只有一份：
+
+| 来源 | `id` | `title` | `snippet` |
+|---|---|---|---|
+| 外部检索（`filter_by_relevance`） | `h1..hN` | 命中标题（空则占位 `（源：无标题）`） | **空** |
+| 库检索（`_library_judge_candidates`） | `source_id:start-end` | `文件名｜第 x–y 字` | 父块正文 |
+
+- `filter_by_relevance` 是**薄适配器**：构造候选 → `judge_and_filter` → 按 `id` 映射回
+  `ExternalHit`。签名、返回形状、降级时"同一批对象"一个字都没动（`test_external_judge.py`
+  整份钉着）。
+- 外部那一路的 `snippet` **留空是刻意的**：它的判据一直在标题上，且已经跑出线上读数；
+  给它加正文摘录会同时改掉那批读数，属于另一轮。库那一路必须给——父块的标题只能从
+  文件名拼出来（`验收记录.md｜第 1200–1780 字`），判据全在正文里。
+- 阈值与体裁闸**共用同一份常量**：`JUDGE_KEEP_SCORE`（0.5）与 `JUDGE_ZERO_GENRES`。
+  没有第二套。
+
+### 位置：库检索之后、`ctx.record_evidence` 之前
+
+```
+库检索（search_parent）→ 过 rerank 门 → 取回整份原文 → 【判官】→ 记 evidence → 进 prompt
+```
+
+顺序两头都堵着东西：排在 `record_evidence` 之后就要求模型引用一段它看不见的原文；
+排进 prompt 之后就等于没裁。
+
+### 裁剪：`hits` 与 `sources` 必须一起裁
+
+`_LibrarySupplement` 里那两个列表分工不同（`hits` 进 prompt、`sources` 给收尾校验查原文），
+所以只裁一个都会坏：
+
+- 只裁 `hits`：`sources` 里留着一段"prompt 里看不到、校验时却认"的原文；
+- 只裁 `sources`：`_library_evidence_section` 还在拼那些块的正文，校验已经查不到全文。
+
+裁完**整份都丢光**的来源还会从 `ctx.library_sources` 里退掉（`_verify_sources` 只问
+"有没有原文"，不问"给没给模型看"）。
+
+### 读数：一律按裁后算
+
+| 数 | 口径 | 在哪 |
+|---|---|---|
+| `len(supplement.hits)` / `supplement.chars` | **裁后** | 日志、诊断、prompt 表头 |
+| `supplement.raw_chunks` / `raw_chars` | 裁前 | 只在判过时填（没判 = 0） |
+| `existing_chars`（库那道闸的输入） | 裁后 | 取自 `external.sources`，而判官排在转 `Source` 之前 |
+
+`chars` 是 property（`sum(hit.end - hit.start for hit in self.hits)`），裁完 `hits` 它自己
+就是裁后的数——**任何一处缓存"裁前字数"都会让日志拿判之前的数骗人**。
+
+### 开关：共用 `MINDMAP_EXTERNAL_JUDGE`
+
+`judge_enabled()` 表达的是"要不要判相关性"，不是"判哪一条来源"。另开一个库专用开关会
+造出四种组合，其中"判外部、不判库"正好是这一轮要修的那个缺口——留一个能回到缺陷态的
+开关，等于留一个没人会主动用、却会在配置漂移时被继承的状态。
+
+### 全判无关 ≠ 库里没有
+
+新增 `LIBRARY_SKIP_JUDGED`：`no_hit` 是"库里没有这个词"，`judged` 是"库里有、但讲的是
+别的事"。折成一句话会让该促成的动作完全相反（补语料 vs 检查语料构成）。0 段时库那一节
+不会拼进 prompt（`library.hits` 为空），树退化成纯主题生成——那天经地义。
+
 ## 复现
 
 ```bash
 cd backend
 # 这一层自己的用例（开关、解析、裁剪、全判无关、降级、接线、日志）
 python -m pytest tests/test_external_judge.py -q
+# 库检索那一路（与外部共用判官、hits/sources 同步裁、读数按裁后）
+python -m pytest tests/test_library_judge.py -q
 # 位置与既有两道闸的关系
 python -m pytest tests/test_external_relevance.py tests/test_external_selection.py -q
 ```

@@ -2335,6 +2335,13 @@ JUDGE_TITLE_CHARS = 60
 # 理由的字数上限（与提示词里那句"不超过 20 字"同值）。它会进日志与 `data`，是"这条
 # 为什么被丢"的唯一解释，所以截断而不是丢弃。
 JUDGE_WHY_CHARS = 20
+# 正文摘录给模型看多少字（只对**没有可用标题**的那一路生效，目前是库）。
+#
+# 库命中的是父块（450–700 字），标题只能从文件名拼出来——`验收记录.md｜第 1200–1780 字`
+# 对"讲的是不是这件事"零信息，而判据全在正文里。取开头 200 字而不是整块：体裁（教案 /
+# 论文 / 会议报道）与主题都在开头就露出来了，多给只是把 prompt 撑长（8 段 × 700 字 =
+# 5600 字，比判官该付的输入贵一个量级）。
+JUDGE_SNIPPET_CHARS = 200
 
 # 判词。**刻意不提"多义词"**（理由见 `judge_relevance` 的 docstring）：多义只是同一个
 # 问题难判的那一档，把它写成先验假设会让模型在**非多义**主题上也开始怀疑（"蒲公英的
@@ -2403,17 +2410,56 @@ JUDGE_SYSTEM = (
 def judge_enabled() -> bool:
     """相关性判定是否打开。**默认开**，显式写 `0/off/no` 等才算关。
 
+    **两条来源共用这一个开关**（外部检索 / 库检索）：它表达的是"要不要判相关性"这
+    件事，不是"判哪一条来源"。另开一个库专用开关会造出四种组合，而其中"判外部、
+    不判库"正好是这一轮要修的那个缺口——留一个能回到缺陷态的开关，等于留一个没人
+    会主动用、却会在配置漂移时被继承的状态。
+
     与 `external_knowledge_enabled()` / `library_search_enabled()` 同一套 truthy
     集合，但缺省值不同（这里是开）：它是那道缺陷的修复本身，关掉等于让线上继续长出
     别的蒲公英。默认开的两个前提都能验证——
 
       - **降级完备**：调用失败 / 超时 / JSON 不合法 / id 不全 → 一份都不裁，与没有这
-        个功能时逐字节相同（`filter_by_relevance` 的每条返回路径）；
+        个功能时逐字节相同（`judge_and_filter` 的每条返回路径）；
       - **成本可测**：实测 0.43 秒（deepseek-chat，同一组 prompt 的 baseline-echo 也
         是 0.43 秒，所以这一档加的是**一次调用的钱**，不是那个 provider 的固定开销）；
-        生成 P50 31.3 秒，占比 +1.4%。
+        生成 P50 31.3 秒，占比 +1.4%。库那一路多的是**另一次**调用（它判的是另一批
+        材料），同样在 0.43 秒这一档；外部检索没发的那些运行（用户自带材料 ≥3000 字时
+        库也不查）一次调用都不会多。
     """
     return os.getenv(JUDGE_ENV, "1").strip().lower() in _TRUTHY
+
+
+@dataclass(frozen=True)
+class JudgeCandidate:
+    """判官吃的**唯一形状**：一份材料的身份、给模型看的标题、可以据以判断的正文片段。
+
+    两条来源共用这一个形状，而不是各写一个判官：
+
+      - 外部检索（`filter_by_relevance`）：`id="h3"`，`title` 是那条命中的标题，
+        `snippet=""`（理由见下）；
+      - 库检索（`agent.tools._library_supplement`）：`id="<source_id>:start-end"`，
+        `title` 从文件名与偏移拼出来，`snippet` 是父块开头的正文。
+
+    分成两个判官会让**判据慢慢长歪**：阈值（`JUDGE_KEEP_SCORE`）、体裁闸
+    （`JUDGE_ZERO_GENRES`）与"模型只交读数、留不留由代码算"这条设计是同一件事，
+    而"判了外部、没判库"正是这一轮要修的那个缺口本身——再写一份等于把同一个缺口
+    换个地方留一遍。
+
+    `id` 是**调用方给的身份**，不参与提示词编号：给模型看的永远是 `m1..mN`
+    （`_judge_ids`），因为模型对连续编号的对号入座最稳。`id` 只用来把裁决映射回原
+    对象，以及让报告说清"丢的是哪一份"。
+
+    `snippet` 是**库那一路的必要项**：库命中是父块，标题只能从文件名拼出来
+    （`验收记录.md｜第 1200–1780 字` 这种标题对判据零信息），不带正文片段就只能让
+    模型瞎猜。而外部那一路的标题本身就带判据（"第一册《蒲公英的种子》微型教案"），
+    且它已经在线上跑出了读数——给它加片段会同时改掉那个读数，属于另一轮改动
+    （`filter_by_relevance` 的注释里钉着这件事）。
+    """
+
+    id: str
+    title: str
+    snippet: str = ""
 
 
 @dataclass(frozen=True)
@@ -2450,25 +2496,47 @@ def _judge_ids(count: int) -> list[str]:
     return [f"m{index}" for index in range(1, count + 1)]
 
 
-def _judge_titles(hits: Sequence[ExternalHit]) -> list[str]:
-    """给模型看的标题清单（去空白、截 `JUDGE_TITLE_CHARS`、空标题给占位）。"""
-    titles: list[str] = []
-    for hit in hits:
-        title = " ".join((hit.title or "").split())[:JUDGE_TITLE_CHARS]
-        titles.append(title or f"（{hit.source_name or '外部'}：无标题）")
-    return titles
+def _judge_titles(candidates: Sequence[JudgeCandidate]) -> list[str]:
+    """给模型看的标题清单（去空白、截 `JUDGE_TITLE_CHARS`）。
+
+    空标题**不在这里补占位**：占位要说出"这是谁"（`（openalex：无标题）`），而那
+    属于调用方知道的身份，不属于这个形状。两个调用方各自保证 `title` 非空。
+    """
+    return [" ".join((candidate.title or "").split())[:JUDGE_TITLE_CHARS]
+            for candidate in candidates]
 
 
-def judge_ask(goal: str, hits: Sequence[ExternalHit]) -> str:
-    """判官那一次的 user。**主题是原话，不是压缩后的名词短语**（判据见 `filter_by_relevance`）。"""
+def _judge_snippet(text: str) -> str:
+    """正文摘录 → 一行、截 `JUDGE_SNIPPET_CHARS`。空串表示"这一路不给摘录"。"""
+    return " ".join((text or "").split())[:JUDGE_SNIPPET_CHARS]
+
+
+def judge_ask(
+    goal: str, candidates: Sequence[JudgeCandidate], *,
+    source_label: str = "外部检索", retrieval_note: str = "按字面搜回来的",
+) -> str:
+    """判官那一次的 user。**主题是原话，不是压缩后的名词短语**（判据见 `filter_by_relevance`）。
+
+    `source_label` / `retrieval_note` 是留给库那一路的：两个默认值拼出来正好是外部
+    那一路原来的那句话，所以外部路径的 prompt **逐字节不变**（`M1..mN` 编号 + 标题
+    行也一样）。库那一路传"本地知识库 / 按主题检索回来的"，并带正文摘录。
+
+    摘录只在 `snippet` 非空时出现，且缩进与标题行不同：标题行是"份名"，缩进行是它的
+    正文，模型不会把两者读成两份材料。
+    """
+    titles = _judge_titles(candidates)
     lines = [
         f"主题：{goal.strip()}",
         "",
-        f"下面 {len(hits)} 份材料是外部检索按字面搜回来的。",
+        f"下面 {len(candidates)} 份材料是{source_label}{retrieval_note}。",
         "",
         "材料：",
     ]
-    lines += [f"{key} {title}" for key, title in zip(_judge_ids(len(hits)), _judge_titles(hits))]
+    for key, title, candidate in zip(_judge_ids(len(candidates)), titles, candidates):
+        lines.append(f"{key} {title}")
+        snippet = _judge_snippet(candidate.snippet)
+        if snippet:
+            lines.append(f"   摘录：{snippet}")
     lines += ["", "请对每一份材料给出 score（0..1）与 genre，并写一句 why。",
               "只输出 JSON。"]
     return "\n".join(lines)
@@ -2573,8 +2641,8 @@ def _judge_score(value: Any) -> float | None:
 
 
 def apply_judgement(
-    hits: Sequence[ExternalHit], judgement: Judgement,
-) -> tuple[list[ExternalHit], dict[str, Any]]:
+    candidates: Sequence[JudgeCandidate], judgement: Judgement,
+) -> tuple[list[JudgeCandidate], dict[str, Any]]:
     """按裁决裁一批候选。返回 `(留下的, 报告)`。
 
     **留一份材料要同时满足两条判据，两条都在代码里**（`JUDGE_KEEP_SCORE` 与
@@ -2594,27 +2662,31 @@ def apply_judgement(
       - 而 0 份材料**是材料入口已有的一条分支**（`_intake` 的"没有材料"）。它退化到
         纯主题生成：不崩、不跑题，只是少了外部依据。**"没有材料"比"有错误的材料"
         干净**，而且前者在日志与 `data` 里都写得出来（`判相关性：丢 N 份`）。
+
+    形状是通用的（吃 `JudgeCandidate`，吐出同一批候选的子集）：外部那一路由
+    `filter_by_relevance` 包回来映射成 `ExternalHit`，库那一路由
+    `agent.tools._library_supplement` 映射成父块——三处共用同一份裁定逻辑。
     """
     by_id = {item.id: item for item in judgement.items}
-    kept: list[ExternalHit] = []
+    kept: list[JudgeCandidate] = []
     dropped: list[tuple[str, str, str]] = []
     verdicts: list[tuple[str, float, str]] = []
-    for key, hit in zip(_judge_ids(len(hits)), hits):
+    for key, candidate in zip(_judge_ids(len(candidates)), candidates):
         item = by_id.get(key)
         if item is None:
             # `parse_judgement` 已经保证覆盖全部 id；到这里说明有人手工造了一个
             # `Judgement`。按"不裁"处理比按"裁"安全（删错了用户看不见）。
-            kept.append(hit)
+            kept.append(candidate)
             continue
         verdicts.append((key, item.score, item.genre))
         if item.score >= JUDGE_KEEP_SCORE and item.genre not in JUDGE_ZERO_GENRES:
-            kept.append(hit)
+            kept.append(candidate)
             continue
-        why = item.why or " ".join((hit.title or "").split())[:12]
-        dropped.append((key, why, hit.title or ""))
+        why = item.why or " ".join((candidate.title or "").split())[:12]
+        dropped.append((key, why, candidate.title or ""))
 
     report: dict[str, Any] = {
-        "candidates": len(hits), "kept": len(kept), "dropped": len(dropped),
+        "candidates": len(candidates), "kept": len(kept), "dropped": len(dropped),
         "items": tuple(dropped), "verdicts": tuple(verdicts),
         "threshold": JUDGE_KEEP_SCORE, "reason": None,
     }
@@ -2622,8 +2694,9 @@ def apply_judgement(
 
 
 async def judge_relevance(
-    goal: str, hits: Sequence[ExternalHit], *, chat: Any = None,
+    goal: str, candidates: Sequence[JudgeCandidate], *, chat: Any = None,
     max_tokens: int = JUDGE_MAX_OUTPUT_TOKENS,
+    source_label: str = "外部检索", retrieval_note: str = "按字面搜回来的",
 ) -> Judgement | None:
     """一次模型调用判一批候选。**永不抛**：拿不到裁决就返回 None。
 
@@ -2644,12 +2717,15 @@ async def judge_relevance(
     实测（同一组 prompt、两个 provider）：判 6 份与判 2 份的耗时差 0.03 秒（12.57 /
     13.13 对 12.75 baseline），所以"整批一次问"没有规模成本，不需要分批。
     """
-    if not hits:
+    if not candidates:
         return None
     sender = chat_async if chat is None else chat
     try:
         raw = await asyncio.wait_for(
-            sender(JUDGE_SYSTEM, judge_ask(goal, hits), max_tokens=max_tokens),
+            sender(JUDGE_SYSTEM,
+                   judge_ask(goal, candidates, source_label=source_label,
+                             retrieval_note=retrieval_note),
+                   max_tokens=max_tokens),
             timeout=JUDGE_TIMEOUT_SECONDS,
         )
     except (asyncio.TimeoutError, TimeoutError):
@@ -2659,7 +2735,7 @@ async def judge_relevance(
         logger.warning("判相关性：调用失败（%s）：%s，这批材料一份都不裁",
                        type(exc).__name__, str(exc)[:160])
         return None
-    judgement = parse_judgement(raw, len(hits))
+    judgement = parse_judgement(raw, len(candidates))
     if judgement is None:
         logger.warning("判相关性：返回不合法（%s），这批材料一份都不裁",
                        _payload_brief(raw))
@@ -2679,10 +2755,16 @@ def _payload_brief(raw: Any) -> str:
     return " ".join(text.split())[:120]
 
 
-async def filter_by_relevance(
-    goal: str, hits: Sequence[ExternalHit], *, chat: Any = None,
-) -> tuple[list[ExternalHit], dict[str, Any] | None]:
-    """候选池层的一道闸：**判一批、丢掉不相关的**。返回 `(留下的, 报告)`。
+async def judge_and_filter(
+    goal: str, candidates: Sequence[JudgeCandidate], *, chat: Any = None,
+    source_label: str = "外部检索", retrieval_note: str = "按字面搜回来的",
+) -> tuple[list[JudgeCandidate], dict[str, Any] | None]:
+    """**通用判定入口**：判一批候选、丢掉不相关的。返回 `(留下的, 报告)`。
+
+    这是"判相关性"这件事的唯一实现，两条来源都走它：
+
+      - 外部检索 → `filter_by_relevance`（本函数 + 一层 `ExternalHit` 映射）；
+      - 库检索 → `agent.tools._library_supplement`（本函数 + 一层父块映射）。
 
     `report is None` 与"报告里 `dropped == 0`"是两件事，必须分得开：
 
@@ -2694,37 +2776,81 @@ async def filter_by_relevance(
     **一份候选也判**：一份材料同样可能跑题（`蒲公英年会` 单独回来时就是这种情形），
     而"判无关就一份不留"是用户 2026-12 的裁定——所以这里没有"份数太少就不判"的短路。
 
-    失败时返回**原列表的副本、原顺序、同一批对象**：转 `Source` 之后的字段逐字节相同，
+    失败时返回**候选的副本、原顺序、同一批对象**：映射回原材料的字段逐字节相同，
     这是"降级 = 没有这个功能"的定义。
 
     `goal` 是**检索吃的那句话**（`_intake` 的 `query_text`），不是 `plan_terms` 剥完的
     检索词，也不是被 `_read_input` 压成名词短语的 `topic`：判据必须与检索同源，否则
     "按原话搜回来一批，按压缩后的短语判它们"——两处问的不是同一件事（`_retrieval_topic`
-    上一轮修的就是这个错位）。
+    上一轮修的就是这个错位）。两条来源的 `goal` 必须是同一个字符串。
     """
-    if not judge_enabled() or not hits:
-        return list(hits), None
-    if len(hits) > JUDGE_MAX_ITEMS:
+    if not judge_enabled() or not candidates:
+        return list(candidates), None
+    if len(candidates) > JUDGE_MAX_ITEMS:
         logger.warning("判相关性：候选 %d 份超过上限 %d，跳过（一份都不裁）",
-                       len(hits), JUDGE_MAX_ITEMS)
-        return list(hits), None
+                       len(candidates), JUDGE_MAX_ITEMS)
+        return list(candidates), None
 
-    judgement = await judge_relevance(goal, hits, chat=chat)
+    judgement = await judge_relevance(
+        goal, candidates, chat=chat,
+        source_label=source_label, retrieval_note=retrieval_note)
     if judgement is None:
-        return list(hits), {"candidates": len(hits), "kept": len(hits), "dropped": 0,
-                            "items": (), "verdicts": (),
-                            "threshold": JUDGE_KEEP_SCORE,
-                            "reason": "调用未给出可用裁决"}
-    kept, report = apply_judgement(hits, judgement)
+        return list(candidates), {
+            "candidates": len(candidates), "kept": len(candidates), "dropped": 0,
+            "items": (), "verdicts": (),
+            "threshold": JUDGE_KEEP_SCORE,
+            "reason": "调用未给出可用裁决"}
+    kept, report = apply_judgement(candidates, judgement)
     # 日志里带**每一份的分数与体裁**：判官这件事稳定不稳定，只能从这一行看出来
     # （同一组材料跑两次，`verdicts` 不同而 `kept` 相同，说明分数在阈值附近抖）。
     logger.debug(
-        "判相关性：候选 %d 份，丢 %d 份，留 %d 份（阈值 %.2f；%s）",
-        report["candidates"], report["dropped"], report["kept"], JUDGE_KEEP_SCORE,
+        "判相关性（%s）：候选 %d 份，丢 %d 份，留 %d 份（阈值 %.2f；%s）",
+        source_label, report["candidates"], report["dropped"], report["kept"],
+        JUDGE_KEEP_SCORE,
         "、".join(f"{key}={score:.2f}/{genre}"
                   for key, score, genre in report["verdicts"]) or "无裁决",
     )
     return kept, report
+
+
+def _external_candidate(index: int, hit: ExternalHit) -> JudgeCandidate:
+    """一条外部命中 → 判官候选。`snippet` **留空**，理由如下。
+
+    外部那一路的判据一直在标题上，而且已经跑出了线上读数（6 份全丢、`kept` 稳定在
+    同一组）：这一轮只做"判官覆盖库"，给外部也塞正文摘录会同时改掉那个读数，两件事
+    在日志里分不开。它的标题本身够用——"第一册《蒲公英的种子》微型教案"这类判定信息
+    全在标题里。要不要给外部也加摘录，是与 `docs/EXTERNAL-RELEVANCE.md` 那批读数一起
+    重新量的另一轮。
+
+    空标题在这里补占位（`（openalex：无标题）`）：`source_name` 是调用方知道的身份，
+    通用形状 `JudgeCandidate` 不该替它编一个。
+    """
+    title = " ".join((hit.title or "").split())[:JUDGE_TITLE_CHARS]
+    return JudgeCandidate(
+        id=f"h{index}",
+        title=title or f"（{hit.source_name or '外部'}：无标题）",
+        snippet="",
+    )
+
+
+async def filter_by_relevance(
+    goal: str, hits: Sequence[ExternalHit], *, chat: Any = None,
+) -> tuple[list[ExternalHit], dict[str, Any] | None]:
+    """外部检索这一路的闸：`judge_and_filter` + 一层 `ExternalHit` 映射。
+
+    这一层的签名与行为**与通用化之前逐字段相同**（`tests/test_external_judge.py`
+    整份钉着）：候选顺序、留下的对象、报告形状、降级时的"同一批对象"一条都没动。
+    通用化只发生在它下面——`judge_and_filter` 现在同时服务库那一路。
+    """
+    candidates = [_external_candidate(index, hit)
+                  for index, hit in enumerate(hits, start=1)]
+    kept, report = await judge_and_filter(goal, candidates, chat=chat)
+    if report is None or len(kept) == len(candidates):
+        # 没判 / 全留：返回**原列表的副本**（同一批对象、同一顺序）。这是"降级 =
+        # 没有这个功能"的字面实现，也是转 `Source` 之后逐字段相同的前提。
+        return list(hits), report
+    survived = {candidate.id for candidate in kept}
+    return [hit for candidate, hit in zip(candidates, hits) if candidate.id in survived], report
 
 
 
