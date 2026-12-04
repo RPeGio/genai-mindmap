@@ -1,21 +1,20 @@
-"""交叉指认（`relations`）在三段式那条路上**有手段可用**。
+"""跨分支关系线（`relations`）**已停用**：生成侧不再产出，画布也不再画。
 
-背景（`docs/CROSS-BRANCH-DUPLICATES.md` §4.1）：`_SKELETON_BODY` 从很早就在要求
-"需要交叉指认时……直接指向已有节点"，而"指向"的写法（`relations`）此前只在
-`graph_mode` 下追加。于是这条禁令**不可执行**——模型只剩删内容或复制节点两条路，
-而复制那一条会连带把 detail 改写成材料里没有的说法。
+2026-12 用户裁定去掉那些带「依据」的虚线。这个文件从"钉关系怎么写"改成钉停用之后
+必须成立的六件事：
 
-这个文件钉四件事：
+  1. 三段式的结构那一次 system 里**仍然有** `CROSS_REFERENCE_RULES`，而且在最末尾
+     ——但它现在承担的是「别把同一件事写两遍」，不再是「怎么连线」；
+  2. 那一份里**没有**关系写法的零件（`references` / `part_of` / `why` / 上限数），
+     并且明确写着「不要输出 relations」；
+  3. 两段式的 `GRAPH_RELATION_RULES` 同样改成「不要输出 relations」，且两份规则仍然
+     互斥（两段式不追加第二份）；
+  4. 模型**即使写了** `relations`（端点写标题也认），树里也是空的；
+  5. 端点写错（dangling）不再让整张图判废——那条硬拒正是「先摘走再丢弃」要防的事；
+  6. `data` 里不再有 `cross_reference` / `graph.relations` 这些字段，也不再有
+     `CROSS_REFERENCE_DROPPED` / `CROSS_REFERENCE_AT_LIMIT` 两条诊断。
 
-  1. 三段式的结构那一次 system 里有 `CROSS_REFERENCE_RULES`，且在**最末尾**
-     （紧挨输出位置，与 `GRAPH_RELATION_RULES` 同一个位置逻辑）；
-  2. 两段式（`graph_mode`）**没有**它——那里已经有六类 kind 那一份，加第二份会让
-     同一个字段收到两套上限与两套 kind；
-  3. 三段式真写了 `relations` 时被**收下**（端点写标题也认），不再因为契约的
-     "dangling 硬拒"把整棵树判废；
-  4. 认不出的端点丢一条、树不动，并留一条 `CROSS_REFERENCE_DROPPED` 诊断。
-
-第 3 条是这次的关键：没有它，加了规则等于给模型一根会把自己炸掉的引线。
+第 4、5 条是"改提示词"之外的第二道闸：提示词是请求，`_generate` 里那次 pop 是保证。
 """
 from __future__ import annotations
 
@@ -26,11 +25,8 @@ from unittest.mock import patch
 from app.agent import tools as tools_module
 from app.agent.contracts import AgentRunRequest, RunBudget, RunContext, ToolCall
 from app.agent.tools import (
-    CROSS_REFERENCE_MAX,
     CROSS_REFERENCE_RULES,
     DETAIL_ONLY_PROMPT,
-    DETAIL_PROMPT_OPEN,
-    GRAPH_MAX_RELATIONS,
     GRAPH_RELATION_RULES,
     PLAN_PROMPT,
     build_registry,
@@ -146,8 +142,8 @@ def _codes(result) -> list[str]:
 # ---------------------------------------------------------------- 1. 规则在哪一段
 
 
-def test_three_stage_structure_prompt_carries_the_cross_reference_rules():
-    """三段式的结构那一次：system 末尾就是交叉指认规则。"""
+def test_three_stage_structure_prompt_carries_the_merge_rules():
+    """三段式的结构那一次：system 末尾仍是这一段（位置逻辑没有变）。"""
     seen: list[tuple[str, str]] = []
     result = _run(_ctx([_material()]), _chat(_tree(), seen=seen))
 
@@ -156,41 +152,47 @@ def test_three_stage_structure_prompt_carries_the_cross_reference_rules():
     assert len(systems) == 1
     system = systems[0]
     assert CROSS_REFERENCE_RULES in system
-    # 位置：紧挨输出位置的那一段（与 `GRAPH_RELATION_RULES` 同一个理由）。
+    # 位置：紧挨输出位置的那一段。规则离输出越近，模型越会照做——这条位置逻辑
+    # 与「关系怎么写」无关，换成「怎么合并」之后它照样成立。
     assert system.endswith(CROSS_REFERENCE_RULES)
-    # 两份规则互斥：三段式不该收到图谱那份（六类 kind、上限 30）。
+    # 两份规则互斥：三段式不该收到图谱那一份。
     assert GRAPH_RELATION_RULES not in system
 
 
-def test_the_rule_says_how_not_only_that_it_is_forbidden():
-    """"什么时候写 / 写哪个字段 / kind 两个值 / why 必填 / 上限"五件事都在。
+def test_the_merge_rule_describes_merging_not_a_relation_shape():
+    """规则还在，但它说的是**合并**，不再给关系的形状。
 
-    这一段存在的理由就是"禁令不可执行"：只写"不要复制"（`_SKELETON_BODY` 早就写了）
-    实测无效。所以这里钉的是**手段**的每一件零件，而不是措辞。
+    这一条是"删提示词"与"改提示词"的分界：整段删掉会让「别复制节点」失去落点
+    （`_SKELETON_BODY` 的原话是"直接指向已有节点"，而指向的写法已经不存在了），
+    所以留下的是那条行为规约，去掉的是输出形状。
     """
-    assert "relations" in CROSS_REFERENCE_RULES
-    assert "references" in CROSS_REFERENCE_RULES
-    assert "part_of" in CROSS_REFERENCE_RULES
-    assert "why" in CROSS_REFERENCE_RULES
-    assert str(CROSS_REFERENCE_MAX) in CROSS_REFERENCE_RULES
-    assert "什么时候写" in CROSS_REFERENCE_RULES
-    # 超过上限该干什么（合并节点），不是只说"最多 N 条"。
-    assert "合并节点" in CROSS_REFERENCE_RULES
-    # 上限比图谱那份小：两条路服务的是不同的东西（30 来自材料里明写的实体关系，
-    # 10 是"同一件事被写了两遍"这一种补救）。10 的来历是实测，不是画布口径——
-    # `scripts/measure_cross_reference_quota.py` 的两臂读数见工具常量那一段注释。
-    assert CROSS_REFERENCE_MAX < GRAPH_MAX_RELATIONS
-    # 位置那一句与图谱那份同源（模型会把 relations 塞进 root 里面，而 Node 是
-    # `extra="forbid"`）。
-    assert "不要**把它放进 root 里面" in CROSS_REFERENCE_RULES
+    assert "合并" in CROSS_REFERENCE_RULES
+    assert "同一件事" in CROSS_REFERENCE_RULES
+    # 关系统统不写：一句明确的话，而不是"可以写也可以不写"。
+    assert "不要输出 `relations`" in CROSS_REFERENCE_RULES
+    # 旧的写法零件一个都不该留：留着就是又给了模型一条会把自己炸掉的引线
+    # （`_validate_relations` 对 dangling 是硬拒）。
+    assert "references" not in CROSS_REFERENCE_RULES
+    assert "part_of" not in CROSS_REFERENCE_RULES
+    assert "confidence" not in CROSS_REFERENCE_RULES
 
 
-def test_graph_mode_does_not_get_the_second_copy(monkeypatch):
-    """两段式只有六类 kind 那一份：同一个字段两套规矩会互相打架。
+def test_the_graph_rule_asks_for_no_relations_too():
+    """两段式那份改成"不要输出 relations"。
 
-    这条不是"洁癖"：两份规则的上限不同（30 / 8）、kind 集合不同（六值 / 两个值），
-    同时给出时模型只能二选一地违背其中一份，而违背哪一份都看不出来。
+    两处必须一起改：`_GRAPH_ASK_TAIL` 里那句「最后在 root 同级给出 relations 数组」
+    与这一份是一对。只改一处时模型收到"必须给"与"不要给"两条相反的话，实测那种
+    矛盾会把它推向"塞进 root"——而 `Node` 是 `extra="forbid"`，整图判废。
     """
+    assert "不要输出 `relations`" in GRAPH_RELATION_RULES
+    assert "depends_on" not in GRAPH_RELATION_RULES
+    assert "confidence" not in GRAPH_RELATION_RULES
+
+
+# ---------------------------------------------------------------- 2. 写了也不进树
+
+
+def _graph_mode(monkeypatch) -> None:
     monkeypatch.setattr(tools_module, "graph_skeleton_enabled", lambda: True)
     entities = [GraphEntity(name=label, type="concept", degree=10 - index)
                 for index, label in enumerate(BRANCHES)]
@@ -199,11 +201,45 @@ def test_graph_mode_does_not_get_the_second_copy(monkeypatch):
     monkeypatch.setattr(tools_module.graph_store, "subgraph",
                         lambda **kwargs: (entities, links))
 
-    seen: list[tuple[str, str]] = []
+
+def test_relations_written_by_the_three_stage_path_are_dropped(monkeypatch):
+    """模型不听话、真写了 relations：树里就是空的，而且**图照旧成立**。
+
+    端点写**标题**也认（三段式的 id 是模型自己编的，它经常直接抄标题）——这是
+    `_relations_from` 那套端点解析的活；现在它不用来收线，只用来保证"抄错的端点
+    不会顺手把整棵树带走"。
+    """
+    relations = [{"source": "内存管理", "target": "内存管理 12 学时",
+                  "kind": "references", "why": "学时分配表里的这一项就是内容里的那个模块"}]
+    ctx = _ctx([_material()])
+    result = _run(ctx, _chat(_tree(relations)))
+
+    assert result.ok, result.content
+    assert ctx.candidate.relations == []
+
+
+def test_dangling_relations_do_not_kill_the_tree(monkeypatch):
+    """端点写错不再判废：这正是"先摘走"那道 pop 存在的唯一理由。"""
+    relations = [
+        {"source": "b1-1", "target": "b2-1", "kind": "references", "why": "两处是同一件事"},
+        {"source": "不存在的节点", "target": "b2-1", "kind": "part_of", "why": "写错了端点"},
+        {"source": "b1-1", "target": "b2-2", "kind": "见第 3 章", "why": "kind 认不出"},
+    ]
+    ctx = _ctx([_material()])
+    result = _run(ctx, _chat(_tree(relations)))
+
+    assert result.ok, result.content
+    assert ctx.candidate.relations == []
+
+
+def test_graph_mode_also_drops_them(monkeypatch):
+    """两段式：规则换成"不要写"，但模型写了也一样进不了树。"""
+    _graph_mode(monkeypatch)
     two_stage = _tree([
         {"source": "b1-1", "target": "b2-1", "kind": "references",
          "why": "两处说的是同一个内存管理模块", "confidence": 0.8},
     ])
+    seen: list[tuple[str, str]] = []
     ctx = _ctx()
     result = _run(ctx, _chat(two_stage, seen=seen))
 
@@ -213,169 +249,30 @@ def test_graph_mode_does_not_get_the_second_copy(monkeypatch):
     system = systems[0]
     assert GRAPH_RELATION_RULES in system
     assert CROSS_REFERENCE_RULES not in system
-    # 关系照旧收下（两段式的老能力没有被这次改动碰坏）
-    assert [relation.target for relation in ctx.candidate.relations] == ["b2-1"]
+    assert ctx.candidate.relations == []
 
 
-# ---------------------------------------------------------------- 2. 写了要收下
+# ---------------------------------------------------------------- 3. data 与诊断
 
 
-def test_relations_written_by_the_three_stage_path_are_kept():
-    """端点写**标题**也认：三段式的 id 是模型自己编的，它经常直接抄标题。
-
-    关键不是"能解析"，而是**不判废**：`_validate_relations` 对 dangling 是硬拒，
-    `relations` 若留在 raw 里交给 `model_validate`，一条连错的关系就把整棵树换掉。
-    """
-    relations = [{"source": "内存管理", "target": "内存管理 12 学时",
-                  "kind": "references", "why": "学时分配表里的这一项就是课程内容里的那个模块"}]
+def test_no_relation_account_in_data():
+    """`data` 里不再有关系账：恒为 0 的键会让"这次没写"与"这条路没有"看起来一样。"""
+    relations = [{"source": "b1-1", "target": "b2-1", "kind": "references", "why": "同一件事"}]
     ctx = _ctx([_material()])
     result = _run(ctx, _chat(_tree(relations)))
-
-    assert result.ok, result.content
-    content = ctx.candidate
-    assert len(content.relations) == 1
-    relation = content.relations[0]
-    assert (relation.source, relation.target) == ("b1-1", "b2-1")
-    assert relation.kind is not None and relation.kind.value == "references"
-    assert relation.why
-    # 三段式自己的账：键只在模型真写过时出现，与 `graph` 那个键互斥。
-    assert result.data["cross_reference"]["declared"] == 1
-    assert result.data["cross_reference"]["relations"] == 1
-    assert result.data["cross_reference"]["relation_limit"] == CROSS_REFERENCE_MAX
-    assert "graph" not in result.data
-
-
-def test_an_unresolvable_endpoint_costs_one_line_not_the_tree():
-    """一条端点写错的关系：丢那一根虚线，树与其余关系照旧。
-
-    代码**不**替模型判"这个 kind 在这条路上有没有依据"：提示词限定 references /
-    part_of，而机械判据判不准语义（与 `NEAR_DUPLICATE_LABEL` 要人判同一条哲学）。
-    这里只钉三条**确定性**的过滤：端点解析不出、没写 why、kind 不在契约六值里。
-    """
-    relations = [
-        {"source": "b1-1", "target": "b2-1", "kind": "references", "why": "两处是同一件事"},
-        {"source": "不存在的节点", "target": "b2-1", "kind": "part_of", "why": "写错了端点"},
-        {"source": "b1-1", "target": "b2-2", "kind": "depends_on", "why": "六值之内，收下"},
-        {"source": "b1-1", "target": "b2-2", "kind": "references", "why": ""},
-        {"source": "b1-2", "target": "b2-2", "kind": "见第 3 章", "why": "kind 认不出"},
-    ]
-    ctx = _ctx([_material()])
-    result = _run(ctx, _chat(_tree(relations)))
-
-    assert result.ok, result.content
-    content = ctx.candidate
-    assert len(content.relations) == 2
-    assert "CROSS_REFERENCE_DROPPED" in _codes(result)
-    drops = result.data["cross_reference"]["relation_drops"]
-    # dangling 1（端点解析不出）+ no_reason 2（空 why、kind 不在六值里）
-    assert drops["dangling"] == 1
-    assert drops["no_reason"] == 2
-
-
-def test_no_relations_means_no_extra_key_and_no_noise():
-    """模型没写关系时：不建空数组、不报"写了 0 条收下 0 条"的诊断。"""
-    result = _run(_ctx([_material()]), _chat(_tree()))
 
     assert result.ok, result.content
     assert "cross_reference" not in result.data
-    assert "CROSS_REFERENCE_DROPPED" not in _codes(result)
-    assert "CROSS_REFERENCE_AT_LIMIT" not in _codes(result)
+    assert "graph" not in result.data
 
 
-# ----------------------------------------------------- 3. 顶满 ≠ 被截（两条不同的码）
-
-
-def _wide_tree(count: int) -> dict:
-    """三支各 5 个叶子：够放 `count` 条不重复的跨父关系。
-
-    `_tree()` 只有 8 个跨父对，装不下现在的上限（10），也不该为了这条用例把
-    `_tree()` 改大——它上面那几条断言钉的是"收下几条"，形状一动读数全变。
-    三支而不是两支：`_generate` 有"一级分支少于 3 条就判不合法"那道闸。
-    """
-    sides = [("A", "甲支", "甲"), ("B", "乙支", "乙"), ("C", "丙支", "丙")]
-    body = [_node(tag, label, [_node(f"{tag.lower()}{index}", f"{prefix}{index}")
-                              for index in range(5)])
-            for tag, label, prefix in sides]
-    pairs = [(f"{left.lower()}{index}", f"{right.lower()}{other}")
-             for (left, _, _), (right, _, _) in
-             [(sides[i], sides[j]) for i in range(3) for j in range(3) if i != j]
-             for index in range(5) for other in range(5)]
-    tree = _tree()
-    tree["root"]["children"] = body
-    tree["relations"] = [
-        {"source": source, "target": target, "kind": "references",
-         "why": "两处说的是同一件事"}
-        for source, target in pairs[:count]
-    ]
-    return tree
-
-
-def test_hitting_the_limit_is_reported_as_a_limit_not_as_a_drop():
-    """顶满上限时报 `CROSS_REFERENCE_AT_LIMIT`，且**不**报 `DROPPED`。
-
-    两条码说的是两件事：`DROPPED` = 代码截掉了；`AT_LIMIT` = 模型自己写到这里就停
-    （实测 `limited` 全程为 0）。混成一条会把"模型压着没写"读成"代码砍掉了"。
-    """
-    result = _run(_ctx([_material()]), _chat(_wide_tree(CROSS_REFERENCE_MAX)))
-
-    assert result.ok, result.content
-    account = result.data["cross_reference"]
-    assert account["declared"] == CROSS_REFERENCE_MAX
-    assert account["relations"] == CROSS_REFERENCE_MAX
-    assert account["relation_limit"] == CROSS_REFERENCE_MAX
-    assert "CROSS_REFERENCE_AT_LIMIT" in _codes(result)
-    assert "CROSS_REFERENCE_DROPPED" not in _codes(result)
-
-
-def test_one_below_the_limit_says_nothing():
-    """差一条不报：那条码只回答"是不是压在上限上"，不回答"写得多不多"。"""
-    result = _run(_ctx([_material()]), _chat(_wide_tree(CROSS_REFERENCE_MAX - 1)))
-
-    assert result.ok, result.content
-    assert result.data["cross_reference"]["relations"] == CROSS_REFERENCE_MAX - 1
-    assert "CROSS_REFERENCE_AT_LIMIT" not in _codes(result)
-
-
-def test_the_rule_does_not_reach_the_degraded_three_stage_path():
-    """无材料、无库片段的降级路径不给结构规则，也就不给这条规则。
-
-    那一条 system 里没有"不要跨支重复"的禁令（`shape_rules` 整段没有给），教它
-    "用关系指代"只会让它去指一棵没被告知形状的树。
-    """
-    seen: list[tuple[str, str]] = []
-    result = _run(_ctx(), _chat(_tree(), seen=seen))
-
-    assert result.ok, result.content
-    system = _structure_systems(seen)[0]
-    assert CROSS_REFERENCE_RULES not in system
-    # 但那一次的结构规则确实没给（这才是上面那条断言的前提，不是巧合）
-    assert DETAIL_PROMPT_OPEN in system
-
-
-# ---------------------------------------------------------------- 3. 落库 / 重开
-
-
-def test_relations_survive_a_save_and_a_reopen(tmp_path, monkeypatch):
-    """落库 → 重开：关系线在 jsonb 里，不在内存里。
-
-    `mindmaps.content` 存的是整份 `DiagramContent.model_dump_json()`，所以 `relations`
-    天然跟着走——这条用例钉的是"整份"这件事不被哪天的一次投影改坏（比如有人为了
-    省空间只存 `root` + `edges`，那 `relations` 就会在刷新后消失，而画布上什么都不报）。
-    """
-    from app.mindmaps import repository
-
-    monkeypatch.setenv("MINDMAP_DB_PATH", str(tmp_path / "t.db"))
-
-    relations = [{"source": "内存管理", "target": "内存管理 12 学时",
-                  "kind": "references", "why": "同一件事在两支下都提到"}]
+def test_no_relation_diagnostics():
+    """三条关系诊断（DROPPED / AT_LIMIT / 收下账）都不该再出现：特性没有了，噪声也不该有。"""
+    relations = [{"source": "b1-1", "target": "b2-1", "kind": "references", "why": "同一件事"}]
     ctx = _ctx([_material()])
     result = _run(ctx, _chat(_tree(relations)))
-    assert result.ok, result.content
-    content = ctx.candidate
 
-    record = repository.create_map(content)
-    reopened = repository.get_map(record.id)
-    assert reopened is not None
-    assert [(item.source, item.target, item.kind.value)
-            for item in reopened.content.relations] == [("b1-1", "b2-1", "references")]
-    assert reopened.content.relations[0].why == "同一件事在两支下都提到"
+    codes = _codes(result)
+    assert "CROSS_REFERENCE_DROPPED" not in codes
+    assert "CROSS_REFERENCE_AT_LIMIT" not in codes
+    assert "GRAPH_RELATION_DROPPED" not in codes

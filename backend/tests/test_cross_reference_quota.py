@@ -133,27 +133,25 @@ def test_the_fingerprint_covers_the_prompt_body(monkeypatch):
     assert rules_fingerprint()["rules_sha"] != before
 
 
-def test_the_override_moves_both_the_constant_and_the_number_in_the_prompt(monkeypatch):
-    """对照臂必须同时改两处：常量与正文里的数。
+def test_the_override_only_moves_the_constant_now(monkeypatch):
+    """关系线停用之后，正文里没有「最多 N 条」那个数了：对照臂只剩常量这一半。
 
-    只改常量时模型照旧写上限条（正文还写着"最多 N 条"），量到的就只是代码那一半，
-    结论会反过来——"放宽上限没用"是假的。
+    这条不是"测试迁就实现"，而是把现状钉住——`apply_limit_override` 仍然可以改常量
+    （脚本的历史记录要能对照），但它**碰不到**任何提示词正文（正文已经不谈条数）。
+    有人把条数重新写回规则里时这条会红，那正是它该红的时候。
     """
-    # 两条都登记给 monkeypatch：`apply_limit_override` 改的是模块属性，用例跑完要还原。
     monkeypatch.setattr(tools_module, "CROSS_REFERENCE_RULES",
                         tools_module.CROSS_REFERENCE_RULES)
     monkeypatch.setattr(tools_module, "CROSS_REFERENCE_MAX",
                         tools_module.CROSS_REFERENCE_MAX)
     old = tools_module.CROSS_REFERENCE_MAX
-    assert f"最多 {old} 条" in tools_module.CROSS_REFERENCE_RULES
+    assert f"最多 {old} 条" not in tools_module.CROSS_REFERENCE_RULES
+    before = tools_module.CROSS_REFERENCE_RULES
 
     apply_limit_override(old + 6)
 
     assert tools_module.CROSS_REFERENCE_MAX == old + 6
-    assert f"最多 {old + 6} 条" in tools_module.CROSS_REFERENCE_RULES
-    assert f"最多 {old} 条" not in tools_module.CROSS_REFERENCE_RULES
-    # "超了该干什么"那一句里的数也要跟着走，否则超出上限的那些没有动作指令
-    assert f"加第{old + 7}条线" in tools_module.CROSS_REFERENCE_RULES
+    assert tools_module.CROSS_REFERENCE_RULES == before
 
 
 def test_the_override_never_lowers_the_limit(monkeypatch):

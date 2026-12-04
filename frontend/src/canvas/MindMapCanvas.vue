@@ -38,7 +38,6 @@ import {
 import FishboneEdge from './FishboneEdge.vue';
 import MindEdge from './MindEdge.vue';
 import MindNode from './MindNode.vue';
-import MindRelation from './MindRelation.vue';
 import NodeIntentBox from './NodeIntentBox.vue';
 
 /**
@@ -1221,12 +1220,11 @@ onBeforeUnmount(() => {
         <MindEdge v-bind="edgeProps" />
       </template>
       <!--
-        跨节点关系线（`relations`）。第三种渲染器，理由见 `MindRelation.vue`：
-        它的两个端点没有共同父节点，折线会从中间的节点上拐直角。
+        跨节点关系线（`relations`）的渲染器**已撤**（2026-12 用户裁定：画布上不要
+        那些带「依据」的虚线）。store 不再为它生成边（`stores/mindmap.ts` 的 `edges`），
+        所以这里连 `#edge-mindRelation` 这个命名槽也不必留：没有边引用它时它本来
+        就不会被调用，但留着会让人以为这条通道还活着。
       -->
-      <template #edge-mindRelation="edgeProps">
-        <MindRelation v-bind="edgeProps" />
-      </template>
       <!--
         鱼骨图的骨线（主骨段 + 60° 斜骨、以及原因那截水平短线）。点的来源是
         `layout/fishbone.ts` 算好的折线，这里只描边——几何不在这层猜。

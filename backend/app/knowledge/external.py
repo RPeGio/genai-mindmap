@@ -872,14 +872,113 @@ def _wiki_search_titles(
     ]
 
 
+# 剥词之后逐个试精确词条的候选个数上限。三个是"一个问句里能有多少个实词"的
+# 经验上界（`蒲公英的种子是如何传播的` → 蒲公英 / 种子 / 传播），再多就是在用
+# 请求额度赌一条不存在的条目；而每个方向只有 5 次额度。
+WIKI_TITLE_CANDIDATES = 3
+
+# 候选词的最短长度。单字中文在维基里几乎必然是消歧义页（`传`、`播`），
+# 命中它等于拿一条"这个词可以指很多东西"当材料。
+WIKI_TITLE_MIN_CHARS = 2
+
+
+def _wiki_title_candidates(
+    query: str, limit: int = WIKI_TITLE_CANDIDATES,
+) -> list[str]:
+    """一句话 → 拿去试 `titles=` 的候选词条名（**按原序**，最长三个）。
+
+    为什么需要这一步：`titles=` 是**整串精确**匹配。检索那一层的出口是剥完的
+    词串（`蒲公英 种子 传播`），把几个词拼起来丢给 `titles=` 只会得到 `missing`
+    ——于是「蒲公英」这个**确实存在的词条**永远走不到，名额被 `list=search` 的
+    泛词结果占满（实测：`蒲公英的传播` 8 条约 6 条全是 openalex，wikipedia 0 条）。
+
+    切分只做两件事：按空白切（`plan_terms` 的产出形态）、按「的」切（中文里
+    "修饰语 + 的 + 中心词"的固定形状）。**刻意不按「和 / 与 / 及」切**：那些字
+    长在真词条内部（`中和`、`参与`），切了就是把一个词条名劈成两半去搜——与
+    `plan_terms` 里"中段一个单字虚词都不删"是同一条教训。
+    """
+    text = plan_terms((query or "").strip())
+    if not text:
+        return []
+    out: list[str] = []
+    for chunk in text.split():
+        for term in _cut_possessive(chunk):
+            term = term.strip(" \t\u3000，,、·:：-|/（）()")
+            if len(term) < WIKI_TITLE_MIN_CHARS or term == text:
+                continue
+            if all(char in _HEAD_FILLER or char in _TAIL_FILLER for char in term):
+                continue
+            if term in out:
+                continue
+            out.append(term)
+    return out[:limit]
+
+
+def _cut_possessive(chunk: str) -> list[str]:
+    """按「的」把一个词块切成两侧；切不动就原样返回那一个。
+
+    两侧都要够长才算切开：`蒲公英的传播` → `蒲公英` / `传播`；而 `什么的` 只剩
+    骨架、`的士` 里的「的」根本不是助词，这两种都退回原串（宁可试一个必 missing
+    的整串，也不要拿半截词去撞条目）。
+    """
+    if "的" not in chunk:
+        return [chunk]
+    parts = [part for part in chunk.split("的")]
+    head, tail = parts[0], parts[-1]
+    if len(head) >= WIKI_TITLE_MIN_CHARS and len(tail) >= WIKI_TITLE_MIN_CHARS:
+        return [head, tail]
+    return [chunk]
+
+
+def _wiki_exact_titles(
+    client: httpx.Client, query: str, budget: _Budget, limit: int,
+    slot: _Slot | None = None,
+) -> list[dict[str, Any]]:
+    """候选词逐个试 `titles=` 精确词条，凑够 `limit` 页就停。
+
+    每一次都过 `budget`：额度用尽时返回已经拿到的部分，而不是"再试最后一个"。
+    单个候选失败（超时 / 5xx）只丢它自己——与 `_wikipedia` 逐条抓取同一条口径。
+    """
+    pages: list[dict[str, Any]] = []
+    for term in _wiki_title_candidates(query):
+        if len(pages) >= limit:
+            break
+        timeout = budget.take(slot)
+        if timeout is None:
+            break
+        try:
+            payload = _request(client, WIKIPEDIA_API, params={
+                "action": "query", "prop": "extracts|info", "inprop": "url",
+                "explaintext": "1", "redirects": "1", "titles": term,
+                "format": "json", "formatversion": "2",
+            }, timeout=timeout).json()
+        except Exception as exc:  # noqa: BLE001 — 单个候选失败不废整源
+            logger.warning("外部检索：维基词条 %r 精确查询失败（%s）：%s",
+                           term, type(exc).__name__, str(exc)[:120])
+            continue
+        found = _wiki_pages(payload)
+        if found:
+            logger.info("外部检索：维基「%s」精确命中 %d 页（原查询 %r）",
+                        term, len(found), (query or "")[:40])
+            pages.extend(found)
+    return pages
+
+
+
 def _wikipedia(
     query: str, budget: _Budget, limit: int, *, slot: _Slot | None = None,
     exact_first: bool = True, fetch_limit: int | None = None,
 ) -> list[ExternalHit]:
     """中文维基：先试精确标题，不命中再走条目检索，然后逐条抓正文。
 
-    请求次数的上界是 1（精确）+ 1（检索）+ limit（逐条）。每一次都过 `budget`：
-    预算用尽时立刻返回已经拿到的部分，而不是"再试最后一条"。
+    请求次数的上界是 1（整串精确）+ `WIKI_TITLE_CANDIDATES`（候选词精确）+ 1（检索）
+    + limit（逐条）。每一次都过 `budget`：预算用尽时立刻返回已经拿到的部分，而不是
+    "再试最后一条"。
+
+    三段精确查询而不是一段，是因为**整串常常不是词条名**：`蒲公英的传播` 丢给
+    `titles=` 只会 `missing`，而它里面的 `蒲公英` 是一个有正文的词条。少了中间那段，
+    召回就整个让给 `list=search`（它按词面拆，`传播` 这种满语料都是的词决定结果集）。
+
 
     逐条抓取里的任何一次失败都**保留已拿到的条目**：第 2 条超时时把第 1 条一起丢掉，
     等于用一次抖动废掉整个源——而这两件事没有因果关系。
@@ -908,6 +1007,12 @@ def _wikipedia(
                     "format": "json", "formatversion": "2",
                 }, timeout=timeout).json()
                 pages = _wiki_pages(payload)
+
+            if not pages and fetch_max > 0:
+                # 整串不是词条名（`蒲公英的传播` / `蒲公英 种子 传播`）：先拿**剥词
+                # 候选**逐个试精确词条。这一段是"该来的材料没来"那个缺陷的修复点
+                # ——`list=search` 永远会给回东西，所以它不会暴露"精确词条被跳过"。
+                pages = _wiki_exact_titles(client, query, budget, fetch_max, slot)
 
             if not pages and fetch_max > 0:
                 # `[:fetch_max]` 是必须的：`srlimit` 由**服务端**执行，而外部源不是可信的
@@ -2213,8 +2318,13 @@ JUDGE_ENV = "MINDMAP_EXTERNAL_JUDGE"
 # 树"的，而这一步只是一个几十字的 JSON——卡住时让用户等 10 分钟是不可接受的。20 秒
 # 取"最慢的那个 provider 的固定开销（实测 13.13s）+ 余量"，超时 = 一份都不裁。
 JUDGE_TIMEOUT_SECONDS = 20.0
-# 输出上限：一个 id 数组 + 最多 8 条理由，400 token 是宽松的。
-JUDGE_MAX_OUTPUT_TOKENS = 400
+# 输出上限。**分数化之后这个数必须比二元版大得多**：二元版是一串 id + 最多 8 条理由
+# （400 够），现在是每份材料一个 `{id, score, why, genre}` 对象，8 份就是 8 个对象、
+# 每个 40–60 token —— 400 会让输出在最后一份之前被截断，而截断的 JSON 解不出来，
+# 于是判官每次都降级成"一份都不裁"（实测：五个主题里四个栽在这里，日志是
+# "输出被截断，请重试"）。1200 = 8 份 × 60 token 再留一倍余量。
+# 上限不是成本：`max_tokens` 只封顶、不预扣。
+JUDGE_MAX_OUTPUT_TOKENS = 1200
 # 判几份到顶。`DEFAULT_LIMIT` 是 8（`_select_hits` 的出口），16 给了两倍余量；超过就
 # 不判（降级），因为 prompt 会随份数线性变长，而"一份都没裁"是安全的失效方向。
 JUDGE_MAX_ITEMS = 16
@@ -2229,18 +2339,64 @@ JUDGE_WHY_CHARS = 20
 # 判词。**刻意不提"多义词"**（理由见 `judge_relevance` 的 docstring）：多义只是同一个
 # 问题难判的那一档，把它写成先验假设会让模型在**非多义**主题上也开始怀疑（"蒲公英的
 # 种子"这种真材料被判成"另一个义项"）。
+#
+# 输出从"二元分类"改成"逐条打分 + 体裁"，理由是量出来的不稳定：同一个 prompt 连跑
+# 两次，二元版给出 KEPT 2 of 6 与 KEPT 0 of 6 —— 模型对"边缘的那一份"没有稳定答案，
+# 而它每次都必须回答"是 / 不是"。换成 0..1 的分数之后，"边缘"落在一个数值上而不是
+# 一次翻转，留不留由代码里的 `JUDGE_KEEP_SCORE` 决定：**边界从模型手里收回代码手里**，
+# 模型只负责读数。
+#
+# 体裁清单给死十项而不是让模型自由发挥：自由文本会让"教案"变成"教学设计方案 / 课堂
+# 教学设计 / 教案与反思"等十几种写法，而 `JUDGE_ZERO_GENRES` 那道闸是按字面匹配的
+# ——枚举是那道闸能工作的前提，不是洁癖。
+JUDGE_GENRES: tuple[str, ...] = (
+    "研究论文", "综述", "教案与教学设计", "文学赏析", "新闻报道",
+    "机构介绍", "品牌宣传", "会议报道", "工具文档", "其他",
+)
+
+# 这几类**与主题是什么无关**：它们讲的都不是"这件事本身"。写死在代码里而不是只写在
+# 提示词里——提示词是"请求"，这里是"裁定"：模型把一份教案打成 0.9，它照样不进材料。
+# （实测来源：那 2 份 KEPT 正是「第一册《蒲公英的种子》微型教案」与「在观察想象中
+# 发展思维和语言——《蒲公英》」，用户明确要求"教案也算偏题"。）
+JUDGE_ZERO_GENRES = frozenset({
+    "教案与教学设计", "文学赏析", "机构介绍", "品牌宣传", "会议报道",
+})
+
+# 留与不留的那条线。**这是这个模块里唯一决定"一份材料进不进树"的数值**：
+# `score >= JUDGE_KEEP_SCORE` 且体裁不在上面那五个里，才留。
+#
+# 0.5 与提示词里给模型的那句"0.5 是分界"同值：模型知道自己打 0.4 就是丢，于是
+# "边缘"不必靠它猜一次翻转，只要落在一个数上。取 0.5 而不是 0.7 的原因在判据上：
+# `蒲公英的传播` 那 6 份本该 0 留（它们要么是另一个义项、要么是教案），0.7 会把
+# 真实材料一起逼到线外；而 0.5 + genre 闸已经足以把那 6 份清空。
+JUDGE_KEEP_SCORE = 0.5
+
 JUDGE_SYSTEM = (
     "你是检索结果的相关性判官。只输出 JSON。\n"
     "\n"
-    "判断标准只有一条：这份材料讲的，是不是【主题那句话所指的那件事】。\n"
-    "关键词出现过、标题里有同一个词，都不算数——要看这份材料真正在讲什么。\n"
-    "只把**明显在讲别的事**的放进 irrelevant；拿不准的放进 relevant。\n"
+    "对每一份材料给两个值：\n"
     "\n"
-    "每一份材料都必须出现，且只出现一次：要么在 relevant 里，要么在 irrelevant 里。\n"
-    "relevant 可以为空数组。\n"
+    "**一、体裁 genre**，只能取下面十个之一（必须逐字相同）：\n"
+    + "、".join(JUDGE_GENRES) + "\n"
+    "\n"
+    "**二、相关度 score**，0 到 1 的小数，含义是「这份材料能不能直接回答主题那句话」：\n"
+    "· 1.0 正文讲的就是这件事，可以直接拿来写；\n"
+    "· 0.7 讲的是这件事的一个方面；\n"
+    "· 0.5 边缘：提到了，但拿它写会跑偏；\n"
+    "· 0.2 只是关键词共现，正文讲的是别的事；\n"
+    "· 0.0 明显是另一件事。\n"
+    "\n"
+    "**0.5 是留与不留的分界，由代码执行，不由你判断。** 你不负责决定留下哪几份，"
+    "只负责给分和体裁。拿不准就给 0.4——宁可这次少给材料，也不要给一份问的是另一件事的。\n"
+    "（少给材料的代价是「这次按主题自己写」，而给错材料的代价是「整棵树长到别的话题上」。）\n"
+    "\n"
+    "体裁是 教案与教学设计 / 文学赏析 / 机构介绍 / 品牌宣传 / 会议报道 的，"
+    "score 一律给 0.0：这几类无论写得多详细，讲的都不是这件事本身。\n"
+    "\n"
+    "每一份材料都必须出现，且只出现一次。\n"
     "\n"
     "只输出这个 JSON（不要解释、不要 markdown 代码块）：\n"
-    '{"relevant": ["id"...], "irrelevant": [{"id": "...", "why": "不超过 20 字"}]}'
+    '{"items":[{"id":"m1","score":0.0,"why":"不超过 20 字","genre":"文学赏析"}]}'
 )
 
 
@@ -2261,16 +2417,32 @@ def judge_enabled() -> bool:
 
 
 @dataclass(frozen=True)
-class Judgement:
-    """判官的裁决：哪些 id 相关，哪些不相关（后者带一句理由）。
+class JudgedItem:
+    """一份材料的一条裁决：分数、体裁、一句理由。
 
-    两个字段都是 **id 而不是下标**：id 是提示词里给模型看的那个 `m1..mN`，与命中
-    列表的对应关系由 `_judge_ids` 一处决定。用下标会让"模型数错了一位"变成一个静默错位
-    ——裁掉的是隔壁那一条，而日志里看不出异常。
+    `id` 是**提示词里给模型看的那个 `m1..mN`**，不是下标：两者在 `_judge_ids` 一处
+    对应，用下标会让"模型数错了一位"变成一个静默错位——裁掉的是隔壁那一条，而日志
+    里看不出异常。`score` 与 `genre` 在 `parse_judgement` 里已经校验过取值范围，
+    这里的实例**可以直接拿去比**，不需要调用方再判一次。
     """
 
-    relevant: tuple[str, ...]
-    irrelevant: tuple[tuple[str, str], ...]
+    id: str
+    score: float
+    genre: str
+    why: str
+
+
+@dataclass(frozen=True)
+class Judgement:
+    """判官的裁决：**逐条**的分数与体裁，顺序与 `m1..mN` 一致。
+
+    这里**不回答"留哪几份"**。留不留由 `apply_judgement` 按 `JUDGE_KEEP_SCORE` 与
+    `JUDGE_ZERO_GENRES` 算：模型给读数，代码做裁定。这正是"判官不稳定"的解法——
+    二元分类时模型每一份都必须判一次翻转，同一个 prompt 两次跑能给出 2 留与 0 留；
+    分数化之后只有落在阈值附近的那一条会翻，而阈值是常量、不随采样变。
+    """
+
+    items: tuple[JudgedItem, ...]
 
 
 def _judge_ids(count: int) -> list[str]:
@@ -2297,7 +2469,8 @@ def judge_ask(goal: str, hits: Sequence[ExternalHit]) -> str:
         "材料：",
     ]
     lines += [f"{key} {title}" for key, title in zip(_judge_ids(len(hits)), _judge_titles(hits))]
-    lines += ["", "请判断：每一份材料讲的，是不是【主题那句话所指的那件事】。", "只输出 JSON。"]
+    lines += ["", "请对每一份材料给出 score（0..1）与 genre，并写一句 why。",
+              "只输出 JSON。"]
     return "\n".join(lines)
 
 
@@ -2323,14 +2496,20 @@ def _judge_payload(raw: Any) -> Any:
 def parse_judgement(raw: Any, count: int) -> Judgement | None:
     """把判官的输出解析成 `Judgement`；**任何一处不合法都返回 None（= 整批不裁）**。
 
-    校验是"严进"的，四条一起才放行：
+    校验是"严进"的，五条一起才放行：
 
-      1. `relevant` 是 id 数组、`irrelevant` 是 `{id, why}` 数组；
-      2. 每个 id 都落在 `m1..m{count}` 里（**不认识就整车退回**：那说明编号错位，
-         按它对号入座等于随机裁掉几条）；
-      3. 两边**无交集**、各自无重复（同一条既相关又无关，说明这份输出不可信）；
-      4. 两边**并集恰好等于全部 id**（漏掉的那几条不能默认算相关，也不能默认算无关
-         ——两种猜法都在替模型做决定）。
+      1. `items` 是一个 `{id, score, why, genre}` 对象的数组；
+      2. 每个 `id` 都落在 `m1..m{count}` 里且**不重复**（不认识就整车退回：那说明
+         编号错位，按它对号入座等于随机裁掉几条）；
+      3. `score` 是可转成浮点的数、且落在 `0..1`（越界分数让阈值失去意义：`1e9`
+         与 `-3` 都不是"很相关"与"很不相关"，它们说明这份输出不可信）；
+      4. `genre` **逐字**是 `JUDGE_GENRES` 里的一个（枚举是 genre 闸能工作的前提）；
+      5. `items` 的 id **恰好覆盖全部** `m1..m{count}`（漏掉的那几条不能默认算相关，
+         也不能默认算无关——两种猜法都在替模型做决定）。
+
+    只有 `why` 缺失是宽容的：它只是日志与 `data` 里的解释，退回标题前若干字即可
+    （`apply_judgement` 负责）。把缺理由当整批作废，会让一个勤快的模型因为少写一个
+    字段而白判一遍。
 
     失败一律 None 而不是"部分采纳"：这个函数的输出会**永久删掉材料**，而删错了用户
     看不见。宁可这次不做。
@@ -2342,36 +2521,55 @@ def parse_judgement(raw: Any, count: int) -> Judgement | None:
         return None
     if not isinstance(payload, dict):
         return None
-    relevant_raw = payload.get("relevant")
-    irrelevant_raw = payload.get("irrelevant")
-    if not isinstance(relevant_raw, list) or not isinstance(irrelevant_raw, list):
+    items_raw = payload.get("items")
+    if not isinstance(items_raw, list):
         return None
 
-    ids = _judge_ids(count)
-    known = set(ids)
-    relevant: list[str] = []
-    for item in relevant_raw:
-        if not isinstance(item, str) or item not in known or item in relevant:
+    known = set(_judge_ids(count))
+    items: list[JudgedItem] = []
+    for entry in items_raw:
+        if not isinstance(entry, dict):
             return None
-        relevant.append(item)
+        key = entry.get("id")
+        if not isinstance(key, str) or key not in known:
+            return None
+        if any(item.id == key for item in items):
+            return None
+        score = _judge_score(entry.get("score"))
+        if score is None:
+            return None
+        genre = str(entry.get("genre") or "").strip()
+        if genre not in JUDGE_GENRES:
+            return None
+        why = str(entry.get("why") or "").strip()[:JUDGE_WHY_CHARS]
+        items.append(JudgedItem(key, score, genre, why))
 
-    irrelevant: list[tuple[str, str]] = []
-    seen = set(relevant)
-    for item in irrelevant_raw:
-        if not isinstance(item, dict):
-            return None
-        key, why = item.get("id"), item.get("why")
-        if not isinstance(key, str) or key not in known or key in seen:
-            return None
-        seen.add(key)
-        # 理由缺失不是"不合法"：判定本身仍然可用，日志里退回标题的前若干字（见
-        # `_judge_note` 的调用方）。把缺理由当成整批作废，会让一个勤快的模型因为少写
-        # 一个字段而白判一遍。
-        irrelevant.append((key, str(why or "").strip()[:JUDGE_WHY_CHARS]))
-
-    if seen != known:
+    if {item.id for item in items} != known:
         return None
-    return Judgement(tuple(relevant), tuple(irrelevant))
+    # 按 `m1..mN` 排：模型给的顺序不可信（它常按分数从高到低写），而下游的日志与
+    # `data` 要能与提示词里的编号逐行对上。
+    order = _judge_ids(count)
+    items.sort(key=lambda item: order.index(item.id))
+    return Judgement(tuple(items))
+
+
+def _judge_score(value: Any) -> float | None:
+    """判官给的那个分数 → `0..1` 的浮点；不是数、越界、NaN 都返回 None。
+
+    `bool` 要单独挡：`isinstance(True, int)` 在 Python 里成立，而 `{"score": true}`
+    是模型偶尔会给的形状——放它进来会变成 1.0，也就是"非常相关"。
+    """
+    if isinstance(value, bool):
+        return None
+    try:
+        score = float(value)
+    except (TypeError, ValueError):
+        return None
+    if score != score:  # NaN
+        return None
+    if score < 0.0 or score > 1.0:
+        return None
+    return score
 
 
 def apply_judgement(
@@ -2379,8 +2577,13 @@ def apply_judgement(
 ) -> tuple[list[ExternalHit], dict[str, Any]]:
     """按裁决裁一批候选。返回 `(留下的, 报告)`。
 
-    **顺序保持原样**（不是模型给的顺序）：下游按列表顺序拼文件名、算字数，顺序变了
-    会让"同一批材料"的日志读数漂，而这里没有任何理由重排。
+    **留一份材料要同时满足两条判据，两条都在代码里**（`JUDGE_KEEP_SCORE` 与
+    `JUDGE_ZERO_GENRES`）：模型的分数只决定"这条与主题有多近"，体裁那一条与主题
+    是什么无关，所以它由清单直判。把体裁判据也交给模型打分，就等于让"这份是教案"
+    变成一个 0.0 与 0.3 的区别——而那正是上一版不稳定的地方。
+
+    **顺序保持原样**（不是模型给的顺序，也不是分数排序）：下游按列表顺序拼文件名、
+    算字数，顺序变了会让"同一批材料"的日志读数漂，而这里没有任何理由重排。
 
     **全判无关时返回空列表，一份都不留**（2026-12 用户裁定）。曾经有一条"全丢光时
     保留 `score_hit` 最高的两份"的底限，删掉的理由是它救错了东西：
@@ -2392,21 +2595,28 @@ def apply_judgement(
         纯主题生成：不崩、不跑题，只是少了外部依据。**"没有材料"比"有错误的材料"
         干净**，而且前者在日志与 `data` 里都写得出来（`判相关性：丢 N 份`）。
     """
-    ids = _judge_ids(len(hits))
-    keep_keys = set(judgement.relevant)
-    why_of = dict(judgement.irrelevant)
+    by_id = {item.id: item for item in judgement.items}
     kept: list[ExternalHit] = []
     dropped: list[tuple[str, str, str]] = []
-    for key, hit in zip(ids, hits):
-        if key in keep_keys:
+    verdicts: list[tuple[str, float, str]] = []
+    for key, hit in zip(_judge_ids(len(hits)), hits):
+        item = by_id.get(key)
+        if item is None:
+            # `parse_judgement` 已经保证覆盖全部 id；到这里说明有人手工造了一个
+            # `Judgement`。按"不裁"处理比按"裁"安全（删错了用户看不见）。
             kept.append(hit)
             continue
-        why = why_of.get(key, "") or " ".join((hit.title or "").split())[:12]
+        verdicts.append((key, item.score, item.genre))
+        if item.score >= JUDGE_KEEP_SCORE and item.genre not in JUDGE_ZERO_GENRES:
+            kept.append(hit)
+            continue
+        why = item.why or " ".join((hit.title or "").split())[:12]
         dropped.append((key, why, hit.title or ""))
 
     report: dict[str, Any] = {
         "candidates": len(hits), "kept": len(kept), "dropped": len(dropped),
-        "items": tuple(dropped), "reason": None,
+        "items": tuple(dropped), "verdicts": tuple(verdicts),
+        "threshold": JUDGE_KEEP_SCORE, "reason": None,
     }
     return kept, report
 
@@ -2502,12 +2712,20 @@ async def filter_by_relevance(
     judgement = await judge_relevance(goal, hits, chat=chat)
     if judgement is None:
         return list(hits), {"candidates": len(hits), "kept": len(hits), "dropped": 0,
-                            "items": (), "reason": "调用未给出可用裁决"}
+                            "items": (), "verdicts": (),
+                            "threshold": JUDGE_KEEP_SCORE,
+                            "reason": "调用未给出可用裁决"}
     kept, report = apply_judgement(hits, judgement)
-    logger.debug("判相关性：候选 %d 份，丢 %d 份，留 %d 份（%s）",
-                 report["candidates"], report["dropped"], report["kept"],
-                 "、".join(f"{key} {why}" for key, why, _title in report["items"]) or "全留")
+    # 日志里带**每一份的分数与体裁**：判官这件事稳定不稳定，只能从这一行看出来
+    # （同一组材料跑两次，`verdicts` 不同而 `kept` 相同，说明分数在阈值附近抖）。
+    logger.debug(
+        "判相关性：候选 %d 份，丢 %d 份，留 %d 份（阈值 %.2f；%s）",
+        report["candidates"], report["dropped"], report["kept"], JUDGE_KEEP_SCORE,
+        "、".join(f"{key}={score:.2f}/{genre}"
+                  for key, score, genre in report["verdicts"]) or "无裁决",
+    )
     return kept, report
+
 
 
 def _run_source(name: str, fetch: Any, budget: _Budget | None = None) -> list[ExternalHit]:

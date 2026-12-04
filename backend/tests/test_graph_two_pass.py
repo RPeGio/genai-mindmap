@@ -232,23 +232,31 @@ def test_graph_mode_falls_back_when_the_graph_is_empty(monkeypatch):
 # ---------------------------------------------------------------- 3. 关系落地
 
 
-def test_graph_mode_lands_relations(monkeypatch):
+def test_graph_mode_lands_no_relations(monkeypatch):
+    """两段式：关系线停用之后，`data["graph"]` 里不再有关系账。
+
+    旧版这里断言 `relations == 2`。改成"恒为 0 / 键不存在"而不是删用例——它钉的是
+    "模型写了什么都能进 `data`"这条曾经的契约，而现在正确的行为是**什么都不进**。
+    """
     monkeypatch.setenv(GRAPH_SKELETON_ENV, "1")
     result = _run(_ctx(), _chat(_tree(_valid_relations())))
 
     assert result.ok, result.content
-    assert result.data["graph"]["relations"] == 2
-    assert result.data["graph"]["relation_kinds"] == ["causes", "depends_on"]
+    assert result.data["graph"]["entities"] > 0
+    assert "relations" not in result.data["graph"]
+    assert "relation_drops" not in result.data["graph"]
+    assert "relation_kinds" not in result.data["graph"]
 
 
 def test_relations_nested_in_root_do_not_kill_the_tree(monkeypatch):
     """实测形态：模型把 relations 塞进 root 里。`Node` 是 `extra="forbid"`，
-    不摘出来整次生成就判废——提示词已经补了位置说明，这条测的是兜底。"""
+    不摘出来整次生成就判废——提示词已经改成"不要写"，这条测的是兜底。"""
     monkeypatch.setenv(GRAPH_SKELETON_ENV, "1")
-    result = _run(_ctx(), _chat(_tree(_valid_relations(), nested=True)))
+    ctx = _ctx()
+    result = _run(ctx, _chat(_tree(_valid_relations(), nested=True)))
 
     assert result.ok, result.content
-    assert result.data["graph"]["relations"] == 2
+    assert ctx.candidate.relations == []
 
 
 def test_same_parent_relation_is_dropped():
@@ -375,10 +383,15 @@ def test_graph_ask_puts_the_topic_first_and_the_evidence_last():
 
 
 def test_graph_rules_forbid_copying_the_entity_list():
-    """图谱是**选材依据**，不是要照抄的清单——照抄的产物是一张"图的照片"。"""
+    """图谱是**选材依据**，不是要照抄的清单——照抄的产物是一张"图的照片"。
+
+    关系线停用之后，这一份规则不再描述"怎么连线"（`kind` / `why` / 只能跨分支都不在
+    里面了），改成一句明确的"不要输出 relations"。这份用例守的仍然是**那一段规则存在
+    且语义没跑偏**：图谱只用来选分支。
+    """
     assert "不是要照抄的清单" in GRAPH_TREE_RULES
-    assert "只能连不同一级分支" in GRAPH_RELATION_RULES
-    assert "why" in GRAPH_RELATION_RULES
+    assert "不要输出 `relations`" in GRAPH_RELATION_RULES
+    assert "层级" in GRAPH_RELATION_RULES
 
 
 # ------------------------------------------- 6. `planned_branches` 不假设产物是树

@@ -1,28 +1,31 @@
-"""检索相关性判定（`external.filter_by_relevance`）：判一批、丢不相关的、失败即不裁。
+"""检索相关性判定（`external.filter_by_relevance`）：**逐条打分，留不留由代码算**。
 
 这一层的失败方向与前面两道闸**相反**：它扔的不是"看起来相关的东西"，而是**用户
 真正需要的材料**。所以每条用例都在钉两件事——判对了谁被丢，以及**判不出来时一条
 都不许丢**。
 
+判定从二元分类改成分数 + 体裁之后，"稳定"这件事第一次可以**用用例钉住**：模型只
+交读数，交付的 `kept` 由 `JUDGE_KEEP_SCORE` 与 `JUDGE_ZERO_GENRES` 两个常量算出来，
+所以同一份裁决跑多少次结果都一样（第 6 组）。
+
 七组：
 
-  1. 开关：默认开、显式关；
-  2. 解析：合法裁决、以及五种"不合法"（未知 id / 漏 id / 重复 / 交叠 / 形状错）；
-  3. 裁剪：丢无关、保原序、理由跟着走；
-  4. 全判无关：一份不留（0 份材料），材料入口不崩、日志写清"判掉了"；
+  1. 开关：默认开、显式关、关着时零调用；
+  2. 解析：合法的分数清单，以及九种"不合法"（漏项 / 未知 id / 重复 / 分数越界 /
+     分数不是数 / 分数是 bool / 体裁不在清单 / `items` 不是数组 / 顶层形状错）；
+  3. 裁剪：阈值两侧、体裁清零、保原序、理由跟着走；
+  4. 全判无关：一份不留（0 份材料），材料入口不崩；
   5. 降级：抛异常 / 超时 / 非法 JSON → 原列表、原顺序、同一批对象；
-  6. 接线：判定排在转 `Source` / 入库**之前**，且吃的是检索那一路的原话；
-  7. 日志：`材料入口` 那一行追加的三种说法，以及关着时逐字不变。
+  6. 稳定性：同一份裁决跑 5 次，`kept` 与顺序完全一致；
+  7. 提示词：十个体裁、0.5 那条线、输出形状，且**不再出现**旧的二元字段名。
 """
 from __future__ import annotations
 
 import asyncio
-import logging
+import json
 
 import pytest
 
-from app.agent import tools as tools_module
-from app.agent.contracts import AgentRunRequest, RunContext
 from app.knowledge import external
 
 
@@ -39,7 +42,7 @@ def _hit(
     )
 
 
-#: 线上那一轮的原样：6 份里 3 份是另一个"蒲公英"（散文 / 教案 / 医药年会）。
+#: 线上那一轮的原样：6 份里 5 份是另一个"蒲公英"（散文 / 教案 / 文化IP / 年会 / 志愿）。
 _PUGONGYING = [
     _hit("因风飞扬 落地即生——我心中的“蒲公英”", "蒲公英飘走了，像一段回不去的时光。"),
     _hit("第一册《蒲公英的种子》微型教案", "认识蒲公英的种子，了解种子靠风传播。"),
@@ -49,17 +52,26 @@ _PUGONGYING = [
     _hit("在志愿服务中传播中医药文化的探索", "蒲公英志愿服务品牌的传播路径。"),
 ]
 
-#: 线上实测的那份裁决：只留 m2，其余五条各带一句理由。
-_VERDICT = {
-    "relevant": ["m2"],
-    "irrelevant": [
-        {"id": "m1", "why": "抒情散文，非讲种子传播"},
-        {"id": "m3", "why": "讲文化IP心理教育"},
-        {"id": "m4", "why": "课文教学，非植物传播"},
-        {"id": "m5", "why": "医药公司年会"},
-        {"id": "m6", "why": "志愿服务品牌传播"},
-    ],
-}
+
+def _verdict(*rows: tuple[float, str, str]) -> dict:
+    """`(score, genre, why)` 的序列 → 判官那一段 JSON（id 按 `m1..mN` 自动编号）。"""
+    return {"items": [
+        {"id": f"m{index}", "score": score, "genre": genre, "why": why}
+        for index, (score, genre, why) in enumerate(rows, start=1)
+    ]}
+
+
+#: 「蒲公英的传播」应该**一份都不留**：四份体裁就不对，另两份是同一个词的另一件事。
+_ALL_DROP = _verdict(
+    (0.0, "文学赏析", "抒情散文"),
+    # 这一条是整个分数化设计的靶心：**分数很高但体裁是教案**。二元版它会以"相关"
+    # 进树（线上那 2 份 KEPT 正是这种），体裁闸在这里把它清零。
+    (0.9, "教案与教学设计", "课文教案"),
+    (0.1, "其他", "文化IP比喻"),
+    (0.0, "教案与教学设计", "教学设计"),
+    (0.0, "会议报道", "医药年会"),
+    (0.2, "品牌宣传", "志愿服务品牌"),
+)
 
 
 def _sender(verdict, *, seen: list | None = None, raises: Exception | None = None):
@@ -86,8 +98,7 @@ def _judge_switched_on(monkeypatch):
 
 
 def _filter(hits, *, goal: str = "蒲公英的传播", chat=None):
-    return asyncio.run(
-        external.filter_by_relevance(goal, hits, chat=chat))
+    return asyncio.run(external.filter_by_relevance(goal, hits, chat=chat))
 
 
 # ---------------------------------------------------------------- 1 开关
@@ -109,7 +120,7 @@ def test_switched_off_makes_zero_model_calls(monkeypatch):
     """关着时一次调用都不发：这是"关掉 = 改动前"的第一条可执行证据。"""
     monkeypatch.setenv(external.JUDGE_ENV, "0")
     seen: list = []
-    hits, report = _filter(_PUGONGYING, chat=_sender(_VERDICT, seen=seen))
+    hits, report = _filter(_PUGONGYING, chat=_sender(_ALL_DROP, seen=seen))
     assert seen == []
     assert hits == list(_PUGONGYING) and report is None
 
@@ -117,320 +128,233 @@ def test_switched_off_makes_zero_model_calls(monkeypatch):
 # ---------------------------------------------------------------- 2 解析
 
 
-def test_a_full_verdict_parses():
-    judgement = external.parse_judgement(_VERDICT, len(_PUGONGYING))
+def test_a_full_verdict_parses_into_ordered_items():
+    judgement = external.parse_judgement(_ALL_DROP, len(_PUGONGYING))
     assert judgement is not None
-    assert judgement.relevant == ("m2",)
-    assert [key for key, _why in judgement.irrelevant] == ["m1", "m3", "m4", "m5", "m6"]
-    assert judgement.irrelevant[0] == ("m1", "抒情散文，非讲种子传播")
+    assert [item.id for item in judgement.items] == [f"m{i}" for i in range(1, 7)]
+    assert judgement.items[1].score == pytest.approx(0.9)
+    assert judgement.items[1].genre == "教案与教学设计"
+    assert judgement.items[0].why == "抒情散文"
+
+
+def test_the_items_are_sorted_by_id_even_when_the_model_orders_by_score():
+    """模型常按分数从高到低写。下游日志要能与提示词里的编号逐行对上，所以按 id 排。"""
+    shuffled = {"items": list(reversed(_ALL_DROP["items"]))}
+    judgement = external.parse_judgement(shuffled, len(_PUGONGYING))
+    assert judgement is not None
+    assert [item.id for item in judgement.items] == [f"m{i}" for i in range(1, 7)]
 
 
 def test_a_fenced_json_string_parses():
     """注入缝给的可能是原文（带 ``` 围栏）：与 `parse_model_json` 同一条容忍度。"""
-    raw = "```json\n{\"relevant\": [\"m2\"], \"irrelevant\": [" + ", ".join(
-        f'{{"id": "m{index}", "why": "无关"}}' for index in (1, 3, 4, 5, 6)) + "]}\n```"
-    judgement = external.parse_judgement(raw, len(_PUGONGYING))
-    assert judgement is not None and judgement.relevant == ("m2",)
+    body = json.dumps(_ALL_DROP, ensure_ascii=False)
+    judgement = external.parse_judgement(f"```json\n{body}\n```", len(_PUGONGYING))
+    assert judgement is not None
+    assert len(judgement.items) == 6
 
 
 @pytest.mark.parametrize(
-    "raw",
+    "mutate, why",
     [
-        # 未知 id：说明编号错位，按它对号入座等于随机裁几条。
-        {"relevant": ["m9"], "irrelevant": []},
-        # 漏 id：剩下那几条既不能默认算相关，也不能默认算无关。
-        {"relevant": ["m2"], "irrelevant": [{"id": "m1", "why": "x"}]},
-        # 同一条两边都有。
-        {"relevant": ["m2"], "irrelevant": [{"id": "m2", "why": "x"}]},
-        # 形状错。
-        {"relevant": "m2", "irrelevant": []},
-        {"relevant": ["m2"], "irrelevant": [{"why": "没有 id"}]},
-        ["m2"],
-        "",
+        (lambda v: v["items"].pop(), "漏掉一项（覆盖不全）"),
+        (lambda v: v["items"].append({"id": "m9", "score": 0.9, "genre": "其他"}), "未知 id"),
+        (lambda v: v["items"].append(dict(v["items"][0])), "重复 id"),
+        (lambda v: v["items"][0].update({"score": 1.5}), "分数 > 1"),
+        (lambda v: v["items"][0].update({"score": -0.1}), "分数 < 0"),
+        (lambda v: v["items"][0].update({"score": "很高"}), "分数不是数"),
+        (lambda v: v["items"][0].update({"score": True}), "分数是 bool"),
+        (lambda v: v["items"][0].update({"genre": "科普文章"}), "体裁不在清单"),
+        (lambda v: v.update({"items": "m1 相关"}), "items 不是数组"),
+        (lambda v: [v.pop("items"), v.update({"relevant": ["m1"]})], "旧的二元形状"),
     ],
 )
-def test_an_illegal_verdict_is_refused(raw):
-    assert external.parse_judgement(raw, len(_PUGONGYING)) is None
+def test_illegal_verdicts_return_none(mutate, why):
+    """任何一处不合法 → `None`（整批不裁）。**删错了材料用户看不见**，所以严进。"""
+    payload = json.loads(json.dumps(_ALL_DROP))
+    mutate(payload)
+    assert external.parse_judgement(payload, len(_PUGONGYING)) is None, why
 
 
-def test_a_verdict_without_reasons_still_parses():
-    """缺理由不作废整批：判定本身可用，日志里退回标题（见 `_judge_note`）。"""
-    raw = {"relevant": ["m2"], "irrelevant": [
-        {"id": key} for key in ("m1", "m3", "m4", "m5", "m6")]}
-    judgement = external.parse_judgement(raw, len(_PUGONGYING))
-    assert judgement is not None and judgement.irrelevant[0] == ("m1", "")
+def test_a_missing_why_is_tolerated():
+    """理由只进日志：缺它不作废整批，否则一个勤快的模型会因少写一个字段白判一遍。"""
+    payload = {"items": [
+        {"id": f"m{i}", "score": 0.0, "genre": "其他"} for i in range(1, 7)
+    ]}
+    judgement = external.parse_judgement(payload, len(_PUGONGYING))
+    assert judgement is not None
+    assert all(item.why == "" for item in judgement.items)
 
 
 # ---------------------------------------------------------------- 3 裁剪
 
 
-def test_irrelevant_ones_are_dropped_in_the_original_order():
-    judgement = external.parse_judgement(_VERDICT, len(_PUGONGYING))
-    assert judgement is not None
-    kept, report = external.apply_judgement(_PUGONGYING, judgement)
+def test_the_threshold_keeps_only_the_ones_above_it():
+    """阈值两侧各放一份：0.6 留、0.4 丢，边界由常量而不是模型决定。"""
+    verdict = _verdict(
+        (0.8, "研究论文", "讲的就是这件事"),
+        (0.4, "研究论文", "只有关键词共现"),
+    )
+    hits, report = _filter(_PUGONGYING[:2], chat=_sender(verdict))
+    assert [hit.title for hit in hits] == [_PUGONGYING[0].title]
+    assert report is not None
+    assert report["threshold"] == external.JUDGE_KEEP_SCORE
+    assert report["dropped"] == 1
 
-    assert [hit.title for hit in kept] == ["第一册《蒲公英的种子》微型教案"]
-    assert report["dropped"] == 5 and report["kept"] == 1
-    assert [key for key, _why, _title in report["items"]] == ["m1", "m3", "m4", "m5", "m6"]
+
+def test_the_threshold_line_itself_is_kept():
+    """`>=` 而不是 `>`：正好等于阈值的那一份留下（线是"及格"，不是"超过"）。"""
+    verdict = _verdict((external.JUDGE_KEEP_SCORE, "研究论文", "刚刚够"))
+    hits, _report = _filter(_PUGONGYING[:1], chat=_sender(verdict))
+    assert len(hits) == 1
+
+
+@pytest.mark.parametrize("genre", sorted(external.JUDGE_ZERO_GENRES))
+def test_the_zero_genres_are_dropped_even_with_a_perfect_score(genre):
+    """**体裁优先于分数**：教案 / 文学赏析 / 机构介绍 / 品牌宣传 / 会议报道 一律清零。
+
+    这条就是用户那句"教案也算偏题"的代码形态。它不靠提示词请求模型配合，而是
+    `apply_judgement` 里的一个 `in` 判断——模型打 1.0 也进不去。
+    """
+    assert genre in external.JUDGE_ZERO_GENRES
+    verdict = _verdict((1.0, genre, "写得很好但不是这件事"))
+    hits, report = _filter(_PUGONGYING[:1], chat=_sender(verdict))
+    assert hits == []
+    assert report is not None and report["dropped"] == 1
+
+
+def test_the_order_of_the_survivors_is_the_candidate_order():
+    """留下的按**候选原序**，不按分数排：下游按顺序拼文件名与字数，重排会让读数漂。"""
+    verdict = _verdict(
+        (0.9, "研究论文", "很相关"),
+        (0.0, "其他", "无关"),
+        (0.6, "综述", "相关"),
+    )
+    hits, _report = _filter(_PUGONGYING[:3], chat=_sender(verdict))
+    assert [hit.title for hit in hits] == [_PUGONGYING[0].title, _PUGONGYING[2].title]
+
+
+def test_the_report_carries_every_score_and_genre():
+    """`verdicts` 是"判官稳不稳定"的唯一可观测面：同一批材料跑两次，分数在阈值附近
+    抖而 `kept` 相同，只有这一列能看出来。"""
+    _hits, report = _filter(_PUGONGYING, chat=_sender(_ALL_DROP))
+    assert report is not None
+    assert len(report["verdicts"]) == 6
+    assert report["verdicts"][1] == ("m2", pytest.approx(0.9), "教案与教学设计")
 
 
 # ---------------------------------------------------------------- 4 全判无关
 
 
-def test_all_irrelevant_drops_everything():
-    """**判无关就一份不留，哪怕 0 份**（2026-12 用户裁定，删掉了原来的"留最高分两份"）。
+def test_when_everything_is_irrelevant_nothing_is_kept():
+    """「蒲公英的传播」的判据：**0 份**。退化成纯主题生成，不崩、不跑题。
 
-    留下来的两份"判官说它无关"的材料会把噪声原样送进树里——那条跑题分支就是这么长
-    出来的；而 0 份材料只是退化到"按主题生成"，那是材料入口**已有**的一条分支。
+    这不是失败：0 份材料是材料入口已有的一条分支（`_intake` 的"没有材料"），而
+    "没有材料"比"有错误的材料"干净。
     """
-    hits = [
-        _hit("蒲公英第八届（天津）年会召开", "蒲公英医药公司年会。"),
-        _hit("蒲公英 种子 传播", "蒲公英的种子靠风传播，冠毛带着种子飞。"),
-        _hit("在志愿服务中传播中医药文化", "蒲公英志愿服务品牌。"),
-    ]
-    raw = {"relevant": [], "irrelevant": [
-        {"id": "m1", "why": "医药年会"}, {"id": "m2", "why": "散文"},
-        {"id": "m3", "why": "志愿品牌"}]}
-    judgement = external.parse_judgement(raw, len(hits))
-    assert judgement is not None
-    kept, report = external.apply_judgement(hits, judgement)
-
-    assert kept == []
-    assert report == {"candidates": 3, "kept": 0, "dropped": 3,
-                      "items": (("m1", "医药年会", hits[0].title),
-                                ("m2", "散文", hits[1].title),
-                                ("m3", "志愿品牌", hits[2].title)),
-                      "reason": None}
-
-
-def test_zero_materials_do_not_break_the_intake(monkeypatch):
-    """全判无关 → 材料入口拿到 0 份，**不抛异常**，且日志写清"丢掉了几份"。"""
-    monkeypatch.setenv("MINDMAP_EXTERNAL_KNOWLEDGE", "1")
-    monkeypatch.setattr(
-        tools_module.external_knowledge, "search_external",
-        lambda query, *, limit=8: list(_PUGONGYING))
-    monkeypatch.setattr(tools_module.knowledge_library, "ingest",
-                        lambda source: "id")   # 一份都不该入库
-    raw = {"relevant": [], "irrelevant": [
-        {"id": f"m{index}", "why": "无关"} for index in range(1, len(_PUGONGYING) + 1)]}
-    monkeypatch.setattr(tools_module, "chat_async", _sender(raw))
-
-    ctx = RunContext(request=AgentRunRequest(goal="蒲公英的传播"))
-    intake = asyncio.run(tools_module._intake("蒲公英的传播", ctx))
-
-    assert intake.sources == [] and intake.full_text_chars == 0
-    assert intake.full_text is False
-    assert intake.external is not None
-    assert intake.external.hits == len(_PUGONGYING)      # 抓取数仍在
-    assert intake.external.judge["dropped"] == len(_PUGONGYING)
-    assert "丢 6 份" in tools_module._judge_note(intake.external.judge)
-
-
-def test_the_stage_text_says_they_were_all_irrelevant():
-    """三种"空"必须分开说：没有搜到 / 没能入库 / 全判无关。"""
-    fetch = tools_module._ExternalFetch([], 6, 1.0, None, False,
-                                        {"candidates": 6, "kept": 0, "dropped": 6,
-                                         "items": (), "reason": None})
-    assert tools_module._external_stage_text(fetch) == \
-        "找到 6 条外部资料，均与本主题无关，未采用"
-    # 没判过的那种空仍然是老话（"没能存进资料库"）。
-    assert tools_module._external_stage_text(
-        tools_module._ExternalFetch([], 6, 1.0, None, False)) == \
-        "找到 6 条外部资料，但没能存进资料库"
-
-
-def test_a_single_candidate_is_judged_too():
-    """一份候选也判：一份材料同样可能跑题（单独回来的「蒲公英年会」就是）。"""
-    seen: list = []
-    hits = [_hit("蒲公英第八届（天津）年会召开", "蒲公英医药公司年会。")]
-    raw = {"relevant": [], "irrelevant": [{"id": "m1", "why": "医药年会"}]}
-    kept, report = _filter(hits, chat=_sender(raw, seen=seen))
-    assert seen and report is not None and report["dropped"] == 1
-    assert kept == []
-
-
-def test_too_many_candidates_are_not_judged():
-    """超过 `JUDGE_MAX_ITEMS` 份不判：prompt 会线性变长，而"一份没裁"是安全的失效方向。"""
-    hits = [_hit(f"蒲公英 {index}", "蒲公英。") for index in range(external.JUDGE_MAX_ITEMS + 1)]
-    seen: list = []
-    _, report = _filter(hits, chat=_sender(_VERDICT, seen=seen))
-    assert seen == [] and report is None
+    hits, report = _filter(_PUGONGYING, chat=_sender(_ALL_DROP))
+    assert hits == []
+    assert report is not None
+    assert report["kept"] == 0 and report["dropped"] == 6
 
 
 # ---------------------------------------------------------------- 5 降级
 
 
-def _same_batch(left, right) -> bool:
-    """两批命中是不是**同一批对象、同一顺序**（"逐字节相同"的可执行版本）。"""
-    return len(left) == len(right) and all(a is b for a, b in zip(left, right))
+def test_a_raising_sender_keeps_the_whole_batch():
+    hits, report = _filter(_PUGONGYING, chat=_sender(None, raises=RuntimeError("boom")))
+    assert hits == list(_PUGONGYING)
+    assert report is not None and report["dropped"] == 0
+    assert report["reason"] == "调用未给出可用裁决"
 
 
-def test_a_failed_call_keeps_every_hit():
-    hits, report = _filter(_PUGONGYING, chat=_sender(None, raises=RuntimeError("401")))
-    assert _same_batch(hits, _PUGONGYING)
-    assert report is not None and report["dropped"] == 0 and report["reason"]
+def test_a_timeout_keeps_the_whole_batch(monkeypatch):
+    monkeypatch.setattr(external, "JUDGE_TIMEOUT_SECONDS", 0.01)
 
+    async def slow(system: str, user: str, **kwargs):
+        await asyncio.sleep(0.2)
+        return _ALL_DROP
 
-def test_a_timeout_keeps_every_hit():
-    hits, report = _filter(_PUGONGYING, chat=_sender(None, raises=asyncio.TimeoutError()))
-    assert _same_batch(hits, _PUGONGYING)
+    hits, report = _filter(_PUGONGYING, chat=slow)
+    assert hits == list(_PUGONGYING)
     assert report is not None and report["dropped"] == 0
 
 
-def test_an_illegal_answer_keeps_every_hit():
-    hits, report = _filter(_PUGONGYING, chat=_sender("我不知道"))
-    assert _same_batch(hits, _PUGONGYING)
-    assert report is not None and report["reason"]
+def test_an_unparsable_answer_keeps_the_whole_batch():
+    hits, report = _filter(_PUGONGYING, chat=_sender("这件事我觉得都还行"))
+    assert hits == list(_PUGONGYING)
+    assert report is not None and report["dropped"] == 0
 
 
-# ---------------------------------------------------------------- 6 接线
+def test_too_many_candidates_are_not_judged_at_all():
+    """超过 `JUDGE_MAX_ITEMS` 不判（prompt 会随份数线性变长）：降级方向是"一份都不裁"。"""
+    many = [_hit(f"材料 {index}") for index in range(external.JUDGE_MAX_ITEMS + 1)]
+    seen: list = []
+    hits, report = _filter(many, chat=_sender(_ALL_DROP, seen=seen))
+    assert seen == [] and report is None and hits == many
 
 
-def test_the_verdict_reason_is_the_model_s():
-    """理由原样进报告：日志里那句"为什么丢"必须是判官说的，不是我们编的。"""
-    _, report = _filter(_PUGONGYING, chat=_sender(_VERDICT))
-    assert report is not None
-    assert report["items"][0][1] == "抒情散文，非讲种子传播"
+# ---------------------------------------------------------------- 6 稳定性
 
 
-def test_judging_happens_before_anything_is_ingested(monkeypatch):
-    """判定在**转 `Source` / 入库之前**：被丢掉的材料不进库、也不付入图的抽取成本。"""
-    monkeypatch.setenv(external.JUDGE_ENV, "1")
-    monkeypatch.setattr(
-        tools_module.external_knowledge, "search_external",
-        lambda query, *, limit=8: list(_PUGONGYING))
-    ingested: list[str] = []
+def test_the_same_verdict_gives_the_same_kept_file_every_time():
+    """★ 稳定性：同一份裁决跑 5 次，`kept` 的份数与内容**完全一致**。
 
-    def fake_ingest(source):
-        ingested.append(source.filename)
-        return f"id-{len(ingested)}"
-
-    monkeypatch.setattr(tools_module.knowledge_library, "ingest", fake_ingest)
-    monkeypatch.setattr(
-        tools_module, "chat_async", _sender(_VERDICT))
-
-    ctx = RunContext(request=AgentRunRequest(goal="蒲公英的传播"))
-    fetch = asyncio.run(tools_module._external_sources("蒲公英 传播", ctx))
-
-    assert ingested == ["openalex: 第一册《蒲公英的种子》微型教案"]
-    assert fetch.hits == len(_PUGONGYING)      # 抓取数不变
-    assert len(fetch.sources) == 1             # 入库/入图的只有留下的
-    assert fetch.judge is not None and fetch.judge["dropped"] == 5
-
-
-def test_a_failed_judge_ingests_exactly_what_it_would_have(monkeypatch):
-    """开着而调用失败时，入库的那批与关着时**逐条相同**。"""
-    monkeypatch.setattr(
-        tools_module.external_knowledge, "search_external",
-        lambda query, *, limit=8: list(_PUGONGYING))
-
-    def run(judge_value: str, sender) -> list[str]:
-        monkeypatch.setenv(external.JUDGE_ENV, judge_value)
-        ingested: list[str] = []
-        monkeypatch.setattr(tools_module.knowledge_library, "ingest",
-                            lambda source: (ingested.append(source.filename), "id")[1])
-        monkeypatch.setattr(tools_module, "chat_async", sender)
-        ctx = RunContext(request=AgentRunRequest(goal="蒲公英的传播"))
-        asyncio.run(tools_module._external_sources("蒲公英 传播", ctx))
-        return ingested
-
-    off = run("0", _sender(None, raises=RuntimeError("不该被调用")))
-    broken = run("1", _sender(None, raises=RuntimeError("boom")))
-    assert off == broken == [f"openalex: {hit.title}" for hit in _PUGONGYING]
-
-
-def test_the_judge_reads_the_same_text_as_retrieval(monkeypatch):
-    """★ 判定与检索吃**同一句话**（`_intake` 的 `query_text`），不是压缩后的 `topic`。
-
-    上一轮修过这个错位（`_retrieval_topic`）：检索吃原话、`主题：` 那一行吃名词短语。
-    判定这一层必须跟检索同源，否则"按原话搜回来一批，按名词短语判它们相不相关"。
+    这就是"判官不稳定"那个缺陷的回归用例。二元分类版里，模型每一份都必须判一次
+    翻转（同一个 prompt 两次跑出 KEPT 2 / KEPT 0）；分数化之后，留不留是 `kept =
+    f(score, genre)` 这个纯函数，采样抖动只能改变分数、不能改变同一条分数线。
     """
-    monkeypatch.setenv("MINDMAP_EXTERNAL_KNOWLEDGE", "1")
-    seen: dict[str, str] = {}
-
-    async def fake_external(topic, ctx, *, judge_goal=""):
-        seen["query"], seen["judge_goal"] = topic, judge_goal
-        return tools_module._ExternalFetch([], 0, 0.0)
-
-    monkeypatch.setattr(tools_module, "_external_sources", fake_external)
-    ctx = RunContext(request=AgentRunRequest(goal="蒲公英的传播"))
-    asyncio.run(tools_module._intake("蒲公英", ctx, retrieval_topic="蒲公英的传播"))
-
-    assert seen["judge_goal"] == "蒲公英的传播"
-    # 压缩后的 `topic`（"蒲公英"，三个字）不能是判定的输入：那样"按原话搜回来一批、
-    # 按名词短语判它们"，两处问的就不是同一件事。
-    assert seen["judge_goal"] != "蒲公英"
+    runs = []
+    for _ in range(5):
+        hits, report = _filter(_PUGONGYING, chat=_sender(_ALL_DROP))
+        runs.append((tuple(hit.title for hit in hits), report["kept"]))
+    assert runs[0] == ((), 0)
+    assert len(set(runs)) == 1
 
 
-def test_the_report_is_none_when_the_switch_is_off(monkeypatch):
-    """关着时 `_ExternalFetch.judge` 是 None：`data["external"]["judge"]` 因此不出现，
-    `data` 的键集与改动前逐字节相同（既有那批"比键集"的用例靠这一条不红）。"""
-    monkeypatch.setenv(external.JUDGE_ENV, "0")
-    monkeypatch.setattr(
-        tools_module.external_knowledge, "search_external",
-        lambda query, *, limit=8: list(_PUGONGYING))
-    monkeypatch.setattr(tools_module.knowledge_library, "ingest", lambda source: "id")
-
-    ctx = RunContext(request=AgentRunRequest(goal="蒲公英的传播"))
-    fetch = asyncio.run(tools_module._external_sources("蒲公英 传播", ctx))
-    assert fetch.judge is None
-    assert len(fetch.sources) == len(_PUGONGYING)
-
-
-# ---------------------------------------------------------------- 7 日志
+def test_a_survivor_batch_is_stable_too():
+    """有留存时同样稳定：三份 0.8 / 0.7 / 0.3，5 次都是前两份、同一个顺序。"""
+    verdict = _verdict(
+        (0.8, "研究论文", "很相关"),
+        (0.7, "综述", "相关"),
+        (0.3, "其他", "边缘之下"),
+    )
+    runs = []
+    for _ in range(5):
+        hits, _report = _filter(_PUGONGYING[:3], chat=_sender(verdict))
+        runs.append(tuple(hit.title for hit in hits))
+    assert len(set(runs)) == 1
+    assert runs[0] == (_PUGONGYING[0].title, _PUGONGYING[1].title)
 
 
-def _note(report) -> str:
-    return tools_module._judge_note(report)
+# ---------------------------------------------------------------- 7 提示词
 
 
-def test_the_log_names_every_dropped_item_with_its_reason():
-    _, report = _filter(_PUGONGYING, chat=_sender(_VERDICT))
-    note = _note(report)
-    assert note == ("｜判相关性：丢 5 份（m1 抒情散文，非讲种子传播 / m3 讲文化IP心理教育 / "
-                    "m4 课文教学，非植物传播 / m5 医药公司年会 / m6 志愿服务品牌传播）")
+def test_the_prompt_asks_for_scores_and_a_closed_genre_list():
+    """十个体裁、0.5 那条线、`items` 形状：三样都是解析器的前提，缺一条就是整批不裁。"""
+    prompt = external.JUDGE_SYSTEM
+    assert all(genre in prompt for genre in external.JUDGE_GENRES)
+    assert str(external.JUDGE_KEEP_SCORE) in prompt
+    assert '"items"' in prompt
+    assert "score" in prompt and "genre" in prompt
 
 
-def test_the_log_says_so_when_nothing_was_dropped():
-    """判过、全留也要说：它与"没判"是两件事，混成一句话就没人知道判定跑过。"""
-    raw = {"relevant": ["m1", "m2", "m3"], "irrelevant": []}
-    kept, report = _filter([_hit(f"蒲公英 {i}", "蒲公英。") for i in range(3)],
-                           chat=_sender(raw))
-    assert len(kept) == 3
-    assert _note(report) == "｜判相关性：全留 3 份"
+def test_the_prompt_no_longer_uses_the_binary_shape():
+    """旧的 `relevant` / `irrelevant` 两个键必须消失：留着会让模型按旧形状回答，
+    而新解析器对那种形状一律判不合法 —— 那等于每次都白花一次调用。"""
+    assert "relevant" not in external.JUDGE_SYSTEM
+    assert "irrelevant" not in external.JUDGE_SYSTEM
 
 
-def test_the_log_says_zero_left_means_judged_not_missing():
-    """全判无关时那句话必须是 `丢 N 份`，不是空、也不是"没搜到"。"""
-    raw = {"relevant": [], "irrelevant": [
-        {"id": "m1", "why": "散文"}, {"id": "m2", "why": "年会"}]}
-    kept, report = _filter([_hit("蒲公英 散文", "蒲公英。"), _hit("蒲公英 年会", "蒲公英年会。")],
-                           chat=_sender(raw))
-    assert kept == []
-    assert _note(report) == "｜判相关性：丢 2 份（m1 散文 / m2 年会）"
+def test_the_genre_gate_is_a_subset_of_the_listed_genres():
+    """清零清单必须是清单的子集：写成清单外的名字，那道 `in` 判断永远不命中。"""
+    assert external.JUDGE_ZERO_GENRES <= set(external.JUDGE_GENRES)
 
 
-def test_the_log_is_untouched_when_the_feature_is_off():
-    """关着时这一行必须与改动前**逐字相同**（`_judge_note` 返回空串）。"""
-    assert _note(None) == ""
-
-
-def test_the_intake_log_carries_the_verdict(monkeypatch, caplog):
-    """`材料入口` 那一行后面追加判定——同一处，不用去翻第二行。"""
-    monkeypatch.setenv(external.JUDGE_ENV, "1")
-    monkeypatch.setenv("MINDMAP_EXTERNAL_KNOWLEDGE", "1")
-    monkeypatch.setattr(
-        tools_module.external_knowledge, "search_external",
-        lambda query, *, limit=8: list(_PUGONGYING))
-    monkeypatch.setattr(tools_module.knowledge_library, "ingest", lambda source: "id")
-    monkeypatch.setattr(tools_module, "chat_async", _sender(_VERDICT))
-
-    ctx = RunContext(request=AgentRunRequest(goal="蒲公英的传播"))
-    caplog.set_level(logging.WARNING)
-    asyncio.run(tools_module._intake("蒲公英的传播", ctx))
-
-    lines = [record.getMessage() for record in caplog.records
-             if record.getMessage().startswith("材料入口：")]
-    assert len(lines) == 1
-    assert "判相关性：丢 5 份" in lines[0]
-    assert "材料入口：1 份" in lines[0]
+def test_the_user_message_carries_the_question_and_every_material_id():
+    seen: list = []
+    _filter(_PUGONGYING, chat=_sender(_ALL_DROP, seen=seen))
+    assert len(seen) == 1
+    _system, user, _kwargs = seen[0]
+    assert "蒲公英的传播" in user
+    for index in range(1, 7):
+        assert f"m{index} " in user

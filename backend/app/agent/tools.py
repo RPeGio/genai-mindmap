@@ -8782,127 +8782,57 @@ GRAPH_TREE_RULES = (
     "写成对应分支下的要点。\n"
 )
 
-# 跨分支关系。三条硬约束各对应一种会真出错的形态，写法比"要写关系"重要得多：
+# 跨分支关系（`relations`）**已停用**（2026-12 用户裁定：画布不要那些带「依据」的虚线）。
 #
-#   - **只允许跨分支**：同一父节点下的两个子节点之间画一条线，树已经表达了它们同属
-#     一个父节点；再加线就是 N² 条，图上全是对角线。
-#   - **必须有 kind 与 why**：没有理由的边是噪声。`why` 不是给代码看的，是给**读图的
-#     人**看的——他点开一条虚线，要能读到"为什么这两个节点有关"。
-#   - **有上限**：40 个节点最多 30 条边。模型不会自己收敛，必须给数。
+# 这一份从「怎么写关系」改成「不要写关系」，而不是整个删掉：`_GRAPH_ASK_TAIL` 里那句
+# 「最后在 root 同级给出 relations 数组」与它是一对，只改一处会让模型收到**互相矛盾**
+# 的两条指令（一条说必须给、一条说不给），而实测那种矛盾的代价是它把 `relations`
+# 塞进 root 里面——`Node` 是 `extra="forbid"`，整张图判废。所以两处一起改成「不写」。
+#
+# 为什么选「改提示词」而不是「生成后清空」：清空只是把线藏起来，模型仍在花 token 写一批
+# 注定被丢掉的内容，而写歪（dangling 端点）时 `_validate_relations` 会**硬拒整张图**。
+# `_generate` 里那道 pop 仍然保留，但它是兜底不是主路径：模型不听话时也保证它写的东西
+# 进不了树。
 GRAPH_RELATION_RULES = (
-    "\n**另外给出一组跨分支的关系**（`relations` 数组，与 root 同级）。"
-    "这些线表达的是**树表达不了的**东西：依赖、因果、冲突、整体与部分。\n"
-    "每条关系的形状："
-    '{"source":"节点id","target":"节点id","kind":"depends_on","why":"一句话说清为什么",'
-    '"confidence":0.8}\n'
-    "四条规矩，缺一条这条边就不该写：\n"
-    "1. **只能连不同一级分支下的两个节点**：同一个父节点下面的两个节点之间有关系，"
-    "树已经表达了，不要再画线。\n"
-    "2. `kind` 只能取这六个值之一：depends_on（A 依赖 B）/ causes（A 导致 B）/ "
-    "conflicts（A 与 B 冲突、互斥）/ part_of（A 是 B 的组成部分）/ "
-    "refines（A 是 B 的更具体说法）/ references（材料里明说 A 见 B）。\n"
-    "3. `why` 必须写，一句话（不超过 60 字）说清**这两个节点为什么会有关**，"
-    "例如「B 是 A 的输入，原文第 2 节把两者并列写出」。写不出理由的边不要写。\n"
-    "4. `confidence` 是你对这条边的把握（0–1 的小数）。不确定就写 0.4 以下。\n"
-    f"最多 {GRAPH_MAX_RELATIONS} 条。没有值得连的关系就给空数组 []——"
-    "不要为了凑数连线，图上每一根虚线都要能被读者问一句「凭什么」并答得上来。\n"
-    "`source` / `target` 写的是**节点 id**（你在这份响应里给节点写的那个 id），"
-    "不要写节点标题，也不要写实体名。\n"
-    # 位置必须逐字写死。实测：说"与 root 同级"时模型把 relations 塞进 **root 里面**
-    # （它把 root 当成"主体"，于是"同级"被理解成"和 root 的字段同级"），而 `Node` 是
-    # `extra="forbid"`，那一次生成直接判废。`_generate` 里还有一道兜底把 root 内部的
-    # relations 摘出来，但提示词这一句才是让它第一次就写对的东西。
-    "**位置**：`relations` 与 `title`、`root` 放在**同一个对象**里（最外层），"
-    '形如 {"title":"…","root":{…},"relations":[…]}；'
-    "**不要**把它放进 root 里面（root 里只有 id / label / children 这些节点字段）。\n"
+    "\n**本次不要输出 `relations` 数组**（画布上不画跨分支关系线）。\n"
+    "概念之间的联系只用**层级**表达：该并列的并列，该归到某个分支下的就写在它下面。\n"
+    "如果你觉得两个不同分支下的节点确实相关，正确的动作是**把它们的共性提成一条分支**，"
+    "或者在各自的要点里各写一句说明——不要连线。\n"
 )
 
-# 交叉指认（**非图谱路**的 `relations` 规则）。与 `GRAPH_RELATION_RULES` 是同一件事的
-# 两份，差别在视野：图谱路一次写出整张图 + 六类语义（依赖/因果/冲突/部分/细化/引用），
-# 这一份只解决"同一件事被写了两遍"。
-#
-# 为什么必须有两份而不是共用一份：图谱路的六个 kind 有图谱支撑（材料里明写了谁依赖谁），
-# 而三条路（三段式 / 全塞 / 分片）根本没有图，让模型去判"依赖 / 因果"只会得到凭空的线；
-# 它们真正需要的只有"这个条目在别处也出现过"。
-#
-# 为什么非要有这一段：`_SKELETON_BODY` 对它说"需要交叉指认时……**直接指向已有节点**"，
-# 而"指向"的写法（`relations`）此前只在 `graph_mode` 下追加（见 `_generate` 末尾那句
-# `if graph_mode: system += GRAPH_RELATION_RULES`）。于是那条禁令**不可执行**，模型只剩
-# 两条路——删掉一支该有的内容，或者复制一个节点并把 detail 改写成另一个说法。
-# 实测（`docs/CROSS-BRANCH-DUPLICATES.md` §4.1）：S02 那 9 处重复里 detail 被改写成
-# 材料里根本没有的"考核比重"（重叠 0.46–0.78 而不是接近 1）——**判据的压力制造了改写，
-# 改写又制造了捏造**。所以这一段写的不是"别复制"，而是"不复制的时候怎么写"。
-#
-# 上限 10 而不是 `GRAPH_MAX_RELATIONS`(30)：两个数服务的是两条**不同的路**，不是同一件事
-# 的两档松紧（`_generate` 末尾那句 `if/else` 保证两条规则永不同时出现，理由见那里）：
-#
-#   · 30（图谱路）：边来自材料里明写的实体关系，它**表达结构**，多一条就多一条信息；
-#   · 10（三段式）：这条路没有图谱，`relations` 只有"同一件事在别处也出现过"一种语义
-#     （references / part_of），它是**别复制节点的补救**，不是表达手段。补救不该规模化。
-#
-# **10 的来历是量出来的，不是"画布口径"。** 这里曾经写着"一屏里能读懂的交叉指认就那么
-# 几处"，那是先有 8 再往回找的理由（与 `GENERATED_LABEL_MAX_CHARS` 注释里那句"180px 宽
-# 两行"同型）：`canvas/MindRelation.vue` 里**没有任何条数阈值**——曲线、虚线、0.7 透明度
-# 都对条数不敏感，画布与前端也从不限制画得出几根线。所以"8 是画布口径"在代码里没有对应物。
-#
-# 实测（`scripts/measure_cross_reference_quota.py`，S02 同一份材料、同一批开关）：
-#
-#     上限 8   模型写的条数 8/8/8/8/8（5 次全顶满），被上限截掉 0/0/0/0/0
-#     上限 16  模型写的条数 9/9/10/…（一次也没顶满），被上限截掉 0
-#
-# 两个读法：① "顶满"不是代码截断——`relation_drops["limited"]` 全程为 0，模型是**自己
-# 停在第 8 条**的（提示词里那个数字就是它的行为开关）；② 它自己想写 9–10 条。所以 8 是
-# 紧的，而 12 / 16 没有依据（从没有一次写到 11 以上）。10 取实测上界。
-#
-# 顶满这件事本身要报出来（`CROSS_REFERENCE_AT_LIMIT`）：调到 10 之后它还会顶满 10，而
-# 那时"是不是又漏了指认"只有生成侧判得了——事后在树上判不出这一次的上限是 8 还是 30。
+# 交叉指认的条数上限。**关系线停用之后这个数不再被执行**（`_generate` 里那段收口已经
+# 整段撤掉），保留它是因为 `scripts/measure_cross_reference_quota.py` 与历史用例仍在
+# 引用这个名字；下一次清理死代码时可以连同那个脚本一起删。
 CROSS_REFERENCE_MAX = 10
 
+# 交叉指认（**非图谱路**的 `relations` 规则）。它承担的**不是**「画线」，而是「别把同一件
+# 事写两遍」这条行为规约：`_SKELETON_BODY` 对它说「需要交叉指认时直接指向已有节点」，
+# 而那条禁令的原始落点只有 `relations` 一条路。关系线停用之后，剩下的正确动作只有
+# **合并**——所以这一份整段重写成「合并」，不再提 relations。
+#
+# 为什么不能直接删掉：删了之后「别复制节点」这条要求就没有落点，模型会退回复制一份并把
+# 标题改写成近义（`docs/CROSS-BRANCH-DUPLICATES.md` 的读数：改写还带来了捏造的内容）。
+# 判据的压力不会因为删掉提示词而消失，它只会换一个更糟的出口。
 CROSS_REFERENCE_RULES = (
-    "\n**同一件事需要在两条分支下都提到时，用关系指认，不要复制节点**："
-    "在输出对象里加一个 `relations` 数组"
-    '（形如 {"source":"节点id","target":"节点id","kind":"references",'
-    '"why":"这两处为什么是同一件事"}）。\n'
-    "什么时候写：一个条目在材料里属于 A，而 B 处也非提它不可"
-    "（「课程内容」里的章节名又要在「学时分配」里出现；「设计要求」里的验收项"
-    "又要在「里程碑」里被引用）。这时**A 下写节点、B 下只加一条关系，不要在 B 下"
-    "再写一遍同一个东西**。\n"
-    # 上一版这里只有一句"A 下写节点、B 下不写同一个节点"。三次真跑（`docs/
-    # CROSS-BRANCH-DUPLICATES.md` §八）的结论是：**这一句模型没有照做，而且它的
-    # 不照做是最危险的一种**——它把 B 处的标题改写成近义再补一条关系，于是逐字判据
-    # 看见 red = 0，而图上仍有两份同一件事（8 条关系线的两端**全都还是两个已存在的
-    # 节点**）。所以这里换成一句它**自己能判、判据也能看见**的触发器：不去问"材料里
-    # 有没有第二个视角"（那需要读材料语义，模型判不准、代码也判不了），而是让它
-    # 对比自己刚写下的两个标题——只差一个序号或学时数，就是同一件事写了两份。
-    "**先检查一遍你写的标题**：若两条分支下各有一个标题，去掉序号（「第 3 章」"
-    "「M2」）与数量（「4 学时」「7 次」）之后**剩下的是同一句话**，那不是交叉指认，"
-    "是同一件事写了两份——**并成一处**，另一处若确实要提到，用一条 references 指"
-    "过去。图里若出现这种「同核两处」，检查会把它当成「没指认」报出来。\n"
-    "**优先给这一类和上面那种情况写关系**：它们比别的交叉指认重要，上限不够时宁可"
-    "合并那两处，也不要漏掉它们的指认。\n"
-    "`kind` 只用两个值：references（B 处提到的东西就是 A 处那个）/ "
-    "part_of（B 是 A 的一部分）。别的语义（依赖、因果、冲突）在这条路上没有依据，不要写。\n"
-    "`why` 必填，一句话（不超过 60 字）说清**为什么这两处是同一件事**"
-    "（「学时分配表里的第 3 章就是课程内容里的第 3 章」）。写不出这句理由，"
-    "说明它们其实不是同一件事——那就各写各的，不要连线。\n"
-    "`source` / `target` 写**节点 id**（你在这份响应里给节点写的那个 id），不要写标题。\n"
-    f"最多 {CROSS_REFERENCE_MAX} 条；没有就写空数组 []。"
-    "**超过这个数说明你该合并节点，而不是再加关系**：两条分支各有一半内容在指同一件事时，"
-    "正确的动作是把它们并成一处、另一处用一条关系指过去——"
-    f"加第{CROSS_REFERENCE_MAX + 1}条线不解决任何问题。\n"
-    # 位置这一句与 `GRAPH_RELATION_RULES` 末尾那段逐字同源，理由也同源：说"与 root
-    # 同级"时模型会把 relations 塞进 root 里面，而 `Node` 是 `extra="forbid"`。
-    "**位置**：`relations` 与 `title`、`root` 放在**同一个对象**里（最外层），"
-    '形如 {"title":"…","root":{…},"relations":[…]}；'
-    "**不要**把它放进 root 里面（root 里只有 id / label / children 这些节点字段）。\n"
+    "\n**同一件事不要在两条分支下各写一遍**。\n"
+    "写之前先检查一遍你写的标题：若两条分支下各有一个标题，去掉序号（「第 3 章」「M2」）"
+    "与数量（「4 学时」「7 次」）之后**剩下的是同一句话**，那就是同一件事写了两份——"
+    "**并成一处**（放在它主要属于的那条分支下），另一处不再重复它。\n"
+    "本次**不要输出 `relations` 数组**：画布上不画跨分支关系线。需要让读者知道另一处"
+    "也提到过时，在那一处写一句「见 XX 一节」就算说清了。\n"
+    "**优先处理上面这一类**：它们比别的重复重要，宁可合并，也不要两处各写一半。\n"
 )
 
 # 第一段 user 消息的收尾要求。与 `_plan_ask` 的分工相同（重点在 user、规则在 system），
-# 但内容不同：这里要的是"整棵树 + 关系"，不是"几条分支"。
+# 但内容不同：这里要的是"整棵树"，不是"几条分支"。
+#
+# 旧版这句收尾是「最后在 root 同级给出 relations 数组」。关系线停用之后它必须跟着改：
+# 留着这一句就等于让模型收到"必须给 relations"与 system 里"不要输出 relations"两条
+# 相反的话，而那种矛盾实测会把它推向"塞进 root"——`Node` 是 `extra="forbid"`，整图判废。
 _GRAPH_ASK_TAIL = (
     "\n\n按上面那张图谱把这张导图**一次写完**：节点只写 id、label、children 与"
     "（一级分支的）color / icon，detail 一律给空字符串 \"\"——说明由紧接着的一次调用"
-    "统一补写。最后在 root 同级给出 relations 数组。"
+    "统一补写。**不要写 relations 数组。**"
 )
 
 # 两段式的证据分节表头。与 `EVIDENCE_SECTION_HEADER` 只差一个名词（"支" → "概念"），
@@ -11612,15 +11542,21 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
     # 写着写着就会写成标题或写错 id——不在这里摘走，`_validate_relations` 会对
     # dangling 端点硬拒，**一条连错的关系换掉整张图**。摘出来交给 `_relations_from`
     # 按同一套过滤收下：认不出端点的丢一条、没写 why 的丢一条，树一个字不动。
-    raw_relations: Any = []
+    # 关系线已停用（2026-12 用户裁定），但**这一段 pop 必须留着**：它不再是"要收下的
+    # 东西"，而是"模型不听话时的兜底"。两处都要摘——
+    #
+    #   · 根级 `relations`：契约的 `MindMapContent` 有这个字段，而 `_validate_relations`
+    #     对 dangling 端点**硬拒**，一条写错 id 的线会把整棵树判废；
+    #   · `root` 里那个：`Node` 是 `extra="forbid"`，留着这个键整张图 422。模型很爱
+    #     往 root 里塞（它把 root 当成"主体"，于是"与 root 同级"被读成"和 root 的字段
+    #     同级"），实测第一次跑就是这样；
+    #   · 摘出来的东西**直接丢掉**，不进 `content`：提示词已经改了（两份规则都改成
+    #     "不要输出 relations"），这里的丢弃是第二道闸。
     if isinstance(raw, dict):
-        raw_relations = raw.pop("relations", []) or []
+        raw.pop("relations", None)
         root_raw = raw.get("root")
         if isinstance(root_raw, dict):
-            nested = root_raw.pop("relations", None)
-            if isinstance(nested, list) and nested and not raw_relations:
-                raw_relations = nested
-
+            root_raw.pop("relations", None)
     # ---- 收尾：校验、裁剪、体检（与旧的整树出口同一套）--------------------------
     declared_refs = _raw_ref_count(raw)
     verify_sources = _verify_sources(ctx)
@@ -11714,44 +11650,13 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
             content, plan, raw_plan, diagram_type=diagram_type)
         diagnostics.extend(edge_diagnostics)
 
-    # 跨分支关系（两段式才有）。放在树定形之后：端点表要按还活着的节点建，
-    # `_relations_from` 的第一道过滤就是"端点不在树里就丢"——拿一张旧表建，
-    # 留下来的会是几条指向已消失节点的虚线，而契约会因此拒收整张图。
-    relation_drops: dict[str, int] = {}
-    #: 这一次收关系的上限：两段式 30（画布能放多少），三段式 8（规则里那个数，
-    #: `CROSS_REFERENCE_MAX`——超过 8 条正确的动作是合并节点）。放在这里而不是在
-    #: 调用处各写一遍：`data` 里的 `relation_limit` 与诊断里那句话必须同源。
-    relation_limit = GRAPH_MAX_RELATIONS if graph_mode else CROSS_REFERENCE_MAX
-    # 条件里带 `raw_relations`：三段式没写关系时**不进这里**（既不建空数组，也不
-    # 报一条"写了 0 条收下 0 条"的诊断——那是噪声）。
-    if graph_mode or raw_relations:
-        relations, relation_drops = _relations_from(
-            raw_relations, content, limit=relation_limit)
-        if relations:
-            content = content.model_copy(update={"relations": relations})
-        if sum(relation_drops.values()):
-            diagnostics.append(Diagnostic(
-                level=DiagnosticLevel.warn,
-                code="GRAPH_RELATION_DROPPED" if graph_mode else "CROSS_REFERENCE_DROPPED",
-                message=f"收下 {len(relations)} 条交叉指认",
-            ))
-        if (not graph_mode and relations and not relation_drops.get("limited")
-                and len(relations) >= relation_limit):
-            # "顶满"与"被截"是两件事，所以是两条码：后者由上面那条说"超出上限 N 条"，
-            # 而这里说的是"模型自己写到了这个数就停"。实测（`scripts/
-            # measure_cross_reference_quota.py` 的现状臂）：5 次采样 `declared` 全是上限
-            # 值、`limited` 全是 0——顶满从不来自代码截断。既然不是代码截的，那就只剩
-            # "它压着几条该指认的没写"这一种解释，而这句话事后判不了（树上没有"这一次的
-            # 上限是多少"），所以它只能在这里报。
-            diagnostics.append(Diagnostic(
-                level=DiagnosticLevel.info,
-                code="CROSS_REFERENCE_AT_LIMIT",
-                message=(
-                    f"交叉指认正好写到上限 {relation_limit} 条，一条没丢：模型可能还有"
-                    "该指认的同核对没写进来。但图上若有「同一件事在两支下各写一遍、"
-                    "却没有关系线」的地方，原因可能在这里"
-                ),
-            ))
+    # 跨分支关系**不再收**（2026-12 用户裁定）。这里曾经是 `_relations_from` 的调用点：
+    # 按置信度排序、按上限截取、四道过滤、两条诊断。整段撤掉而不是"收下再清空"的理由
+    # 与提示词那两处相同——收集一批注定丢掉的东西，只会在 `data` 与诊断里留下
+    # "写了 N 条、收下 M 条"的假读数，而 `content.relations` 恒为空之后，那些数字
+    # 与树上真实存在的东西对不上。`_relations_from` 函数本身留着：
+    # `_prune_dangling_relations` 与 op 路径还在用同一套端点解析（存量图里仍可能有
+    # relations）。
 
     # 判定节点的「是 / 否」两条出边（阶段**内部**的边）。也放在裁剪之后，理由与上面
     # 那一句相同：端点表要按裁剪后还活着的节点建，否则 `clean_edges` 会把一条指向
@@ -12480,33 +12385,15 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
             "shuffled_nodes": groups_moved,
         }
     if graph_mode:
-        # 两段式的账：图给了多少材料、关系收下多少、丢在哪一档。
-        # 与 `skeleton` 那个键**互斥**（两段式没有骨架），所以键集不会重叠。
+        # 两段式的账：图给了多少材料、检索了哪些概念。
+        # 关系线已停用（见 `GRAPH_RELATION_RULES`），所以这里**不再有** relations /
+        # relation_drops / relation_limit 三个键：恒为 0 的键会让"这次模型没写"与
+        # "这条路根本没有关系"在 `data` 里看起来一样，而 `content.relations` 恒空
+        # 之后它们连读数都不是了。
         data["graph"] = {
             "entities": len(graph_entities),
             "links": len(graph_links),
             "queries": titles[:GRAPH_QUERY_LIMIT],
-            "relations": len(content.relations),
-            "relation_drops": {k: v for k, v in relation_drops.items() if v},
-            "relation_limit": relation_limit,
-            "relation_kinds": sorted({
-                relation.kind.value for relation in content.relations
-                if relation.kind is not None
-            }),
-        }
-    if not graph_mode and raw_relations:
-        # 三段式的交叉指认账（`CROSS_REFERENCE_RULES`）。**只在模型真写过时才出现**：
-        # 一个恒为 0 的键会让"这条路有没有关系规则"与"模型这次没写"看起来一样。
-        # 与上面 `graph` 那个键互斥（`not graph_mode`），键集不会重叠。
-        data["cross_reference"] = {
-            "declared": len(raw_relations) if isinstance(raw_relations, list) else 0,
-            "relations": len(content.relations),
-            "relation_drops": {k: v for k, v in relation_drops.items() if v},
-            "relation_limit": relation_limit,
-            "relation_kinds": sorted({
-                relation.kind.value for relation in content.relations
-                if relation.kind is not None
-            }),
         }
     if external is not None:
         # 只在外部队列真的走过时才有这个键：开关关着时 `data` 的键集与加这个

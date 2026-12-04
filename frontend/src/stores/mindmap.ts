@@ -2401,7 +2401,7 @@ export const useMindMapStore = defineStore('mindmap', () => {
         // 阶段内的边原样追加在后面。侧栏与删除仍然读内容数组，那是内容真相。
         //
         // 附加边的端点有可能正落在被截断的子树上（边的两端是内容 id，与视图无关）。
-        // 那时 `attachEdges` / `relationEdges` 找不到坐标就跳过——已有一条兜底，
+        // 那时 `attachEdges` 找不到坐标就跳过——已有一条兜底，
         // 不需要在这里过滤：过滤会让"这条线去哪了"变成一个查不出来的问题。
         edges: canvasEdgesOf(content.value),
         // 布局只吃阶段**之间**那一路（见 `RenderSource.layoutEdges`）：阶段内的判定
@@ -2528,35 +2528,6 @@ export const useMindMapStore = defineStore('mindmap', () => {
   });
 
   /**
-   * 跨节点关系线（`ContentBase.relations`）的几何：端点落在哪两个节点、走哪两个句柄。
-   *
-   * 与 `attachEdges` 分开而不是合并成一个数组：两者的画法、数据形状、删除入口都不同
-   * （关系线读 `kind` / `why`，附加边读 `kind` / `label` / `back` / `inner`）。合起来
-   * 会让 `edges` 那个 computed 里出现一堆"这条到底是哪种"的判别。
-   *
-   * 端点找不到就跳过（契约层硬拒 dangling，这里只是兜底）：Vue Flow 拿到
-   * `source: undefined` 会抛错，整张画布白屏。
-   */
-  const relationEdges = computed(() => {
-    const current = layout.value;
-    const source = content.value;
-    if (!current || !source) return [];
-
-    const out: Array<{
-      relation: MindRelation; side: ChildSide; targetSide: ChildSide;
-    }> = [];
-    for (const relation of source.relations ?? []) {
-      const from = current.positions.get(relation.source);
-      const to = current.positions.get(relation.target);
-      if (!from || !to) continue;
-      const side = childSide(from, to, current.direction);
-      const targetSide: ChildSide = side === 'left' ? 'right' : side === 'right' ? 'left' : 'top';
-      out.push({ relation, side, targetSide });
-    }
-    return out;
-  });
-
-  /**
    * 每个节点要为附加边多开哪几个句柄。
    *
    * `MindNode.vue` 只渲染 `data.in` / `data.out` 里列出的句柄，而那两个数组原本只
@@ -2577,15 +2548,6 @@ export const useMindMapStore = defineStore('mindmap', () => {
       const from = ensure(edge.source);
       if (!from.out.includes(side)) from.out.push(side);
       const to = ensure(edge.target);
-      if (!to.in.includes(targetSide)) to.in.push(targetSide);
-    }
-    // 跨节点关系线与附加边走**同一套端点约定**：一条关系线的两端也可能是两个叶子，
-    // 不为它们开句柄，Vue Flow 同样会把线从节点中心乱连。这一段是"关系能画出来"
-    // 的必要条件，不是优化。
-    for (const { relation, side, targetSide } of relationEdges.value) {
-      const from = ensure(relation.source);
-      if (!from.out.includes(side)) from.out.push(side);
-      const to = ensure(relation.target);
       if (!to.in.includes(targetSide)) to.in.push(targetSide);
     }
     return index;
@@ -2871,28 +2833,15 @@ export const useMindMapStore = defineStore('mindmap', () => {
       });
     }
 
-    // 跨节点关系线（`relations`）。第三类线，用**第三种**渲染器：它的两个端点没有
-    // 共同的父节点，走 `mindEdge` 那套贴边的折线会从中间节点上拐直角，看起来像
-    // "穿过"了某个节点（见 `canvas/MindRelation.vue` 的注释）。
+    // 跨节点关系线（`relations`）**不再画**（2026-12 用户裁定：画布上不要那些带
+    // 「依据」的虚线）。生成侧也已经不再产出 `relations`（`GRAPH_RELATION_RULES` /
+    // `CROSS_REFERENCE_RULES` 都改成「不要输出 relations」），所以这里不是"藏起来"，
+    // 是这条渲染通道本身退场了——`relationEdges` / `edgeSideIndex` 里为它开句柄的
+    // 那两段也一并删掉，免得留下一堆"算出来但没人用"的几何。
     //
-    // id 前缀 `relation:`：同一个节点对上可以同时存在父子线（`A->B`）、附加边
-    // （`attach:…`）与关系线，三条的 id 必须分得开。
-    for (const { relation, side, targetSide } of relationEdges.value) {
-      out.push({
-        id: `relation:${relation.id}`,
-        source: relation.source,
-        sourceHandle: `out-${side}`,
-        target: relation.target,
-        targetHandle: `in-${targetSide}`,
-        type: 'mindRelation',
-        data: {
-          // 渲染只读 `kind`：后端 `_sync_kind` 保证它有值，`type` 是旧名的回声。
-          kind: relation.kind ?? 'references',
-          why: relation.why ?? undefined,
-          relationId: relation.id,
-        },
-      });
-    }
+    // 存量树里仍可能带着 `relations`（旧版本存下的图）。它们的入口还在侧栏
+    // （`contentRelations` / `selectedRelations`），可以列、可以删——只是不再画线。
+    // 引用角标（`source_refs`）走的是 `MindNode` 里另一条路径，与这里无关。
     return out;
   });
 
