@@ -7520,10 +7520,21 @@ async def _library_supplement(
     # 取回整份原文（持久 id）。`_remember_library_hits` 就是 `_rag` 用的那一份实现：
     # 查不到（被 prune 删了）只跳过那一份并记 warning，不让整次生成失败。它把结果
     # 记进 `ctx.library_sources`，于是 `_verify_sources` 收尾时认这些来源。
-    before = set(ctx.library_sources)
+    #
+    # **来源从两个池子里取，不取差集**：`_remember_library_hits` 会跳过"已经在
+    # `ctx.sources_by_id` / `ctx.library_sources` 里"的那批（它只负责把**新的**
+    # 取回来），所以拿"调用前后 `ctx.library_sources` 的差集"当 sources 会漏掉
+    # 两类真命中的来源：
+    #   · 这次外部检索刚入库、库又命中的同一份（线上实测：「注意力机制」外部补 1 份、
+    #     库又命中那 1 份的 2 段 → 差集为空 → 整段库证据被当成"来源取不回来"丢掉，
+    #     日志是 `skip=no_library` 但 `hits` 有 2 段，看起来像库坏了）；
+    #   · 用户随请求带来的材料（`sources_by_id`）被库检索命中的情形。
+    # 两个池子里已经有整份原文，就不需要再 `load` 一次——那正是 `_remember_library_hits`
+    # 跳过的理由。
     _remember_library_hits(kept, ctx)
-    loaded = [source for source_id, source in ctx.library_sources.items()
-              if source_id not in before]
+    known: dict[str, Source] = {**ctx.sources_by_id, **ctx.library_sources}
+    wanted = list(dict.fromkeys(hit.source_id for hit in kept))
+    loaded = [known[source_id] for source_id in wanted if source_id in known]
     if not loaded:
         # 命中的来源一份都取不回来（库被换掉 / 被清空）：保留 `hits` 只为让诊断说出
         # 真实条数，但**不参与生成**——没有整份原文，模型的引用一定过不了校验。

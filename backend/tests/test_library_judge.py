@@ -23,8 +23,6 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import patch
 
-import pytest
-
 from app.agent import tools as agent_tools
 from app.agent.contracts import AgentRunRequest, RunBudget, RunContext, ToolCall
 from app.agent.tools import (
@@ -282,6 +280,42 @@ def test_a_source_whose_every_block_is_dropped_is_dropped_too(monkeypatch):
     assert [source.id for source in supplement.sources] == [keep_id]
     assert drop_id not in ctx.library_sources
     assert keep_id in ctx.library_sources
+
+
+def test_a_source_already_in_this_run_is_still_usable(monkeypatch):
+    """★ 库命中的来源**已经在本轮池子里**（外部检索刚入库的同一份）时也必须能用。
+
+    线上实测（「注意力机制」）：外部补 1 份维基，库又命中这同一份的 2 段。旧代码用
+    "调用前后 `ctx.library_sources` 的差集"当 `sources`，而 `_remember_library_hits`
+    对"已经在池子里"的来源只会跳过——差集为空 → 整段库证据被当成"来源取不回来"丢掉，
+    日志是 `skip=no_library` 却写着 `hits` 有 2 段，看起来像库坏了。
+
+    判据：`sources` 的语义是"命中涉及的整份原文"，从 `sources_by_id` 与
+    `library_sources` 两个池子里取，不取差集。
+    """
+    _enable_library(monkeypatch)
+    _enable_judge(monkeypatch)
+    source_id = library.ingest(_stored())
+    source = library.load(source_id)
+    assert source is not None
+    ctx = _ctx()
+    # 模拟"这份来源是这次外部检索刚入库的"
+    ctx.record_library_sources([source])
+    hits = _hits(source_id)
+    verdict = _verdict(
+        (0.8, "工具文档", "讲主题"),
+        (0.7, "工具文档", "讲主题"),
+        (0.8, "工具文档", "讲主题"),
+        (0.7, "工具文档", "讲主题"),
+    )
+
+    intake = _run_intake(ctx, hits, chat=_judge_chat(verdict))
+
+    supplement = intake.library
+    assert supplement is not None
+    assert supplement.skip == "", "已在池子里的来源不该被判成'取不回来'"
+    assert [src.id for src in supplement.sources] == [source_id]
+    assert len(supplement.hits) == len(hits)
 
 
 def test_the_trimmed_batch_still_passes_reference_verification(monkeypatch):
