@@ -736,8 +736,14 @@ def test_a_vanished_blocker_is_reported_as_ready_not_as_done() -> None:
     不依赖台账此刻停在哪一条：拿第 9 条（它有触发条件与机器判据）改成半做，
     把卡点读数置假。
     """
-    entry = dataclasses.replace(_entry(9), status=claims.STATUS_PART,
-                                blocker_probe="cross_reference_quota_sampling_stale")
+    # `probe` 要显式给一个**读数为真**的已注册探针：第 9 条的 `cross_reference_wired`
+    # 在关系线停用之后读作"事实为假"，而"半做"要求有机器判据（`probe: none` 会被
+    # 闸门判成"「已做」不许没有机器判据"）。这条用例要测的是**卡点消失的提示**，
+    # 不是探针本身，所以借一个一直在用的探针——与它 docstring 里"不依赖台账此刻停在
+    # 哪一条"同一条理由。
+    entry = dataclasses.replace(
+        _entry(9), status=claims.STATUS_PART, probe="doc_drift_guard",
+        blocker_probe="cross_reference_quota_sampling_stale")
     facts = copy.deepcopy(REAL)
     facts.backlog = (entry,)
     facts.backlog_blockers = {"cross_reference_quota_sampling_stale": False}
