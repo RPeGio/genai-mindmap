@@ -163,7 +163,16 @@ SWITCHES = ("MINDMAP_HYBRID_SEARCH", "MINDMAP_QUERY_EXPANSION", "MINDMAP_PARENT_
             # "第 N 支「标题」的检索结果"分组造引用，条数变了引用位置就变）。
             # 这里置 0 之后，那些用例的检索行为**逐字节**是改动前的口径；新口径由
             # `tests/test_keep_by_score.py` 显式传 policy 覆盖（那批不读这个开关）。
-            "MINDMAP_KEEP_BY_SCORE")
+            "MINDMAP_KEEP_BY_SCORE",
+            # 外部检索的相关性判定（`external.JUDGE_ENV`）。**置 0**：线上默认开，而
+            # 它会让"有外部材料"的那批用例**多出一次模型调用**——那些替身是按
+            # "骨架 → 结构 → 说明"三段回放的（同 `MINDMAP_BRANCH_DIGEST` 那条注释），
+            # 多出来的这一次会被当成"下一次该返回什么"，于是断言以"节点数不对"的形式
+            # 失败，而真正的原因是这次多发了一次调用。
+            # 需要它的用例自己 `setenv(..., "1")` 并给出判官的假返回；
+            # "默认开"由 `tests/test_external_judge.py` 的一条专门用例
+            # （`delenv` + 直接问 `judge_enabled()`）钉着。
+            "MINDMAP_EXTERNAL_JUDGE")
 
 # 图存储的连接参数。清空而不是设默认值：URI/USER/DATABASE 有代码默认，PASSWORD
 # 没有——"没配"必须是可见的未配置状态，否则宿主机上跑着的 Neo4j 会被单测连上。

@@ -71,7 +71,7 @@ def _stub_external(monkeypatch) -> list[str]:
     """
     seen: list[str] = []
 
-    async def fake(query: str, _ctx: RunContext):
+    async def fake(query: str, _ctx: RunContext, *, judge_goal: str = ""):
         seen.append(query)
         return tools_module._ExternalFetch([], 0, 0.0)
 

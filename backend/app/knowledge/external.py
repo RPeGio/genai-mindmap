@@ -2189,6 +2189,327 @@ def _select_hits(
     return picked
 
 
+# ---------------------------------------------------------------- 相关性判定（模型）
+#
+# 上面两道闸都只在**字面**上说话，分辨力止于"蒲公英这三个字出现过没有"：
+#
+#   词面门（`score_hit > SCORE_FLOOR`）      命中 = 字出现过 → 6 份全部放行
+#   一致性闸（`_trim_to_evidence`）          按分数断层裁 → 而这 6 份同档，一条不裁
+#
+# 线上那次复现是这条边界的直接后果：`蒲公英的传播` 搜回 6 份，其中 3 份是**另一个
+# 蒲公英**（抒情散文 / 版画作品 / 医药公司年会 / 志愿服务品牌 / 文化IP 比喻），于
+# 一级分支里长出「版画《蒲公英》」「志愿服务中的蒲公英行动」「第八届（天津）年会」。
+# 判据缺的不是"再严一点的词面规则"，是"这份材料在讲什么"——只有语义能回答。
+#
+# 这一层是同一位置上的第三道闸，判据换成**一次模型调用**。它与 `rerank` 不是一件事：
+# `docs/EXTERNAL-RELEVANCE.md` 量过 rerank（绝对分数跨查询不可比，接上去 12/20 一条
+# 没动），而这里要的是**二值判定**——判官不给分数，只回答"是不是同一件事"。
+#
+# 位置在 `_select_hits` 之后、转 `Source` 之前：入图谱（`tools._ingest_external_graph`）
+# 与入库（`library.ingest`）都在更下游，被丢掉的材料两份都不进。这也就是"候选池裁剪"
+# 这一层的边界——`_trim_to_evidence` 在同一个位置，两者只差判据是字面还是语义。
+JUDGE_ENV = "MINDMAP_EXTERNAL_JUDGE"
+# 判官一次的墙钟上限。**必须有独立的上限**：`chat_async` 自己的 600 秒是给"写一整棵
+# 树"的，而这一步只是一个几十字的 JSON——卡住时让用户等 10 分钟是不可接受的。20 秒
+# 取"最慢的那个 provider 的固定开销（实测 13.13s）+ 余量"，超时 = 一份都不裁。
+JUDGE_TIMEOUT_SECONDS = 20.0
+# 输出上限：一个 id 数组 + 最多 8 条理由，400 token 是宽松的。
+JUDGE_MAX_OUTPUT_TOKENS = 400
+# 判几份到顶。`DEFAULT_LIMIT` 是 8（`_select_hits` 的出口），16 给了两倍余量；超过就
+# 不判（降级），因为 prompt 会随份数线性变长，而"一份都没裁"是安全的失效方向。
+JUDGE_MAX_ITEMS = 16
+# 标题给模型看多少字。"openalex: 在观察想象中发展思维和语言——《蒲公英》教学设计与
+# 反思" 这类标题决定判定，截太短会切掉区分点（`《蒲公英》教学` 与 `蒲公英第八届…
+# 年会` 都在前 30 字内，所以 60 是够的）；截太长对判据没有增益，只是把 prompt 撑大。
+JUDGE_TITLE_CHARS = 60
+# 理由的字数上限（与提示词里那句"不超过 20 字"同值）。它会进日志与 `data`，是"这条
+# 为什么被丢"的唯一解释，所以截断而不是丢弃。
+JUDGE_WHY_CHARS = 20
+
+# 判词。**刻意不提"多义词"**（理由见 `judge_relevance` 的 docstring）：多义只是同一个
+# 问题难判的那一档，把它写成先验假设会让模型在**非多义**主题上也开始怀疑（"蒲公英的
+# 种子"这种真材料被判成"另一个义项"）。
+JUDGE_SYSTEM = (
+    "你是检索结果的相关性判官。只输出 JSON。\n"
+    "\n"
+    "判断标准只有一条：这份材料讲的，是不是【主题那句话所指的那件事】。\n"
+    "关键词出现过、标题里有同一个词，都不算数——要看这份材料真正在讲什么。\n"
+    "只把**明显在讲别的事**的放进 irrelevant；拿不准的放进 relevant。\n"
+    "\n"
+    "每一份材料都必须出现，且只出现一次：要么在 relevant 里，要么在 irrelevant 里。\n"
+    "relevant 可以为空数组。\n"
+    "\n"
+    "只输出这个 JSON（不要解释、不要 markdown 代码块）：\n"
+    '{"relevant": ["id"...], "irrelevant": [{"id": "...", "why": "不超过 20 字"}]}'
+)
+
+
+def judge_enabled() -> bool:
+    """相关性判定是否打开。**默认开**，显式写 `0/off/no` 等才算关。
+
+    与 `external_knowledge_enabled()` / `library_search_enabled()` 同一套 truthy
+    集合，但缺省值不同（这里是开）：它是那道缺陷的修复本身，关掉等于让线上继续长出
+    别的蒲公英。默认开的两个前提都能验证——
+
+      - **降级完备**：调用失败 / 超时 / JSON 不合法 / id 不全 → 一份都不裁，与没有这
+        个功能时逐字节相同（`filter_by_relevance` 的每条返回路径）；
+      - **成本可测**：实测 0.43 秒（deepseek-chat，同一组 prompt 的 baseline-echo 也
+        是 0.43 秒，所以这一档加的是**一次调用的钱**，不是那个 provider 的固定开销）；
+        生成 P50 31.3 秒，占比 +1.4%。
+    """
+    return os.getenv(JUDGE_ENV, "1").strip().lower() in _TRUTHY
+
+
+@dataclass(frozen=True)
+class Judgement:
+    """判官的裁决：哪些 id 相关，哪些不相关（后者带一句理由）。
+
+    两个字段都是 **id 而不是下标**：id 是提示词里给模型看的那个 `m1..mN`，与命中
+    列表的对应关系由 `_judge_ids` 一处决定。用下标会让"模型数错了一位"变成一个静默错位
+    ——裁掉的是隔壁那一条，而日志里看不出异常。
+    """
+
+    relevant: tuple[str, ...]
+    irrelevant: tuple[tuple[str, str], ...]
+
+
+def _judge_ids(count: int) -> list[str]:
+    """第 i 份材料的 id。**只有这一处**：提示词、解析、裁剪三处必须同一份编号。"""
+    return [f"m{index}" for index in range(1, count + 1)]
+
+
+def _judge_titles(hits: Sequence[ExternalHit]) -> list[str]:
+    """给模型看的标题清单（去空白、截 `JUDGE_TITLE_CHARS`、空标题给占位）。"""
+    titles: list[str] = []
+    for hit in hits:
+        title = " ".join((hit.title or "").split())[:JUDGE_TITLE_CHARS]
+        titles.append(title or f"（{hit.source_name or '外部'}：无标题）")
+    return titles
+
+
+def judge_ask(goal: str, hits: Sequence[ExternalHit]) -> str:
+    """判官那一次的 user。**主题是原话，不是压缩后的名词短语**（判据见 `filter_by_relevance`）。"""
+    lines = [
+        f"主题：{goal.strip()}",
+        "",
+        f"下面 {len(hits)} 份材料是外部检索按字面搜回来的。",
+        "",
+        "材料：",
+    ]
+    lines += [f"{key} {title}" for key, title in zip(_judge_ids(len(hits)), _judge_titles(hits))]
+    lines += ["", "请判断：每一份材料讲的，是不是【主题那句话所指的那件事】。", "只输出 JSON。"]
+    return "\n".join(lines)
+
+
+def _judge_payload(raw: Any) -> Any:
+    """判官返回值 → 可解析的形状；解不出来返回 `None`（由 `parse_judgement` 判不合法）。
+
+    `chat_async` 返回的**已经是解析好的 JSON**（`parse_model_json` 在它内部），所以
+    `dict` 直接透传；字符串（注入的假出口、或未来某个 provider 给了原文）才走
+    `parse_model_json`。两条都要，是因为这条链的两个调用方式都真实存在。
+    """
+    if isinstance(raw, (dict, list)):
+        return raw
+    if isinstance(raw, str):
+        try:
+            return parse_model_json(raw)
+        except ValueError:
+            # 空串 / 纯解释文字：`parse_model_json` 抛的就是这个，这里把它归到
+            # "不合法"这一档而不是往上抛——判定层的每条出口都必须是 None，不是异常。
+            return None
+    raise ValueError(f"判官返回了 {type(raw).__name__}")
+
+
+def parse_judgement(raw: Any, count: int) -> Judgement | None:
+    """把判官的输出解析成 `Judgement`；**任何一处不合法都返回 None（= 整批不裁）**。
+
+    校验是"严进"的，四条一起才放行：
+
+      1. `relevant` 是 id 数组、`irrelevant` 是 `{id, why}` 数组；
+      2. 每个 id 都落在 `m1..m{count}` 里（**不认识就整车退回**：那说明编号错位，
+         按它对号入座等于随机裁掉几条）；
+      3. 两边**无交集**、各自无重复（同一条既相关又无关，说明这份输出不可信）；
+      4. 两边**并集恰好等于全部 id**（漏掉的那几条不能默认算相关，也不能默认算无关
+         ——两种猜法都在替模型做决定）。
+
+    失败一律 None 而不是"部分采纳"：这个函数的输出会**永久删掉材料**，而删错了用户
+    看不见。宁可这次不做。
+    """
+    try:
+        payload = _judge_payload(raw)
+    except ValueError:
+        # 既不是 dict/list 也不是 str（模型出口返回了别的东西）：同样归到"不合法"。
+        return None
+    if not isinstance(payload, dict):
+        return None
+    relevant_raw = payload.get("relevant")
+    irrelevant_raw = payload.get("irrelevant")
+    if not isinstance(relevant_raw, list) or not isinstance(irrelevant_raw, list):
+        return None
+
+    ids = _judge_ids(count)
+    known = set(ids)
+    relevant: list[str] = []
+    for item in relevant_raw:
+        if not isinstance(item, str) or item not in known or item in relevant:
+            return None
+        relevant.append(item)
+
+    irrelevant: list[tuple[str, str]] = []
+    seen = set(relevant)
+    for item in irrelevant_raw:
+        if not isinstance(item, dict):
+            return None
+        key, why = item.get("id"), item.get("why")
+        if not isinstance(key, str) or key not in known or key in seen:
+            return None
+        seen.add(key)
+        # 理由缺失不是"不合法"：判定本身仍然可用，日志里退回标题的前若干字（见
+        # `_judge_note` 的调用方）。把缺理由当成整批作废，会让一个勤快的模型因为少写
+        # 一个字段而白判一遍。
+        irrelevant.append((key, str(why or "").strip()[:JUDGE_WHY_CHARS]))
+
+    if seen != known:
+        return None
+    return Judgement(tuple(relevant), tuple(irrelevant))
+
+
+def apply_judgement(
+    hits: Sequence[ExternalHit], judgement: Judgement,
+) -> tuple[list[ExternalHit], dict[str, Any]]:
+    """按裁决裁一批候选。返回 `(留下的, 报告)`。
+
+    **顺序保持原样**（不是模型给的顺序）：下游按列表顺序拼文件名、算字数，顺序变了
+    会让"同一批材料"的日志读数漂，而这里没有任何理由重排。
+
+    **全判无关时返回空列表，一份都不留**（2026-12 用户裁定）。曾经有一条"全丢光时
+    保留 `score_hit` 最高的两份"的底限，删掉的理由是它救错了东西：
+
+      - 留下两份"判官说它无关"的材料，等于把它们原样送进树里——一级分支里那三条
+        跑题的「版画《蒲公英》」「志愿服务」「年会」正是这么长出来的，兜底会把这条
+        能力要治的病重新放回去；
+      - 而 0 份材料**是材料入口已有的一条分支**（`_intake` 的"没有材料"）。它退化到
+        纯主题生成：不崩、不跑题，只是少了外部依据。**"没有材料"比"有错误的材料"
+        干净**，而且前者在日志与 `data` 里都写得出来（`判相关性：丢 N 份`）。
+    """
+    ids = _judge_ids(len(hits))
+    keep_keys = set(judgement.relevant)
+    why_of = dict(judgement.irrelevant)
+    kept: list[ExternalHit] = []
+    dropped: list[tuple[str, str, str]] = []
+    for key, hit in zip(ids, hits):
+        if key in keep_keys:
+            kept.append(hit)
+            continue
+        why = why_of.get(key, "") or " ".join((hit.title or "").split())[:12]
+        dropped.append((key, why, hit.title or ""))
+
+    report: dict[str, Any] = {
+        "candidates": len(hits), "kept": len(kept), "dropped": len(dropped),
+        "items": tuple(dropped), "reason": None,
+    }
+    return kept, report
+
+
+async def judge_relevance(
+    goal: str, hits: Sequence[ExternalHit], *, chat: Any = None,
+    max_tokens: int = JUDGE_MAX_OUTPUT_TOKENS,
+) -> Judgement | None:
+    """一次模型调用判一批候选。**永不抛**：拿不到裁决就返回 None。
+
+    `chat` 是注入缝（缺省 `generation.service.chat_async`）：`agent.tools` 传进来的是
+    它自己的 `_chat` 包装，于是这次调用与同一次生成里其它工具内调用**共用同一个
+    `deep_thinking` 与同一个账本**（`tests/test_model_exit_single_path.py` 钉着那条
+    规矩）。单测传假出口，不联网。
+
+    **不提"多义词"**，这是一个刻意的减法：
+
+      - 判据只有一条（"讲的是不是同一件事"），多义词是这条判据**难判的那一档**，不是
+        另一个问题。写一句"注意 X 可能是多义词"，等于在 prompt 里塞进一个**先验假设**，
+        而它在非多义主题上会反过来害人——`蒲公英的种子` 这种真材料会因为"哦蒲公英也
+        可能指别的"被判成另一个义项；
+      - 那个假设是从**一个案例**（蒲公英）里手写出来的，换个主题就变成噪声甚至误导
+        （模型会去找一个不存在的双关）。判据要跟案例解耦，否则它只是在背这条用例。
+
+    实测（同一组 prompt、两个 provider）：判 6 份与判 2 份的耗时差 0.03 秒（12.57 /
+    13.13 对 12.75 baseline），所以"整批一次问"没有规模成本，不需要分批。
+    """
+    if not hits:
+        return None
+    sender = chat_async if chat is None else chat
+    try:
+        raw = await asyncio.wait_for(
+            sender(JUDGE_SYSTEM, judge_ask(goal, hits), max_tokens=max_tokens),
+            timeout=JUDGE_TIMEOUT_SECONDS,
+        )
+    except (asyncio.TimeoutError, TimeoutError):
+        logger.warning("判相关性：超时 %.0fs，这批材料一份都不裁", JUDGE_TIMEOUT_SECONDS)
+        return None
+    except Exception as exc:  # noqa: BLE001 — 判定失败只降级，理由见模块 docstring
+        logger.warning("判相关性：调用失败（%s）：%s，这批材料一份都不裁",
+                       type(exc).__name__, str(exc)[:160])
+        return None
+    judgement = parse_judgement(raw, len(hits))
+    if judgement is None:
+        logger.warning("判相关性：返回不合法（%s），这批材料一份都不裁",
+                       _payload_brief(raw))
+    return judgement
+
+
+def _payload_brief(raw: Any) -> str:
+    """不合法的那次返回，日志里留一小段原样（截 120 字）。
+
+    只记"不合法"不给原文的话，排查时无法分辨"模型写了一句话"与"JSON 里 id 少了一个"
+    ——两者的修法完全不同（前者改提示词，后者改校验或编号）。
+    """
+    try:
+        text = raw if isinstance(raw, str) else repr(raw)
+    except Exception:  # noqa: BLE001 — repr 失败不该让降级路径再抛一次
+        return "<unrepr>"
+    return " ".join(text.split())[:120]
+
+
+async def filter_by_relevance(
+    goal: str, hits: Sequence[ExternalHit], *, chat: Any = None,
+) -> tuple[list[ExternalHit], dict[str, Any] | None]:
+    """候选池层的一道闸：**判一批、丢掉不相关的**。返回 `(留下的, 报告)`。
+
+    `report is None` 与"报告里 `dropped == 0`"是两件事，必须分得开：
+
+      - `None`：**这件事没做**（开关关着 / 一个候选都没有 / 超过 `JUDGE_MAX_ITEMS`
+        份）——日志里不出现任何新字段；
+      - `dropped == 0`：做了，一条都没裁。这一条也要报，否则"判过、全留"与"没判"在
+        日志里长得一模一样，而前者才是"这个主题没有多义词问题"的证据。
+
+    **一份候选也判**：一份材料同样可能跑题（`蒲公英年会` 单独回来时就是这种情形），
+    而"判无关就一份不留"是用户 2026-12 的裁定——所以这里没有"份数太少就不判"的短路。
+
+    失败时返回**原列表的副本、原顺序、同一批对象**：转 `Source` 之后的字段逐字节相同，
+    这是"降级 = 没有这个功能"的定义。
+
+    `goal` 是**检索吃的那句话**（`_intake` 的 `query_text`），不是 `plan_terms` 剥完的
+    检索词，也不是被 `_read_input` 压成名词短语的 `topic`：判据必须与检索同源，否则
+    "按原话搜回来一批，按压缩后的短语判它们"——两处问的不是同一件事（`_retrieval_topic`
+    上一轮修的就是这个错位）。
+    """
+    if not judge_enabled() or not hits:
+        return list(hits), None
+    if len(hits) > JUDGE_MAX_ITEMS:
+        logger.warning("判相关性：候选 %d 份超过上限 %d，跳过（一份都不裁）",
+                       len(hits), JUDGE_MAX_ITEMS)
+        return list(hits), None
+
+    judgement = await judge_relevance(goal, hits, chat=chat)
+    if judgement is None:
+        return list(hits), {"candidates": len(hits), "kept": len(hits), "dropped": 0,
+                            "items": (), "reason": "调用未给出可用裁决"}
+    kept, report = apply_judgement(hits, judgement)
+    logger.debug("判相关性：候选 %d 份，丢 %d 份，留 %d 份（%s）",
+                 report["candidates"], report["dropped"], report["kept"],
+                 "、".join(f"{key} {why}" for key, why, _title in report["items"]) or "全留")
+    return kept, report
+
+
 def _run_source(name: str, fetch: Any, budget: _Budget | None = None) -> list[ExternalHit]:
     """跑一个源，**永不抛**。
 

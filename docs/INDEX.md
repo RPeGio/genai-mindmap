@@ -175,6 +175,7 @@
 | reference | `docs/RESEARCH-ASR-LOCAL.md` | 语音识别（ASR）能否本地推理 —— 调研与 PoC 报告 | — |
 | reference | `docs/RESEARCH-CODE-MODE-AND-ALWAYS-ON.md` | 技术调研：Code Mode 与 always-on agent 对我们意味着什么 | — |
 | reference | `docs/RETRIEVAL-EVAL.md` | 检索评估基线（recall@k / MRR / nDCG / coverage） | — |
+| reference | `docs/RETRIEVAL-JUDGE.md` | 检索相关性判定：把"另一个蒲公英"挡在入图之前 | — |
 | reference | `docs/RETRIEVAL-KEEP.md` | 按分数取数：top_k 从"条数"变成"下界" | — |
 | reference | `docs/SCOPE.md` | 本期承诺边界：已交付 / 本期不交付 / 长期不做 | — |
 | ai-only | `docs/SCRIPT-HYGIENE.md` | 探针脚本与它周围那圈"该查没人查"的规矩 | — |

@@ -6626,6 +6626,14 @@ class _ExternalFetch:
     elapsed: float
     failure: str | None = None
     cached: bool = False
+    # 相关性判定那一步的账（`knowledge.external.filter_by_relevance`）。
+    # `None` = 这一步**没做**（开关关着 / 没候选 / 只有一份 / 一次都没判成），
+    # 而不是"做了但一条没裁"——后者是 `{"dropped": 0, ...}`，它同样要能被看见：
+    # "判过、全留"是"这个主题没有多义词问题"的证据，"没判"什么也不是。
+    #
+    # `hits` 记的是**裁剪之前**抓回来的条数（口径与这个字段原来的含义一致），
+    # 于是"抓 6 份 → 裁掉 3 份 → 留 3 份"三个数在两处（这里与日志）都能对上。
+    judge: dict[str, Any] | None = None
 
 
 def _external_source(hit: external_knowledge.ExternalHit) -> Source:
@@ -6763,9 +6771,19 @@ def _external_stage_text(fetch: _ExternalFetch) -> str:
 
     "找到了但没能入库"单独一句，因为把它说成"没有搜到"是谎报（抓到了，只是存不下），
     而说成"已找到 N 条"又是空头支票（模型一条也用不上）。
+
+    **第五句是判相关性之后新增的**（`fetch.judge` 里 `dropped` 非零而 `sources` 空）：
+    搜到了、入库也通，但每一份都被判"与本主题无关"。三种"空"必须分开说——"没有搜到"
+    要用户换主题重试，"没能入库"要人去看库，"全判无关"两件事都不用做，而且它解释了
+    为什么这次按主题生成。
     """
     if fetch.sources:
         return f"已找到 {len(fetch.sources)} 条外部资料"
+    if fetch.hits and fetch.judge and fetch.judge.get("dropped"):
+        # **第三种空**：搜到了，但每一份都被判"与本主题无关"。说成"没有搜到"是谎报，
+        # 说成"没能存进资料库"更糟（它们根本没被存，是被判掉了）；而这一句同时解释了
+        # 为什么这次的材料是 0 份——用户读到的"按主题生成"才有前因。
+        return f"找到 {fetch.hits} 条外部资料，均与本主题无关，未采用"
     if fetch.hits:
         return f"找到 {fetch.hits} 条外部资料，但没能存进资料库"
     if fetch.failure:
@@ -6773,7 +6791,9 @@ def _external_stage_text(fetch: _ExternalFetch) -> str:
     return "联网检索没有找到相关资料，按主题生成"
 
 
-async def _external_sources(topic: str, ctx: RunContext) -> _ExternalFetch:
+async def _external_sources(
+    topic: str, ctx: RunContext, *, judge_goal: str = "",
+) -> _ExternalFetch:
     """主题 → 外部检索 → 入库 → 本次可用的来源。
 
     三件事必须同时成立，缺任何一件这条链接上去都是负资产：
@@ -6794,6 +6814,22 @@ async def _external_sources(topic: str, ctx: RunContext) -> _ExternalFetch:
     `cached` 由 `search_external` 的返回值带出来（`ExternalHits.cached`），用
     `getattr` 取：这条链的十几条用例把这个函数 `monkeypatch` 成返回普通 `list` 的
     lambda，那上面没有这个属性，而"没有标记"在这里的正确读法就是"没命中缓存"。
+
+    **判相关性排在"转 `Source` / 入库"之前**（`judge_goal` 非空时，默认就是走）：
+
+        外部检索 → 判相关性（丢不相关的）→ 转 Source → 入库 → `_intake` 入图
+
+    它在**入库之前**而不是之后，是这一步唯一的硬约束：入库给的是持久 id、入图会切块
+    抽实体（`_ingest_external_graph`，一次十几秒的增量抽取），两者都是"被丢掉的材料
+    不该付的钱"。用户的原话是"不相关的直接丢弃，后入图谱构成"，而入库与入图是同一
+    件事的两个阶段——先判后存，"丢掉的"才真的没留下任何痕迹。
+
+    `judge_goal` 是**检索吃的那句话**（`_intake` 传 `query_text`，见它那里的注释），
+    不是 `topic`：判据必须与检索同源。空串 = 调用方没给原话，那时退回检索词本身
+    （`query`）——它仍然是"检索用的那个字符串"，只是少了剥词之前的那一档。
+
+    判定失败时 `hits` 原样返回（`filter_by_relevance` 保证同一批对象、同一顺序），
+    所以"开着而调用失败"与"关着"在这里是同一段代码、同一个结果。
     """
     started = time.perf_counter()
     query = (topic or "").strip()
@@ -6810,6 +6846,15 @@ async def _external_sources(topic: str, ctx: RunContext) -> _ExternalFetch:
         return _ExternalFetch([], 0, elapsed, reason)
 
     cached = bool(getattr(hits, "cached", False))
+    # 裁剪前的条数：`_ExternalFetch.hits` 的语义一直是"这次抓回来几条"，判定不该改它
+    # 的含义——否则日志会变成"抓取 3 条 / 入库 3 条"，而真相是抓了 6 条、丢了 3 条。
+    fetched = len(hits)
+    hits, judged = await external_knowledge.filter_by_relevance(
+        (judge_goal or "").strip() or query, hits,
+        # 走 `_chat` 而不是 `chat_async`：与这次生成里其它工具内调用同一个模型出口
+        # （`deep_thinking` 从 `ctx.request` 取）与同一个 token 账本。
+        chat=lambda system, user, **kwargs: _chat(ctx, system, user, **kwargs),
+    )
     built: list[Source] = []
     for hit in hits:
         source = _external_source(hit)
@@ -6827,8 +6872,8 @@ async def _external_sources(topic: str, ctx: RunContext) -> _ExternalFetch:
     elapsed = time.perf_counter() - started
     logger.info(
         "外部检索：主题=%r 入库 %d 条（抓取 %d 条，%s），耗时 %.2fs",
-        query[:50], len(built), len(hits), "缓存命中" if cached else "本次真搜", elapsed)
-    return _ExternalFetch(built, len(hits), elapsed, None, cached)
+        query[:50], len(built), fetched, "缓存命中" if cached else "本次真搜", elapsed)
+    return _ExternalFetch(built, fetched, elapsed, None, cached, judged)
 
 
 # ---------------------------------------------------------------- 工具实现
@@ -7361,6 +7406,65 @@ async def _library_supplement(
     return _LibrarySupplement(kept, sources, "", seconds)
 
 
+# 日志里的控制字符（C0 + DEL + Unicode 行/段分隔符）。它们在一条日志里没有任何正当
+# 用途，而每一个都可能把一行拆成两行（见 `_one_line`）：`\n` 与 `\r` 是常见的，
+# `\u2028` / `\u0085` 是"看起来像空格、实际会换行"的那一类。
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f\u0085\u2028\u2029]+")
+
+
+def _one_line(text: str) -> str:
+    """把一段文字折成**一行**（空白段与不可见控制字符一律收成单个半角空格）。
+
+    日志里那些内容是拼出来的（标题、模型给的理由、文件名的前缀），而"拼出来的"
+    与"一行"之间没有天然保证。这个函数是那条保证本身：一条日志一条记录，不许多占
+    一行——否则 `材料入口` 的后半截（判相关性丢了几份）会被读成另一件事。
+
+    控制字符单独列一遍（不只是靠 `split()`）：`str.split()` 认的是 `isspace()`，
+    而 C0 里那几个**不**算空白的（`\\x00`–`\\x08`、`\\x0e`–`\\x1f`）它不切；它们一样
+    会把日志行弄坏（终端、grep、日志平台都可能把它们当分隔符）。
+    """
+    return " ".join(_CONTROL_CHARS.sub(" ", text).split())
+
+
+def _filename_list(sources: Sequence[Source]) -> str:
+    """`材料入口` 行里那串文件名。**空白折成单个空格**，一件日志一行。
+
+    外部标题里有换行（`deepseek: 种子传播的秘密 || 植物博物馆\\n…` 这类：Search 返回
+    的标题本身带折行），不折的话这一行会在日志里断成两截——后半截（判定尾巴）单独
+    成行，看起来像另一件事。这不是美观问题：`材料入口` 那一行是"这次到底吃了几份
+    材料 + 判相关性丢了几份"唯一的落点，断了就没人能一眼对上。
+    """
+    names = [" ".join((source.filename or source.id).split())[:28] for source in sources]
+    return "、".join(names) or "（无）"
+
+
+def _judge_note(report: dict[str, Any] | None) -> str:
+    """相关性判定那一步的日志尾巴。**返回空串 = 这一步没做**（与旧日志逐字节相同）。
+
+    三种"做了"的形状各有各的话：
+
+      - `｜判相关性：丢 3 份（m1 抒情散文 / m5 医药年会 / m6 志愿品牌）`
+      - `｜判相关性：全留 6 份`（判过、一条没裁——这是"这个主题没有多义词问题"的
+        证据，不能与"没判"混成同一句话）
+      - `｜判相关性：跳过（调用未给出可用裁决）`（降级，一份都没裁）
+
+    理由取模型给的那句话（≤20 字），缺失时退回标题前 12 字：**这条日志的用处是让人
+    复核"丢得对不对"**，而一个只有 id 的日志复核不了任何东西。全判无关时这句话就是
+    `丢 6 份（…）`——**0 份材料也要写清是"判掉了"**，否则它与"这次没搜到"在日志里
+    长得一模一样，而界面上的处理完全不同（前者按主题生成、并说明剔除了几份）。
+    """
+    if not report:
+        return ""
+    reason = report.get("reason")
+    if reason:
+        return f"｜判相关性：跳过（{reason}）"
+    items = report.get("items") or ()
+    if not items:
+        return f"｜判相关性：全留 {report.get('kept', 0)} 份"
+    body = " / ".join(f"{key} {why}" for key, why, _title in items)
+    return f"｜判相关性：丢 {len(items)} 份（{body}）"
+
+
 @dataclass(frozen=True)
 class _Intake:
     """生成前那三段材料处理的产物。两个生成工具共用同一份实现。
@@ -7494,7 +7598,7 @@ async def _intake(
         # "有没有这个字段"区分开始与结束，`0` 与"还没结束"必须分得开。
         query = _external_query(query_text, short_material)
         await _emit_stage(ctx, EXTERNAL_SEARCH_STAGE, _search_stage_text(query))
-        external = await _external_sources(query, ctx)
+        external = await _external_sources(query, ctx, judge_goal=query_text)
         await _emit_stage(
             ctx, EXTERNAL_SEARCH_STAGE, _external_stage_text(external),
             count=len(external.sources),
@@ -7533,23 +7637,34 @@ async def _intake(
     if library is None:
         # 开关关着时这一行与加这个能力之前**逐字相同**：那一条"逐字节相同"的约定
         # 连日志也包括，否则"关掉之后就与旧版本一致"这句话在排查时对不上。
-        logger.warning(
-            "材料入口：%d 份 / %d 字（外部检索 %s，入图 %s）｜%s",
-            len(out.sources), full_text_chars,
-            "未走" if external is None else f"补 {len(external.sources)} 份",
-            "未做" if ingested is None else "已做",
-            "、".join((source.filename or source.id)[:28] for source in out.sources) or "（无）",
-        )
+        #
+        # `_judge_note` 返回空串时这一行仍然逐字相同（判定关着 / 没走检索 / 只一份），
+        # 所以"逐字节"这条约定在加了判定之后仍然成立——它只在判定真的判过时才长尾巴。
+        #
+        # **整行最后过一遍 `_one_line`**：这行里的内容来自外部标题与模型输出，两者都
+        # 可能带换行（实测：`deepseek` 源回来的标题里就有，判定尾巴因此被挤到下一行，
+        # 看起来像另一件事）。`材料入口` 是"吃了几份 + 判相关性丢了几份"唯一的落点，
+        # 断了就没人能一眼对上。
+        logger.warning(_one_line(
+            "材料入口：{count} 份 / {chars} 字（外部检索 {external}，入图 {ingest}）｜"
+            "{names}{judge}".format(
+                count=len(out.sources), chars=full_text_chars,
+                external="未走" if external is None else f"补 {len(external.sources)} 份",
+                ingest="未做" if ingested is None else "已做",
+                names=_filename_list(out.sources),
+                judge=_judge_note(None if external is None else external.judge),
+            )))
     else:
-        logger.warning(
-            "材料入口：%d 份 / %d 字（外部检索 %s，入图 %s，库 %s）｜%s",
-            len(out.sources), full_text_chars,
-            "未走" if external is None else f"补 {len(external.sources)} 份",
-            "未做" if ingested is None else "已做",
-            "未补" if library.skip else f"补 {len(library.hits)} 段",
-            "、".join((source.filename or source.id)[:28] for source in out.sources)
-            or "（无）",
-        )
+        logger.warning(_one_line(
+            "材料入口：{count} 份 / {chars} 字（外部检索 {external}，入图 {ingest}，库 {lib}）｜"
+            "{names}{judge}".format(
+                count=len(out.sources), chars=full_text_chars,
+                external="未走" if external is None else f"补 {len(external.sources)} 份",
+                ingest="未做" if ingested is None else "已做",
+                lib="未补" if library.skip else f"补 {len(library.hits)} 段",
+                names=_filename_list(out.sources),
+                judge=_judge_note(None if external is None else external.judge),
+            )))
     return out
 
 
@@ -12405,6 +12520,19 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
             # 而那个差别正是"下次同一个主题还要不要等"的唯一依据。
             "cached": external.cached,
         }
+        if external.judge is not None:
+            # 判定真的跑过才有这个键（与上面那个 `external` 键同一条理由：关着时
+            # `data` 的键集必须与加这个能力之前逐字节相同）。里面是"丢了几份、
+            # 每份的 id / 理由 / 标题"——界面要说"已按相关性剔除 N 份"时读的就是它，
+            # 不读日志、也不重跑一次判定。
+            data["external"]["judge"] = {
+                "candidates": external.judge.get("candidates", 0),
+                "kept": external.judge.get("kept", 0),
+                "dropped": external.judge.get("dropped", 0),
+                "reason": external.judge.get("reason"),
+                "items": [{"id": key, "why": why, "title": title}
+                          for key, why, title in external.judge.get("items") or ()],
+            }
     if short_material:
         data["material"] = {
             "chars": material_chars,
@@ -14263,6 +14391,16 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
                 # 缓存命中的那一次 `seconds` 里没有 HTTP 的时间，光看它会把
                 # "外部检索中位 4.5 秒"读成"有时 0.02 秒，性能不稳定"。
                 "cached": external.cached,
+                # 判定跑过才有这个键（理由同 `_generate_deep` 里那一份）：界面要说
+                # "已按相关性剔除 N 份"时读它，不读日志、也不重跑一次判定。
+                **({"judge": {
+                    "candidates": external.judge.get("candidates", 0),
+                    "kept": external.judge.get("kept", 0),
+                    "dropped": external.judge.get("dropped", 0),
+                    "reason": external.judge.get("reason"),
+                    "items": [{"id": key, "why": why, "title": title}
+                              for key, why, title in external.judge.get("items") or ()],
+                }} if external.judge is not None else {}),
             }} if external is not None else {}),
             **({"material": {
                 # 材料明明传了、这次却没用：机器读的那一半（用户读的那一半在
