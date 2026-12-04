@@ -282,7 +282,7 @@ function labelOf(name: string | null | undefined, isOwner: boolean | undefined,
                 :disabled="acting || !username.trim()"
               >加</button>
             </div>
-            <p class="text-[11px] leading-relaxed text-ink-mute">{{ ROLE_HINTS[role] }}。</p>
+            <p class="text-[11px] leading-relaxed text-ink-mute">{{ ROLE_HINTS[role] }}</p>
           </form>
 
           <p

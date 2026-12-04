@@ -1656,7 +1656,6 @@ const agentHasDetail = computed(() => agentDetailVisible(store));
             data-test="topbar-identity"
             data-kind="guest"
             class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-control border border-line-strong bg-white px-2.5 text-xs text-ink-soft hover:bg-hover hover:text-ink"
-            title="登录后导图保存到自己名下"
             @click="goAuth()"
           >
             <User :size="16" :stroke-width="1.75" aria-hidden="true" />
