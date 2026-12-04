@@ -187,6 +187,7 @@ npm run gen:api
 
 - `backend/openapi.json` 与 `frontend/src/api/schema.d.ts` **都提交入库**：一次接口变更的 diff 里能直接看到契约改了什么，不必起服务去抓。
 - 快照和生成物各有一道防线：`backend/tests/test_openapi_snapshot.py` 在本地跑 pytest 时核对快照是否过期，CI 的两个 job 再各跑一次"重新生成 + `git diff --exit-code`"。三层都过了，才说明提交的生成物确实来自当前代码。
+- **「本地绿」不等于「CI 绿」：快照必须用 CI 装的那个 fastapi 生成**。2026-12-04 的读数：同一份代码在 fastapi 0.142.2 下导出的 `openapi.json` 里，上传接口的 `file` 字段**没有** `format: binary`；而 0.165.x 给 `UploadFile` 补了这个字段（`fastapi._compat.v2._add_swagger_ui_file_format` 的注释写着它是给 Swagger UI 的文件选择器用的）。`requirements.txt` 钉的是 `>=0.115,<0.166`，CI 因此装 0.165.1——于是本机用旧版本导出的快照在 CI 上必红，而本地 pytest 全绿。**判据：先在本地把 fastapi 升到 CI 会装的那个版本，再导出**；`pip show fastapi` 与 CI 日志 `Successfully installed` 那一行对得上，快照才算可信。
 - **手写的 `frontend/src/api/types.ts` 保留**，但降级为"读起来省事的镜像"：业务代码继续 import 它，因为它比 `components["schemas"]["MindMapContent-Output"]` 好写；而它与生成结果的一致性由 `frontend/src/api/contract-check.ts` 在 `vue-tsc` 期间断言（键集合必须一样、抹平可空性后形状必须能互相赋值）。只留生成类型的话，`note` 这种"后端有、镜像没声明"的字段会重演被整批丢掉的历史事故；只留手写类型的话，后端加字段没人发现。两者加在一起才闭合。
 - 前端额外需要、后端没有的类型（如画布内部节点）放在 `src/canvas/types.ts`，**不得**与契约同名。
 - `MindMapOp` / `OpBatch` 不在 OpenAPI 里（走 agent 的 SSE 事件），两端靠仓库根的 `tests/fixtures/mindmap_ops.json` 共用一份用例对齐（`backend/tests/test_ops_contract_sync.py:22` 用 `parents[2]` 定位到它）。

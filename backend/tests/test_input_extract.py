@@ -53,14 +53,30 @@ _EXTRACT_MARK = "你在把用户的一段话读成"
 _DETAIL_MARK = "每一段说明写"
 
 
-def _ctx(max_model_calls: int = 12, *, used: int = 0) -> RunContext:
+def _ctx(max_model_calls: int = 12, *, used: int = 0, goal: str | None = None) -> RunContext:
     request = AgentRunRequest(
-        goal=LONG_INPUTS[0][1], intent="create",
+        goal=LONG_INPUTS[0][1] if goal is None else goal, intent="create",
         budget=RunBudget(max_model_calls=max_model_calls, max_output_tokens=32768),
     )
     ctx = RunContext(request=request)
     ctx.model_calls_used = used
     return ctx
+
+
+def _stub_external(monkeypatch) -> list[str]:
+    """把外部检索换成记录器：返回空批次，把**真正发出去的 query**记下来。
+
+    这条链上要看的就是那串字（`_external_query` 的产物），不是检索结果——检索质量
+    由 `test_external_terms.py` 与 `docs/QUERY-TERMS.md` 第 7 节的实测读数管。
+    """
+    seen: list[str] = []
+
+    async def fake(query: str, _ctx: RunContext):
+        seen.append(query)
+        return tools_module._ExternalFetch([], 0, 0.0)
+
+    monkeypatch.setattr(tools_module, "_external_sources", fake)
+    return seen
 
 
 def _topic_line(user: str) -> str:
@@ -303,6 +319,71 @@ class TestShape:
 
 
 # ---------------------------------------------------------------- 输入源：原话优先
+
+
+class TestRetrievalSource:
+    """**检索那一路**的输入源（`_retrieval_topic` → `_intake`）。
+
+    这一组钉的是本文件之外的另一半事实：`topic` 只属于生成（`主题：` 那一行、根节点），
+    检索打的是原话。缺陷的样子见 `docs/QUERY-TERMS.md` 第 7 节——提取出来的名词短语
+    没有可剥的骨架，整串丢给检索会撞上其中一个泛词，于是材料跑题。
+    """
+
+    def _on(self, monkeypatch) -> None:
+        monkeypatch.setenv("MINDMAP_INPUT_EXTRACT", "1")
+        monkeypatch.setenv("MINDMAP_EXTERNAL_KNOWLEDGE", "1")
+
+    def test_extract_swaps_the_retrieval_query_to_the_raw_question(self, monkeypatch):
+        """开着：检索词 = 原话剥出来的词；`主题：` 那一行仍是提取出的名词短语。"""
+        self._on(monkeypatch)
+        goal = LONG_INPUTS[0][1]
+        seen = _stub_external(monkeypatch)
+
+        result, record = _generate(goal, _ctx(), _stub)
+
+        assert result.ok, result.content
+        assert seen == [tools_module._external_query(goal, [])]
+        # 两份文本确实不同：材料按原话找，树按名词短语长（这就是 B 组）。
+        assert seen[0] != tools_module._external_query(EXTRACT_REPLY["topic"], [])
+        assert _topic_line(_calls(record, _PLAN_MARK)[0]["user"]) == EXTRACT_REPLY["topic"]
+        assert result.data["input"]["retrieval"] == {
+            "from": "goal", "chars": len(goal), "query": seen[0],
+        }
+
+    def test_off_keeps_the_tool_argument_as_the_query(self, monkeypatch):
+        """关着：检索打 `args.topic`，**不是** goal——与改动之前逐字节相同。
+
+        这一条的 goal 比 topic 长得多（正是改动后会换的形态），所以它能证明"关着时
+        没有换"不是靠两串恰好相等。
+        """
+        monkeypatch.delenv("MINDMAP_INPUT_EXTRACT", raising=False)
+        monkeypatch.setenv("MINDMAP_EXTERNAL_KNOWLEDGE", "1")
+        seen = _stub_external(monkeypatch)
+        topic = "蒲公英种子的传播方式"
+        goal = "蒲公英的种子是如何传播的，我想给孩子讲清楚这件事"
+
+        result, _record = _generate(topic, _ctx(goal=goal), _stub)
+
+        assert result.ok, result.content
+        assert seen == [tools_module._external_query(topic, [])]
+        # 关着时 `data` 里连 `input` 都没有（键集与改动之前相同）
+        assert "input" not in result.data
+
+    def test_short_topic_does_not_switch_the_source(self, monkeypatch):
+        """提取没生效（`short`）时也不换：此时 topic 就是原话，换它没有意义。"""
+        self._on(monkeypatch)
+        goal = "机器学习的主要方向"
+        seen = _stub_external(monkeypatch)
+
+        result, _record = _generate(goal, _ctx(goal=goal), _stub)
+
+        assert result.ok, result.content
+        assert seen == [tools_module._external_query(goal, [])]
+        assert result.data["input"]["retrieval"]["from"] == "topic"
+        assert result.data["input"]["retrieval"]["query"] == seen[0]
+
+
+# ---------------------------------------------------------------- 输入源：原话优先（提取）
 
 
 class TestSource:
