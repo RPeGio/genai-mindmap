@@ -1254,13 +1254,28 @@ def _parse_baike(page: str, limit: int, url: str = "") -> list[ExternalHit]:
 # 往返都会直接把"点一下生成"的等待加上几秒；而要解决的只是"搜索引擎按关键词
 # 匹配，不是按整句话理解"这件事，用规则就够。
 
-# 疑问词与祈使词。**长词在前**：`是什么` 必须排在 `是` 之前匹配，否则先被
-# `_STOP_CHARS` 删掉的 `是` 会把 `什么` 留成一个孤立片段。
+# 疑问词。两个用途：`_is_sentence` 的"这是问句"信号，以及压检索词时该删的词。
+# **长词在前**：`是什么` 必须排在 `是` 之前匹配，否则先被 `_PARTICLES` 删掉的
+# `是` 会把 `什么` 留成一个孤立片段。
 _QUESTION_WORDS = re.compile(
     r"怎么样|怎么|怎样|如何|为什么|为何|是什么|什么是|哪些|哪个|哪一种|多少|"
-    r"是否|有没有|能不能|可不可以|会不会|该不该|要不要|值不值得|"
-    r"请问|帮我|帮忙|麻烦|我想要|我想|我们想|希望|需要|一下|"
-    r"介绍|说明|讲讲|聊聊|谈谈")
+    r"是否|有没有|能不能|可不可以|会不会|该不该|要不要|值不值得|请问")
+
+# 句首祈使语。**只在开头删**——这是 `产品介绍` / `说明文档` / `用户需要洞察`
+# 不被切碎的唯一原因：`介绍`、`说明`、`需要` 在句首是"帮我做这个动作"，在
+# 别的任何位置都是名词的一部分。
+#
+# 第一次写把这一整组并进了 `_QUESTION_WORDS` 按字面**全删**，于是
+# `产品介绍` → `产品`、`说明文档` → `文档`、`使用说明` → `使用`、
+# `马斯洛需要层次理论` → `马斯洛 层次理论`、`用户需要洞察` → `用户 洞察`、
+# `谈谈集` → `集`——六个内容词被当成客套话删掉了。
+_LEADING_WORDS = re.compile(
+    r"^(?:请|帮我|帮忙|麻烦|我想要|我想|我们想|希望|需要|介绍一下|说明一下|"
+    r"讲讲|聊聊|谈谈|说说|讲一下|说一下|介绍|说明)\s*")
+
+# 客套语之外的纯填充。这几个放哪儿删都不会改变意思（`规划一下学习路线`
+# 与 `规划学习路线` 是同一件事），所以不限于句首。
+_FILLER_WORDS = re.compile(r"请问|帮我|帮忙|麻烦|我想要|我想|我们想|一下")
 
 # 虚词。删掉它们等于**在它们的位置切一刀**，于是
 # `蒲公英的种子是如何传播的` → `蒲公英 种子 传播`。
@@ -1288,17 +1303,34 @@ _SENTENCE_MARK = re.compile(r"[，,。；;：:？?！!、（）()“”\"'《》
 def _is_sentence(text: str) -> bool:
     """这段话是"一句问句/一段话"，还是"一个词或名词短语"。
 
-    判据只看**形状**，不看内容。四条里任一条命中就算一句话：
-    有疑问词、有句读、虚词出现两次以上、超长。
+    判据只看**形状**，不看内容。六条里任一条命中就算一句话：有疑问词、有句读、
+    虚词出现两次以上、超长、长且带虚词、**以祈使语开头**。
+
+    最后两条是补上的，起因都是一次回归：
+
+    - **长且带虚词**：`生成式 AI 在思维导图产品里的三个落地场景` 22 字、无标点、
+      无疑问词、虚词只有一个"的"——前四条一条都不命中，于是它被原样当成检索词
+      送出去，抓回 8 份只在词面上沾边的正文（见模块 docstring 与
+      `docs/PLAN.md` 的变更记录）。**只调 `24` 那个阈值修不了它**：真正的问题是
+      "22 字这句凭什么算词条"没有任何一条判据回答。所以补的是**长度 × 虚词**
+      这个二维判据：去空白后 14 字以上、且至少有一个虚词。14 是"比中文词条名
+      （实测 2–12 字）明显更长"的下界，试过的边界：`碳中和政策的影响`（8 字）
+      不触发、`用户留存分析`（6 字）不触发、`企业数字化转型`（7 字）不触发；
+      而事故原句以及"有没有空格"的几种变体全部触发。
+    - **以祈使语开头**：`帮我规划一下学习路线` 10 字、无虚词，前五条全不命中。
+      它本来就是一句请求，而 `_LEADING_WORDS` 删掉"帮我"之后剩下的
+      `规划学习路线` 正是该拿去搜的词。
 
     宁可把偏长的名词短语当句子压一次（压完通常还是它自己），也不要漏掉一整句
     话——一次生成从外部抓回 8 份无关材料、模型照着那 8 篇的章节写树，起因就是
-    整句被原样当成了检索词（见 `docs/PLAN.md` 的变更记录）。
+    整句被原样当成了检索词。
     """
     value = (text or "").strip()
     if not value:
         return False
     if _QUESTION_WORDS.search(value):
+        return True
+    if _LEADING_WORDS.match(value):
         return True
     if _SENTENCE_MARK.search(value):
         return True
@@ -1306,7 +1338,11 @@ def _is_sentence(text: str) -> bool:
     # 而「碳中和」「光合作用」「量子计算」一个都没有——这是最省事的分界线。
     if len(_PARTICLES.findall(value)) >= 2:
         return True
-    return len(value) > 24
+    if len(value) > 24:
+        return True
+    # 长且带虚词：中文词条名到不了这个长度，而这个长度上带虚词的基本都是句子。
+    compact = "".join(value.split())
+    return len(compact) >= 14 and bool(_PARTICLES.search(compact))
 
 
 def _strip_particles(value: str) -> str:
@@ -1338,9 +1374,20 @@ def keyword_query(text: str) -> str:
     只在**看起来是句子**时才改（`_is_sentence`）：`碳中和`、`Rust 学习路线`、
     `transformer architecture` 这类本来就是检索词，动它只会把好好的短语切碎。
 
+    ## 三类词的处理不一样，这不是随意的
+
+    - **疑问词**（`如何`、`是什么`、`哪些`…）整词删：它们在成句里只承载"这是
+      一个问题"，不承载主题。
+    - **句首祈使语**（`帮我介绍一下…`、`说明一下…`、`需要…`）**只在开头删**。
+      `介绍`/`说明`/`需要` 在别的任何位置都是内容词的一部分——`产品介绍`、
+      `说明文档`、`马斯洛需要层次理论`。按字面全删会把它们切成 `产品`、
+      `文档`、`马斯洛 层次理论`，等于替用户改了题目。
+    - **纯填充**（`请问`、`一下`）放哪儿都删：`规划一下学习路线` 与
+      `规划学习路线` 是同一件事。
+
     已知边界：不做分词，靠"删虚词造边界"。所以含虚词又不在保护清单里的内容词
-    （「是的」以外的生僻组合）可能被切开——代价是这一次查询少一个词，而不是
-    生成失败。要做到不出错就得引分词器，那是另一个数量级的成本。
+    可能被切开——代价是这一次查询少一个词，而不是生成失败。要做到不出错就得引
+    分词器，那是另一个数量级的成本。
 
     压完为空时**退回原文**：宁可拿回一句搜不准的话，也不要拿一个空查询去打
     六个源。
@@ -1348,7 +1395,9 @@ def keyword_query(text: str) -> str:
     value = (text or "").strip()
     if not _is_sentence(value):
         return value
-    cleaned = _QUESTION_WORDS.sub(" ", value)
+    cleaned = _LEADING_WORDS.sub("", value)
+    cleaned = _FILLER_WORDS.sub(" ", cleaned)
+    cleaned = _QUESTION_WORDS.sub(" ", cleaned)
     cleaned = _strip_particles(cleaned)
     cleaned = _SENTENCE_MARK.sub(" ", cleaned)
     parts = [part for part in cleaned.split() if part]
@@ -2594,6 +2643,19 @@ def search_external(
     `directions` 是给调用方（测量脚本、用例）**注入**方向的出口：不传就自己拆
     （`plan_directions`），传了就不调模型——拆方向的效果可以脱离模型单独量。
 
+    ## 查询形状：压缩在这一层做，不在调用方
+
+    `query` 进来先过一遍 `keyword_query`（问句 → 检索词，纯规则零模型）。**位置
+    放在 `search_external` 而不是调用方**：2026-12-04 之前压缩只在
+    `agent/tools.py::_external_query` 一处生效，于是
+    `scripts/measure_external*.py` 那几个测量脚本直接调 `search_external(topic)`
+    走的还是整句——**线上与测量跑的不是同一条查询**，而"压了之后质量到底变好
+    没有"正是靠那几个脚本回答的。放进这一层之后，缓存键、测量、线上三处同一份
+    输入。
+
+    压缩结果与原文不同就记一行 info：这是"为什么这次搜的是这几个字"的唯一解释，
+    而用户看到检索帧上那串词时问的正是这个。
+
     ## 缓存：什么时候用它，什么时候绕开
 
     命中就整段跳过 HTTP（`external_cache`，24 小时 / 归一化 query），但**后续链路一条
@@ -2611,6 +2673,14 @@ def search_external(
     """
     text = (query or "").strip()[:QUERY_MAX_CHARS]
     if not text or limit <= 0:
+        return ExternalHits((), cached=False)
+    shaped = keyword_query(text)
+    if shaped != text:
+        # info 而不是 debug：检索帧上给用户看的就是这句话，而它已经与用户输入
+        # 的字不同了。"搜索词怎么变成这样的"必须有地方查。
+        logger.info("外部检索：查询压成检索词 %r → %r", text[:50], shaped[:50])
+        text = shaped
+    if not text:
         return ExternalHits((), cached=False)
 
     use_cache = directions is None

@@ -62,17 +62,14 @@ def test_content_words_holding_a_particle_survive(text, kept):
     assert kept in external.keyword_query(text)
 
 
-@pytest.mark.parametrize(
-    "topic",
-    [
-        "碳中和",
-        "光合作用",
-        "量子计算",
-        "Rust 学习路线",
-        "transformer architecture",
-        "分布式系统中的一致性协议",
-    ],
-)
+@pytest.mark.parametrize("topic", [
+    "碳中和",
+    "光合作用",
+    "量子计算",
+    "Rust 学习路线",
+    "transformer architecture",
+    "分布式系统中的一致性协议",
+])
 def test_a_topic_is_left_alone(topic):
     """本来就是检索词的不许动。
 
@@ -81,6 +78,70 @@ def test_a_topic_is_left_alone(topic):
     `transformer architecture` 切碎——那是在把好好的查询改坏。
     """
     assert external.keyword_query(topic) == topic
+
+
+@pytest.mark.parametrize(
+    "topic",
+    [
+        "产品介绍",
+        "公司介绍",
+        "使用说明",
+        "用户留存分析",
+        "企业数字化转型",
+    ],
+)
+def test_content_words_are_not_treated_as_politeness(topic):
+    """`介绍`/`说明`/`使用` 在句中是内容词，不是客套话。
+
+    第一次写把它们并进疑问/祈使词表按字面全删，于是 `产品介绍` → `产品`、
+    `说明文档` → `文档`、`使用说明` → `使用`——等于替用户改了题目。现在这组
+    只在**句首**删（`_LEADING_WORDS`），句中一律留着。
+
+    `说明文档` 不在这张表里：它本身就以 `说明` 开头（"说明一下这个模块"），
+    按句首规则会被删掉首词。那是一个**可接受的代价**——`说明文档` 四个字里
+    "说明"确实处在祈使语的位置，规则分不清"说明文档"与"说明一下文档"，
+    而多引一个词典来分它不值得。`文档` 仍然是那个查询的核心词。
+    """
+    assert external.keyword_query(topic) == topic
+
+
+# ------------------------------------------------- 事故原句必须被压
+
+#: 2026-12-03 那次事故的输入，以及"有没有空格"的几种变体。
+#:
+#: 这组用例是这次改动的**验收条件**：旧判据（`len > 24`）对这四条一条都不命中，
+#: 而它们正是"整句当检索词"的原型。只断言"它们不是词条"不够——旧代码也能过
+#: 那条断言，而它照样把整句送出去打了六个源。
+_INCIDENT_SENTENCES = [
+    "生成式 AI 在思维导图产品里的三个落地场景",
+    "生成式AI在思维导图产品里的三个落地场景",
+    "生成式AI 在思维导图产品里的三个落地场景",
+    "思维导图产品里生成式 AI 的三个落地场景",
+]
+
+
+@pytest.mark.parametrize("question", _INCIDENT_SENTENCES)
+def test_the_incident_sentence_is_compressed(question):
+    """事故原句必须被改写成检索词——一字不改地送出去就是这条 bug 本身。
+
+    判据不钉具体输出：压成哪几个词取决于虚词与空格的位置，那是实现细节；
+    "有没有被压"才是这次要守的性质。
+    """
+    out = external.keyword_query(question)
+    assert out != question, f"整句被原样送去检索了：{question!r}"
+    assert "落地场景" in out or "思维导图" in out
+
+
+@pytest.mark.parametrize("question", _INCIDENT_SENTENCES)
+def test_the_incident_sentence_is_not_entry_shaped(question):
+    """而且它不许被当成快懂百科的词条名去打 `/wiki/`。
+
+    这一条与上一条是**两件事**：压缩管的是送给搜索引擎的词，词条闸管的是要不要
+    打 `/wiki/<这串字>`。旧代码对无空格的那两条给出 `True`（20 字、不 `> 20`、
+    没有空格），于是它会去打一个注定 404 的 URL，而那正是这次要消灭的噪音。
+    """
+    assert external.looks_like_entry(question) is False
+
 
 
 def test_truncated_to_nothing_falls_back_to_the_original():
