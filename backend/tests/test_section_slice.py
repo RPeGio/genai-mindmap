@@ -396,10 +396,18 @@ def test_switch_on_keeps_the_third_stage_system_byte_identical(monkeypatch):
 
 
 def test_switch_on_degrades_with_a_diagnostic_when_material_cannot_be_sliced(monkeypatch):
-    """两份材料时切成不了：**退回现状**并说清为什么（不说就是"假的 A/B"）。"""
+    """两份材料时切成不了：**退回现状**并说清为什么（不说就是"假的 A/B"）。
+
+    第二份必须是**内容不同**的材料：`_intake` 现在按正文哈希去重（同一份材料
+    传两次只算一份），内容相同会被折叠成一份，切片反而可用——那样测到的是
+    "单份材料能切"，不是"多份材料切不了"。
+    """
     monkeypatch.setenv("MINDMAP_SECTION_SLICE", "1")
     source = _material()
-    twin = source.model_copy(update={"id": "s-twin", "filename": "twin.md"})
+    twin = source.model_copy(update={
+        "id": "s-twin", "filename": "twin.md",
+        "text": source.text + "\n## 13 附记\n\n另一份材料里的一件事。\n",
+    })
     ctx = _ctx([source, twin])
     registry = build_registry("create", has_sources=True, has_library=False)
     with patch("app.agent.tools.chat_async", new=_chat()):
