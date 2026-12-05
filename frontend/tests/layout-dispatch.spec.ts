@@ -306,3 +306,25 @@ describe('鱼骨 / 流程的几何与渲染契约', () => {
     expect((attach.data as { back?: boolean }).back).toBeFalsy();
   });
 });
+
+describe('生成中的预览树：图型在请求里就已经知道', () => {
+  it('只有类别、还没有原因时也按鱼骨/流程排，不先长成一棵横铺的树', () => {
+    // 预览期 `content` 还没落地，`diagramTypeOf(content)` 恒为 tree。以前那几十秒里
+    // 不管选了什么都按树排，`done` 一到整张图重排——用户看到的是"先长错、再跳一下"。
+    const preview: MindNode = {
+      id: 'p',
+      label: '为什么交付延期',
+      children: [leaf('k1', '人'), leaf('k2', '机'), leaf('k3', '料')],
+    };
+
+    const tidy = layoutDiagram({ root: preview, diagramType: 'tree' });
+    const fish = layoutDiagram({ root: preview, diagramType: 'fishbone' });
+    expect(fish.fishbone).toBeDefined();
+    expect(fish.positions.get('k1')).not.toEqual(tidy.positions.get('k1'));
+
+    // 流程图：三个阶段串成主干，后面的阶段在下面（`layoutFlow` 的阶段链）。
+    const flow = layoutDiagram({ root: preview, diagramType: 'flowchart' });
+    expect(flow.positions.get('k3')!.y).toBeGreaterThan(flow.positions.get('k1')!.y);
+    expect(flow.positions.get('k2')!.y).toBeGreaterThan(flow.positions.get('k1')!.y);
+  });
+});

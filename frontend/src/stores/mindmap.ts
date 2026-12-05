@@ -3,7 +3,7 @@ import { defineStore } from 'pinia';
 import { computed, ref, watch } from 'vue';
 
 import { ApiError, createMindMap, deleteMindMap, getMapLanguages, getMapTranslations, getMindMap, getRun, listMapConflicts, listMindMaps, listRuns, markRunSaved, runAgentStream, streamMindMapChanges, translateMapStream, updateMindMap } from '../api/client';
-import type { AgentEvent, AgentRunRequest, DiagramContent, DiagramTypeChoice, EdgeKind, LanguageGuess, MapChange, MapRecord, MergeConflictNotice, MergeReport, MindEdge, MindMapContent, MindNode, MindRelation, NodeColor, NodeTranslation, OpBatch, RunSummary, SaveReceipt, Source, SourceRef, TargetLang, TranslateReport, TranslationView } from '../api/types';
+import type { AgentEvent, AgentRunRequest, DiagramContent, DiagramType, DiagramTypeChoice, EdgeKind, LanguageGuess, MapChange, MapRecord, MergeConflictNotice, MergeReport, MindEdge, MindMapContent, MindNode, MindRelation, NodeColor, NodeTranslation, OpBatch, RunSummary, SaveReceipt, Source, SourceRef, TargetLang, TranslateReport, TranslationView } from '../api/types';
 import { showTranslatedLabels } from '../canvas/node-translation';
 import { directionOf, withDirection } from '../mindmap/direction';
 import {
@@ -1978,6 +1978,18 @@ export const useMindMapStore = defineStore('mindmap', () => {
    * 落地不再有"用户点一下"这个复核点，混进去就再也拦不住。
    */
   const agentPreview = ref<PreviewNode | null>(null);
+  /**
+   * 生成中预览该按哪种图型排（`run()` 里按本次请求的 `diagramType` 写进来）。
+   *
+   * 为什么需要它：`content` 要等 `done` 才落地，在那之前 `diagramTypeOf(content)` 恒为
+   * `tree`，于是流式那几十秒里**不管用户选了流程图还是鱼骨图，节点都按树摆**——骨架
+   * 一帧一帧长出来的时候是一棵横着铺开的树，`done` 那一刻整张图突然重排成鱼骨/流程，
+   * 观感是"先长错、再跳一下"。而用户选的图型在请求里就有，没有理由等到最后才知道。
+   *
+   * `'auto'` 时留 `null`（后端要读主题文字才定得下来），此时仍按树排——这是唯一
+   * 合理的保守选择。
+   */
+  const agentPreviewDiagram = ref<DiagramType | null>(null);
 
   /**
    * 已经收下的 `(父路径, label)`。
@@ -2012,6 +2024,9 @@ export const useMindMapStore = defineStore('mindmap', () => {
   function clearAgentPreview() {
     agentPreview.value = null;
     agentPreviewScope.value = null;
+    // 预览的图型跟着一起清：留着上一轮的鱼骨/流程，下一轮选了树却在鱼骨的几何上
+    // 长节点——那种"形状对不上内容"的错比"先长成树"难查得多。
+    agentPreviewDiagram.value = null;
     previewSeen.clear();
     previewPending.clear();
     agentPreviewDropped.value = 0;
@@ -2462,9 +2477,13 @@ export const useMindMapStore = defineStore('mindmap', () => {
       // 布局吃 `layoutEdges`（流程图里只有阶段间边），画布吃 `edges`。两者在树与
       // 鱼骨上同一个数组，所以那两种形状的入参与改动前逐字节相同。
       edges: source.layoutEdges ?? source.edges,
-      // 生成中的预览没有 content，也就还没有图型：那一刻按树排，节点一个一个长出来
-      // 的样子与旧行为一致。等 `done` 把结果装进 content，图型才第一次生效。
-      diagramType: diagramTypeOf(content.value),
+      // 图型：`content` 落地之后以它为准（旧图可能标着 fishbone 而形状是树，那个判据
+      // 只能来自内容）；生成中的预览没有 content，就按**本次请求选的那个图型**排
+      // （`agentPreviewDiagram`）——否则选了鱼骨却先长成一棵横铺的树，`done` 那一刻
+      // 整张图重排，观感是"先长错再跳一下"。
+      diagramType: source.kind === 'preview'
+        ? (agentPreviewDiagram.value ?? 'tree')
+        : diagramTypeOf(content.value),
       direction: direction.value,
     });
   });
@@ -5608,6 +5627,9 @@ export const useMindMapStore = defineStore('mindmap', () => {
     // 上一轮长到一半的预览同样不能留：它的节点属于上一次运行，混进这一轮的
     // 面板里，用户会以为新任务已经长出了这些分支。
     clearAgentPreview();
+    // 预览按本次请求选的图型排（`clearAgentPreview` 刚清空，所以这句必须写在它之后）。
+    // `'auto'` 留空：后端要读主题文字才定得下来，那一段仍按树排。
+    agentPreviewDiagram.value = diagramType === 'auto' ? null : diagramType;
     // 上一轮"改了什么"与上一轮的冲突裁决到此为止：新一轮有自己的基线。
     generatedChanges.value = null;
     generatedSummary.value = null;
