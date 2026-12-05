@@ -232,9 +232,10 @@ class OpenAICompatibleProvider:
                     streamed = await _read_stream(client, base, body, headers, sink)
                 break
             except httpx.HTTPStatusError as exc:
-                # 400 + 正文点名声明的思考强度：由游标决定下一步。这不是"换模型"
-                # 循环的一部分（400 不在 `UNAVAILABLE_STATUSES` 里），只是同一个
-                # 模型换一个它认的方言、或干脆不发这个键。
+                # 400/422 + 正文点名声明的思考强度：由游标决定下一步。这不是"换模型"
+                # 循环的一部分（400/422 都不在 `UNAVAILABLE_STATUSES` 里），只是同一个
+                # 模型换一个它认的方言、或干脆不发这个键。DeepSeek 对不认识的档位
+                # 值回 422（见 `_names_effort` 的注释）。
                 step = attempts.rejected(body, exc.response)
                 if step == "retry":
                     continue

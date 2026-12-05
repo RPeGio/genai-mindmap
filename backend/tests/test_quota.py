@@ -27,7 +27,9 @@ from fastapi.testclient import TestClient
 
 import app.agent.router as agent_router
 from app.agent import runs
-from app.agent.contracts import AgentRunRequest, DoneEvent, RunBudget
+from app.agent.contracts import (
+    AgentRunRequest, DoneEvent, ErrorEvent, RunBudget, SnapshotEvent,
+)
 from app.agent.router import router
 from app.contracts.mindmap import MindMapContent
 from app.core.errors import register_error_handlers
@@ -444,6 +446,51 @@ def test_a_run_that_produces_nothing_gives_the_slot_back(monkeypatch):
     assert response.status_code == 200  # 错误在流里，不是一个 HTTP 错误
     assert "generation_failed" in response.text
     assert quota.remaining("10.0.0.1") == quota.DEFAULT_LIMIT
+
+
+def _edit_post(run_id: str, snapshot, *, ip: str = "10.0.0.1"):
+    return client.post(URL,
+                       json={"goal": "改一下", "intent": "edit", "run_id": run_id,
+                             "snapshot": snapshot, "selected_ids": []},
+                       headers={"X-Real-IP": ip})
+
+
+def test_a_failed_edit_run_that_changed_nothing_gives_the_slot_back(monkeypatch):
+    """改图轮的候选初值就是快照：第一次模型调用就被拒（422 点名档位那种）时
+    它原封未动——那种失败用户什么都没拿到，必须退格。
+
+    2026-12-05 真机实测过它的反面：退格判据只看"candidate 非 None"，而改图轮
+    恒非 None，于是失败的改图轮永远照扣。
+    """
+
+    async def rejected_then_error():
+        yield SnapshotEvent(seq=1, content=MindMapContent.model_validate(TREE))
+        yield ErrorEvent(seq=2, code="generation_failed", message="模型服务暂时不可用")
+
+    _enable(monkeypatch)
+    _llm_env(monkeypatch)
+    with patch.object(agent_router, "run", new=lambda body, **kw: rejected_then_error()):
+        response = _edit_post("edit-fail-unchanged", TREE)
+    assert response.status_code == 200, response.text
+    assert "generation_failed" in response.text
+    assert quota.remaining("10.0.0.1") == quota.DEFAULT_LIMIT
+
+
+def test_a_failed_edit_run_that_delivered_a_change_is_charged(monkeypatch):
+    """改了任何东西的候选都算产出：半棵树那条规矩在改图轮同样成立。"""
+
+    async def change_then_error():
+        changed = dict(TREE)
+        changed["title"] = "改过的标题"
+        yield SnapshotEvent(seq=1, content=MindMapContent.model_validate(changed))
+        yield ErrorEvent(seq=2, code="generation_failed", message="模型服务暂时不可用")
+
+    _enable(monkeypatch)
+    _llm_env(monkeypatch)
+    with patch.object(agent_router, "run", new=lambda body, **kw: change_then_error()):
+        response = _edit_post("edit-fail-changed", TREE)
+    assert response.status_code == 200, response.text
+    assert quota.remaining("10.0.0.1") == quota.DEFAULT_LIMIT - 1
 
 
 def test_a_partial_tree_is_still_charged(monkeypatch):

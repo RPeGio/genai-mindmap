@@ -593,7 +593,7 @@ function trapFocus(event: KeyboardEvent): void {
             data-test="settings-key-unbound"
             class="rounded-md bg-amber-50 px-2 py-1.5 text-[11px] leading-relaxed text-amber-800"
           >
-            地址已变更，请重填密钥
+            当前生效的地址与这把密钥当初保存时的地址不同——站点切换共享配置或地址被改过都会这样。确认当前地址可信后，把密钥重新粘贴一次即可。
           </span>
         </label>
 
@@ -643,6 +643,10 @@ function trapFocus(event: KeyboardEvent): void {
             免费模式下置为 disabled：框里显示的是共享配置钉死的模型名，改它不会生效
             （后端对借用者忽略 model）。不禁用的话用户会以为自己改成了——这个"保存了
             却没生效"被当成 bug 报过。非免费模式一个属性都不加。
+            **部署方例外**（2026-12-05）：部署方没有"关掉免费开关"这条路——开关只在
+            存了自己的密钥后才出现，而部署方恰恰可以不存。可他对免费档用的就是自己
+            那份共享配置：这个表单就是共享配置的编辑器，模型名必须让他改（改完走
+            「存为共享配置」发布到全站）。借用者照旧禁用。
           -->
           <input
             v-model="model"
@@ -651,16 +655,19 @@ function trapFocus(event: KeyboardEvent): void {
             spellcheck="false"
             data-test="settings-model"
             placeholder="deepseek-chat"
-            :disabled="isFreeTier"
+            :disabled="isFreeTier && !canEditInstance"
             class="rounded-md border border-slate-300 px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-slate-500"
           />
-          <!-- 免费模式说明：框里那个名字是共享配置的，不是用户自己存的那份被盖住了。 -->
+          <!-- 免费模式说明：借用者读到的是"这个名字不归你改"；部署方读到的则是
+               "你改的就是全站那份"。同一处两个说法，因为两边对同一个框的预期不同。 -->
           <span
             v-if="isFreeTier"
             data-test="settings-model-free-hint"
             class="text-[11px] leading-relaxed text-slate-500"
           >
-            借用本站共享配置，模型名由共享配置决定；思考强度跟随「深度思考」开关。
+            {{ canEditInstance
+              ? '这是本站共享配置的模型名；改完用「存为共享配置」发布到全站。'
+              : '借用本站共享配置，模型名由共享配置决定；思考强度跟随「深度思考」开关。' }}
           </span>
         </label>
 

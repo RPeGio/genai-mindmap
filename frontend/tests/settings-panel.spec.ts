@@ -356,8 +356,9 @@ describe('打开面板：读的是"当前生效值"，密钥只有打码值', ()
     await openPanel(wrapper);
 
     const hint = wrapper.get('[data-test="settings-key-unbound"]').text();
-    expect(hint).toContain('地址已变更，请重填密钥');
-    expect(hint).toBe('地址已变更，请重填密钥');
+    expect(hint).toContain('当前生效的地址与这把密钥当初保存时的地址不同');
+    expect(hint).toContain('站点切换共享配置或地址被改过都会这样');
+    expect(hint).toContain('把密钥重新粘贴一次即可');
     // 来源标签也得说这一档，而不是退回"未设置"。
     expect(wrapper.get(PANEL).text()).toContain('待重填密钥');
     // 没有可清的密钥，所以"清除"按钮不该出现。
@@ -985,7 +986,7 @@ describe('store 与纯函数', () => {
     expect(apiKeyPlaceholder(settingsPayload({
       api_key_source: 'unbound',
       api_key_set: false,
-    }))).toBe('地址已变更，请重填密钥');
+    }))).toBe('地址与密钥不匹配，请重填密钥');
   });
 
   it('store 的 `isDemoMode` 只认 `demo`，空串不算', async () => {
@@ -1091,6 +1092,31 @@ describe('免费模式（公共密钥）的只读展示', () => {
       .toContain('借用本站共享配置，模型名由共享配置决定');
     expect(text(wrapper, '[data-test="settings-model-free-hint"]'))
       .toContain('思考强度跟随「深度思考」开关');
+  });
+
+  it('部署方在免费模式下模型名仍可编辑：面板对他是共享配置编辑器', async () => {
+    // 部署方没有"关掉免费开关"这条路——开关只在存了自己的密钥后才出现，而部署方
+    // 恰恰可以不存。可免费档用的就是他自己那份共享配置，模型名必须让他改
+    // （改完走「存为共享配置」发布到全站）。借用者的禁用与说明行照旧。
+    stubBackend({
+      current: {
+        api_key_source: 'public',
+        api_key_set: false,
+        api_key_masked: '',
+        model: 'deepseek-flash',
+        model_source: 'instance',
+        can_edit_instance: true,
+        reasoning_effort: 'low',
+      },
+    });
+    const wrapper = mountApp();
+    await openPanel(wrapper);
+
+    const model = wrapper.get('[data-test="settings-model"]');
+    expect(model.attributes('disabled')).toBeUndefined();
+    expect((model.element as HTMLInputElement).value).toBe('deepseek-flash');
+    expect(text(wrapper, '[data-test="settings-model-free-hint"]'))
+      .toContain('这是本站共享配置的模型名；改完用「存为共享配置」发布到全站');
   });
 
   it('非免费模式逐字节不变：模型名可编辑、没有免费档说明行，档位走下拉', async () => {

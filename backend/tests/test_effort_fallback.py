@@ -7,7 +7,7 @@
 运行期自适应兜底：
 
 1. 请求边界先翻译（DeepSeek 方言）；
-2. 万一还是撞上 400、且正文点名了 `reasoning_effort`，就删掉这个键重试**一次**；
+2. 万一还是撞上 400/422、且正文点名了 `reasoning_effort`，就删掉这个键重试**一次**；
 3. done 帧上说明"已按其默认档"——不然用户只会看到"这次没按我选的档想"。
 
 两个发请求的出口（`generation.service.chat_async` 与 `agent.provider`）必须
@@ -121,6 +121,21 @@ def _effort_rejected_body() -> bytes:
     }).encode("utf-8")
 
 
+def _deepseek_422_body() -> bytes:
+    """DeepSeek（axum 栈）对不认识的档位值的**真实响应形状**：HTTP 422，
+    正文点名 `reasoning_effort`。2026-12-05 真机实测——此前 mock 全用 400，
+    单测全绿而线上必挂，正是"mock 与真实协议漂移"的那一课。"""
+    return json.dumps({
+        "error": {
+            "message": "Failed to deserialize the JSON body into the target type: "
+                       "reasoning_effort: unknown variant `off`, expected one of "
+                       "`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, "
+                       "`ultra`, `max` at line 1 column 119 (request_id: 0000)",
+            "type": "invalid_request_error",
+        }
+    }).encode("utf-8")
+
+
 async def _run_and_read_notice(call):
     """在**同一个 task**里取降级说明。
 
@@ -199,6 +214,27 @@ def test_chat_async_tries_off_then_none_and_succeeds(monkeypatch, deepseek_env):
     assert client.requests[0]["reasoning_effort"] == "off"
     assert client.requests[1]["reasoning_effort"] == "none"
     # 换方言不是"降级"：用户要的那件事还是"别思考"，不该打扰他。
+    assert notice == ""
+
+
+def test_chat_async_retries_on_422_like_deepseek(monkeypatch, deepseek_env):
+    """DeepSeek 回的是 **422** 不是 400（真机实测）——判据必须两种都认。"""
+    from app.settings import store
+
+    store.save(reasoning_effort="off")
+    client = _FakeClient([_FakeResponse(422, _deepseek_422_body()),
+                          _FakeResponse(200, _diagram_body())])
+    monkeypatch.setattr(generation_service.httpx, "AsyncClient",
+                        lambda **kwargs: client)
+    generation_service.reset_effort_fallback()
+
+    diagram, notice = asyncio.run(_run_and_read_notice(
+        lambda: chat_async("系统", "写一棵树")))
+
+    assert diagram["root"]["id"] == "r"
+    assert len(client.requests) == 2
+    assert client.requests[0]["reasoning_effort"] == "off"
+    assert client.requests[1]["reasoning_effort"] == "none"
     assert notice == ""
 
 
@@ -306,6 +342,20 @@ def _run_provider(monkeypatch, client: _FakeClient,
 def test_provider_tries_off_then_none(monkeypatch):
     generation_service.reset_effort_fallback()
     client = _FakeClient([_FakeResponse(400, _effort_rejected_body()),
+                          _FakeResponse(200, _content_body())])
+
+    _, notice = _run_provider(monkeypatch, client, _ready())
+
+    assert len(client.requests) == 2
+    assert client.requests[0]["reasoning_effort"] == "off"
+    assert client.requests[1]["reasoning_effort"] == "none"
+    assert notice == ""
+
+
+def test_provider_retries_on_422_like_deepseek(monkeypatch):
+    """同 `chat_async` 的 422 用例：两个出口必须同判据（AGENTS.md 第一条）。"""
+    generation_service.reset_effort_fallback()
+    client = _FakeClient([_FakeResponse(422, _deepseek_422_body()),
                           _FakeResponse(200, _content_body())])
 
     _, notice = _run_provider(monkeypatch, client, _ready())

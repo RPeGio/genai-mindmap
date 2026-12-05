@@ -100,7 +100,7 @@ export function settingSourceLabel(source: string): string {
 export function apiKeyPlaceholder(settings: ModelSettings | null): string {
   if (!settings) return 'sk-…';
   if (settings.api_key_source === SETTING_SOURCE_UNBOUND) {
-    return '地址已变更，请重填密钥';
+    return '地址与密钥不匹配，请重填密钥';
   }
   if (settings.api_key_set) return '留空不改';
   return 'sk-…';

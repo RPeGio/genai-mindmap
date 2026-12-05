@@ -708,28 +708,35 @@ class EffortAttempts:
         if not _names_effort(response, request_body):
             return "skip"
         rejected = self.plan[self.index]
+        status = getattr(response, "status_code", None)
         if self.index + 1 < len(self.plan):
             self.index += 1
             request_body[_EFFORT_KEY] = self.plan[self.index]
             logger.warning(
-                "模型服务不接受 reasoning_effort=%s（HTTP 400），改用 %s 重试",
-                rejected, self.plan[self.index])
+                "模型服务不接受 reasoning_effort=%s（HTTP %s），改用 %s 重试",
+                rejected, status, self.plan[self.index])
             return "retry"
         request_body.pop(_EFFORT_KEY, None)
         if self.off_like:
             return "raise"
         mark_effort_fallback()
         logger.warning(
-            "模型服务不接受 reasoning_effort=%s（HTTP 400），去掉该参数按默认档重试",
-            rejected)
+            "模型服务不接受 reasoning_effort=%s（HTTP %s），去掉该参数按默认档重试",
+            rejected, status)
         return "drop"
 
 
 def _names_effort(response: Any, request_body: dict[str, Any]) -> bool:
-    """400 且正文点名 `reasoning_effort` —— 判据取**协议形状**，不取散文。"""
+    """4xx 且正文点名 `reasoning_effort` —— 判据取**协议形状**，不取散文。
+
+    只认 400 是实测踩过的坑：DeepSeek（axum 栈）对不认识的档位值回的是
+    **422**（`unknown variant 'off', expected one of ...`，2026-12-05 真机实测），
+    而正文里同样点名了这个键。校验类失败在 FastAPI 家也是 422——所以判据是
+    "400 与 422 之一 + 正文点名"，而不是只盯一家供应商的状态码。
+    """
     if _EFFORT_KEY not in request_body:
         return False
-    if getattr(response, "status_code", None) != 400:
+    if getattr(response, "status_code", None) not in (400, 422):
         return False
     return _EFFORT_KEY in _error_body(response)
 
@@ -1386,7 +1393,7 @@ async def _chat_streamed(
     except GenerationError:
         raise
     except httpx.HTTPStatusError as exc:
-        # 400 + 正文点名声明的思考强度：让游标决定下一步（可能换一个方言），
+        # 400/422 + 正文点名声明的思考强度：让游标决定下一步（可能换一个方言），
         # 然后返回 None 让上层走一次性路径——换完方言的那一发由 `_chat_once`
         # 统一收口，两个出口共用同一个判据（AGENTS.md 第一条）。
         attempts.rejected(request_body, exc.response)

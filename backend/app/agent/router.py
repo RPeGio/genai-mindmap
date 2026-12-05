@@ -212,6 +212,11 @@ async def _frames(
     `charge_ip` 非空表示这一轮**占过公共免费额度的一格**，收尾时没有任何产出就
     退回去。判据是"最后有没有候选"而不是"有没有 error 帧"：半棵树交付
     （`DoneEvent(partial=True)`）是有产出的、那一次真的调用过模型，该照扣。
+    **"有候选"还要再问一句"这个候选是不是用户本来就有的"**：改图轮的
+    `candidate` 初值就是请求快照（`RunContext.candidate = request.snapshot`），
+    第一次模型调用就被拒（422 点名档位那种）时它原封未动——按"非 None 就算产出"
+    判，失败的改图轮永远照扣，"失败那次可能白扣一格"就升级成"失败的改图轮必白扣"。
+    所以退格条件是"候选为 None 或与快照相同"；改动了任何东西的候选都算产出。
 
     `fallback_to_own` 表示这一轮是"免费额度用完了、改用自己的密钥"跑的：
     它要在**本生成器里**把 `settings_store.own_key_only()` 拉起来——`resolve()`
@@ -266,6 +271,10 @@ async def _frames(
     # 任务被硬取消导致内层生成器没能跑完 finally）。多这一层不重复：一个来源是
     # "循环知道什么"，一个是"帧里已经发出去什么"，后者永远不会比前者更新。
     captured: dict[str, Any] = {"ctx": None, "observed": None}
+    # 退格判据的基准线（见 docstring）："产出"是"用户拿到他本来没有的东西"。
+    # 改图轮的候选初值就是快照，第一次模型调用被拒时它原封未动——那种轮次
+    # 要退格，所以基准线在这里记下来，收尾时与候选比。
+    initial_snapshot = body.snapshot
 
     def on_close(candidate: Any) -> None:
         # 同步、只做赋值：取消路径上第一个 await 会立刻再抛一次 CancelledError。
@@ -396,7 +405,8 @@ async def _frames(
         # 没有任何产出 → 把开流前占的那一格还回去（见函数 docstring）。
         # 放在 `finish` 之后：先还额度再落终态的话，中间那一瞬间别的请求
         # 可能已经看到"额度回来了"，而这次运行的结论还没写下去。
-        if charge_ip is not None and candidate is None:
+        unchanged = candidate is None or candidate == initial_snapshot
+        if charge_ip is not None and unchanged:
             quota.refund(charge_ip)
         # 注销活跃登记：必须放在 `finish` 之后——先注销再落终态，中间那一瞬间
         # 别的请求的 `sweep_abandoned()` 就有机会把这一行判成化石。
