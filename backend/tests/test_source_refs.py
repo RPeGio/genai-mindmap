@@ -144,6 +144,60 @@ def test_quotes_and_unicode_offsets_match_the_original_text(tree, sources):
     assert content.model_dump() == before
 
 
+_WRAPPED_TEXT = (
+    "Multi-head attention allows the model to jointly attend to\n"
+    "information from different representation subspaces."
+)
+
+
+def test_wrapped_pdf_quote_matches_after_ignoring_whitespace(tree):
+    """PDF 正文是硬换行的，模型抄成一整行也算同一句话。
+
+    线上实测（Transformer 论文，51 个节点 41 个空引用）里有一批是这个形状：`quote`
+    与原文只差一个 `\\n`，旧实现 `quote not in text` 直接判 `SOURCE_QUOTE_MISMATCH`
+    整条剔掉——那不是编造，是 PDF 的排版。现在按"忽略空白"再定位一次，唯一命中就
+    补上偏移、判为通过（不产诊断，整树生成时每个节点都会走这里）。
+    """
+    sources = [Source(id="s1", kind="text", text=_WRAPPED_TEXT, status="parsed")]
+    tree["source_usage"] = [
+        SourceUsage(source_id="s1", kind="text", char_count=len(_WRAPPED_TEXT)).model_dump(mode="json")
+    ]
+    tree["root"]["source_refs"] = [
+        {"source_id": "s1",
+         "quote": "jointly attend to information from different representation subspaces."},
+    ]
+    for child in tree["root"]["children"]:
+        child["source_refs"] = [{"source_id": "s1", "quote": "Multi-head attention"}]
+
+    content = MindMapContent.model_validate(tree)
+    # 生成链用的就是 `remove_invalid=True`：只有这条路会把补正的偏移写回节点。
+    assert verify_source_refs(content, sources, remove_invalid=True) == []
+    ref = content.root.source_refs[0]
+    assert ref.start is not None and ref.end is not None
+    assert _WRAPPED_TEXT[ref.start:ref.end].startswith("jointly attend to")
+
+
+def test_squashing_only_ignores_whitespace_not_words(tree):
+    """归一的是空白，不是词：改一个词、改大小写都还得判 `SOURCE_QUOTE_MISMATCH`。
+
+    这条与上一条成对——只放宽空白是把"可核验"守住的唯一理由，一旦连词也放过，
+    引用就退化成"大概引了这一段"。
+    """
+    sources = [Source(id="s1", kind="text", text=_WRAPPED_TEXT, status="parsed")]
+    tree["source_usage"] = [
+        SourceUsage(source_id="s1", kind="text", char_count=len(_WRAPPED_TEXT)).model_dump(mode="json")
+    ]
+    tree["root"]["source_refs"] = [
+        {"source_id": "s1", "quote": "jointly attend to information from different REPRESENTATION subspaces."},
+    ]
+    for child in tree["root"]["children"]:
+        child["source_refs"] = [{"source_id": "s1", "quote": "Multi-head attention"}]
+
+    content = MindMapContent.model_validate(tree)
+    codes = [item.code for item in verify_source_refs(content, sources) if item.node_id == "r"]
+    assert "SOURCE_QUOTE_MISMATCH" in codes
+
+
 @pytest.mark.parametrize("ref,code", [
     ({"source_id": "s1", "quote": "下周发布"}, "SOURCE_QUOTE_MISMATCH"),
     ({"source_id": "s1", "quote": "根本没有这句话"}, "SOURCE_QUOTE_MISMATCH"),

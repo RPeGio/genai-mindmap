@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
@@ -142,6 +143,52 @@ def _locate_quote(
     return ("ambiguous", None) if ambiguous else ("missing", None)
 
 
+def _squashed_occurrences(text: str, quote: str, window: tuple[int, int]) -> list[tuple[int, int]]:
+    """**忽略空白差异**的定位：返回 `[(start, end)]`（原文坐标）。
+
+    为什么需要这一步：PDF 抽出来的正文是**硬换行**的，而模型抄同一句话时通常抄成
+    一整行。`quote not in text` 要求连空白都一致，于是"只差一个 `\\n`"的引用被整条
+    剔成 `SOURCE_QUOTE_MISMATCH`——那不是编造，只是换行不同。实测那篇 Transformer
+    论文的 51 个节点里 41 个空引用，其中一批就是这个形状。
+
+    **只放宽空白**：非空白字符必须逐个 token 相等，所以改过一个词、换过一种说法、
+    引错段落的引用照样过不去——"可核验"这条底线没有挪。token 用 `\\S+` 切，
+    原文里 `trans-\\nformer` 这种断词仍算两个 token，与 quote 里的写法对不上就不匹配
+    （连字符归一化是另一件事，没有证据表明值得做）。
+    """
+    tokens = quote.split()
+    if not tokens:
+        return []
+    low, high = window
+    spans = [(m.group(), m.start(), m.end()) for m in re.finditer(r'\S+', text)]
+    count = len(tokens)
+    hits: list[tuple[int, int]] = []
+    for index in range(len(spans) - count + 1):
+        start = spans[index][1]
+        if start < low or spans[index + count - 1][2] > high:
+            continue
+        if all(spans[index + offset][0] == tokens[offset] for offset in range(count)):
+            hits.append((start, spans[index + count - 1][2]))
+    return hits
+
+
+def _locate_quote_squashed(
+    text: str, quote: str, evidence: Sequence[EvidenceSpan] | None,
+    source_id: str, start: int | None, end: int | None,
+) -> tuple[str, tuple[int, int] | None]:
+    """`_locate_quote` 的"忽略空白"版本，返回值同形（`unique` / `ambiguous` / `missing`）。"""
+    windows = ([(0, len(text))] if evidence is None or start is None or end is None
+               else _evidence_ranges(text, evidence, source_id, start, end))
+    ambiguous = False
+    for window in windows:
+        hits = _squashed_occurrences(text, quote, window)
+        if len(hits) == 1:
+            return "unique", hits[0]
+        if len(hits) > 1:
+            ambiguous = True
+    return ("ambiguous", None) if ambiguous else ("missing", None)
+
+
 def _page_verdict(ref: SourceRef, source: Source) -> _Verdict | None:
     """页码只在**明确不可能**时才判死：`SourceSpan.page` 是总页数，不是页与文本的映射。"""
     if ref.page is None:
@@ -198,6 +245,23 @@ def _check_reference(
             drop=True,
         )
     if quote not in text:
+        # 逐字（含空白）找不到时，再按**忽略空白**定位一次：PDF 抽出来的正文是硬换行
+        # 的，模型抄成一整行就该算"同一句话"，而不是判成编造（见 `_squashed_occurrences`）。
+        outcome, fix = _locate_quote_squashed(
+            text, quote, evidence, ref.source_id, ref.start, ref.end)
+        page = _page_verdict(ref, source)
+        if page is not None:
+            return page
+        if outcome == "unique" and fix is not None:
+            # 判为通过并补上偏移，**不产诊断**：整树生成时每个节点都会走这里一次，
+            # 逐条报 info 只会把真正要看的东西淹掉（与下面"只给引文时补偏移"同一条）。
+            return _Verdict(fix=fix)
+        if outcome == "ambiguous":
+            return _Verdict(
+                "SOURCE_QUOTE_AMBIGUOUS",
+                "忽略空白差异后，该引文在原文里出现多次，无法确定它指的是哪一处，已保留并标为待核",
+                check_evidence=False,
+            )
         return _Verdict(
             "SOURCE_QUOTE_MISMATCH", "在指定来源原文中找不到该引文", drop=True)
     # 只有 quote、没有偏移：逐字匹配本来就算通过，但服务端仍然把偏移补上——
@@ -237,6 +301,11 @@ def _relocate(
     """
     outcome, fix = _locate_quote(
         text, ref.quote, evidence, ref.source_id, ref.start, ref.end)
+    if outcome == "missing":
+        # 逐字（含空白）定位不到，再按忽略空白定位一次：硬换行的原文与"抄成一行的
+        # quote"是同一句话，判成 `SOURCE_QUOTE_MISMATCH` 等于把 PDF 的排版当错误。
+        outcome, fix = _locate_quote_squashed(
+            text, ref.quote, evidence, ref.source_id, ref.start, ref.end)
     if outcome == "unique" and fix is not None:
         page = _page_verdict(ref, source)
         if page is not None:
