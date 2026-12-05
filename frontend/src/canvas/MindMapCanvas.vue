@@ -639,11 +639,48 @@ function requestAutoMode(): void {
  * 复位点写在 `stores/mindmap.ts::applyRunResult`（`create` 落地）与三处换图入口；
  * 这一层不做"换图就无视用户调整"的特例，那样窗口缩放与节点增长也会跟着重置。
  */
+/**
+ * 空画布时把**布局原点**（根节点要落的地方）对到屏幕正中。
+ *
+ * 布局（`tidy` / `fishbone` / `layoutFlow`）都把根平移到原点附近，而 Vue Flow
+ * 的初始变换是 `(0,0)`——原点在画布左上角。于是生成的第一帧节点落下来时，
+ * 根出现在左上角，150ms 后适配再把它拽回中间，看起来像"图从角落里弹出来"。
+ * 空画布先把原点摆到正中，第一个节点就落在正中，之后的适配从中心向外展开。
+ *
+ * 只在**没有内容**时调用：有图的时候视口由 `scheduleFit` / `keepAround` 管，
+ * 这里插一脚会把用户已经调好的那一屏推走。
+ */
+function centerOnOrigin(animate = false): void {
+  const view = dimensions.value;
+  if (!view?.width || !view?.height) return;
+  // `screen = flow * zoom + translate`，把 flow (0,0) 放到屏幕中心即 translate
+  // 取半宽半高；新图从 100% 起步，与默认缩放一致。
+  void setViewport({ x: view.width / 2, y: view.height / 2, zoom: 1 },
+    { duration: animate ? 200 : 0 }).then(updateClippedHint);
+  updateClippedHint();
+}
+
 function scheduleFit() {
-  if (store.viewAdjusted) return;
+  // 正在**新建**一张图（不是展开某一支）：生成过程中也持续跟随，而且**无视
+  // `viewAdjusted`**——用户之前在旧图上平移过，闸会一直挡着，于是新图整轮都
+  // 静默地在视野外长，收尾时才"突然"全图出现，看起来像没有流式（2026-12-05
+  // 线上反馈）。收尾时 `applyRunResult` 会把闸复位并按可读性重摆，所以这里
+  // 只管过程怎么陪跑。
+  const followingRun = store.agentRunning && store.runIntent === 'create';
+  if (store.viewAdjusted && !followingRun) return;
   clearTimeout(fitTimer);
   // 增量节点到达很密，节流一下，避免每帧都重新适配。
   fitTimer = setTimeout(() => {
+    // 新建一张图的生长过程：按**整图**适配，不按视档。
+    //
+    // `fit-width` 只拟合宽度，树往下长出来的那几层会落到视野外——用户看到的是
+    // "节点没在长"。整图适配让镜头跟着树一起拉远，"在长"这件事全程可见。
+    // 不播动画：每 150ms 一次动画会互相打断，读起来像抖动。
+    if (store.agentRunning && store.runIntent === 'create') {
+      autoModePending = false;
+      applyView('fit-all', false);
+      return;
+    }
     // **正在展开某一支**：跟着那个节点走，不换档、不缩全图。
     //
     // 这条路的来由是 `nodeCount` 变了（模型把子节点一条条推到画布上）。`create`
@@ -671,7 +708,14 @@ watch(() => store.nodeCount, scheduleFit);
 watch(() => store.direction, scheduleFit);
 // 画布尺寸第一次量出来（以及窗口缩放）时补一次：`fit-view-on-init` 已经关掉，
 // 首屏的视图完全由这里给——不补这一枪，默认档位在"进来就有一张图"时不会生效。
-watch(() => [dimensions.value.width, dimensions.value.height] as const, requestAutoMode);
+// 空画布时改为把布局原点对到正中（理由见 `centerOnOrigin`）。
+watch(() => [dimensions.value.width, dimensions.value.height] as const, () => {
+  if (!store.content) {
+    centerOnOrigin();
+    return;
+  }
+  requestAutoMode();
+});
 
 // 换了一张图：档位重新由可读性决定（用户上一次的选择属于上一张图）。
 watch([() => store.mode, () => store.mapId, () => store.generatedSummary], () => {
@@ -681,7 +725,26 @@ watch([() => store.mode, () => store.mapId, () => store.generatedSummary], () =>
 
 // 内容换了：用户没手动选过档位时跟着可读性走。
 // 拖动改结构造成的那一次除外——理由见 `contentChangedByDrag`。
+//: 上一次有没有内容。用来区分"从空到有"（第一个节点落地 → 先摆正中）与
+//: "有到有"（改/展开落地 → 留在原地）。
+let hadContent = !!store.content;
 watch(() => store.content, () => {
+  // 清空（「新对话」/换图）：把视口摆回原点居中，下一个落下来的根就长在正中，
+  // 不再从左上角弹出来（理由见 `centerOnOrigin`）。
+  // 空画布时 Vue Flow 还没量出尺寸，这次调用通常被 `centerOnOrigin` 里的守卫
+  // 挡掉；真正兜底的是下面"从空到有"那次。
+  if (!store.content) {
+    hadContent = false;
+    centerOnOrigin();
+    return;
+  }
+  // **从空到有**：第一棵树落地，先把根摆到屏幕正中（此时画布已就绪，setViewport
+  // 一定生效），再由 `requestAutoMode` 按可读性适配。不先摆的话，第一帧的根在
+  // 画布左上角，适配在 150ms 后才把它拽到中间——看起来像"图从角落里弹出来"。
+  if (!hadContent) {
+    hadContent = true;
+    centerOnOrigin();
+  }
   if (contentChangedByDrag) {
     contentChangedByDrag = false;
     return;

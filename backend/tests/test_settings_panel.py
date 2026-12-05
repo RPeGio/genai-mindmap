@@ -1354,6 +1354,29 @@ def test_the_same_key_retyped_rebinds_to_the_current_address(monkeypatch):
     assert store.resolve().api_key_source == store.SOURCE_UNBOUND
 
 
+def test_a_key_pasted_while_the_shared_address_is_in_effect_binds_to_it(monkeypatch):
+    """个人行没存地址时，重贴密钥的锚点落在**生效的共享地址**上，而不是 env。
+
+    2026-12-05 线上实测的形状：部署方把共享配置换到新服务商（instance 行），
+    而 env 里还是旧服务商；用户在面板上重贴密钥——面板显示的是生效值，没改动
+    就不发 base_url → 锚点被写到旧 env 地址 → `resolve()` 永远 `unbound`，
+    界面永远"地址变了，请重新填密钥"，重贴多少次都救不回来。
+
+    用户粘贴的 key 是给他**眼前看到的那个地址**用的，锚点必须跟它走。
+    """
+    # 部署方那行 = 共享地址（面板“存为共享配置”写的就是它）。
+    store.save(base_url="https://shared.example/v1", model="shared-model",
+               scope="instance")
+    monkeypatch.setenv(store.BASE_URL_ENV, "https://old-env.example/v1")
+
+    # 个人行：只存密钥，不存地址（面板上没动地址的那条路）。
+    client.put("/api/settings/model", json=_body(api_key=SECRET))
+
+    assert store.saved().api_key_host == "shared.example"
+    resolved = store.resolve()
+    assert (resolved.api_key, resolved.api_key_source) == (SECRET, store.SOURCE_SAVED)
+
+
 def test_testing_a_connection_after_the_address_moved_says_what_to_do(monkeypatch):
     """这时点「测试连接」不能回"三项要先填齐"。
 
