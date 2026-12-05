@@ -1258,7 +1258,16 @@ def save(
     if clear_api_key:
         next_host = ""
     elif (api_key or "").strip():
-        next_host = _host_of(next_base) or _host_of(os.getenv(BASE_URL_ENV, ""))
+        # 锚点 = **用户眼前看到的那个地址**：先取这一行自己的地址（这次提交或
+        # 留存下来的），这一行为空时落到**生效的共享地址**——部署方那行 → 环境
+        # 变量。只退到环境变量是错的：2026-12-05 线上实测，共享配置已经从面板
+        # 换到新服务商、而 env 还是旧服务商时，用户重贴密钥的锚点被写成旧 env
+        # 地址，`resolve()` 永远判 unbound，界面永远显示"地址变了，请重新填密钥"，
+        # 重贴多少次都救不回来。用户贴的 key 是给他看到的地址用的，锚点必须跟它。
+        instance = current if owner == INSTANCE_OWNER else saved(INSTANCE_OWNER)
+        fallback_base = (_norm_base(instance.base_url)
+                         or _norm_base(os.getenv(BASE_URL_ENV, "")))
+        next_host = _host_of(next_base) or _host_of(fallback_base)
     else:
         next_host = old_host
 

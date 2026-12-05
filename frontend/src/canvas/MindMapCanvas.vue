@@ -640,10 +640,26 @@ function requestAutoMode(): void {
  * 这一层不做"换图就无视用户调整"的特例，那样窗口缩放与节点增长也会跟着重置。
  */
 function scheduleFit() {
-  if (store.viewAdjusted) return;
+  // 正在**新建**一张图（不是展开某一支）：生成过程中也持续跟随，而且**无视
+  // `viewAdjusted`**——用户之前在旧图上平移过，闸会一直挡着，于是新图整轮都
+  // 静默地在视野外长，收尾时才"突然"全图出现，看起来像没有流式（2026-12-05
+  // 线上反馈）。收尾时 `applyRunResult` 会把闸复位并按可读性重摆，所以这里
+  // 只管过程怎么陪跑。
+  const followingRun = store.agentRunning && store.runIntent === 'create';
+  if (store.viewAdjusted && !followingRun) return;
   clearTimeout(fitTimer);
   // 增量节点到达很密，节流一下，避免每帧都重新适配。
   fitTimer = setTimeout(() => {
+    // 新建一张图的生长过程：按**整图**适配，不按视档。
+    //
+    // `fit-width` 只拟合宽度，树往下长出来的那几层会落到视野外——用户看到的是
+    // "节点没在长"。整图适配让镜头跟着树一起拉远，"在长"这件事全程可见。
+    // 不播动画：每 150ms 一次动画会互相打断，读起来像抖动。
+    if (store.agentRunning && store.runIntent === 'create') {
+      autoModePending = false;
+      applyView('fit-all', false);
+      return;
+    }
     // **正在展开某一支**：跟着那个节点走，不换档、不缩全图。
     //
     // 这条路的来由是 `nodeCount` 变了（模型把子节点一条条推到画布上）。`create`

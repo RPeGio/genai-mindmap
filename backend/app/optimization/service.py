@@ -852,20 +852,51 @@ def _model_near_pairs(groups: list[list[str]]) -> list[tuple[int, str, str, str]
         # 0 温：同一张图点两次检查该给同一批建议，否则用户会以为是随机的。
         "temperature": 0.0,
         "max_tokens": 512,
+        # 这一问是"判同级近义"的短判定，**不需要思考**：DeepSeek 默认开思考时实测
+        # 512 的预算全花在 reasoning 上、正文一个字没有（finish_reason=length），
+        # 于是这里永远拿到空串——2026-12-05 线上 `/suggest` 连续 500 的根因。
+        # 先按"关思考"发；服务商不认这个键就按协议回退去掉它重试一次（判据与
+        # `generation.service.EffortAttempts` 同一口径：4xx + 正文点名键名，
+        # 不猜服务商名字）。
+        "reasoning_effort": "none",
     }
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-    try:
-        with httpx.Client(timeout=LLM_TIMEOUT_SECONDS, follow_redirects=True) as client:
-            with client.stream("POST", base + "/chat/completions",
-                               content=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-                               headers=headers) as response:
-                response.raise_for_status()
-                buffer = bytearray()
-                for chunk in response.iter_bytes():
-                    buffer.extend(chunk)
-                    if len(buffer) > _MAX_RESPONSE_BYTES:
-                        return []
-    except (httpx.HTTPError, OSError):
+
+    def _error_text(response: httpx.Response) -> str:
+        try:
+            return response.text or ""
+        except Exception:  # noqa: BLE001 — 取不到正文就当"没有信息"
+            return ""
+
+    buffer: bytearray | None = None
+    for attempt in range(2):
+        try:
+            with httpx.Client(timeout=LLM_TIMEOUT_SECONDS, follow_redirects=True) as client:
+                with client.stream("POST", base + "/chat/completions",
+                                   content=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                                   headers=headers) as response:
+                    if response.status_code >= 400:
+                        # 流式响应在读之前 `.text` 会抛：错误正文是"它不认这个键"
+                        # 的唯一依据，先读出来（与 provider._read_stream 同一处置）。
+                        response.read()
+                    response.raise_for_status()
+                    buffer = bytearray()
+                    for chunk in response.iter_bytes():
+                        buffer.extend(chunk)
+                        if len(buffer) > _MAX_RESPONSE_BYTES:
+                            return []
+            break
+        except httpx.HTTPStatusError as exc:
+            if attempt == 0 and "reasoning_effort" in _error_text(exc.response):
+                body.pop("reasoning_effort", None)
+                continue
+            logger.warning("体检的模型调用失败，按无结论处理（HTTP %s）",
+                           exc.response.status_code)
+            return []
+        except (httpx.HTTPError, OSError) as exc:
+            logger.warning("体检的模型调用失败，按无结论处理（%s）", type(exc).__name__)
+            return []
+    if buffer is None:
         return []
 
     try:
@@ -874,7 +905,12 @@ def _model_near_pairs(groups: list[list[str]]) -> list[tuple[int, str, str, str]
         return []
     try:
         parsed = parse_model_json(text or "")
-    except GenerationError:
+    except (GenerationError, ValueError):
+        # 空内容/解析不了都按"这一层没有结论"处理（本函数的硬约束，见 docstring）。
+        # **`parse_model_json` 对空串抛的是 ValueError 而不是 GenerationError**——
+        # 只捕后者曾让一次空响应穿透成 `/suggest` 的 500（2026-12-05 线上连续红），
+        # 前端用户看到的是"检查与建议：服务器内部错误"。
+        logger.warning("体检的模型层拿到空内容或不可解析的 JSON，按无结论处理")
         return []
     pairs = parsed.get("pairs") if isinstance(parsed, dict) else None
     if not isinstance(pairs, list):
