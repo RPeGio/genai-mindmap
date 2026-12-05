@@ -328,3 +328,29 @@ describe('生成中的预览树：图型在请求里就已经知道', () => {
     expect(flow.positions.get('k2')!.y).toBeGreaterThan(flow.positions.get('k1')!.y);
   });
 });
+
+describe('流程图的主干：阶段依次向下，不从根放射', () => {
+  it('补出阶段之间的顺序线，根只连第一个阶段', () => {
+    const store = useMindMapStore();
+    store.preview({ ...flowContent(), edges: [] }, 'down');
+    const ids = store.edges.map(edge => edge.id);
+    expect(ids).toContain('stage:a->b');
+    expect(ids).toContain('stage:b->c');
+    // 根只连第一个阶段：其余阶段不再从顶上放射（那是"一朵伞"，读不出先后）
+    expect(ids).not.toContain('root->b');
+    expect(ids).not.toContain('root->c');
+    // 主干带箭头——内置 smoothstep 只画灰线，走向得靠箭头
+    for (const edge of store.edges.filter(item => item.type === 'smoothstep')) {
+      expect(edge.markerEnd).toBeTruthy();
+    }
+  });
+
+  it('已有同向附加边时不再补链线，避免两根线叠在一起', () => {
+    const store = useMindMapStore();
+    store.preview(flowContent(), 'down'); // e1 是 b → c 的「是」
+    const ids = store.edges.map(edge => edge.id);
+    expect(ids).toContain('stage:a->b');
+    expect(ids).not.toContain('stage:b->c');
+    expect(ids).toContain('attach:e1');
+  });
+});

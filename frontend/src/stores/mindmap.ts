@@ -1,3 +1,4 @@
+import { MarkerType } from '@vue-flow/core';
 import type { Edge as FlowEdge, Node as FlowNode } from '@vue-flow/core';
 import { defineStore } from 'pinia';
 import { computed, ref, watch } from 'vue';
@@ -2791,9 +2792,23 @@ export const useMindMapStore = defineStore('mindmap', () => {
     const current = layout.value;
     if (!current) return [];
 
+    /**
+     * 流程图的阶段顺序表。`current.direction === 'down'` 是流程图独有的（`layoutFlow`
+     * 报 `down`，树与鱼骨不报），所以拿它当判据不需要再读一次 content。
+     *
+     * **为什么要这张表**：流程图数据里阶段之间**没有边**（生成侧 `FLOW_PLAN_PROMPT` 明确
+     * 要求"相邻阶段的先后已经由 branches 的顺序表达，不要重复画"）。于是画面上原本是
+     * "根放射到每个阶段"的一朵伞——分层排对了，但**线全从顶上下来**，读者看不出
+     * 谁在谁之前。下面那段"阶段主干"把 `阶段 i-1 → 阶段 i` 补成一条线，根只连第一个阶段。
+     */
+    const flowRoot = current.direction === 'down' ? renderSource.value?.root ?? null : null;
+    const stageOrder = new Map((flowRoot?.children ?? []).map((child, index) => [child.id, index]));
+
     const out: FlowEdge[] = [];
     for (const { node, parentId } of flatNodes.value) {
       if (!parentId) continue;
+      // 第一个之后的阶段不再从根放射：它们由下面补的阶段主干接着。
+      if (flowRoot && parentId === flowRoot.id && (stageOrder.get(node.id) ?? 0) > 0) continue;
       const parentPoint = current.positions.get(parentId);
       const childPoint = current.positions.get(node.id);
       if (!parentPoint || !childPoint) continue;
@@ -2857,7 +2872,37 @@ export const useMindMapStore = defineStore('mindmap', () => {
         target: node.id,
         targetHandle: `in-${side === 'left' ? 'right' : side === 'right' ? 'left' : 'top'}`,
         type: 'smoothstep',
+        // 流程图的主干**带箭头**：走向是这张图唯一要回答的事，而内置 `smoothstep` 只画
+        // 一条灰线。树与鱼骨不加——树是层级（父子关系不表先后），鱼骨明确不要箭头
+        // （见 `FishboneEdge.vue` 文件头）。附加边自带箭头（`MindEdge.vue` 的 marker）。
+        ...(current.direction === 'down' ? { markerEnd: MarkerType.ArrowClosed } : {}),
       });
+    }
+
+    // ---- 阶段主干：把 `阶段 i-1 → 阶段 i` 补出来 ----
+    //
+    // 数据里没有这条边（生成侧要求相邻阶段不重复画，先后由 branches 顺序表达），但
+    // 画面上不画出来，读者看到的就是一朵从根放射出去的伞——分层排得再对，也读不出
+    // 谁在谁之前。所以这里按顺序补一条主干线：
+    //   - 已经有同向附加边（比如「是」那条 branch）就不再补，避免两根线叠在一起；
+    //   - 端点坐标缺一个就跳过（与上面父子线同一条兜底）。
+    if (flowRoot) {
+      const attached = new Set(attachEdges.value.map(item => `${item.edge.source}->${item.edge.target}`));
+      for (let index = 1; index < flowRoot.children.length; index += 1) {
+        const from = flowRoot.children[index - 1]!;
+        const to = flowRoot.children[index]!;
+        if (attached.has(`${from.id}->${to.id}`)) continue;
+        if (!current.positions.get(from.id) || !current.positions.get(to.id)) continue;
+        out.push({
+          id: `stage:${from.id}->${to.id}`,
+          source: from.id,
+          sourceHandle: 'out-bottom',
+          target: to.id,
+          targetHandle: 'in-top',
+          type: 'smoothstep',
+          markerEnd: MarkerType.ArrowClosed,
+        });
+      }
     }
 
     // 附加边（汇合 / 回退 / 条件跳转）。用自定义类型 `mindEdge`：它要画标签、
