@@ -12,7 +12,7 @@ import { INITIAL_STATUS, useMindMapStore } from '../stores/mindmap';
 import { useChatStore } from '../stores/chat';
 import { useGenerationOptions, DIAGRAM_TYPE_OPTIONS, THINKING_MODEL_OPTIONS } from '../stores/options';
 import { usePrefsStore, DIAGRAM_PREF_KEY, EXTERNAL_SEARCH_PREF_KEY, GRAPH_INGEST_PREF_KEY, THINKING_PREF_KEY } from '../stores/prefs';
-import { SETTING_SOURCE_PUBLIC, useSettingsStore } from '../stores/settings';
+import { useSettingsStore } from '../stores/settings';
 import { useSourcesStore } from '../stores/sources';
 import { useStructureStore } from '../stores/structure';
 import type { DiagramTypeChoice, SourceKind } from '../api/types';
@@ -403,26 +403,19 @@ const showStatus = computed(() => store.status !== INITIAL_STATUS);
  *
  * 现在只留一个来源：`settings.reasoning_effort`。
  *
- *   - `off`            → 关
+ *   - `off` / `none`   → 关（两个词说的是同一件事：`off` 是面板字面值，
+ *                        `none` 是 DeepSeek 这类端点的线上写法。后端现在把用户
+ *                        存的值原样回给面板，但**较早的免费档会把 `off` 翻成
+ *                        `none`** 再存/再回，只认 `off` 会让按钮在那种部署上
+ *                        恒亮——一次真实的死开关）
  *   - 其它档位 / 未设置 → 开（**默认开**，与"档位默认 low"是同一句话）
  *
  * 「未设置」也算开：那表示没人在面板里表过态，默认该是它有用的那一档。反过来把
  * 空值读成"关"，等于把"没表态"偷偷当成"关掉了"——用户从没关过，按钮却是灰的。
  */
-const effortWord = computed(() => (settingsStore.settings?.reasoning_effort ?? '').trim());
-const deepThinking = computed(() => effortWord.value !== 'off');
-
-/**
- * 免费模式：这次生成借的是**本站的公共密钥**（`api_key_source === 'public'`）。
- *
- * 判据只用这一条：早先还看 `model_source === 'free'`，但那个来源已废除——后端不再
- * 做"免费模型发现/替换"，借用者的模型名与思考强度都钉死为本站共享配置。密钥来源
- * 才是"这次要不要扣部署方的次数"的真正载体（见 `stores/settings.ts` 的
- * `SETTING_SOURCE_PUBLIC`）。
- */
-const freeMode = computed(
-  () => settingsStore.settings?.api_key_source === SETTING_SOURCE_PUBLIC,
-);
+const OFF_WORDS = new Set(['off', 'none']);
+const effortWord = computed(() => (settingsStore.settings?.reasoning_effort ?? '').trim().toLowerCase());
+const deepThinking = computed(() => !OFF_WORDS.has(effortWord.value));
 
 /**
  * 点一下要写进去的档位。
@@ -444,19 +437,13 @@ const deepOnWord = computed(() => {
  * 切换。写库而不是只改本地：下一次打开页面、另一个标签页、以及生成请求，
  * 读的都是同一处。失败时 `settings` 不变，按钮就停在原处——不谎报"已切换"。
  *
- * 免费模式挡在写库之前：借公共密钥的人对档位**没有任何表决权**（后端把思考强度
- * 钉死为本站共享配置，写下去也不会生效），产品决定这一档关不掉深度思考。所以点击
- * 只弹一句提示就返回——不写库、不发请求。历史 bug 形态正是"点了没任何反馈"：
- * 请求发出去被后端忽略，按钮永远亮着，用户不知道为什么。
+ * **免费模式下也照写**：2026-12-04 起公共免费档换成 DeepSeek（`deepseek-flash`），
+ * 它的思考强度就是用户可以选的 `none` / `low` 两档，`resolve()` 会把用户存的
+ * `off` 翻译成 `none`、其余落到 `low`（见 `settings.store._free_effort`）。所以
+ * 借用公共密钥的人对"这次要不要多想"**有表决权**，这个按钮不再是死开关。
  */
 async function toggleDeepThinking(): Promise<void> {
   if (runBlocked.value) return;
-  if (freeMode.value) {
-    // `error` 不是说"出故障了"，是说"这次点击没有生效"：alert 角色让读屏立即播报，
-    // 文案按产品口径固定。
-    emit('notice', 'error', '免费模式下无法关闭深度思考');
-    return;
-  }
   await settingsStore.save({
     clear_api_key: false,
     reasoning_effort: deepThinking.value ? 'off' : deepOnWord.value,

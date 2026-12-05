@@ -27,7 +27,9 @@ from fastapi.testclient import TestClient
 
 import app.agent.router as agent_router
 from app.agent import runs
-from app.agent.contracts import AgentRunRequest, DoneEvent, RunBudget
+from app.agent.contracts import (
+    AgentRunRequest, DoneEvent, ErrorEvent, RunBudget, SnapshotEvent,
+)
 from app.agent.router import router
 from app.contracts.mindmap import MindMapContent
 from app.core.errors import register_error_handlers
@@ -67,8 +69,10 @@ def _clean():
     一开始就 429——那种失败会表现得像"偶尔 429"。
     """
     quota.clear_all()
+    store._CACHE.clear()
     yield
     quota.clear_all()
+    store._CACHE.clear()
 
 
 def _db() -> Connection:
@@ -444,6 +448,51 @@ def test_a_run_that_produces_nothing_gives_the_slot_back(monkeypatch):
     assert quota.remaining("10.0.0.1") == quota.DEFAULT_LIMIT
 
 
+def _edit_post(run_id: str, snapshot, *, ip: str = "10.0.0.1"):
+    return client.post(URL,
+                       json={"goal": "改一下", "intent": "edit", "run_id": run_id,
+                             "snapshot": snapshot, "selected_ids": []},
+                       headers={"X-Real-IP": ip})
+
+
+def test_a_failed_edit_run_that_changed_nothing_gives_the_slot_back(monkeypatch):
+    """改图轮的候选初值就是快照：第一次模型调用就被拒（422 点名档位那种）时
+    它原封未动——那种失败用户什么都没拿到，必须退格。
+
+    2026-12-05 真机实测过它的反面：退格判据只看"candidate 非 None"，而改图轮
+    恒非 None，于是失败的改图轮永远照扣。
+    """
+
+    async def rejected_then_error():
+        yield SnapshotEvent(seq=1, content=MindMapContent.model_validate(TREE))
+        yield ErrorEvent(seq=2, code="generation_failed", message="模型服务暂时不可用")
+
+    _enable(monkeypatch)
+    _llm_env(monkeypatch)
+    with patch.object(agent_router, "run", new=lambda body, **kw: rejected_then_error()):
+        response = _edit_post("edit-fail-unchanged", TREE)
+    assert response.status_code == 200, response.text
+    assert "generation_failed" in response.text
+    assert quota.remaining("10.0.0.1") == quota.DEFAULT_LIMIT
+
+
+def test_a_failed_edit_run_that_delivered_a_change_is_charged(monkeypatch):
+    """改了任何东西的候选都算产出：半棵树那条规矩在改图轮同样成立。"""
+
+    async def change_then_error():
+        changed = dict(TREE)
+        changed["title"] = "改过的标题"
+        yield SnapshotEvent(seq=1, content=MindMapContent.model_validate(changed))
+        yield ErrorEvent(seq=2, code="generation_failed", message="模型服务暂时不可用")
+
+    _enable(monkeypatch)
+    _llm_env(monkeypatch)
+    with patch.object(agent_router, "run", new=lambda body, **kw: change_then_error()):
+        response = _edit_post("edit-fail-changed", TREE)
+    assert response.status_code == 200, response.text
+    assert quota.remaining("10.0.0.1") == quota.DEFAULT_LIMIT - 1
+
+
 def test_a_partial_tree_is_still_charged(monkeypatch):
     """半棵树交付是有产出的、真的调用过模型，照扣。
 
@@ -547,3 +596,175 @@ def test_a_caller_chosen_address_is_not_charged_against_the_public_pool(
     assert quota.remaining("10.0.0.1") == quota.DEFAULT_LIMIT
     before = _rows()
     assert before == [] or all(row["used"] == 0 for row in before)
+
+
+# ------------------------------------- 6. 先用免费额度（2026-12-04）
+
+OWN = {
+    "base_url": "https://mine.example/v1",
+    "api_key": "sk-mine-0000",
+    "model": "my-own-model",
+}
+
+
+def _save_own() -> None:
+    response = client.put("/api/settings/model", json=OWN)
+    assert response.status_code == 200, response.text
+
+
+def _save_prefer_free(value: bool) -> dict:
+    response = client.put("/api/settings/model", json={"prefer_free": value})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_the_switch_is_visible_and_runs_on_the_public_bucket(monkeypatch):
+    """面板能看到偏好、余额与"密钥还在"，生成则扣公共桶。
+
+    只报 `api_key_source` 不够：免费档里生效的是公共密钥，`api_key_set` 为真
+    说的是"公共密钥在"；用户自己的密钥还在不在、偏好开没开、还剩几次，都必须
+    单独有字段，否则界面只能靠猜。
+    """
+    _enable(monkeypatch)
+    _llm_env(monkeypatch)
+    _save_own()
+
+    body = _save_prefer_free(True)
+    assert body["prefer_free"] is True
+    assert body["api_key_saved"] is True
+    assert body["free_tier_available"] is True
+    assert body["free_quota_remaining"] == quota.DEFAULT_LIMIT
+    assert body["api_key_source"] == store.SOURCE_PUBLIC
+
+    with patch.object(agent_router, "run", new=lambda body, **kw: _allow()):
+        assert _post("free-switch").status_code == 200
+    assert quota.remaining("10.0.0.1") == quota.DEFAULT_LIMIT - 1
+    # 余额按**这一次请求的 IP** 算：不带同一个地址的头，读到的是另一个桶。
+    assert client.get("/api/settings/model",
+                      headers={"X-Real-IP": "10.0.0.1"}
+                      ).json()["free_quota_remaining"] == quota.DEFAULT_LIMIT - 1
+
+
+def test_saving_a_key_turns_the_switch_off_through_the_api(monkeypatch):
+    _enable(monkeypatch)
+    _llm_env(monkeypatch)
+    _save_own()
+    assert _save_prefer_free(True)["prefer_free"] is True
+
+    response = client.put("/api/settings/model", json={"api_key": "sk-mine-1111"})
+    assert response.status_code == 200, response.text
+    assert response.json()["prefer_free"] is False
+    assert response.json()["api_key_source"] == store.SOURCE_SAVED
+
+
+def test_the_switch_cannot_be_stored_without_a_key_of_ones_own(monkeypatch):
+    """没有自己的密钥时这个偏好没有落点：存成 true 只会在将来填密钥时意外生效。"""
+    _enable(monkeypatch)
+    _llm_env(monkeypatch)
+    assert _save_prefer_free(True)["prefer_free"] is False
+
+
+def test_an_exhausted_bucket_falls_back_to_the_users_own_key(monkeypatch):
+    """免费额度用完 + 有自己密钥：这一次用自己的配置跑完，并说明原因。
+
+    "静默"回落到配置层，**不静默**到用户层：不说的话，用户看到"余额 0 却生成
+    成功"，会以为计数坏了。同时这一轮不能扣公共桶（没扣到，也没有可还的）。
+    """
+    _enable(monkeypatch)
+    _llm_env(monkeypatch)
+    _save_own()
+    assert _save_prefer_free(True)["prefer_free"] is True
+    for _ in range(quota.DEFAULT_LIMIT):
+        quota.consume("10.0.0.1")
+
+    seen: list[store.Resolved] = []
+
+    def capture_run(body, **_kwargs):
+        seen.append(store.resolve())
+        return _allow()
+
+    with patch.object(agent_router, "run", new=capture_run):
+        response = _post("fallback")
+    assert response.status_code == 200, response.text
+    # 上下文变量确实传到了生成器的第一次迭代里：run() 里 resolve() 用的是自己的配置。
+    assert seen and seen[0].api_key_source == store.SOURCE_SAVED
+    assert seen[0].api_key == "sk-mine-0000"
+    assert seen[0].base_url == "https://mine.example/v1"
+    # done 帧上带着那句话（说的是"你那份配置"，不只是密钥：回退的是
+    # 密钥 + 地址 + 模型三件，用户得知道这次整套换了）。
+    assert "改用你自己那份配置" in response.text
+    assert quota.remaining("10.0.0.1") == 0
+
+
+def test_a_key_bound_to_another_address_is_not_a_fallback(monkeypatch):
+    """存了密钥、但绑定地址已经变了：回退过去只会得到"模型未配置"。
+
+    这时该给的是 429 + 一句"去面板确认"，而不是把用户推进一个必然失败的
+    配置里——那正是这次修的 P1：早期版本只判 `row.api_key` 非空，就把人送进
+    一个 `resolve()` 已经判定不可用的配置。
+    """
+    _enable(monkeypatch)
+    _llm_env(monkeypatch)
+    _save_own()
+    # 只换地址、不重填密钥：`save()` 会把这个旧锚点如实写下来，于是它立刻
+    # 变成"锚点对不上"（见 `_binding_of` 的 docstring）。
+    response = client.put("/api/settings/model",
+                          json={"base_url": "https://other.example/v1"})
+    assert response.status_code == 200, response.text
+    assert _save_prefer_free(True)["prefer_free"] is True
+    for _ in range(quota.DEFAULT_LIMIT):
+        quota.consume("10.0.0.1")
+
+    with patch.object(agent_router, "run", new=lambda body, **kw: _allow()):
+        response = _post("unbound")
+    assert response.status_code == 429, response.text
+    body = response.json()
+    assert body["code"] == "free_quota_exhausted"
+    # 分档文案：他知道自己有密钥，最需要的是"去面板确认"，不是"明天再来"。
+    assert "对不上" in body["message"]
+    assert quota.remaining("10.0.0.1") == 0
+
+
+def test_without_a_key_of_ones_own_the_429_says_fill_in_a_key(monkeypatch):
+    """反之亦然：启用免费档之前就没有可用配置，用完后不该静默退化成别的东西。"""
+    _enable(monkeypatch)
+    _llm_env(monkeypatch)
+    for _ in range(quota.DEFAULT_LIMIT):
+        quota.consume("10.0.0.1")
+
+    with patch.object(agent_router, "run", new=lambda body, **kw: _allow()):
+        response = _post("no-own-key")
+    assert response.status_code == 429, response.text
+    body = response.json()
+    assert "明天" in body["message"]
+    assert "模型设置" in body["message"]
+
+
+def test_a_fallback_run_is_not_charged_even_when_it_fails(monkeypatch):
+    """回落那一轮没占公共桶，失败了也没有格子要还——余额不变。"""
+
+    async def failing():
+        raise GenerationError("模型服务不可用")
+        yield  # pragma: no cover
+
+    _enable(monkeypatch)
+    _llm_env(monkeypatch)
+    _save_own()
+    _save_prefer_free(True)
+    for _ in range(quota.DEFAULT_LIMIT):
+        quota.consume("10.0.0.1")
+
+    with patch.object(agent_router, "run", new=lambda body, **kw: failing()):
+        response = _post("fallback-fail")
+    assert response.status_code == 200  # 错误在流里
+    assert "generation_failed" in response.text
+    assert quota.remaining("10.0.0.1") == 0
+
+
+def test_the_panel_reports_no_remaining_count_when_the_tier_is_off():
+    """没有公共密钥时余额是 `null` 而不是 0：0 会被读成"今天用完了"。"""
+    body = client.get("/api/settings/model").json()
+    assert body["free_tier_available"] is False
+    assert body["free_quota_remaining"] is None
+    assert body["prefer_free"] is False
+    assert body["api_key_saved"] is False

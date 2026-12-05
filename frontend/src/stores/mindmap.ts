@@ -70,6 +70,7 @@ import {
 } from '../storage/local-maps';
 import { useAuthStore } from './auth';
 import { useSourcesStore } from './sources';
+import { useSettingsStore } from './settings';
 import { childSide, layoutTidy, NODE_SIZE, type ChildSide, type Direction } from '../canvas/layout/tidy';
 import { diagramTypeOf, layoutDiagram, type DiagramLayout } from '../canvas/layout';
 import type { NodeSize } from '../canvas/layout/flow';
@@ -491,9 +492,9 @@ export { agentToolLabel, agentToolName } from '../mindmap/tool-labels';
  * 用户点了接受才发现树缺一块。两种信号都收进同一个列表。
  */
 export interface AgentWarning {
-  /** partial=分片没跑完；diagnostic=后端给的某条具体诊断 */
-  kind: 'partial' | 'diagnostic';
-  /** 诊断码（如 BRANCH_FAILED）；partial 项固定为 PARTIAL */
+  /** partial=分片没跑完；diagnostic=后端给的某条具体诊断；notice=这一轮降过级（交接单 ②③） */
+  kind: 'partial' | 'diagnostic' | 'notice';
+  /** 诊断码（如 BRANCH_FAILED）；partial 项固定为 PARTIAL，降级说明固定为 DEGRADED */
   code: string;
   message: string;
 }
@@ -990,6 +991,11 @@ export const useMindMapStore = defineStore('mindmap', () => {
   // 只为了在收到 `sources` 帧时把来源 id 换成持久 id（见 runGeneration）。
   // 依赖方向是单向的：sources 不认识 mindmap，反过来才会。
   const sourcesStore = useSourcesStore();
+  // 档位 off 的那轮里，"思考帧"其实是正文（provider 在没有 reasoning 时把
+  // delta.content 也推上来），步骤行不能再说"思考中"——每次事件现读而不是
+  // 开跑时快照：同一轮内用户改不了档（按钮在生成中是禁用的），读一次便宜且
+  // 不撒谎。依赖方向单向：settings 不认识 mindmap。
+  const settingsStore = useSettingsStore();
   /**
    * 身份。**只读 `kind`**，用来决定「保存」落到本机还是服务端。
    *
@@ -2218,7 +2224,14 @@ export const useMindMapStore = defineStore('mindmap', () => {
     return true;
   }
 
-  /** 记下这一帧的告警：同 kind + code + message 只留一条，两个工具报同一件事时不重复刷屏。 */
+  /**
+   * 记下这一帧的告警：同 kind + code + message 只留一条，两个工具报同一件事时不重复刷屏。
+   *
+   * `kind === 'notice'` 的排到队首：那是「这次悄悄降级了」的说明（思考强度、
+   * 免费档回落到自己的密钥），而它只可能出现在 done 帧——若按到达顺序追加，
+   * 前面 20 条诊断会把它顶出 `AGENT_WARNING_LIMIT` 的切片，用户就永远看不到
+   * 自己这次拿到的结果比平时少了一半能力。
+   */
   function recordWarnings(next: AgentWarning[]) {
     if (!next.length) return;
     const seen = new Set(agentWarnings.value.map(item => `${item.kind}|${item.code}|${item.message}`));
@@ -2227,7 +2240,8 @@ export const useMindMapStore = defineStore('mindmap', () => {
       const key = `${item.kind}|${item.code}|${item.message}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      merged.push(item);
+      if (item.kind === 'notice') merged.unshift(item);
+      else merged.push(item);
     }
     agentWarnings.value = merged.slice(0, AGENT_WARNING_LIMIT);
   }
@@ -5688,14 +5702,14 @@ export const useMindMapStore = defineStore('mindmap', () => {
         // 面板被几百条碎片刷满，而每条都不值得单独看一眼。
         if (event.type === 'thinking') {
           thinkingTail.value = (thinkingTail.value + event.text).slice(-THINKING_KEEP);
-          runStep.value = applyRunStep(runStep.value, event);
+          runStep.value = applyRunStep(runStep.value, event, { effortOff: (settingsStore.settings?.reasoning_effort ?? '') === 'off' });
           // 它与真进度帧一样算"有新内容"，所以 `waitedMs` 也归零——下面那行统一
           // 做了，这里提前 return 会让"已等 N 秒"在模型边想边写的几分钟里一直涨。
           waitedMs.value = 0;
           return;
         }
         agentEvents.value = [...agentEvents.value, event];
-        runStep.value = applyRunStep(runStep.value, event);
+        runStep.value = applyRunStep(runStep.value, event, { effortOff: (settingsStore.settings?.reasoning_effort ?? '') === 'off' });
         // 真进度帧到了，静默就结束了：等待计时必须跟着归零，否则「已等 25 秒」
         // 会一直挂在状态行上，看起来像卡住了——而那会儿节点已经在长。
         waitedMs.value = 0;
@@ -5769,6 +5783,14 @@ export const useMindMapStore = defineStore('mindmap', () => {
             // 界面据此写"未知"，不拿请求名冒充答案——那正是这个字段要拆开的原因。
             runServedModel.value = event.served_model ?? null;
             lastReasoning.value = event.reasoning ?? '';
+            // 降级说明（交接单 ②③）：免费额度用完改用自己密钥、模型不认所选思考
+            // 强度已按默认档生成。这类情形树照样交付，静默不说等于偷偷改了用户的选择。
+            // 缺字段＝这一轮没降级（正常轮不发这条），与"说了是空串"不是一回事。
+            if (event.notice) {
+              recordWarnings([
+                { kind: 'notice', code: 'DEGRADED', message: event.notice },
+              ]);
+            }
             // 半棵树也是交付：后端在预算耗尽、工具超时、连续失败、空转收尾时不发
             // `error` 了，而是交出手上那棵树，用 `partial` 标明它没长完。**必须收进
             // 告警**——否则用户看到一棵树落到画布上，会当它是模型认为的完整答案。

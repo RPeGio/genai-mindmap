@@ -469,6 +469,34 @@ describe('部分完成与诊断', () => {
     expect(store.agentError).toBe('');
   });
 
+  it('done 帧带了降级说明时，面板原样展示，不当成失败', async () => {
+    const notice = '该模型不支持所选的思考强度，这次已按它的默认档生成。';
+    stubFetch(() => agentReply([
+      {
+        type: 'done',
+        seq: 2,
+        content: content('新图'),
+        mode: 'model',
+        notice,
+      },
+    ]));
+    const store = useMindMapStore();
+
+    await store.runGeneration('做一张导图', 'create');
+
+    // 降级不是失败：树照样落到画布上，只是和用户点选的东西不完全一样。
+    expect(store.content?.root.label).toBe('新图');
+    expect(store.agentError).toBe('');
+    const degraded = store.agentWarnings.find(item => item.kind === 'notice');
+    expect(degraded?.message).toBe(notice);
+
+    const text = mount(AgentPanel).text();
+    expect(text).toContain('降级说明');
+    expect(text).toContain(notice);
+    // 不能混进诊断计数：那类说的是"结果可能不对"，而这里说的是"行为改了、结果没问题"。
+    expect(text).not.toContain('条诊断提示');
+  });
+
   it('done 帧没带 partial 时不凭空加一条「部分完成」', async () => {
     stubFetch(() => agentReply([doneFrame(content('新图'))]));
     const store = useMindMapStore();

@@ -99,7 +99,11 @@ def _capture_chat(monkeypatch) -> list[dict]:
     """把 `chat_async` 的一次性请求拦下来，返回它发给上游的请求体。"""
     sent: list[dict] = []
 
-    async def fake_once(base: str, request_body: dict, headers: dict) -> dict:
+    async def fake_once(base: str, request_body: dict, headers: dict,
+                        attempts: object = None) -> dict:
+        # `attempts` 是思考强度方言的迭代器（`_chat_once` 的第四个参数）：
+        # 这个测试只关心"发出去的模型名与档位"，不模拟 400 重试，所以留着不用。
+        del attempts
         sent.append(request_body)
         return {"title": "t", "root": {"id": "r", "label": "t", "children": []}}
 

@@ -1089,6 +1089,8 @@ def test_saved_row_is_readable_as_json_shape():
         "deep_model_effective", "llm_mode", "configured", "updated_at",
         "can_edit_instance", "instance",
         "reasoning_effort", "reasoning_effort_options",
+        "prefer_free", "api_key_saved", "free_tier_available", "free_quota_remaining",
+        "free_quota_limit",
     }
     # 打码值能被 JSON 序列化（省略号是普通字符，不是控制字符）。
     json.dumps(body, ensure_ascii=False)

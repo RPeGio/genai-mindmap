@@ -359,7 +359,8 @@ DDL: tuple[str, ...] = (
         updated_at         TEXT,
         api_key_host       TEXT NOT NULL DEFAULT '',
         reasoning_effort   TEXT NOT NULL DEFAULT '',
-        effort_options     TEXT NOT NULL DEFAULT ''
+        effort_options     TEXT NOT NULL DEFAULT '',
+        prefer_free        TEXT NOT NULL DEFAULT ''
     )""",
     # ---------------------------------------------------------------- 知识库
     """CREATE TABLE IF NOT EXISTS library_sources (
@@ -571,6 +572,10 @@ INCREMENTAL_COLUMNS: dict[str, dict[str, str]] = {
     "model_settings": {
         "reasoning_effort": "TEXT NOT NULL DEFAULT ''",
         "effort_options": "TEXT NOT NULL DEFAULT ''",
+        # `prefer_free`：登录用户"即使存着自己的密钥也先用免费额度"的开关
+        # （`docs/HANDOFF-2026-12-04-FREE-QUOTA-AND-DEEPSEEK.md` 第 ② 项）。
+        # 老库补列时是空串 = 没选过，行为与加这一列之前逐字节相同。
+        "prefer_free": "TEXT NOT NULL DEFAULT ''",
     },
     # `parent_id`：编辑事件里"保存那一刻这个节点挂在谁下面"（`edits.record` 写、
     # `edits.parent_ids` 读）。本仓 main 侧那一批（放置动作的样本）全靠它，而

@@ -1256,6 +1256,16 @@ export type AgentEvent =
        * 而"额度用完"与"工具卡死"对用户意味着完全不同的下一步。
        */
       partial_reason?: string | null;
+      /**
+       * 这一轮**降过级**的说明，一句人话（交接单 ②③）。
+       *
+       * 两种来源：免费额度当天用完、自动改用用户自己的密钥；模型不认所选思考
+       * 强度、这次按它的默认档生成。它们都不是失败——树照样交付，只是和用户
+       * 点选的东西不完全一样，不说就是静默改变行为。
+       *
+       * 缺字段＝这一轮没有降级，不是"一切正常"（正常轮不会发这条）。
+       */
+      notice?: string | null;
     }
   | { type: 'error'; seq: number; code: string; message: string; limit?: string; retry_after?: number };
 
@@ -1372,6 +1382,22 @@ export interface ModelSettings {
   instance: InstanceSettings | null;
   /** 库里那一行最后保存的时刻；没保存过是 `null`。 */
   updated_at?: string | null;
+  /**
+   * 「优先使用本站免费额度」的偏好（2026-12-04）。
+   *
+   * 真 = 即使自己存了密钥也先用免费档；免费额度当天用完时，这次生成回落到自己的
+   * 密钥（要分辨"这次实际用的是谁"，看 `api_key_source`，不是看这个字段——它明天
+   * 还会是 true）。
+   */
+  prefer_free: boolean;
+  /** 自己那把密钥还在库里（免费档下它不被使用，也**没有**被删掉）。 */
+  api_key_saved: boolean;
+  /** 本站公共免费档配好了没有；没配好时 `prefer_free` 没有落点，界面不显示开关。 */
+  free_tier_available: boolean;
+  /** 今天还剩几次免费生成；`null` = 这次没有免费档（不是"0 次"）。 */
+  free_quota_remaining?: number | null;
+  /** 每人每天几次。跟着部署方的 `MINDMAP_FREE_QUOTA_LIMIT`，**别在界面里写死**。 */
+  free_quota_limit?: number | null;
 }
 
 /**
@@ -1416,6 +1442,14 @@ export interface SaveModelSettingsRequest {
    * 与 `reasoning_effort` 同一次提交时，档位按**改完之后的列表**校验。
    */
   effort_options?: string[] | null;
+  /**
+   * 「优先使用本站免费额度」。省略 = 不改。
+   *
+   * `true` 要求库里已有一把自己的密钥——没有密钥就没有"改用它"的第二个选项，
+   * 后端会把 `true` 存成 `false`。保存一把新密钥会强制改回 `false`（在后端判，
+   * 不靠界面自觉）：用户刚打完密钥，意图显然是"用我自己的"。
+   */
+  prefer_free?: boolean | null;
   /** 显式清除已保存的密钥。与同时提交 `api_key` 冲突（400 `settings_clear_conflict`）。 */
   clear_api_key: boolean;
   /**

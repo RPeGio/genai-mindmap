@@ -1187,7 +1187,7 @@ export interface paths {
         };
         /**
          * Read Model Settings
-         * @description 当前生效的配置 + 每一项的来源。
+         * @description 当前生效的配置 + 每一项的来源，加上面板要的免费额度状态。
          *
          *     `changed` 之类的写入信息不在这里——`GET` 只回答"现在是什么"。
          */
@@ -3020,6 +3020,25 @@ export interface components {
              */
             can_edit_instance: boolean;
             instance?: components["schemas"]["InstanceSettings"] | null;
+            /**
+             * Prefer Free
+             * @default false
+             */
+            prefer_free: boolean;
+            /**
+             * Api Key Saved
+             * @default false
+             */
+            api_key_saved: boolean;
+            /**
+             * Free Tier Available
+             * @default false
+             */
+            free_tier_available: boolean;
+            /** Free Quota Remaining */
+            free_quota_remaining?: number | null;
+            /** Free Quota Limit */
+            free_quota_limit?: number | null;
         };
         /** Node */
         "Node-Input": {
@@ -3500,6 +3519,8 @@ export interface components {
             reasoning_effort?: string | null;
             /** Effort Options */
             effort_options?: string[] | null;
+            /** Prefer Free */
+            prefer_free?: boolean | null;
             /**
              * Clear Api Key
              * @default false
@@ -3563,6 +3584,25 @@ export interface components {
              */
             can_edit_instance: boolean;
             instance?: components["schemas"]["InstanceSettings"] | null;
+            /**
+             * Prefer Free
+             * @default false
+             */
+            prefer_free: boolean;
+            /**
+             * Api Key Saved
+             * @default false
+             */
+            api_key_saved: boolean;
+            /**
+             * Free Tier Available
+             * @default false
+             */
+            free_tier_available: boolean;
+            /** Free Quota Remaining */
+            free_quota_remaining?: number | null;
+            /** Free Quota Limit */
+            free_quota_limit?: number | null;
             /** Changed */
             changed: boolean;
             /** Notice */

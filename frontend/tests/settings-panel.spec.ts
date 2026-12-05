@@ -62,6 +62,13 @@ function settingsPayload(overrides: Partial<ModelSettings> = {}): ModelSettings 
     can_edit_instance: false,
     instance: null,
     updated_at: '2026-11-20T10:00:00.000Z',
+    // 2026-12-04 新增的四个字段。「有自己密钥」是这个 payload 的默认形态（来源
+    // 就是 saved），所以 `api_key_saved` 缺省给 true；免费档相关的缺省是"本站没
+    // 配公共密钥"，那些行因此不出现在老用例的 DOM 里。
+    prefer_free: false,
+    api_key_saved: true,
+    free_tier_available: false,
+    free_quota_remaining: null,
     ...overrides,
   };
 }
@@ -349,8 +356,9 @@ describe('打开面板：读的是"当前生效值"，密钥只有打码值', ()
     await openPanel(wrapper);
 
     const hint = wrapper.get('[data-test="settings-key-unbound"]').text();
-    expect(hint).toContain('地址已变更，请重填密钥');
-    expect(hint).toBe('地址已变更，请重填密钥');
+    expect(hint).toContain('当前生效的地址与这把密钥当初保存时的地址不同');
+    expect(hint).toContain('站点切换共享配置或地址被改过都会这样');
+    expect(hint).toContain('把密钥重新粘贴一次即可');
     // 来源标签也得说这一档，而不是退回"未设置"。
     expect(wrapper.get(PANEL).text()).toContain('待重填密钥');
     // 没有可清的密钥，所以"清除"按钮不该出现。
@@ -978,7 +986,7 @@ describe('store 与纯函数', () => {
     expect(apiKeyPlaceholder(settingsPayload({
       api_key_source: 'unbound',
       api_key_set: false,
-    }))).toBe('地址已变更，请重填密钥');
+    }))).toBe('地址与密钥不匹配，请重填密钥');
   });
 
   it('store 的 `isDemoMode` 只认 `demo`，空串不算', async () => {
@@ -1033,18 +1041,19 @@ describe('游客是只读视图', () => {
  * 免费模式（`api_key_source === 'public'`）：借用本站公共密钥的人。
  *
  * 早先免费档 UI 判 `model_source === 'free'`，而那个来源已废除——后端不再做
- * "免费模型发现/替换"，借用者的模型名与思考强度都钉死为本站共享配置。这一组用例
+ * "免费模型发现/替换"，借用者的模型名钉死为本站共享配置。2026-12-04 起思考
+ * 强度不再钉死（公共档是 DeepSeek，`none`/`low` 跟随用户那颗开关）。这一组用例
  * 钉住新判据下的三件事：档位只读展示、模型名输入框禁用并说明原因、非免费模式
  * 一个字节都不变。
  */
 describe('免费模式（公共密钥）的只读展示', () => {
-  it('档位只读："免费模式：跟随本站共享配置：<档位>"，下拉不出现', async () => {
+  it('档位只读：思考强度跟随「深度思考」开关，下拉不出现', async () => {
     stubBackend({
       current: {
         api_key_source: 'public',
         api_key_set: false,
         api_key_masked: '',
-        model: 'z-ai/glm-5.3-flash',
+        model: 'deepseek-flash',
         model_source: 'instance',
         reasoning_effort: 'low',
         reasoning_effort_options: ['off', 'low', 'medium', 'high', 'max'],
@@ -1053,7 +1062,10 @@ describe('免费模式（公共密钥）的只读展示', () => {
     const wrapper = mountApp();
     await openPanel(wrapper);
 
-    expect(text(wrapper, '[data-test="settings-effort-free"]')).toBe('免费模式：跟随本站共享配置：low');
+    // 2026-12-04 起公共免费档是 DeepSeek：思考强度由用户那颗开关决定
+    // （off → none、其余落到 low），面板不再钉死部署方那一档。
+    expect(text(wrapper, '[data-test="settings-effort-free"]'))
+      .toBe('免费模式：思考强度跟随「深度思考」开关（关闭 = none，开启 = low）');
     // 可编辑的下拉整个不出现：免费模式下它是个假入口
     expect(has(wrapper, '[data-test="settings-effort"]')).toBe(false);
   });
@@ -1064,7 +1076,7 @@ describe('免费模式（公共密钥）的只读展示', () => {
         api_key_source: 'public',
         api_key_set: false,
         api_key_masked: '',
-        model: 'z-ai/glm-5.3-flash',
+        model: 'deepseek-flash',
         model_source: 'instance',
         reasoning_effort: 'low',
         reasoning_effort_options: ['off', 'low', 'medium', 'high', 'max'],
@@ -1075,11 +1087,36 @@ describe('免费模式（公共密钥）的只读展示', () => {
 
     const model = wrapper.get('[data-test="settings-model"]');
     expect(model.attributes('disabled')).toBeDefined();
-    expect((model.element as HTMLInputElement).value).toBe('z-ai/glm-5.3-flash');
+    expect((model.element as HTMLInputElement).value).toBe('deepseek-flash');
     expect(text(wrapper, '[data-test="settings-model-free-hint"]'))
-      .toContain('借用本站共享配置，模型名与思考强度由共享配置决定');
+      .toContain('借用本站共享配置，模型名由共享配置决定');
     expect(text(wrapper, '[data-test="settings-model-free-hint"]'))
-      .toContain('填自己的密钥后即可用自己的模型');
+      .toContain('思考强度跟随「深度思考」开关');
+  });
+
+  it('部署方在免费模式下模型名仍可编辑：面板对他是共享配置编辑器', async () => {
+    // 部署方没有"关掉免费开关"这条路——开关只在存了自己的密钥后才出现，而部署方
+    // 恰恰可以不存。可免费档用的就是他自己那份共享配置，模型名必须让他改
+    // （改完走「存为共享配置」发布到全站）。借用者的禁用与说明行照旧。
+    stubBackend({
+      current: {
+        api_key_source: 'public',
+        api_key_set: false,
+        api_key_masked: '',
+        model: 'deepseek-flash',
+        model_source: 'instance',
+        can_edit_instance: true,
+        reasoning_effort: 'low',
+      },
+    });
+    const wrapper = mountApp();
+    await openPanel(wrapper);
+
+    const model = wrapper.get('[data-test="settings-model"]');
+    expect(model.attributes('disabled')).toBeUndefined();
+    expect((model.element as HTMLInputElement).value).toBe('deepseek-flash');
+    expect(text(wrapper, '[data-test="settings-model-free-hint"]'))
+      .toContain('这是本站共享配置的模型名；改完用「存为共享配置」发布到全站');
   });
 
   it('非免费模式逐字节不变：模型名可编辑、没有免费档说明行，档位走下拉', async () => {
@@ -1096,5 +1133,132 @@ describe('免费模式（公共密钥）的只读展示', () => {
     expect(wrapper.get('[data-test="settings-model"]').attributes('disabled')).toBeUndefined();
     // 非免费档的可编辑下拉照旧
     expect(has(wrapper, '[data-test="settings-effort"]')).toBe(true);
+  });
+});
+
+/**
+ * 「优先使用本站免费额度」开关（2026-12-04）。
+ *
+ * 这一组钉的是**"余额 0 却生成成功"不许骗人**：
+ *
+ * 1. 开关只对"已经存了自己密钥"的人出现——没存的人本来就只有免费档一个选项。
+ * 2. 余额按「每天 3 次」说，不按 IP/设备说（用户不关心桶按什么键）。
+ * 3. 今天用完时开关置灰、说"明天恢复"；但已经开着的人仍能关掉，不被锁在
+ *    一个注定回落到自己密钥的状态里。
+ * 4. 免费档下的「清除已保存的密钥」置灰并说明：那把密钥还在、只是当前不生效。
+ */
+describe('先用免费额度的开关', () => {
+  /** 免费档下的一条常见响应：自己有密钥，但这次跑的是公共密钥。 */
+  const FREE_FOR_OWNER: Partial<ModelSettings> = {
+    api_key_source: 'public',
+    api_key_set: true,
+    api_key_masked: MASKED,
+    api_key_saved: true,
+    free_tier_available: true,
+    prefer_free: true,
+    free_quota_remaining: 2,
+    // 这个数由后端给（跟着 `MINDMAP_FREE_QUOTA_LIMIT`），面板不许写死 3。
+    free_quota_limit: 3,
+    model: 'deepseek-flash',
+    model_source: 'instance',
+    reasoning_effort: 'low',
+    reasoning_effort_options: ['none', 'low', 'medium', 'high', 'max'],
+  };
+
+  it('开关是开着的，余额按「每天 3 次」说，并说明密钥只是没启用', async () => {
+    stubBackend({ current: FREE_FOR_OWNER });
+    const wrapper = mountApp();
+    await openPanel(wrapper);
+
+    const toggle = wrapper.get('[data-test="settings-prefer-free"]');
+    expect(toggle.attributes('aria-checked')).toBe('true');
+    expect(toggle.attributes('disabled')).toBeUndefined();
+    expect(text(wrapper, '[data-test="settings-free-remaining"]'))
+      .toContain('剩余免费次数：2/每天 3 次');
+    expect(text(wrapper, '[data-test="settings-prefer-free-hint"]'))
+      .toContain('密钥已保存但未启用');
+  });
+
+  it('免费档下「清除已保存的密钥」置灰，并说明密钥还在', async () => {
+    stubBackend({ current: FREE_FOR_OWNER });
+    const wrapper = mountApp();
+    await openPanel(wrapper);
+
+    const button = wrapper.get('[data-test="settings-clear-key"]');
+    expect(button.attributes('disabled')).toBeDefined();
+    expect(text(wrapper, '[data-test="settings-clear-key-hint"]'))
+      .toBe('当前在用免费额度，密钥已保存但未启用');
+    // hover 文案挂在包着按钮的那层 `<span title=...>` 上（disabled 按钮自己拿不到事件）。
+    expect(button.element.parentElement?.getAttribute('title'))
+      .toBe('当前在用免费额度，密钥已保存但未启用');
+  });
+
+  it('今天用完了：没开着时开关禁用，文案说「明天恢复」', async () => {
+    stubBackend({
+      current: { ...FREE_FOR_OWNER, prefer_free: false, free_quota_remaining: 0, api_key_source: 'saved' },
+    });
+    const wrapper = mountApp();
+    await openPanel(wrapper);
+
+    expect(wrapper.get('[data-test="settings-prefer-free"]').attributes('disabled')).toBeDefined();
+    expect(text(wrapper, '[data-test="settings-free-remaining"]')).toContain('0/每天 3 次');
+    expect(text(wrapper, '[data-test="settings-free-remaining"]')).toContain('今天已用完');
+    expect(text(wrapper, '[data-test="settings-prefer-free-hint"]'))
+      .toBe('今天次数已用完，明天恢复。');
+  });
+
+  it('今天用完了但已经开着：允许关掉，不把人锁在回落状态里', async () => {
+    stubBackend({
+      current: { ...FREE_FOR_OWNER, free_quota_remaining: 0, free_tier_available: true },
+    });
+    const wrapper = mountApp();
+    await openPanel(wrapper);
+
+    expect(wrapper.get('[data-test="settings-prefer-free"]').attributes('disabled')).toBeUndefined();
+  });
+
+  it('点开关只发偏好本身，不发整张表；保存后界面跟着后端结果变', async () => {
+    const backend = stubBackend({
+      current: { ...FREE_FOR_OWNER, prefer_free: false, api_key_source: 'saved', model_source: 'saved' },
+      saved: { ...FREE_FOR_OWNER },
+    });
+    const wrapper = mountApp();
+    await openPanel(wrapper);
+
+    await wrapper.get('[data-test="settings-prefer-free"]').trigger('click');
+    await flushPromises();
+
+    expect(backend.puts).toHaveLength(1);
+    expect(backend.puts[0].body).toEqual({ clear_api_key: false, prefer_free: true });
+    expect(wrapper.get('[data-test="settings-prefer-free"]').attributes('aria-checked')).toBe('true');
+    expect(text(wrapper, '[data-test="settings-free-remaining"]'))
+      .toContain('剩余免费次数：2/每天 3 次');
+  });
+
+  it('没有自己密钥的人不显示开关：他本来就只有免费档一个选项', async () => {
+    stubBackend({
+      current: {
+        ...FREE_FOR_OWNER,
+        api_key_set: false,
+        api_key_saved: false,
+        prefer_free: false,
+        api_key_source: 'public',
+      },
+    });
+    const wrapper = mountApp();
+    await openPanel(wrapper);
+
+    expect(has(wrapper, '[data-test="settings-prefer-free"]')).toBe(false);
+    // 余额那一行照旧显示：没密钥的人也该知道今天还剩几次。
+    expect(has(wrapper, '[data-test="settings-free-remaining"]')).toBe(true);
+  });
+
+  it('本站没配公共免费档时整块不出现（非免费形态一个字节不变）', async () => {
+    stubBackend({ current: { free_tier_available: false } });
+    const wrapper = mountApp();
+    await openPanel(wrapper);
+
+    expect(has(wrapper, '[data-test="settings-prefer-free-row"]')).toBe(false);
+    expect(has(wrapper, '[data-test="settings-free-remaining"]')).toBe(false);
   });
 });

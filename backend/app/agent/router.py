@@ -44,7 +44,13 @@ from app.auth import owner as owner_module
 from app.contracts.source import SourceIdentity
 from app.core.errors import AppError
 from app.generation import quota
-from app.generation.service import FreeQuotaExhausted, GenerationError, ModelNotConfigured
+from app.generation.service import (
+    FreeQuotaExhausted,
+    GenerationError,
+    ModelNotConfigured,
+    effort_fallback_notice,
+    reset_effort_fallback,
+)
 from app.knowledge.remember import remember_sources
 from app.memory import summarize as memory_summarize
 from app.settings import store as settings_store
@@ -181,7 +187,12 @@ async def _replay(record: runs.RunRecord) -> AsyncIterator[str]:
 
 
 async def _frames(
-    body: AgentRunRequest, run_id: str, *, charge_ip: str | None = None
+    body: AgentRunRequest,
+    run_id: str,
+    *,
+    charge_ip: str | None = None,
+    fallback_to_own: bool = False,
+    notice: str | None = None,
 ) -> AsyncIterator[str]:
     """把循环产出的事件翻成帧，并保证流一定以 `[DONE]` 收尾。
 
@@ -201,7 +212,31 @@ async def _frames(
     `charge_ip` 非空表示这一轮**占过公共免费额度的一格**，收尾时没有任何产出就
     退回去。判据是"最后有没有候选"而不是"有没有 error 帧"：半棵树交付
     （`DoneEvent(partial=True)`）是有产出的、那一次真的调用过模型，该照扣。
+    **"有候选"还要再问一句"这个候选是不是用户本来就有的"**：改图轮的
+    `candidate` 初值就是请求快照（`RunContext.candidate = request.snapshot`），
+    第一次模型调用就被拒（422 点名档位那种）时它原封未动——按"非 None 就算产出"
+    判，失败的改图轮永远照扣，"失败那次可能白扣一格"就升级成"失败的改图轮必白扣"。
+    所以退格条件是"候选为 None 或与快照相同"；改动了任何东西的候选都算产出。
+
+    `fallback_to_own` 表示这一轮是"免费额度用完了、改用自己的密钥"跑的：
+    它要在**本生成器里**把 `settings_store.own_key_only()` 拉起来——`resolve()`
+    是循环里每次调用都重新跑的，早于第一次迭代设置才覆盖得到全部模型出口。
+    `notice` 就是那句要随 done 帧告诉用户的话（见 `DoneEvent.notice`）。
+
+    **降级说明要能合并**：这一帧上可能同时有"免费额度用完、改用自己的密钥"与
+    "该模型不支持所选思考强度"两条（后者来自 `generation.service` 的请求边界
+    兜底，是循环中途才发生的，`notice` 这个入参看不到它）。所以 done 帧上的
+    最终文案在这里统一拼，上游只负责提供自己那一条。
     """
+    # 手动 enter/exit 而不是 `with`：这段逻辑要跨整个函数体（含 `except`
+    # 与 `finally`），套一层 `with` 会把 130 行整体缩进，diff 全是空白。
+    # 生成器一次只有一个执行者，`__enter__` 与 `__exit__` 必然成对在同一任务里。
+    force_own = settings_store.own_key_only() if fallback_to_own else None
+    if force_own is not None:
+        force_own.__enter__()
+    # 每轮从"没降过级"开始：同一个任务里连续跑两次生成（测试、或者重放）时，
+    # 上一轮删过 reasoning_effort 的痕迹不能漏到这一轮的 done 帧上。
+    reset_effort_fallback()
     seq = 0
     # 登记"本进程正在跑这一轮"。`sweep_abandoned()` 靠它分清"活着但静默"与"进程
     # 已经没了"：一轮生成长时间不出帧是正常的（单次模型调用最长能到 `max_seconds`
@@ -236,6 +271,10 @@ async def _frames(
     # 任务被硬取消导致内层生成器没能跑完 finally）。多这一层不重复：一个来源是
     # "循环知道什么"，一个是"帧里已经发出去什么"，后者永远不会比前者更新。
     captured: dict[str, Any] = {"ctx": None, "observed": None}
+    # 退格判据的基准线（见 docstring）："产出"是"用户拿到他本来没有的东西"。
+    # 改图轮的候选初值就是快照，第一次模型调用被拒时它原封未动——那种轮次
+    # 要退格，所以基准线在这里记下来，收尾时与候选比。
+    initial_snapshot = body.snapshot
 
     def on_close(candidate: Any) -> None:
         # 同步、只做赋值：取消路径上第一个 await 会立刻再抛一次 CancelledError。
@@ -297,6 +336,18 @@ async def _frames(
                     reasoning = event.reasoning or None
                     partial = event.partial
                     partial_reason = event.partial_reason
+                    effort_notice = effort_fallback_notice()
+                    final_notice = notice
+                    if effort_notice:
+                        # 两条降级说明都发生了就都告诉用户，中间用中文分号隔开。
+                        final_notice = (f"{final_notice}；{effort_notice}"
+                                        if final_notice else effort_notice)
+                    if final_notice:
+                        # 只改这一份交给编码器的副本：`captured["observed"]` 与
+                        # `runs.finish()` 存的还是上游原帧。`notice` 不进 runs 表
+                        # （终态重放时它已经过期了——那时候额度可能又有了、模型
+                        # 也可能已经换了），所以重放帧上没有这句话，这是有意的。
+                        event = event.model_copy(update={"notice": final_notice})
                     captured["observed"] = event.content
                 elif isinstance(event, ErrorEvent):
                     resolved = runs.STATUS_FAILED
@@ -354,11 +405,14 @@ async def _frames(
         # 没有任何产出 → 把开流前占的那一格还回去（见函数 docstring）。
         # 放在 `finish` 之后：先还额度再落终态的话，中间那一瞬间别的请求
         # 可能已经看到"额度回来了"，而这次运行的结论还没写下去。
-        if charge_ip is not None and candidate is None:
+        unchanged = candidate is None or candidate == initial_snapshot
+        if charge_ip is not None and unchanged:
             quota.refund(charge_ip)
         # 注销活跃登记：必须放在 `finish` 之后——先注销再落终态，中间那一瞬间
         # 别的请求的 `sweep_abandoned()` 就有机会把这一行判成化石。
         runs.inactive(run_id)
+        if force_own is not None:
+            force_own.__exit__(None, None, None)
     if finished:
         yield DONE_FRAME
 
@@ -389,24 +443,43 @@ async def stream_run(body: AgentRunRequest, request: Request) -> StreamingRespon
     # 只在真会用公共密钥时占：用户填了自己的密钥（`saved`）花的是他自己的钱，
     # 演示模式一次模型都不调，这两种情况都不该被限量。`llm_mode()` 是只读的
     # 环境变量，与面板无关。
+    #
+    # 2026-12-04 起这里有第二条出路：勾了"先用免费额度"、但今天的次数已经用完了
+    # 的人，如果**关掉免费档之后还能把模型配起来**（有密钥、且这把密钥还绑当前
+    # 地址），就回落到他启用免费档之前的那套配置跑完这一次，并在 done 帧上说明
+    # （`DoneEvent.notice`）。直接 429 会把一个"有备选"的人挡在门外，而他的备选
+    # 就在库里。回落的判据放在这里而不是 `resolve()` 里：只有这里同时拿得到 IP、
+    # 额度桶与"这一轮是不是要用公共密钥"三个事实。
+    #
+    # **不能静默**：回落一定带 notice。用户的开关写的是"先用免费额度"，我们替他
+    # 换了花钱的那套配置，这件事必须让他看见，否则下个月账单是意外。
     charged = False
+    fallback_notice: str | None = None
     ip = identity_module.client_ip(request.scope)
+    resolved = settings_store.resolve()
     if (
         quota.enabled()
         and settings_store.llm_mode() != "demo"
-        and settings_store.resolve().api_key_source == settings_store.SOURCE_PUBLIC
+        and resolved.api_key_source == settings_store.SOURCE_PUBLIC
     ):
-        if not quota.consume(ip):
+        if quota.consume(ip):
+            charged = True
+        elif settings_store.can_fall_back_to_own_key():
+            fallback_notice = settings_store.FREE_QUOTA_FALLBACK_NOTICE
+        else:
             # 429 而不是流里的 error 帧：这时候一个字节都还没发，客户端能按状态码
             # 分辨"今天用完了"与"生成失败了"，不必从一条流里去猜。`Retry-After`
             # 指向本地零点——界面上写的就是"明天恢复"。
+            #
+            # 文案分两档，判据是"有没有存着自己的密钥"：存了却接不上（绑定地址
+            # 变了、密钥失效）的人，最需要的一句是"去面板确认一下就能继续"，而不是
+            # 一句"明天再来"——他本来就有那条路，只是我们刚才没走通。
             raise AppError(
                 code="free_quota_exhausted",
-                message="今天的免费生成次数用完了。明天会恢复。",
+                message=settings_store.free_quota_exhausted_message(),
                 status=429,
                 headers={"Retry-After": str(quota.seconds_until_tomorrow())},
             )
-        charged = True
 
     run_id = body.run_id or uuid4().hex[:_GENERATED_RUN_ID_BYTES * 2]
     # `owner` 显式传进去，认领之后还要用它比对：`begin()` 的三种"没认领成功"
@@ -455,7 +528,13 @@ async def stream_run(body: AgentRunRequest, request: Request) -> StreamingRespon
 
     _maybe_summarize(run_id)
     return StreamingResponse(
-        _frames(body, run_id, charge_ip=ip if charged else None),
+        _frames(
+            body,
+            run_id,
+            charge_ip=ip if charged else None,
+            fallback_to_own=fallback_notice is not None,
+            notice=fallback_notice,
+        ),
         media_type="text/event-stream",
         headers=_SSE_HEADERS,
     )

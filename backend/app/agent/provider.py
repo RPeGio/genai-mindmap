@@ -51,6 +51,12 @@ from app.generation.service import (
     # 与预览无关的改动会顺手改掉所有直接调 provider 的行为。
     current_thinking_sink,
     context_overflow_error,
+    # 思考强度的方言游标与"这个模型不接受关闭思考"的文案只有一份实现，在
+    # generation 那边（`chat_async` 同一份）：两处各写一份，就会出现
+    # "工具内部降级成功、工具选择轮仍然整轮失败"。
+    EFFORT_OFF_UNSUPPORTED,
+    EffortAttempts,
+    effort_sent,
     estimate_input_tokens,
     max_tokens_cap,
 )
@@ -148,7 +154,9 @@ class OpenAICompatibleProvider:
         # 默认——所以"没挑过"的部署发出去的请求体与加这行之前逐字节一致
         # （`_attempt` 里 `if reasoning_effort` 才加那个键）。
         model = _model_for(base, resolved.model, self.deep_thinking)
-        effort = resolved.reasoning_effort
+        # 档位先翻译成服务商认识的值（DeepSeek 不认 `off` / `minimal` / `xhigh`）；
+        # 空档位仍是 None，请求体与不发档位逐字节一致。
+        effort = effort_sent(resolved.reasoning_effort)
 
         # 输入侧的物理边界。放在发请求之前、且只算一次：它只与消息和工具定义有关，
         # 与用哪个模型无关。
@@ -205,6 +213,7 @@ class OpenAICompatibleProvider:
         }
         if reasoning_effort:
             # 只在有人挑过档位时加这个键；自配端点收不到一个它可能不认识的参数。
+            # **第一发用面板原词**，方言由 `EffortAttempts` 按协议事实试。
             body["reasoning_effort"] = reasoning_effort
         # 没有工具时不要挂空的 tools 数组：部分兼容端点会因此返回 400。
         if tools:
@@ -212,16 +221,31 @@ class OpenAICompatibleProvider:
 
         headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
         sink = current_thinking_sink()
-        try:
-            async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, follow_redirects=True) as client:
-                if sink is None:
-                    buffer = await _read_whole(client, base, body, headers)
-                    return _parse_completion(buffer)
-                streamed = await _read_stream(client, base, body, headers, sink)
-        except httpx.HTTPStatusError as exc:
-            raise GenerationError("模型服务暂时不可用") from exc
-        except (httpx.RequestError, httpx.InvalidURL, OSError) as exc:
-            raise GenerationError("无法连接模型服务或请求超时") from exc
+        attempts = EffortAttempts(reasoning_effort)
+        streamed: Completion | None = None
+        while True:
+            try:
+                async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, follow_redirects=True) as client:
+                    if sink is None:
+                        buffer = await _read_whole(client, base, body, headers)
+                        return _parse_completion(buffer)
+                    streamed = await _read_stream(client, base, body, headers, sink)
+                break
+            except httpx.HTTPStatusError as exc:
+                # 400/422 + 正文点名声明的思考强度：由游标决定下一步。这不是"换模型"
+                # 循环的一部分（400/422 都不在 `UNAVAILABLE_STATUSES` 里），只是同一个
+                # 模型换一个它认的方言、或干脆不发这个键。DeepSeek 对不认识的档位
+                # 值回 422（见 `_names_effort` 的注释）。
+                step = attempts.rejected(body, exc.response)
+                if step == "retry":
+                    continue
+                if step == "raise":
+                    raise GenerationError(EFFORT_OFF_UNSUPPORTED) from exc
+                if step == "drop":
+                    continue
+                raise GenerationError("模型服务暂时不可用") from exc
+            except (httpx.RequestError, httpx.InvalidURL, OSError) as exc:
+                raise GenerationError("无法连接模型服务或请求超时") from exc
         if streamed is None:
             # 服务端不认 `stream`（直接回了整包 JSON）或流里一帧可用的都没有：
             # 退回整包读，这一轮的结果不能因为"想显示思考"而失败。
@@ -230,6 +254,21 @@ class OpenAICompatibleProvider:
                 buffer = await _read_whole(client, base, body, headers)
             return _parse_completion(buffer)
         return streamed
+
+
+async def _read_error_body(response: Any) -> None:
+    """把 4xx 的错误正文读进来（`reasoning_effort` 的判据要用）。
+
+    mock 出来的响应对象可能没有 `aread`，取不到正文就当"没有信息"——降级是
+    加分项，不该自己抛。
+    """
+    reader = getattr(response, "aread", None)
+    if reader is None:
+        return
+    try:
+        await reader()
+    except Exception:  # noqa: BLE001 — 读错误体失败不影响主流程
+        return
 
 
 async def _read_whole(
@@ -252,6 +291,10 @@ async def _read_whole(
                 if exhausted is not None:
                     raise exhausted
             raise _ModelUnavailable(f"模型服务返回 HTTP {response.status_code}")
+        if getattr(response, "status_code", 200) >= 400:
+            # 400 的正文是"是不是它不认 reasoning_effort"的唯一依据；流式响应在
+            # 读之前 `.text` 会抛 `ResponseNotRead`（与上面那段同一理由）。
+            await _read_error_body(response)
         response.raise_for_status()
         buffer = bytearray()
         async for chunk in response.aiter_bytes():
@@ -308,6 +351,10 @@ async def _read_stream(
                 if exhausted is not None:
                     raise exhausted
             raise _ModelUnavailable(f"模型服务返回 HTTP {response.status_code}")
+        if getattr(response, "status_code", 200) >= 400:
+            # 与 `_read_whole` 同一处置：先读错误正文，档位游标才有东西可判
+            # （400 的正文里写着它不认识哪个参数）。
+            await _read_error_body(response)
         response.raise_for_status()
         size = 0
         async for line in response.aiter_lines():

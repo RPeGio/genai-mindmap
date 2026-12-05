@@ -2281,7 +2281,7 @@
           "模型设置"
         ],
         "summary": "Read Model Settings",
-        "description": "当前生效的配置 + 每一项的来源。\n\n`changed` 之类的写入信息不在这里——`GET` 只回答\"现在是什么\"。",
+        "description": "当前生效的配置 + 每一项的来源，加上面板要的免费额度状态。\n\n`changed` 之类的写入信息不在这里——`GET` 只回答\"现在是什么\"。",
         "operationId": "read_model_settings_api_settings_model_get",
         "responses": {
           "200": {
@@ -6028,6 +6028,43 @@
                 "type": "null"
               }
             ]
+          },
+          "prefer_free": {
+            "type": "boolean",
+            "title": "Prefer Free",
+            "default": false
+          },
+          "api_key_saved": {
+            "type": "boolean",
+            "title": "Api Key Saved",
+            "default": false
+          },
+          "free_tier_available": {
+            "type": "boolean",
+            "title": "Free Tier Available",
+            "default": false
+          },
+          "free_quota_remaining": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Free Quota Remaining"
+          },
+          "free_quota_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Free Quota Limit"
           }
         },
         "additionalProperties": false,
@@ -7064,6 +7101,17 @@
             ],
             "title": "Effort Options"
           },
+          "prefer_free": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prefer Free"
+          },
           "clear_api_key": {
             "type": "boolean",
             "title": "Clear Api Key",
@@ -7178,6 +7226,43 @@
                 "type": "null"
               }
             ]
+          },
+          "prefer_free": {
+            "type": "boolean",
+            "title": "Prefer Free",
+            "default": false
+          },
+          "api_key_saved": {
+            "type": "boolean",
+            "title": "Api Key Saved",
+            "default": false
+          },
+          "free_tier_available": {
+            "type": "boolean",
+            "title": "Free Tier Available",
+            "default": false
+          },
+          "free_quota_remaining": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Free Quota Remaining"
+          },
+          "free_quota_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Free Quota Limit"
           },
           "changed": {
             "type": "boolean",

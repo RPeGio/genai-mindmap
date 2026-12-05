@@ -47,7 +47,9 @@ from __future__ import annotations
 import logging
 import os
 import time
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -141,7 +143,8 @@ _CREATE = f"""CREATE TABLE IF NOT EXISTS {TABLE} (
     updated_at       TEXT,
     api_key_host     TEXT NOT NULL DEFAULT '',
     reasoning_effort TEXT NOT NULL DEFAULT '',
-    effort_options   TEXT NOT NULL DEFAULT ''
+    effort_options   TEXT NOT NULL DEFAULT '',
+    prefer_free      TEXT NOT NULL DEFAULT ''
 )"""
 
 #: 降级只告警一次。库坏了（文件被删、权限变了、盘满）时每一次模型调用都会走到
@@ -222,6 +225,9 @@ def ensure_schema(conn: Connection) -> None:
         # `DEFAULT_EFFORT_OPTIONS`；解析失败也当没自定义（坏 JSON 不值得让面板
         # 整个空一栏，那是"库写坏了"的形态，得靠修数据而不是靠 500）。
         "effort_options": "TEXT NOT NULL DEFAULT ''",
+        # "即使存着自己的密钥，也先用本站的免费额度"。老库补列时是空串 = 没选过，
+        # 行为与加这一列之前逐字节相同（存了密钥的人仍走 `saved`）。
+        "prefer_free": "TEXT NOT NULL DEFAULT ''",
     })
 
 
@@ -245,6 +251,11 @@ class Ready:
     #: 刻意用元组而不是 `None`：`Ready` 是比较/缓存的对象，"没自定义"与"自定义了
     #: 空列表"在语义上是同一件事（空列表保存即恢复默认，见 `save()`）。
     effort_options: tuple[str, ...] = ()
+    #: "即使存着自己的密钥，也先用本站的免费额度"。**只是偏好，不是生效结果**：
+    #: 真正生效要看 `resolve()` 里那道判断（免费档可用、自己存了密钥、没被
+    #: 额度闸强制回落）。存成布尔而不是数据库里的 `'1'/''`，是为了让比较与缓存
+    #: 的对象与语义同形。
+    prefer_free: bool = False
 
 
 @dataclass(frozen=True)
@@ -269,7 +280,13 @@ class Resolved:
     #: 逐字节相同，走服务商默认）。
     #:
     #: 它跟"这次用谁的配置"走：自己配了密钥的人发他自己挑的那档；借公共配置
-    #:（`api_key_source == SOURCE_PUBLIC`）的人发部署方在共享那行挑的那档。
+    #:（`api_key_source == SOURCE_PUBLIC`）的人也发他自己挑的那档（2026-12-04
+    #: 起，见 `_free_effort`），没挑过才退回部署方在共享那行定的默认。
+    #:
+    #: **这里是面板字面值，不是线上值**：`off` 仍是 `off`。翻译成服务商认的
+    #: 方言发生在请求边界（`generation.service.EffortAttempts`），因为"认哪个
+    #: 词"是端点的事实，不是配置的事实——在这里翻译会让面板回读到一个用户没
+    #: 选过的词（`off` 进来、`none` 出去），界面就分不清"我关了"和"我没设"。
     reasoning_effort: str | None = None
 
 
@@ -403,7 +420,7 @@ def saved(owner: str | None = None) -> Ready:
         with closing(_connect()) as conn:
             row = conn.execute(
                 f"SELECT base_url, api_key, model, deep_model, updated_at, api_key_host, "
-                f"reasoning_effort, effort_options "
+                f"reasoning_effort, effort_options, prefer_free "
                 f"FROM {TABLE} WHERE owner = ?", (owner,)).fetchone()
     except DatabaseError as exc:
         if not _DEGRADED_WARNED:
@@ -421,6 +438,7 @@ def saved(owner: str | None = None) -> Ready:
         api_key_host=_row_host(row),
         reasoning_effort=row["reasoning_effort"] or "",
         effort_options=_row_options(row),
+        prefer_free=_row_prefer_free(row),
     )
     _CACHE[key] = (time.monotonic(), ready)
     return ready
@@ -462,6 +480,15 @@ def _row_options(row: Row) -> tuple[str, ...]:
     return tuple(word for word in parsed if isinstance(word, str))
 
 
+def _row_prefer_free(row: Row) -> bool:
+    """读"先用免费额度"这个偏好，缺列/空串一律当"没选过"。
+
+    与 `_row_host` 同一条理由：正常路径上列一定在，缺列的边角走"没选过"分支，
+    恰好就是加这一列之前的行为。
+    """
+    return _norm_text(row.get("prefer_free")) == "1"
+
+
 def _read_strict(owner: str, *, timeout: float | None = None) -> Ready | None:
     """像 `saved(owner)` 一样读那一行，但**读失败时抛、不降级**。只有写路径用。
 
@@ -479,7 +506,7 @@ def _read_strict(owner: str, *, timeout: float | None = None) -> Ready | None:
     with closing(_connect(timeout=timeout)) as conn:
         row = conn.execute(
             f"SELECT base_url, api_key, model, deep_model, updated_at, api_key_host, "
-            f"reasoning_effort, effort_options "
+            f"reasoning_effort, effort_options, prefer_free "
             f"FROM {TABLE} WHERE owner = ?", (owner,)).fetchone()
     if row is None:
         return None
@@ -492,6 +519,7 @@ def _read_strict(owner: str, *, timeout: float | None = None) -> Ready | None:
         api_key_host=_row_host(row),
         reasoning_effort=row["reasoning_effort"] or "",
         effort_options=_row_options(row),
+        prefer_free=_row_prefer_free(row),
     )
 
 
@@ -589,6 +617,170 @@ def bound_host(resolved: Resolved) -> str:
     return _binding_of(anchor, resolved.api_key_source) or _host_of(resolved.base_url)
 
 
+# ---------------------------------------------------------------- 免费额度开关
+#
+# "即使存着自己的密钥，也先用免费额度"（2026-12-04）。它有两个落点：
+#
+#   1. `resolve()`：偏好开着、且免费档真的可用时，**无视自己那行存的四个值**
+#      （地址/密钥/模型/深度模型），让下面既有的 public 钉死块接管。偏好只是
+#      "选择用免费档"，不等于"免费档能用"——后者要公共密钥与部署方端点都在。
+#   2. 额度闸（`agent/router.py::stream_run`）：今天这一格已经用完时，这一次
+#      请求要"悄悄回落到自己的密钥"，而不是报 429。回落必须是**这一次请求**
+#      的事：库里那个偏好不改（明天恢复免费额度后继续用它）。
+#
+# 第 2 条用 ContextVar 而不是给 `resolve()` 加参数：`resolve()` 的调用点分布在
+# 生成、工具、视觉提取、外部检索十几处，逐层传一个"这次别用免费额度"的布尔值
+# 等于要求每个调用点都记得传——漏一处就是"免费用完后某条路径仍然用公共钥匙"。
+# ContextVar 跟着请求的 task 走，SSE 生成器在同一个上下文里执行，设一次就够。
+_FORCE_OWN_KEY: ContextVar[bool] = ContextVar("settings_force_own_key", default=False)
+
+
+@contextmanager
+def own_key_only() -> Iterator[None]:
+    """本次请求内让 `resolve()` 忽略 `prefer_free`，回到用户自己那行配置。
+
+    由额度闸在"免费额度已用完、但这个人自己存着密钥"时进入；生成结束后由
+    `agent/router.py::_frames` 的 `finally` 退出（生成器与设它的地方在同一个
+    上下文里）。**不是全局开关**：并发请求各自有自己的值。
+    """
+    token = _FORCE_OWN_KEY.set(True)
+    try:
+        yield
+    finally:
+        _FORCE_OWN_KEY.reset(token)
+
+
+def _free_tier_base(instance: Ready | None = None) -> str:
+    """免费额度这一档能不能用：**有公共密钥，且部署方给了端点**。
+
+    端点必须来自部署方那行或环境变量——公共密钥只认识部署方配的那台地址
+    （`resolve()` 里 public 块的安全前提）。返回那个端点；空串 = 这一档现在
+    不可用，"先用免费额度"的偏好于是不该生效。
+    """
+    from app.generation import quota
+
+    if not quota.public_key():
+        return ""
+    if instance is None:
+        instance = saved(INSTANCE_OWNER)
+    base, source = _pick("", instance.base_url, BASE_URL_ENV, normalize=_norm_base)
+    return base if source in (SOURCE_INSTANCE, SOURCE_ENV) else ""
+
+
+def free_tier_available() -> bool:
+    """面板上"使用免费额度"这个开关该不该出现。"""
+    return bool(_free_tier_base())
+
+
+def is_configured(resolved: Resolved) -> bool:
+    """地址/密钥/模型是否齐到"能发请求"。**唯一一份判据**。
+
+    生成出口（`generation.service._config_full`）、面板（`settings.router`）与
+    "免费额度用完之后能不能接上自己那份"（`own_config_ready`）都调这一个函数：
+    三处各写一份，迟早出现"面板说配好了、发请求说没配"这种分歧——这一条在
+    本仓库已经为同一个理由对齐过一次。
+    """
+    return (
+        resolved.base_url.startswith(("https://", "http://"))
+        and bool(resolved.api_key)
+        and bool(resolved.model)
+    )
+
+
+def own_config_ready() -> bool:
+    """把免费档关掉之后，用户自己那份配置能不能真的配起来。
+
+    这就是"开启免费档之前的状态"：`own_key_only()` 让 `resolve()` 忽略偏好，
+    回到 `stored` 那行的地址/密钥/模型/档位。判据取 `is_configured()`——它把
+    "密钥绑过别的地址（`SOURCE_UNBOUND`）""只填了密钥没填地址"都算进去了。
+    """
+    with own_key_only():
+        return is_configured(resolve())
+
+
+def can_fall_back_to_own_key() -> bool:
+    """今天免费用完时，这个人能不能**真的**接上自己那份配置。
+
+    判据不是"存了密钥"：密钥绑在保存时那个地址上（`_binding_of`），地址后来
+    被改过这把密钥就发不出去——回落只会把用户送到「模型未配置」，比一条
+    「今天用完了」更难懂，而那时他已经白等过一次生成。所以真正的判据是
+    "关掉免费档之后还能配起来"（`own_config_ready`）。
+    """
+    from app.auth.identity import current_identity
+
+    row = saved(owner_of(current_identity()))
+    if not row.prefer_free:
+        # 没选过"先用免费额度"的人本来就在用自己那份，谈不上回落。
+        return False
+    return own_config_ready()
+
+
+def free_quota_exhausted_message() -> str:
+    """今天免费用完、又没能回落时，该对用户说的那句话。
+
+    分两档而不是一句通用文案，因为**下一步不同**：没存过密钥的人要去填一个；
+    存过但接不上的人要去面板核对地址——把他当成"没配过"会让他去填一份已经
+    有的密钥，然后还是失败。
+    """
+    from app.auth.identity import current_identity
+
+    row = saved(owner_of(current_identity()))
+    head = "今天的免费生成次数用完了，明天会恢复。"
+    if not _norm_text(row.api_key):
+        return head + "想现在继续，去「模型设置」填自己的密钥。"
+    return head + (
+        "你还存着自己的密钥，但它和当前地址对不上（或已经失效）——"
+        "去「模型设置」确认一下就能继续。"
+    )
+
+
+#: 免费用量用完、改用自己密钥时随 done 帧带出去的那句话。
+#:
+#: 为什么必须说出来：结果是对的，但用户看到的是"余额还剩 0 却生成成功"——
+#: 不说的话，他会以为额度计数坏了（或者以为这次还扣了免费次数）。
+FREE_QUOTA_FALLBACK_NOTICE = (
+    "今天的免费额度用完了，这次改用你自己那份配置（密钥 / 地址 / 模型）生成。"
+    "明天会恢复免费额度。"
+)
+
+#: 公共免费档的思考强度默认值。没在面板里表过态的人 = 要它多想（= 开），
+#: 对应 DeepSeek 的 `low`——与 ChatDock 那颗按钮"未设置也算开"是同一句话。
+_FREE_EFFORT_DEFAULT = "low"
+
+#: 面板那五档（外加可自定义）里，"关掉思考"这一支的两种方言。
+#:
+#: 这里**不再**维护"哪个服务商认哪个词"的翻译表（`_DEEPSEEK_EFFORT_ALIASES`
+#: 已删除）：那张表的判据是"地址或模型名里有没有 deepseek"，而它在用户自配
+#: 地址、代理重写模型名、端点换版本时都会静默失效——失效的表现正是用户关了
+#: 思考、实际还在思考。方言链改在请求边界试（`generation.service.EffortAttempts`），
+#: 判据只取协议事实：400 + 正文点名 `reasoning_effort` = 这个词它不认。
+_OFF_EFFORT_WORDS = frozenset({"off", "none"})
+
+
+def _public_provider_is_deepseek(base_url: str, model: str) -> bool:
+    """公共免费档是不是 DeepSeek 官方。
+
+    判据只看地址与模型名里的方言标记（与 `generation.service._model_for` 的
+    `deepseek-reasoner` 兜底同一口径）。**只用来决定"深度思考切不切模型"**：
+    档位字面值怎么落到线上值不归它管，那一层在请求边界。
+    """
+    return "deepseek" in f"{base_url} {model}".lower()
+
+
+def _free_effort(own: str, pinned: str) -> str:
+    """免费档这一次请求真正发出去的思考强度。
+
+    **跟随用户自己那个开关**（`model_settings.reasoning_effort`），而不是部署方
+    钉死的那一档：钉死会让面板/对话框那颗「深度思考」按钮变成死开关（历史 bug
+    形态见 ChatDock 的注释）。用户没挑过才退回 `pinned`（部署方那行定的默认），
+    两者都空时用 `_FREE_EFFORT_DEFAULT`。
+
+    这里**不做方言翻译**（`off` → `none` 那种）：见 `_OFF_EFFORT_WORDS` 上的
+    注释。返回的是面板字面值，`resolve()` 的调用方看到的就是用户存的那个词。
+    """
+    return _norm_text(own) or _norm_text(pinned) or _FREE_EFFORT_DEFAULT
+
+
 def resolve() -> Resolved:
     """生效的模型配置。**全仓唯一一处定义"库 > 环境变量"的地方**。
 
@@ -610,6 +802,16 @@ def resolve() -> Resolved:
     **回落是两级**（`_pick` 的注释里写了为什么中间那档必须有）：当前身份自己
     那一行 → 部署方那一份 → 环境变量。没有身份的人（既没登录也没游客 cookie）
     直接读实例行——这正是我们要的：没有身份的人借用公共配置。
+
+    **"先用免费额度"的偏好**（`model_settings.prefer_free`，2026-12-04）：这个人
+    存了自己的密钥、但仍然选择先用本站免费额度时，这里**当作自己那行没有那四个
+    值**，于是走的是与"没有密钥的人"完全相同的 public 块——免费档的地址、密钥、
+    模型、档位全部跟部署方走。这条偏好的安全前提与 public 块是同一条：地址必须
+    来自部署方（自己那行的地址被忽略），所以它不会把公共密钥发到用户写的地址上。
+
+    偏好只在免费档**真的可用**（公共密钥在、部署方有端点）时生效：否则关掉开关
+    也回不到一份能用的配置。额度闸还可以用 `own_key_only()` 让这一次请求不认这个
+    偏好（免费用完后回落自己的密钥），那是唯一一处绕开偏好的路径。
     """
     # 函数内 import：`generation.quota` 读环境变量与库，反过来 `generation.service`
     # 又要读本模块，顶层互相 import 有环的风险（与 `_connect` 同一个理由）。
@@ -622,14 +824,33 @@ def resolve() -> Resolved:
     # 实例行只在"这本来就不是实例行"时才有意义：`owner == INSTANCE_OWNER` 时
     # 同一个对象读两遍，第二遍还会撞上缓存之外的另一次查询。
     instance = Ready() if owner == INSTANCE_OWNER else saved(INSTANCE_OWNER)
+    # "先用免费额度"这个偏好：只有免费档真的可用、且自己那行确实存着密钥时才
+    # 成立。第一个条件保证"关掉开关就回到自己的配置"永远有路可走；第二个条件让
+    # "切到免费额度"这句话有内容——没存密钥的人本来就在借公共配置，不需要这个
+    # 开关（他们那四个字段本来就被 public 块接管）。
+    #
+    # `_FORCE_OWN_KEY` 是额度闸设的：今天那一格用完了，**这一次请求**回落自己的
+    # 密钥（见 `can_fall_back_to_own_key`），库里那个偏好不动。
+    prefer_free = (
+        stored.prefer_free
+        and bool(stored.api_key)
+        and not _FORCE_OWN_KEY.get()
+        and bool(_free_tier_base(instance))
+    )
+    # 偏好生效时把自己的四个值**当作没有**：让下面的回落链与 public 块接管。
+    # 只清"值"不清来源是不够的——`_pick` 的 own 参数就是这个作用点。
+    own_base = "" if prefer_free else stored.base_url
+    own_key = "" if prefer_free else stored.api_key
+    own_model = "" if prefer_free else stored.model
+    own_deep = "" if prefer_free else stored.deep_model
     base_url, base_url_source = _pick(
-        stored.base_url, instance.base_url, BASE_URL_ENV, normalize=_norm_base)
+        own_base, instance.base_url, BASE_URL_ENV, normalize=_norm_base)
     api_key, api_key_source = _pick(
-        stored.api_key, instance.api_key, API_KEY_ENV, normalize=_norm_text)
+        own_key, instance.api_key, API_KEY_ENV, normalize=_norm_text)
     model, model_source = _pick(
-        stored.model, instance.model, MODEL_ENV, normalize=_norm_text)
+        own_model, instance.model, MODEL_ENV, normalize=_norm_text)
     deep_model, deep_model_source = _pick(
-        stored.deep_model, instance.deep_model, DEEP_MODEL_ENV, normalize=_norm_text)
+        own_deep, instance.deep_model, DEEP_MODEL_ENV, normalize=_norm_text)
     # 只在这个地址**真的存在**时校验：没有地址就无从"发错地方"，而那时
     # `configured` 已经是 False，界面上说的是另一个问题（去填地址）。
     # 锚点为空串 = 无从判断（环境里只给了密钥、没给地址），那时不拦——
@@ -665,33 +886,39 @@ def resolve() -> Resolved:
             if public:
                 api_key, api_key_source = public, SOURCE_PUBLIC
 
-    # 借公共免费密钥的人：**模型、深度模型与档位全部跟公共配置走**，自己那行存的
-    # 三个值一律忽略（2026-12-03 起；此前这里是"把模型名换成 /models 里现问的免费
-    # 模型"，那条路已整体废除，见 docs/FREE-MODELS.md 顶部的废弃说明）。
+    # 借公共免费密钥的人：**模型名与深度模型跟公共配置走**，自己那行存的值一律
+    # 忽略（2026-12-03 起；此前这里是"把模型名换成 /models 里现问的免费模型"，
+    # 那条路已整体废除，见 docs/FREE-MODELS.md 顶部的废弃说明）。
     #
     # 为什么钉死，三个理由，每个都对应一次真实故障：
-    #   1. 借公共额度的人不付费，"用哪个模型、开多大思考"是部署方的口径——他把
-    #      每天那几次免费额度花在哪个模型上，得由付钱的人说了算。
+    #   1. 借公共额度的人不付费，"用哪个模型"是部署方的口径——他把每天那几次
+    #      免费额度花在哪个模型上，得由付钱的人说了算。
     #   2. **"用户填了模型名但没 key、拿公共 key 发到不认识的模型上"**：公共 key
     #      是部署方那台端点的钥匙，它只认识部署方配的模型名。用户自己在面板里填
     #      个名字（key 留空借公共的），请求就会 404 `Model not found`——而 404
     #      不在候选回退集合里（那是"换一个模型重发有没有用"的判据），整单直接
     #      失败。线上实测过这个形状（2026-12-03，`recursive/flint-v1.0:free`
     #      已在供应商端点下架而目录还在）。
-    #   3. 档位同理：档位是发给**生效的那个模型**的参数，模型被钉成部署方的，
-    #      用户给自己（从未生效的）模型挑的档位发过去就是一次实测会 400 的请求。
+    #   3. **思考强度自 2026-12-04 起不再钉死**：跟随用户存的那一档（见
+    #      `_free_effort`），包括任何公共档——按服务商名分流已经被删掉了
+    #      （见 `_OFF_EFFORT_WORDS` 上的注释）。钉死会让「深度思考」按钮变成
+    #      死开关——这正是这次交接单要修的产品缺陷。
     #
     # 判据是 `api_key_source == SOURCE_PUBLIC`，不是"没有自己的密钥"：`saved`
     # 的人按他自己的意思走（他的钱、他的模型、他的档位），一个字都不动。
-    # model/deep_model 的取法是"部署方那行 → 环境变量"，与 `_pick` 的回落顺序
-    # 同一份实现（own 传空串即是），来源相应报 `instance` / `env`——不再有
-    # `free` 这个来源。档位取部署方那行挑的（`instance.reasoning_effort`）；
-    # 档位没有环境变量那一档，没挑过就是 `None` = 请求里不发这个键。
+    # model 的取法是"部署方那行 → 环境变量"，与 `_pick` 的回落顺序同一份实现
+    # （own 传空串即是），来源相应报 `instance` / `env`——不再有 `free` 这个来源。
     if api_key_source == SOURCE_PUBLIC:
         model, model_source = _pick("", instance.model, MODEL_ENV, normalize=_norm_text)
         deep_model, deep_model_source = _pick(
             "", instance.deep_model, DEEP_MODEL_ENV, normalize=_norm_text)
-        reasoning_effort = _norm_text(instance.reasoning_effort) or None
+        reasoning_effort = _free_effort(
+            stored.reasoning_effort, instance.reasoning_effort)
+        # 免费档的「深度思考」**不改模型**：DeepSeek 免费档只有 `deepseek-flash`
+        # 一个，切到 `deepseek-reasoner`（`_model_for` 的方言兜底）等于偷偷换一个
+        # 不在免费额度里的模型发请求。档位的深与浅才是用户能表达的那个旋钮。
+        if _public_provider_is_deepseek(base_url, model):
+            deep_model, deep_model_source = model, model_source
     else:
         # 自己（或部署方那行）挑过的思考档位。档位是**对生效的那个模型**发的，所以
         # 它跟"这次用谁的配置"走，而不跟"模型名写在哪一行"走：面板的下拉是按生效
@@ -887,6 +1114,7 @@ def save(
     deep_model: str | None = None,
     reasoning_effort: str | None = None,
     effort_options: list[str] | None = None,
+    prefer_free: bool | None = None,
     clear_api_key: bool = False,
     scope: str = "user",
 ) -> tuple[Resolved, bool]:
@@ -919,6 +1147,10 @@ def save(
     内置默认）。**先算它、再校验 `reasoning_effort`**——这次提交如果同时改了
     列表与档位，档位必须按**改完之后的列表**校验，否则"加一个新档位并选中它"
     这个最自然的动作会被旧列表拒掉。
+
+    `prefer_free`（"先用免费额度"）：`None` = 不改；保存/清空密钥时后端强制
+    置 false——那是一次明确的"我要用自己的配置"，不能靠前端保证（见上面那段
+    算 `next_prefer` 的注释）。
 
     `changed=False` 时**不刷 `updated_at`**：同值重复保存把时间戳刷成"刚刚"，
     界面上就会出现一条看起来刚改过、其实一直没变的记录——与 `user_prefs.set`
@@ -985,6 +1217,25 @@ def save(
             "这个档位不存在",
             status=400)
 
+    # "先用免费额度"的偏好（2026-12-04），三条覆盖规则按优先级：
+    #   - 保存了新密钥 = 一次明确的"我要用自己的配置"，偏好置 false。**不信任
+    #     前端**：面板在免费档里把密钥输入框禁用了，但接口是公开的，只靠界面
+    #     保证等于没有保证；
+    #   - 清空密钥 = 没有可以回落的东西，偏好失去意义，一并清掉；
+    #   - 其余情况按请求改，请求没给就原样保留。
+    # 最后再与"确实有密钥"求与：没有密钥时这个开关没有落点（免费档本来就是
+    # 默认路径），存成 true 只会在将来填密钥时制造一次意外——而那条路已被第一条
+    # 规则强制 false，两者是同一条结论的两个入口。
+    submitted_key = (api_key or "").strip()
+    if scope == "instance":
+        # 共享那一行不承载个人偏好；它本来就该一直是空串。
+        next_prefer = current.prefer_free
+    elif clear_api_key or submitted_key:
+        next_prefer = False
+    else:
+        next_prefer = current.prefer_free if prefer_free is None else bool(prefer_free)
+    next_prefer = next_prefer and bool(next_key)
+
     # 密钥的锚点。三种情形，对应三件不同的事，与上面 `next_key` 那三段一一对应：
     #
     #   - 提交了新密钥 → 锚点就是**这次一起生效的那个地址**。用户粘贴密钥的那一刻
@@ -1012,18 +1263,18 @@ def save(
         next_host = old_host
 
     changed = (next_base, next_key, next_model, next_deep, next_effort,
-               _options_json(next_options), next_host) != (
+               _options_json(next_options), next_host, next_prefer) != (
         current.base_url, current.api_key, current.model, current.deep_model,
         current.reasoning_effort, _options_json(current.effort_options),
-        _norm_text(current.api_key_host).lower())
+        _norm_text(current.api_key_host).lower(), current.prefer_free)
     if changed:
         try:
             with closing(_connect(timeout=SETTINGS_LOCK_TIMEOUT)) as conn, conn:
                 conn.execute(
                     f"""INSERT INTO {TABLE}
                             (owner, base_url, api_key, model, deep_model, updated_at,
-                             api_key_host, reasoning_effort, effort_options)
-                        VALUES (?, ?, ?, ?, ?, {_NOW}, ?, ?, ?)
+                             api_key_host, reasoning_effort, effort_options, prefer_free)
+                        VALUES (?, ?, ?, ?, ?, {_NOW}, ?, ?, ?, ?)
                         ON CONFLICT(owner) DO UPDATE SET
                             base_url         = excluded.base_url,
                             api_key          = excluded.api_key,
@@ -1032,9 +1283,11 @@ def save(
                             updated_at       = excluded.updated_at,
                             api_key_host     = excluded.api_key_host,
                             reasoning_effort = excluded.reasoning_effort,
-                            effort_options   = excluded.effort_options""",
+                            effort_options   = excluded.effort_options,
+                            prefer_free      = excluded.prefer_free""",
                     (owner, next_base, next_key, next_model, next_deep, next_host,
-                     next_effort, _options_json(next_options)),
+                     next_effort, _options_json(next_options),
+                     "1" if next_prefer else ""),
                 )
         except DatabaseError as exc:
             # 与 `_read_strict_for_save` 同一条规矩：写不进去也要给出能读的 code。
@@ -1093,6 +1346,7 @@ __all__ = [
     "deep_override",
     "ensure_schema",
     "host_of",
+    "is_configured",
     "llm_mode",
     "mask_api_key",
     "owner_of",

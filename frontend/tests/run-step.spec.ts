@@ -9,7 +9,9 @@ function ev(event: AgentEvent): AgentEvent {
 }
 
 function feed(events: AgentEvent[]) {
-  return events.reduce(applyRunStep, initialRunStep());
+  // 不用 `reduce(applyRunStep, …)`：reduce 会把数组下标当第三参（opts）传进去，
+  // 那不是 opts。显式包一层，签名才对得上。
+  return events.reduce((step, event) => applyRunStep(step, event), initialRunStep());
 }
 
 const THINKING_TEXT = '先看第一个分支';
@@ -32,6 +34,22 @@ describe('步骤行：把事件折成"此刻在做哪一步"', () => {
     expect(step.label).toBe('思考中');
     expect(step.streaming).toBe(true);
     expect(runStepLine(step, THINKING_TEXT, 0).text).toBe('先看第一个分支');
+  });
+
+  it('档位 off 时步骤名换成"模型输出"：那段流是正文，不能再叫思考', () => {
+    // 档位 off 的模型把话写在正文里，后端把它当思考帧推上来（provider 的回退
+    // 推送）——一行正文挂着"思考中"会让用户以为模型在偷偷思考。
+    // thinking / model_facing 阶段 / 无表阶段回落 / tool_end 四处等待态都要换。
+    const step = applyRunStep(initialRunStep(), THINKING, { effortOff: true });
+    expect(step.label).toBe('模型输出');
+
+    const afterStage = applyRunStep(step, ev({ type: 'stage', seq: 2, stage: 'skeleton' }), { effortOff: true });
+    expect(afterStage.label).toBe('定框架');
+    const afterTool = applyRunStep(afterStage, ev({ type: 'tool_end', seq: 3, call_id: 'c1', name: 'mindmap_generate', ok: true }), { effortOff: true });
+    expect(afterTool.label).toBe('模型输出');
+
+    const modelFacing = applyRunStep(initialRunStep(), ev({ type: 'stage', seq: 2, stage: 'hint', model_facing: true }), { effortOff: true });
+    expect(modelFacing.label).toBe('模型输出');
   });
 
   it('工具之内的思考帧不换步骤名：模型是在这一步里想的', () => {
