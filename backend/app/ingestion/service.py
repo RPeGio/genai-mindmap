@@ -52,7 +52,6 @@ from __future__ import annotations
 
 import hashlib
 import html
-import os
 import re
 import threading
 
@@ -179,14 +178,12 @@ def _parse_pdf_source(filename: str | None, raw: bytes) -> tuple[Source, list[So
     文本层仍然会被读一遍，但只为兜底：模型服务不可用（没配密钥、网络不通、
     整份识别失败）时，有文本层的文档还能降级给出内容，不至于直接不可用。
 
-    **返回 `(文档材料, 它的嵌图材料)`。** 第二项是这条路径上原先断掉的那一半：
-    视觉模型在整页渲染件里"看到了"插图，但那份位图在 `extract_pages` 返回时就
-    丢了，页面里只剩一个文本占位 `[图: …]`，于是文档里的图永远进不了配图链
-    （`agent.tools._image_materials` 只认 `kind=image`）。`pdf_images.extract`
-    把 PDF 里真嵌着的位图单独取出来、各自成为一份 `kind=image` 材料，
-    下游因此一行都不用改。
+    **返回 `(文档材料, 它的嵌图材料)`。** 注意第二项现在**恒为空列表**（2026-12-05
+    起，见下面调用点那段注释）：`pdf_images.extract` 曾经把 PDF 里真嵌着的位图单独取
+    出来、各自成为一份 `kind=image` 材料，那条路现在停用了，保留这个返回形状是为了
+    不动所有调用方。
     """
-    from app.ingestion import pdf_images, vision_pdf
+    from app.ingestion import vision_pdf
 
     # 元数据先取：它与正文解析完全独立，视觉那条路失败要回退文本层时也不用重取。
     # 传的是 raw 而不是 filename 判断格式——.doc/.ppt 转成 PDF 后也走这个函数，
@@ -250,12 +247,33 @@ def _parse_pdf_source(filename: str | None, raw: bytes) -> tuple[Source, list[So
     if not text:
         return fallback("识别结果里没有可用文字")
 
-    # 嵌图只从**处理过的页**里取（`limit`，不是 `total`）：被上下文预算截掉的那些页
-    # 在正文里没有内容，为它们产出图片材料等于给模型一批"正文没提、却要求挂上去"的图。
-    # `stem` 是不带后缀的原文件名，它进每张图的 `filename`，是模型据以判断
-    # "这张图属于文档哪一部分"的线索（见 `pdf_images._label`）。
-    attachments = pdf_images.extract(
-        raw, limit, os.path.splitext(filename)[0] if filename else "PDF")
+    # 嵌图**不再提取**（2026-12-05 起）。三件事跟着来，一条都不能省：
+    #
+    #   1. 这条链会把 PDF 内嵌图变成**独立材料**，`filename` 是 `<stem>·第4页图1`
+    #      （`pdf_images._label`）。而"只给材料时的主题"取的是**第一份可用的文件名**
+    #      （`sources/input.ts::materialTitle`），图恰好排在全文前面 —— 线上实测
+    #      `goal` 变成「用材料标题「1706.03762v1·第4页图1」当主题，把材料整理成导图」，
+    #      整张图只围绕那张插图长，35814 字的正文只被 13 个节点引用。用户的原话是
+    #      "怎么没有结合文档生成"。
+    #   2. 每张内嵌图要单独跑一次视觉识别（`pdf_images._describe` → `describe_image`）。
+    #      视觉不可用时（实测 401）这些材料正文为空、被 `_intake` 滤掉，而界面上还
+    #      挂着它们 —— 用户看到的是一批"存在但没用"的材料。
+    #   3. 用户要的是「材料的图片不用单独提取出来，混进文档里面」：正文里本来就有
+    #      `[图: …]` 占位，图作为"文档的一部分"读，不必自己成为一份材料。
+    #
+    # **已知代价，写在这里免得以后当成 bug**：`agent.tools._image_materials` 只认
+    # `kind=image` 的材料，所以关掉之后"节点配图"（`Node.image`）这条路不再有输入
+    # —— 正文里的占位还在、配图链的那一端没了。这是这一刀换来的，不是漏改。
+    #
+    # **这一刀不解决什么，也要写清**：线上那次失败（`run-mxaidugr-9n8y7lcm`）的材料是
+    # `1706.03762v1_img`——一个**图片版 PDF**，正文本来就靠视觉描述，视觉不可用（401）
+    # 时正文是空的、被 `_intake` 滤掉。关掉嵌图提取消掉的是"PDF 里的插图另成一份材料
+    # 去抢主题"这一路（本函数上面第 1 条），**不会**让图片版 PDF 长出正文；那条要靠
+    # 视觉服务可用。两件事别混成一件。
+    #
+    # `pdf_images` 模块本身**保留**（`extract` / `_label` 一个字都没动）：要恢复就把
+    # 上面那行 import 与这里的 `attachments = pdf_images.extract(...)` 一起还原。
+    attachments: list[Source] = []
 
     # 两个信号分开表达，含义不同：
     #   truncated    —— 页数超过上限，第 limit+1 页往后根本没处理
@@ -522,8 +540,11 @@ def parse_with_attachments(
 ) -> tuple[Source, list[Source]]:
     """`parse_bytes` 的完整版：`(主材料, 附带材料)`。
 
-    目前只有文档一条路会产出附带材料（PDF 的嵌图，见 `pdf_images`），其余分支
-    一律返回空列表。**指纹在这里一起盖**：附带材料也是材料，它们会入库、会被检索、
+    目前**没有任何一条路**会产出附带材料：唯一的那条（PDF 的嵌图，`pdf_images`）
+    已于 2026-12-05 在调用点停用，第二项恒为空列表。这个返回形状与这个函数保留着，
+    是因为上传路由与几十个调用方都按它写的。下面那段循环因此现在是空转，留着是为了
+    "将来恢复嵌图时不用再想一遍指纹要不要盖"。
+    **指纹在这里一起盖**：附带材料也是材料，它们会入库、会被检索、
     要参与去重（`knowledge.library` 按 `content_hash` 建唯一键），漏盖的后果与
     主材料完全相同。
     """

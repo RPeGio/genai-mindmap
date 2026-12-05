@@ -30,6 +30,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import json
 import logging
@@ -1565,7 +1566,11 @@ def _pick_sources(ctx: RunContext, source_ids: list[str]) -> list:
 
 
 def _fail(code: str, message: str, **extra: Any) -> ToolResult:
-    return ToolResult(ok=False, content=message, data={"code": code, **extra})
+    # `message` 同时进 `data`：`agent/service.py::_result_summary` 只在 data 里**没有**
+    # message 时才填"这次操作没有成功。"那句兜底，于是以前所有失败在事件流里都长成
+    # 同一句话——线上"两次后失败"排查时，`invalid_map` 到底哪里不合法一个字都看不到。
+    # `content` 仍然是原文（调用方/日志用），`data.message` 给事件流。
+    return ToolResult(ok=False, content=message, data={"code": code, "message": message, **extra})
 
 
 def _reason_text(exc: BaseException, limit: int = 200) -> str:
@@ -3761,7 +3766,10 @@ def _render_outline(
 
     `note` 拼在目录行**之后**（默认空串 → 与改动之前逐字节相同）。它唯一的用处是
     `OUTLINE_FEW_BLOCKS_NOTE`：目录只有 1–2 条时，`OUTLINE_HEADER` 那句"请优先按它
-    划分一级分支"会变成一条**结构上限**，而 `MIN_BRANCHES = 3` 会立刻判废整次生成。
+    划分一级分支"会变成一条**结构上限**，模型于是只写两三条——而 2026-12-05 之前
+    少于 `MIN_BRANCHES = 3` 会判废整次生成（现在是降级 + `BRANCHES_BELOW_MIN` warn，
+    见 `_generate` 里那段"分支不足一律降级"）。这一句仍然要加：结构上限本身是坏事，
+    与它触发的是失败还是 warn 无关。
     """
     if not entries:
         return ""
@@ -3776,8 +3784,11 @@ def _render_outline(
 
 
 # 目录行数少于 `MIN_BRANCHES` 时补的那一句。**它取消的是"优先采用"这个锁，不是目录本身**：
-# 材料真只有两块时，模型照着写两块，`MIN_BRANCHES = 3` 当场判废，用户拿到错误卡片
-# （实测那三条项目立项材料的错误码就是 `too_few_branches` → 重试 → `too_many_failures`）。
+# 材料真只有两块时，模型照着写两块——2026-12-05 之前这会被 `MIN_BRANCHES = 3` 当场判废，
+# 用户拿到错误卡片，而且因为在 agent 层算"工具失败"还会再跑一轮，最终落
+# `too_many_failures`（实测那三条项目立项材料的错误链就是
+# `too_few_branches` → 重试 → `too_many_failures`）。现在那条路改成降级 + warn，
+# 但这个 note 仍然要写：它取消的是"结构上限"本身，不只是那个失败。
 # 而把目录整段丢掉又太贵：它是骨架唯一能看到的"材料有什么块"。所以留着目录、
 # 把"条数跟着它"改成"块名的方向是对的，条数按材料讲到的事另定"。
 OUTLINE_FEW_BLOCKS_NOTE = (
@@ -3804,7 +3815,8 @@ INVENTORY_HEADER = "这次的材料（合计 {chars} 字{note}）："
 原来写的是「这次的材料（共 2 份，合计 424 字…）」。那批 16 份的 A/B 里它是有用的
 （模型因此把一级分支从模板词换成了真实篇目），但在**薄批**上它是灾难：两份
 openalex 摘要（210 + 214 字）时，模型把表头那个「2」当成"这次有几个方面"，
-直接给 2 条一级分支 —— 而 `MIN_BRANCHES = 3`，那次生成当场判废。实测（同进程
+直接给 2 条一级分支 —— 2026-12-05 之前这被 `MIN_BRANCHES = 3` 当场判废（现在是
+降级 + warn，见 `_generate` 里那段"分支不足一律降级"）。实测（同进程
 交替，每臂 3 次，`scripts/probe_plan_inventory.py`）：
 
     清单开（旧表头）  3 支 / 判废 / 判废
@@ -7691,9 +7703,10 @@ class _Intake:
     用 `material_chars` 判闸会漏掉整条外部检索路：那条路上 `material_chars` 恒为 0
     （用户没给材料），于是"0 字，装得下"会让每一次外部检索结果都被整份塞进 prompt。
 
-    `ingested` 是"这一步顺手把检索材料抽进图"的那笔账（见 `_ingest_external_graph`），
-    None 表示没做（开关关着 / 没有外部材料 / 图不可用）。它**只用来上报**：不改
-    `sources`、不改任何既有分支——这一步的产物在图里，不在这个 dataclass 里。
+    `ingested` 是"这一步顺手把这次要用的材料抽进图"的那笔账（见
+    `_ingest_external_graph`），None 表示没做（开关关着 / 没有材料 / 图不可用）。
+    它**只用来上报**：不改 `sources`、不改任何既有分支——这一步的产物在图里，
+    不在这个 dataclass 里。
 
     `graph_ingest_skip` 是"没做"的**原因**（`GRAPH_SKIP_*`，`None` 时为空元组）。
     它与 `ingested` 互斥、不能合并：`ingested is None` 有四种来路，而"没做"这件事
@@ -7749,10 +7762,12 @@ async def _intake(
     外部检索排在额度预探**之后**（调用方先判额度再调这里）：额度已经用光时，
     白等一次 6 秒的外网往返没有意义。
 
-    **入图排在外部检索之后、`full_text` 判定之前**（`_ingest_external_graph`）：它只
-    处理检索回来的那批（用户自己上传的材料不归这一步管——那批已经随请求带着走完整条
-    链），产物在图里而不在这里，所以对下面三行**一个字都不改**。默认关着，关着时
-    这一行是一次函数调用、零查询、零网络（理由见那个函数的注释）。
+    **入图排在外部检索之后、`full_text` 判定之前**（`_ingest_external_graph`）：
+    它吃的是**这次要用的全部材料**——用户上传的、外部检索补进来的都在里面
+    （2026-12-05 之前只吃检索那批，所以上传的文件从不入图）。有可用章节目录的那批
+    仍然会被它第 4 道闸跳过（那时第三档骨架不会被问到）。产物在图里而不在这里，
+    所以对下面三行**一个字都不改**。默认关着，关着时这一行是一次函数调用、零查询、
+    零网络（理由见那个函数的注释）。
 
     **全塞的判定放在最后一行**：材料总量不超过 `FULL_TEXT_MATERIAL_CHARS` 时才为真。
     它必须排在短材料那道闸之后（太短的材料先被换成 `hint_block`，`sources` 已经是
@@ -7786,6 +7801,29 @@ async def _intake(
     用原话、一个用名词短语的话，材料入口这一步自己就先分叉了。
     """
     picked = [source for source in _pick_sources(ctx, []) if (source.text or "").strip()]
+    # **同一份材料传两次只算一份**。用户把同一个文件拖两次时，前端发两个不同的请求 id，
+    # 而服务端落库/映射之后两条都指向**同一个库 id**（`sources` 帧里那个 mapping 就是
+    # 证据）。不在这里收口的话，下游有两个坑各踩一次：
+    #   - `source_usage` 会出现两条相同的 `source_id`，契约校验（"来源 ID 不能重复"）
+    #     直接判 `invalid_map`——整次生成白跑，界面上是"多次执行失败，已停止"；
+    #     实测两份 `1706.03762v1.pdf` 就是这样连跑两次、126 个 node_grow 之后全丢；
+    #   - `material_chars` 翻倍，`full_text`（≤5 万字整份塞）会把 36879 字判成 73758 字，
+    #     于是同一种材料因为"传了两遍"换了另一条生成形态。
+    # 保留第一份、按出现顺序：与"材料面板里显示的第一份"一致。
+    #
+    # **判据是正文而不是 id**：同一个文件拖两次时前端会发两个不同的请求 id（本次实测
+    # `d382df67…` 与 `b34340ca…`），按 id 去重根本拦不住；而"同一份材料"在语义上就是
+    # "正文一样"，所以先看 `content_hash`（有这个字段就用它），没有就现算一段 sha256。
+    deduped: list[Source] = []
+    seen_sources: set[str] = set()
+    for source in picked:
+        text = (source.text or "").strip()
+        key = (source.content_hash or "").strip() or hashlib.sha256(text.encode()).hexdigest()
+        if key in seen_sources:
+            continue
+        seen_sources.add(key)
+        deduped.append(source)
+    picked = deduped
     material_chars = sum(len((source.text or "").strip()) for source in picked)
     short_material = picked if 0 < material_chars < SHORT_MATERIAL_CHARS else []
     sources = [] if short_material else picked
@@ -7814,11 +7852,24 @@ async def _intake(
             count=len(external.sources),
         )
         sources = external.sources
-    # 只入"这次要用的"：`external` 为 None 说明这次没走检索（有材料或开关关着），
-    # 那批材料与图这一档无关，一个字节都不该花在它上面。
+    # 入图：**只要这次有可用材料就跑**（2026-12-05 起）。
+    #
+    # 原来是 `if external is not None`——而 `external` 只在"用户没给材料、于是走联网
+    # 检索"时才产生（上一段那个 `if not sources and ...`），所以**用户上传的文件永远
+    # 不入图**，入图只服务检索回来的那几条。用户的原话是"上传的材料如果是多份或者
+    # 无章节结构也进图谱"。
+    #
+    # 第 4 道闸保持不变（`_ingest_external_graph` 里 `_outline_entries(sources)` 非空
+    # 就跳过）：材料自带可用章节目录时第三档骨架根本不会被问到，入图的产物一次都不会
+    # 被读。所以真正会入图的正是"多份材料 / 无章节结构"那一种——用户要的就是这一种。
+    #
+    # **代价写在明处，这是改动本身的成本、不是 bug**：每份材料最多
+    # `GRAPH_INGEST_MAX_CHUNKS = 6` 块、并发 3、实测单块 2.5–3.4 秒（见
+    # `_ingest_external_graph` 上方那段"成本与默认值"）。一次传 4 份 = 最多 24 块
+    # ≈ 60 秒。开关仍是 `MINDMAP_GRAPH_INGEST` 与用户偏好取与，默认值一个字没动。
     ingest_skip: list[str] = []
     ingested = (await _ingest_external_graph(sources, skip_sink=ingest_skip, ctx=ctx)
-                if external is not None else None)
+                if sources else None)
     full_text_chars = sum(len((source.text or "").strip()) for source in sources)
     full_text = bool(sources) and 0 < full_text_chars <= FULL_TEXT_MATERIAL_CHARS
     # 判"够不够"用 `full_text_chars`（用户材料 + 外部检索合计）而不是
@@ -9202,15 +9253,18 @@ def _relations_from(
     return kept, drops
 
 
-# -------------------------------------- 外部检索材料入图（`_intake` 的那一步）
+# -------------------------------------- 这次要用的材料入图（`_intake` 的那一步）
 #
 # ## 缺口在哪
 #
 # 图谱在生成侧有两处出口（两段式 `MINDMAP_GRAPH_SKELETON` 与第三档 `_graph_outline`），
-# 两处吃的是同一个前提：**这批材料在图里**。而材料进图只有一条路
-# ——`scripts/ingest_graph_corpus.py`（离线、人工、整库重灌）。生成链路自己从不建图：
+# 两处吃的是同一个前提：**这批材料在图里**。材料进图原先是两条路：离线脚本
+# `scripts/ingest_graph_corpus.py`（人工、整库重灌），以及本文件这一步——而这一步
+# 2026-12-05 之前只在"用户没给材料、于是走了联网检索"时才跑，于是**上传的文件从来
+# 不进图**，图谱只认识检索回来的那几条：
 #
 #     外部检索（`_external_sources`）→ library.ingest 入库（快，无模型）   ✅ 有
+#     用户上传的材料 → 建图（抽取，慢，每块一次 LLM）                      ❌ 原先没有
 #     library_sources → 建图（抽取，慢，每条材料一块一次 LLM）             ⚠️ 只有脚本
 #
 # 于是"全新主题 + 联网搜索"这条真实流程永远过不了第三档的第 4 道闸
@@ -9223,9 +9277,13 @@ def _relations_from(
 #
 # ## 只入这一次要用的
 #
-# 不是全库、不是后台补历史：`_external_sources` 的命中已经过词面门
-# （`external._relevant_hits`），那 3 条就是这次生成要用的 3 条。入别的东西等于拿用户的
-# 钱替下一次请求铺路，而"下一次"是不是同一批材料没人知道。
+# 不是全库、不是后台补历史：`sources` 就是这一次生成要用的材料——用户上传的 +
+# 外部检索补进来的（检索命中已经过词面门 `external._relevant_hits`）。入别的东西
+# 等于拿用户的钱替下一次请求铺路，而"下一次"是不是同一批材料没人知道。
+#
+# 有可用章节目录的那批仍然会被下面第 4 道闸跳过：那时第三档骨架不会被问到，入图的
+# 产物一次都不会被读。所以这一步真正服务的是"多份材料 / 无章节结构"——也正是用户
+# 提出要支持的那一种。
 #
 # ## 幂等靠三把锁，第三把省的是钱
 #
@@ -9375,7 +9433,11 @@ async def _ingest_external_graph(
     sources: Sequence[Source], *, skip_sink: list[str] | None = None,
     ctx: "RunContext | None" = None,
 ) -> dict[str, Any] | None:
-    """把这次检索回来的材料抽进图；不做时返回 `None`。
+    """把**这次要用的材料**抽进图（用户上传的 + 外部检索补进来的）；不做时返回 `None`。
+
+    名字里的 `external` 是历史：2026-12-05 之前它只吃"检索回来的那批"，于是上传的
+    文件永远不入图。现在 `_intake` 只要 `sources` 非空就调它，名字留着是为了不动
+    一堆调用方与注释里的锚点。
 
     五道闸按代价从低到高排，前四道与 `_graph_outline` 同构（它们问的是同一个部署
     问题），第五道是**这一档独有的、也是最重要的**：
@@ -11375,12 +11437,30 @@ async def _generate(args: GenerateArgs, ctx: RunContext) -> ToolResult:
                     # 骨架这一段的时间包含重问那次：不然"骨架 3 秒"会把一次多花的
                     # 调用藏起来，而它正是"为什么这次慢了"的答案。
                     skeleton_seconds = time.perf_counter() - plan_started
-            if len(plan.flat) < MIN_BRANCHES and not sources:
-                return _fail(
-                    "too_few_branches",
-                    f"模型只给了 {len(plan.flat)} 条一级分支，少于 {MIN_BRANCHES} 条，无法成图。",
-                    branches=len(plan.flat),
-                )
+            # **分支不足一律降级，不判失败**（2026-12-05 起）。
+            #
+            # 原先这里还有一支 `if ... and not sources: return _fail("too_few_branches")`。
+            # 它有两个连环的坏处，都是线上实测的：
+            #
+            #   1. 用户拿到的是一张错误卡片，而"模型坚持只给两条"本来是可以用的东西
+            #      ——一棵能点开、带引用、能继续编辑的两支架構，比什么都没有有用；
+            #   2. `too_few_branches` 在 agent 层是**工具失败**，按重试预算会再跑一轮
+            #      （`app/agent/service.py` 的熔断文案：「工具执行已失败 2 次，最多允许
+            #      重试 1 次…已停止」）。于是"骨架分支不足"这件事被处理成"工具坏了两次"，
+            #      最终落 `too_many_failures`。线上 `run-mxaidugr-9n8y7lcm` 就是这样：
+            #      goal 是「用材料标题「1706.03762v1_img」当主题…」，`source_ids` 明明带了
+            #      一份材料，可那份是图片版 PDF、视觉 401 时正文为空被 `_intake` 滤掉，
+            #      于是走进 `not sources` 那一支，第 1 次 `too_few_branches` → 重试 →
+            #      第 2 次 → `too_many_failures`，整轮什么都没有。用户的原话是
+            #      "它写结构写了两次，然后就报错失败了"。
+            #
+            # 所以改法**不是**调 agent 的重试预算：那条预算对真正的模型故障（超时、
+            # 5xx）仍然有用，坏的是"可降级的形状被当成工具失败"。真正的失败留给模型
+            # 不可用/超时，形状不足交给下面那条 warn。
+            #
+            # 边界仍然守得住：光杆根节点（零分支）在出口处依旧判失败，见 `_generate`
+            # 里 `if branches_degraded and not content.root.children` —— 那是"少"与
+            # "没有"的分界。
             if len(plan.flat) < MIN_BRANCHES:
                 branches_degraded = True
                 diagnostics.append(Diagnostic(
@@ -13772,16 +13852,19 @@ async def _generate_deep(args: GenerateDeepArgs, ctx: RunContext) -> ToolResult:
                 for title, branch_id in skeleton
             ],
         ),
-        source_usage=[
-            SourceUsage(source_id=source.id, kind=source.kind,
-                        filename=source.filename,
-                        char_count=len((source.text or "").strip()),
-                        # 图片材料的字节位置：`Node.image` 的契约校验会按这里列的
-                        # `kind` 判"这条配图引用指的那份来源是不是一张图"，缺了这一项
-                        # 会让分片路的配图在整树校验时被判成"不是本次输入里的图片材料"。
-                        media_ref=source.media_ref)
+        # 按 `source_id` 去重（保序）：同一份材料可能以两个请求 id 进来、映射到同一个
+        # 库 id（见 `_intake` 里那段去重）。这里再兜一次，因为 `source_usage` 出现重复
+        # `source_id` 会被契约校验判 `invalid_map`，而那一步的报错离原因很远。
+        source_usage=list({
+            source.id: SourceUsage(source_id=source.id, kind=source.kind,
+                                   filename=source.filename,
+                                   char_count=len((source.text or "").strip()),
+                                   # 图片材料的字节位置：`Node.image` 的契约校验会按这里列的
+                                   # `kind` 判"这条配图引用指的那份来源是不是一张图"，缺了这一项
+                                   # 会让分片路的配图在整树校验时被判成"不是本次输入里的图片材料"。
+                                   media_ref=source.media_ref)
             for source in verify_sources
-        ],
+        }.values()),
         # `tree` / `fishbone` 到这里是空列表：上面那段只在 flowchart 时填它。
         edges=edges,
         # 产物自己声明"我是什么图型"。不加这一行的后果是这张图**无法自证**：

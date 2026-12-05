@@ -396,21 +396,50 @@ def test_intake_ingests_the_external_material(monkeypatch):
     assert [item[0] for item in seen] == ["src-openalex", "src-crossref"]
 
 
-def test_intake_does_not_touch_the_graph_with_uploaded_material(monkeypatch):
-    """用户自己上传的材料**不归这一步管**：不走外部检索，也不入图。
+def test_intake_ingests_the_uploaded_material_too(monkeypatch):
+    """用户自己上传的材料**也入图**（2026-12-05 起，旧期望钉的是被改掉的边界）。
 
-    这条是范围边界：这一轮只补"检索回来的那批"。给上传材料入图是另一件事（那时用户
-    本来就在等解析，成本结构完全不同），混进来会让"这一步花了多少"无从计算。
+    旧的边界断言是「不走外部检索，也不入图」——那是当时的范围：只补"检索回来的那批"。
+    用户的要求是「上传的材料如果是多份或者无章节结构也进图谱」，于是 `_intake` 改成
+    **只要 `sources` 非空就调** `_ingest_external_graph`，不再看 `external`。
+
+    这里给的是"两份材料都还没入过图"（`default=0`），所以账目里 `skipped == 0`，而且
+    `ingest_graph` 真的被调了两次。第 4 道闸（有可用章节目录就跳过）由
+    `test_chaptered_material_is_not_ingested` 单独钉着。
     """
-    calls = _fake_graph(monkeypatch, default=99)
+    calls = _fake_graph(monkeypatch, default=0)
     seen = _fake_ingest(monkeypatch)
     monkeypatch.setenv(GRAPH_INGEST_ENV, "1")
     monkeypatch.setattr("app.agent.tools.external_knowledge_enabled", lambda: True)
 
     intake = asyncio.run(_intake(TOPIC, _ctx(_abstracts())))
+    # 有材料就不检索——这条没变
     assert intake.external is None
-    assert intake.ingested is None
-    assert calls["count"] == 0 and not seen
+    # 但入图跑了：账目在，两份都抽了
+    assert intake.ingested is not None
+    assert intake.ingested["materials"] == 2
+    assert intake.ingested["skipped"] == 0
+    assert [item[0] for item in seen] == ["src-openalex", "src-crossref"]
+    assert calls["count"] >= 1
+
+
+def test_intake_does_not_re_ingest_material_already_in_the_graph(monkeypatch):
+    """已经在图里的材料**不重复抽**（第三把锁）：账目有、`ingest_graph` 一次都不调。
+
+    这条替掉了旧用例里"上传材料永不入图"那一半的意图：范围放开了，但"重复不花钱"
+    这条约束一个字都没松。
+    """
+    calls = _fake_graph(monkeypatch, default=99)
+    seen = _fake_ingest(monkeypatch)
+    monkeypatch.setenv(GRAPH_INGEST_ENV, "1")
+
+    intake = asyncio.run(_intake(TOPIC, _ctx(_abstracts())))
+    assert intake.external is None
+    assert intake.ingested is not None
+    assert intake.ingested["skipped"] == 2
+    assert intake.ingested["chunks"] == 0
+    assert not seen
+    assert calls["count"] >= 1
 
 
 # ---------------------------------------------------------------- 6. 接线：进 prompt 与诊断

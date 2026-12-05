@@ -16,6 +16,11 @@
   7. **上限真的在截断**，而且截的是页序靠后的那些。
 
 用例不联网：`describe_image` 一律被 patch 掉，媒体仓落在 `tmp_path`。
+
+**2026-12-05 起多一条边界**：`parse_with_attachments` 这条**解析链**不再调用
+`pdf_images.extract`（理由见 `service.py` 调用点的注释）。上面 1–7 条钉的是
+`pdf_images` 模块本身的能力，它还在、还能用、还是"要恢复就还原那两行"的落点；
+"解析链产出空列表"由 `test_parse_with_attachments_no_longer_emits_images` 单独钉住。
 """
 from __future__ import annotations
 
@@ -259,8 +264,18 @@ def test_an_unreadable_pdf_is_not_an_exception():
 # ---------------------------------------------------------------- 接进解析链
 
 
-def test_parse_with_attachments_returns_document_plus_images():
-    """`(主材料, 附带材料)`：主材料是 document，附带的是各自独立的 image。"""
+def test_parse_with_attachments_no_longer_emits_images():
+    """解析链**不再**产出图片材料（2026-12-05 改，旧期望钉的是被停用的那条路）。
+
+    这里原来断言「2 张嵌图 → 2 份 `kind=image` 材料 + 三份各自盖指纹」。那条链现在在
+    调用点停用了，旧期望钉的正是被改掉的行为，所以这里改成断言**空列表**，而不是把
+    断言放宽成"有几个都行"。
+
+    停用的理由（三条都在 `service.py` 那个调用点的注释里）：抹图会抢"只给材料时的
+    主题"（线上实测 goal 变成「用材料标题「1706.03762v1·第4页图1」当主题」）、每张图
+    要单独跑一次视觉识别（401 时正文为空却被界面挂着）、以及用户明确要求「材料的图片
+    不用单独提取出来，混进文档里面」。
+    """
     raw = figure_pdf(2)
     with patch("app.ingestion.vision_pdf.extract_pages") as extract, \
             patch("app.ingestion.pdf_images.vision_pdf.describe_image",
@@ -270,13 +285,12 @@ def test_parse_with_attachments_returns_document_plus_images():
             SourceKind.document, "带图说明.pdf", raw)
 
     assert source.kind.value == "document"
-    assert len(attachments) == 2
-    assert all(item.kind.value == "image" for item in attachments)
-    # 附带材料也是材料：指纹要一起盖（它们会入库，`content_hash` 是库的唯一键）。
-    assert all(item.content_hash for item in attachments)
+    # 主材料照旧：正文、指纹、状态都不受影响
     assert source.content_hash
-    # id 互不相同：`source_usage` 里它们得是各自的来源。
-    assert len({source.id, *(item.id for item in attachments)}) == 3
+    assert source.status == "parsed"
+    # 附带材料恒为空；媒体仓也不该因为"反正要抽"而多出字节
+    assert attachments == []
+    assert list(media.media_dir().iterdir()) == []
 
 
 def test_the_fallback_path_has_no_attachments():

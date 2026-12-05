@@ -276,21 +276,57 @@ def test_two_branches_twice_is_delivered_with_a_diagnostic():
     assert "BRANCHES_BELOW_MIN" in _codes(result)
 
 
-def test_two_branches_without_material_still_fails():
-    """纯主题 2 条仍然判死：没有材料时"2 条"就是模型没话说，门槛照守。
+def test_two_branches_without_material_is_delivered_too():
+    """纯主题 2 条**也交树**（2026-12-05 改，旧期望钉的是被删掉的那一支）。
 
-    与上一条成对：**降级交付只发生在有材料的情形**。这个边界一旦松，(材料, 2 条)
-    与 (无材料, 2 条) 会共用一条出口，而它们的原因完全不同——前者是"材料只讲了
-    两件事"，后者是"模型什么都没想出来"。
+    旧期望是 `not result.ok` + `code == "too_few_branches"`，随那一支一起删掉了。
+    用户的失败（线上 `run-mxaidugr-9n8y7lcm`）不是"树太窄"，而是这条失败在 agent 层
+    被当成**工具失败**，按重试预算又跑一轮，最终落 `too_many_failures` —— 用户看到的
+    是"它写结构写了两次，然后就报错失败了"。所以现在一律降级：交树 +
+    `BRANCHES_BELOW_MIN` warn，真正的失败留给模型不可用/超时。
+
+    无材料仍然**只问一次**（没有材料证据可以换），这条没变。
     """
     seen: list[tuple[str, str]] = []
 
     async def chat(system, user, *, max_tokens=None, on_delta=None):
         seen.append((system, user))
-        return {"branches": ["甲", "乙"]}
+        if system.startswith(PLAN_PROMPT):
+            return {"branches": list(SECTIONS[:2])}
+        if system.startswith(DETAIL_ONLY_PROMPT):
+            return {}
+        return _tree(list(SECTIONS[:2]))
+
+    result, ctx = _run(_ctx(), chat)
+
+    assert result.ok, result.content
+    assert _branches(ctx) == list(SECTIONS[:2])
+    assert "BRANCHES_BELOW_MIN" in _codes(result)
+    assert len(_plan_calls(seen)) == 1, "无材料不重问：没有材料证据可以换"
+    # 失败码一个都不该出现——尤其不能是 `too_few_branches`（它在 agent 层算工具失败，
+    # 会再触发一轮，最后变 `too_many_failures`）
+    assert "code" not in result.data
+
+
+def test_zero_branches_is_still_a_failure():
+    """**光杆根节点仍然失败**：放开的只是"少"，不是"没有"。
+
+    `_generate` 出口那条 `if branches_degraded and not content.root.children` 是
+    "少"与"没有"的分界：一个只有根节点、没有任何分支的图没有任何可读内容，交给用户
+    不如给一句明确的失败。这条与上一条成对，钉住这个边界没被一起放开。
+    """
+    seen: list[tuple[str, str]] = []
+
+    async def chat(system, user, *, max_tokens=None, on_delta=None):
+        seen.append((system, user))
+        if system.startswith(PLAN_PROMPT):
+            return {"branches": []}
+        if system.startswith(DETAIL_ONLY_PROMPT):
+            return {}
+        return _tree([])
 
     result, _ = _run(_ctx(), chat)
 
     assert not result.ok
     assert result.data["code"] == "too_few_branches"
-    assert len(_plan_calls(seen)) == 1, "无材料不重问：没有材料证据可以换"
+    assert result.data["branches"] == 0
