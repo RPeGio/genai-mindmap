@@ -373,12 +373,29 @@ describe('材料标题能不能当主题', () => {
 
   it.each([
     '未命名.txt', '扫描件.pdf', 'IMG_001.png', 'screenshot_20241117.png',
+    // PDF 里抠出来的插图是文档的一角，不能代表整份材料（后端 `pdf_images._label` 的命名）
+    '1706.03762v1·第4页图1', '方案·第12页图3',
     '新建文本文档.txt', '12345.txt', '(2).pdf', 'a.pdf', '录音.wav', 'untitled.md',
   ])('%s 当不了主题，并给出一句原因', (filename) => {
     const result = materialTitle([{ ...parsed('s1'), filename }]);
     expect(result.topic).toBe('');
     // 原因必须说得出来：灰着不解释，用户只会以为功能坏了
     expect(result.reason.length).toBeGreaterThan(4);
+  });
+
+  it('派生插图排在母文档前面时，主题不会取那张图', () => {
+    // 线上实测：一篇论文 → 三份材料（全文 / 第4页图1 / 第1页图1），而 `materialTitle`
+    // 取"第一份可用的 filename"取到了图那一份，goal 于是成了「用材料标题
+    // 「1706.03762v1·第4页图1」当主题」——生成结果只围绕那张插图，用户的原话是
+    // "怎么没有结合文档生成"。现在插图一律不当主题；论文那种编号型文件名本身也当
+    // 不了主题（只剩一个字母），所以这里给不出 topic，但**原因要说得对**：说的是
+    // "那张插图"，不是"文件名太长"。
+    const result = materialTitle([
+      { ...parsed('s1'), filename: '1706.03762v1·第4页图1' },
+      { ...parsed('s2'), filename: '1706.03762v1.pdf' },
+    ]);
+    expect(result.topic).toBe('');
+    expect(result.reason).toContain('插图');
   });
 
   it('原因里带上那个标题，用户才知道说的是哪一份', () => {

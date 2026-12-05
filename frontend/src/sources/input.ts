@@ -164,6 +164,20 @@ const GENERIC_TITLE_WORDS = new Set([
 /** 设备/文件编号式名字：`IMG_001`、`DSC1234`、`微信截图_20241117`。 */
 const DEVICE_NAME = /^(img|dsc|dscn|dscf|pxl|mvimg|screenshot|scan|wx|mmexport|screenshot)[-_ ]?\d+$/;
 
+/**
+ * **派生材料**的标题：`<母文档>·第4页图1`。
+ *
+ * 这是后端 `app/ingestion/pdf_images.py::_label` 给"从 PDF 里抠出来的内嵌图"起的名字，
+ * 它是**文档的一部分**，不是文档本身。拿它当主题的后果实测过：用户传一篇论文（正文
+ * 35814 字），`source_ids` 里三份材料是「全文 / 第4页图1 / 第1页图1」，而 `materialTitle`
+ * 取"第一份可用的 filename"取到了图那一份 —— goal 于是变成
+ * 「用材料标题「1706.03762v1·第4页图1」当主题，把材料整理成导图」，
+ * 生成结果只围绕那一张插图，用户的原话是"怎么没有结合文档生成"。
+ *
+ * 所以派生切片一律不当主题：宁可退到母文档的文件名，也不能把"文档的一角"当"整个文档"。
+ */
+const DERIVED_MATERIAL_TITLE = /·第\d+页图\d+$/;
+
 /** 主题至少两个字、至多三十个字：一个字的标题当不了中心主题，超长的多半是文件名。 */
 export const TOPIC_MIN_CHARS = 2;
 export const TOPIC_MAX_CHARS = 30;
@@ -194,6 +208,18 @@ function normalizeTitle(stem: string): string {
     .trim();
 }
 
+/**
+ * 这份材料的名字是不是"用户根本没起名"（`未命名.txt`、`新建文本文档.txt`、`tmp.md`）。
+ *
+ * 与"名字不适合当主题"（`1706.03762v1.pdf` 这种编号、`xx·第4页图1` 这种派生切片）
+ * 要分开：前者说明用户没打算命名，让他补一句主题是应该的；后者材料是完整的、
+ * 只是名字不像主题，那种情况让模型读完材料自己提炼更省事（见 `ChatDock.submitGoal`）。
+ */
+export function isGenericTitle(filename: string): boolean {
+  const title = normalizeTitle(fileTitle(filename)).toLowerCase();
+  return GENERIC_TITLE_WORDS.has(title);
+}
+
 /** 这个标题为什么当不了主题；空串 = 能用。 */
 function titleProblem(title: string): string {
   const chars = Array.from(title).length;
@@ -203,6 +229,8 @@ function titleProblem(title: string): string {
   const key = title.toLowerCase();
   if (GENERIC_TITLE_WORDS.has(key)) return `材料标题「${title}」是通用词`;
   if (DEVICE_NAME.test(key.replace(/\s+/g, ''))) return `材料标题「${title}」像个文件编号`;
+  // 派生切片（PDF 里抠出来的第 N 页第 M 张图）是文档的一角，不能代表整份材料。
+  if (DERIVED_MATERIAL_TITLE.test(title)) return `材料标题「${title}」是文档里的一张插图，不是主题`;
   // 去掉数字/空白/标点之后还剩什么：`20241117`、`第 1 章` 剩下的都不够两个字。
   const letters = Array.from(title.replace(/[\d\s\p{P}\p{S}]/gu, ''));
   if (letters.length < TOPIC_MIN_CHARS) return `材料标题「${title}」里只有数字或符号`;

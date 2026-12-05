@@ -7,7 +7,7 @@ import ComposerBox from './composer/ComposerBox.vue';
 import type { DockMetrics } from './dock-clearance';
 import MaterialPanel from './MaterialPanel.vue';
 import VoicePress from './VoicePress.vue';
-import { FILE_ACCEPT, mergedCharCount, SHORT_MATERIAL_CHARS, materialTitle, SOURCE_LABELS, sourceWarning } from '../sources/input';
+import { FILE_ACCEPT, isGenericTitle, mergedCharCount, SHORT_MATERIAL_CHARS, materialTitle, SOURCE_LABELS, sourceWarning } from '../sources/input';
 import { INITIAL_STATUS, useMindMapStore } from '../stores/mindmap';
 import { useChatStore } from '../stores/chat';
 import { useGenerationOptions, DIAGRAM_TYPE_OPTIONS, THINKING_MODEL_OPTIONS } from '../stores/options';
@@ -157,7 +157,20 @@ const submitGoal = computed(() => {
   if (typed.value) return typed.value;
   if (intentState.value !== 'create') return '';
   const topic = materialTopicChoice.value.topic;
-  return topic ? `用材料标题「${topic}」当主题，把材料整理成导图` : '';
+  if (topic) return `用材料标题「${topic}」当主题，把材料整理成导图`;
+  // 标题当不了主题（`未命名.pdf`、`IMG_001.png`、或者 PDF 里抠出来的插图 `xx·第4页图1`）
+  // 时**不再让按钮变灰**：材料是完整的，缺的只是一个像样的名字，那就让模型读完材料
+  // 自己提炼。线上实测的反例是它退到了"第4页图1"，于是整张图只围绕那一张插图长，
+  // 用户的原话是"怎么没有结合文档生成"——那比没有主题更糟。
+  //
+  // **只对"用户起了名、但那名字不像主题"的材料兜底**（`1706.03762v1.pdf` 这种编号、
+  // 或者 PDF 里抠出来的 `xx·第4页图1`）。名字是"未命名/新建文本文档/tmp"这类通用词时
+  // 仍走原来那条路：按钮灰着，提示用户写一句主题——那说明他根本没打算命名。
+  const hasTitledMaterial = sources.readySources.some(item => {
+    const name = (item.filename ?? '').trim();
+    return name.length > 0 && !isGenericTitle(name);
+  });
+  return hasTitledMaterial ? '把这份材料整理成导图，主题从材料内容里提炼' : '';
 });
 
 const canSubmit = computed(() => {
