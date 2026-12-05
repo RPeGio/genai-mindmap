@@ -18,6 +18,21 @@
 
 它不是一个画好的图片：节点能改字、能拖动换位置；想知道某个节点凭什么这么说，点它右上角的引用角标，抽屉里写着「第 423–432 字 · 共 1,029 字」，材料原文里那一段当场高亮。
 
+### 六个能力
+
+前五个和汇报 PPT 第 2 页逐条对应；第六个（翻译）在 PPT 里并进「多人协作」那一页，代码上它是独立的一条链，所以单独列一行。
+
+| 能力 | 是什么 | 依据 |
+|---|---|---|
+| **三段式生成** | 先定骨架、再按支找依据、最后分开写结构与说明 —— 31 秒出一棵 33–111 个节点的树 | `app/agent/tools.py` 的 `_plan_ask` / `_slice_structure` / `_detail_ask` |
+| **多模态输入** | 文字、文档、图片、录音四路都能进，合并成一份材料一次生成 | `app/ingestion/`（pymupdf / Docling / ASR） |
+| **多种导图** | 思维导图、流程图、鱼骨图三种形状，各有自己的几何与排法 | `frontend/src/canvas/layout/`（自研 tidy / dagre / 60° 手写） |
+| **个性化** | 五种拆解方式可选；你选过的图型与拆法它记着，下次不用再选 | `app/prefs/`（`user_prefs` + 8 参数画像） |
+| **多人协作** | 按成员授权，两处改动自动合并，一个人保存后其他人不用刷新 | `app/mindmaps/`（成员三档 · 三方合并 · SSE 版本广播） |
+| **节点级翻译** | 画布工具带里一个「翻译」浮层，点一次就逐批出译文、逐条落到节点上；源文案改过旧译文自动标过期，可单条重译 | `app/mindmaps/translate/`、`components/MapTranslate.vue` |
+
+六个合起来：**材料进得来、结构出得快、形状随你要、习惯记得住、别人也能一起改、改完还能换个语言看。**
+
 ### 三条和别的思维导图工具不一样的地方
 
 1. **每个节点带原文引用，点得回去。** 引用不是装饰，是可核验的数据（`source_refs`：来源 + 引文 + 页码或字符区间）。实测**节点引用覆盖率 69.6%–86%**（薄批 78–80%、厚批 86%、同一薄批三次真生成 81.1/77.5/69.6%）；本机库里 731 条引用中带坐标的 729 条**逐字等于原文**（100%）。
@@ -26,7 +41,7 @@
 
 ### 现在能用吗
 
-能用，但它会让你等。三个数字：**可交付率 100%**（20/20 棵都拿到了能存、能导出的树）、**结构合规 85%**（17/20，自动 A–F 判据）、**响应时间只有首帧达标**——首帧 0.09 秒、中心主题 5.4 秒、**完整树 31–41 秒**（极端组合到 139.5 秒）。多人实时协作和翻译还没做。逐项"做了哪部分 / 没做哪部分 / 依据在哪个文件"见下面的「功能状态表」与 [docs/FEATURES_AND_OWNERS.md](docs/FEATURES_AND_OWNERS.md)。
+能用，但它会让你等。三个数字：**可交付率 100%**（20/20 棵都拿到了能存、能导出的树）、**结构合规 85%**（17/20，自动 A–F 判据）、**响应时间只有首帧达标**——首帧 0.09 秒、中心主题 5.4 秒、**完整树 31–41 秒**（极端组合到 139.5 秒）。多人协作与多语言翻译都已落地（协作 20/20 并发落库；翻译是节点级双语 + 术语表 + 过期可单条重译）。逐项"做了哪部分 / 没做哪部分 / 依据在哪个文件"见下面的「功能状态表」与 [docs/FEATURES_AND_OWNERS.md](docs/FEATURES_AND_OWNERS.md)。
 
 ### 技术上怎么回事
 
@@ -140,6 +155,81 @@ Invoke-WebRequest -Uri 'http://localhost:5173/api/health' -UseBasicParsing | Sel
 | 第三档骨架（材料抽不出章节标题时用图谱定分支） | 跳过那一段，诊断里出现 `GRAPH_OUTLINE_UNAVAILABLE`，**不判失败** |
 
 真要开：`MINDMAP_NEO4J_URI` / `MINDMAP_NEO4J_USER` / `MINDMAP_NEO4J_PASSWORD` / `MINDMAP_NEO4J_DATABASE`（默认 `bolt://127.0.0.1:7687` / `neo4j` / — / `neo4j`），本机怎么起见 [NEO4J-LOCAL.md](docs/NEO4J-LOCAL.md)。
+
+---
+
+## 怎么部署到线上
+
+线上形态：**一台 2C2G 的 ECS，systemd 跑后端，nginx 发前端并反代 `/api/`**（同源，所以没有 CORS）。发布不手传文件——**打 tag 就是发布**。
+
+### 一次发布长什么样
+
+```
+本机：git push origin v1.1.0
+   │
+   ▼  .github/workflows/deploy.yml   触发：push tag `v*`，或手动指定一个旧 tag 回滚
+build   job（GitHub 托管机 ubuntu-26.04）
+        npm ci && npm run build → tar 出 dist → git archive 出源码包
+        两个包上传成 artifact，保留 7 天
+   │
+   ▼
+deploy  job（ECS 上自托管的 runner，标签 self-hosted / linux / x64 / genai-ecs）
+        下载 artifact → sudo -n /usr/local/sbin/genai-cd-apply \
+            --domain <域名> --version <tag> --source …/source.tar.gz --dist …/frontend-dist.tar.gz
+   │
+   ▼
+自检    curl https://<域名>/api/health 的 version 必须等于这个 tag，不等就让 job 红
+```
+
+三件不显然的事：
+
+- **构建不在服务器上做**：2C2G 跑 `npm ci && npm run build` 容易 OOM，所以构建放在 GitHub 托管机，runner 只下载产物、调一个 root 拥有的脚本。
+- **入方向一个端口都不用开**：runner 自己出站连 GitHub 领任务（443）。所以安全组只留 80/443，部署这条路完全不需要 SSH——旧方案"Actions 直接 scp 到 ECS"要求 22 对 `0.0.0.0/0` 放开，这是换掉它的全部理由。
+- **自检比的是 `/api/health` 的 `version`**，不是"job 绿了"。在这里，"绿着但没生效"会变成红。
+
+### 装机（只做一次）
+
+```bash
+sudo bash deploy/install.sh --domain <域名> --version v1.1.0
+#   装 nginx + PostgreSQL 16 + 独立 CPython 3.12（uv 管理，避开系统 python3.6）
+#   + systemd 单元 + 每日备份 cron；没有 swap 就加 2G
+sudo bash deploy/install-runner.sh --token <注册 token>     # token 一小时有效，装完即弃
+```
+
+`install.sh` 幂等，可重复跑；**只有一处故意不覆盖**：`/etc/genai-mindmap/env`（密钥，0640）。密钥不进仓库、不进任何提交，写完 `systemctl restart genai-mindmap`。服务器连不上 GitHub 时先在本机 `git archive` 打包再 `scp`，在包内跑同一个脚本。
+
+### 运行的形态（这几条不是写得保守，是机制的前提）
+
+| 形态 | 为什么必须是这样 |
+|---|---|
+| uvicorn 只绑 `127.0.0.1:8000`，公网只开 80/443 | 免费额度按 IP 计数、登录限速按 IP 建桶，两者都只信 nginx 那一跳写进来的 `X-Real-IP`。**把 8000 直接放出去等于关掉这两道限制** |
+| `--workers 1` | 协作推送是**进程内**的 SSE 广播，多 worker 之间不共享连接表 |
+| nginx 的 `location /api/` 里 `proxy_buffering off` | 攒着不关，界面会转圈到生成结束才一次性出图 |
+| 前端 dist 由 CD 换、旧的留成 `dist.prev`，换完 `restorecon -R` | SELinux 上下文不对时 nginx 只报 403，不告诉你原因 |
+| 版本只有一个来源：`MINDMAP_VERSION` | `/opt/genai-mindmap` **不是 git 工作区**，是 `install.sh` 解包过去的一份文件快照。早先那条「不给 `--version` 就读 `/opt/genai-mindmap/DEPLOYED_VERSION`」的回退已删：它只在 `git clone` 部署里成立，CD 用 `git archive` 打的包没有 `.git`，于是那个文件从 CD 上线那天起再没被刷新过，线上一直显示一个"看起来具体"的错版本——比 `unknown` 更误导 |
+
+2C2G 的实话：空闲常驻 150–250 MB；`docling` 第一次解析 docx/pptx/xlsx 会冲到 600 MB–1 GB 再回落；PostgreSQL 另算 45 MB（空闲）/ 67 MB（池预热）/ 168 MB（8 线程写压测）。**同时演示控制在 2–3 人。**
+
+### 回滚
+
+```bash
+# ① 用 CD 回滚到某个旧 tag：前后端一起退，不会出现"后端退了、前端还是新的"
+gh workflow run deploy.yml -f version=v1.0.4
+
+# ② 或者换服务器上的代码快照（每次 install.sh 覆盖前存一份，保留最近 5 份）
+ls -1t /var/lib/genai-mindmap/releases/
+sudo tar -xzf /var/lib/genai-mindmap/releases/<时间>.tar.gz -C /opt/genai-mindmap
+sudo chown -R genai:genai /opt/genai-mindmap && sudo systemctl restart genai-mindmap
+```
+
+⚠️ 契约回滚有数据风险：库里一旦有 `schema_version: 2` 的记录，退回 v1 的读入路径会被 `extra="forbid"` 拒掉。回滚前先 `pg_dump -Fc` 备一份。
+
+### 部署上最容易踩的两个坑
+
+- **deploy job 一直 `Waiting for a runner`**：runner 没在线，或者它注册在**另一个仓库**下——自托管 runner 只接注册它的那个仓库的活。查：`cd ~ghrunner/actions-runner && sudo -u ghrunner ./svc.sh status`。
+- **改了 env 忘了重启**：页面还是旧行为。`journalctl -u genai-mindmap -n 50` 先看一眼，再排查别的（`502` 基本都是后端没起来）。
+
+排障对照表、备份恢复、外部检索专用代理、AuraDB 图谱、出网受限的镜像源，都在 [docs/DEPLOY.md](docs/DEPLOY.md) 第 9–13 节；CD 那套取舍的原始权衡在第 12 节。
 
 ---
 
@@ -286,9 +376,9 @@ frontend/src/
 
 | 档 | 是什么 |
 |---|---|
-| **能用** | 文本/文档/图片/录音多来源 → 生成（demo 或真实模型，`mindmap_generate` 四步）｜三种图型（树 / 流程 / 鱼骨，各自独立几何）｜画布编辑（改字、Tab/Enter/Delete 建树、拖动改父子、撤销重做 50 步）｜保存与版本冲突（409 三选）｜导入 6 种 / 导出 4 种｜节点级来源引用（三层校验，界面可点回原文）｜结构诊断 + 引用核验 + NLI｜外部五源检索｜账号与会话（游客 cookie + 注册/登录，导图存自己名下）｜改动账本｜用户偏好与风格画像｜记忆模块 |
-| **部分** | 知识图谱（抽取/消解/两跳检索都写了，**实测零收益所以默认关**）｜主题预设与字体主色的**界面渲染**（契约有字段，界面不渲染）｜`relations` / `style` / `pos`（只落库、界面不读）｜容器化（写了没真机验证）｜评测（85% / 90% / 5 秒三条指标**没有实测数据**） |
-| **没做** | 多人实时协作（F17）、协作场景的 AI 汇总（F18）、多语言翻译（F19）、模型微调（F21）、浏览器内 PlantUML 渲染（语法上不可能，见 [PLAN-REWORDING.md](docs/PLAN-REWORDING.md) 第五节）、Kubernetes |
+| **能用** | 文本/文档/图片/录音多来源 → 生成（demo 或真实模型，`mindmap_generate` 四步）｜三种图型（树 / 流程 / 鱼骨，各自独立几何）｜画布编辑（改字、Tab/Enter/Delete 建树、拖动改父子、撤销重做 50 步）｜保存与版本冲突（409 三选）｜导入 6 种 / 导出 4 种｜节点级来源引用（三层校验，界面可点回原文）｜结构诊断 + 引用核验 + NLI｜外部五源检索｜账号与会话（游客 cookie + 注册/登录，导图存自己名下）｜改动账本｜用户偏好与风格画像｜记忆模块｜**多人协作（F17：成员三档授权 + 三方自动合并 + SSE 推送，保存后别人不用刷新）**｜**节点级翻译（F19：双语表 + 术语表 + 过期可单条重译）** |
+| **部分** | 知识图谱（抽取/消解/两跳检索都写了，**实测零收益所以默认关**）｜**模型微调（F21：改动账本 + 样本管道 + 开工判据都在，训练没做**——可训练样本 5 条，门槛 300 条）｜主题预设与字体主色的**界面渲染**（契约有字段，界面不渲染）｜`relations` / `style` / `pos`（只落库、界面不读）｜容器化（写了没真机验证）｜评测（85% / 90% / 5 秒三条指标**没有实测数据**） |
+| **没做** | 协作场景的 AI 汇总与冲突建议（F18：要的是一条协作事件流，现在只有单次保存回执）｜字符级实时协同与协同光标（同一字段两边都改只保留后写者，另一处进回执——这是 LWW，不是 CRDT）｜浏览器内 PlantUML 渲染（语法上不可能，见 [PLAN-REWORDING.md](docs/PLAN-REWORDING.md) 第五节）｜Kubernetes |
 
 <!-- claims-ok: knowledge_search_implemented 这句在纠正旧说法，引用的是被否定的原话 -->
 **唯一的桩**是 `POST /api/agent/tasks`（返回固定四阶段、不产生导图，`implemented: false`）。知识检索 `/api/knowledge/search` **不是桩**——早先的文档说"返回空 + implemented:false"，那句已经过时。全站没有返回 501 的路由。
@@ -334,7 +424,7 @@ frontend/src/
 | 组 | 先读这些 | 讲什么 |
 |---|---|---|
 | **入门 / 现状** | `PROJECT-STATUS.md`、`FLOW.md`、`ARCHITECTURE.md`、`ARCHITECTURE_ADDENDUM.md`、`API.md`、`CONTRACT_V2.md` | 现状总览、端到端流程 ← 第一份该读的、模块边界与选型、接口逐条实现到哪、契约 v2 |
-| **计划 / 分工 / 交接** | `PLAN.md`、`FEATURES_AND_OWNERS.md`、`HANDOFF.md`、`TODO.md`、`W1_DAY1.md` | 里程碑与验收门（含决策记录 Q1–Q36）、26 项功能追踪与 A/B 分工、需双方确认的跨人决策、文件占用 |
+| **计划 / 分工 / 交接** | `PLAN.md`、`FEATURES_AND_OWNERS.md`、`HANDOFF.md`、`TODO.md`、`W1_DAY1.md` | 里程碑与验收门（含决策记录 Q1–Q36）、逐项功能追踪（F 编号，新增往后加号，所以不写总数）与 A/B 分工、需双方确认的跨人决策、文件占用 |
 | **生成链路**（最常改） | `ONE-CALL.md`、`ONE-PATH.md`、`GENERATION-PIPELINE-NOTES.md`、`AGENT_STREAM_PROTOCOL.md`、`AGENT_PLAN.md`、`GRAPH-OUTLINE.md`、`SECTION-SLICE.md`、`MIXED-SKELETON.md`、`BRANCH-CAP.md`、`BRANCH-DIGEST.md`、`INPUT-EXTRACT.md`、`OFF-TOPIC-AND-FEW-BRANCHES.md`、`GENERATE-REPAIR-SELFCHECK.md` | 四步生成为什么这么切（含实测与红线判定）、删/恢复整树生成的那两轮、SSE 帧、骨架三档、按章切、两级骨架、分支数与概括角标、收尾自检 |
 | **检索 / 知识 / 图谱** | `RAG-DECISIONS.md`、`RETRIEVAL-EVAL.md`、`RETRIEVAL-KEEP.md`、`SOURCE-REFERENCES.md`、`DETAIL-RETRIEVAL.md`、`EXTERNAL-SELECTION.md`、`EXTERNAL-RELEVANCE.md`、`LIBRARY-MEASUREMENTS.md`、`ENTITY-RESOLVE.md`、`GRAPH-TWO-PASS.md`、`NEO4J-LOCAL.md` | 混合检索与 RRF、评估基线、按分数取数、三层引用校验、外部五源与相关性门、库与实体别名、图谱两段式 |
 | **画布 / 交互 / 导出** | `NODE-EDIT.md`、`NODE-DRAG.md`、`DRAG-ROUND3.md`、`VIEW-COLLAPSE.md`、`LAYOUT-CLARITY.md`、`FISHBONE-CATEGORIES.md`、`IMPORT.md`、`EDIT-LOG.md`、`NODE-ORIGIN.md` | 三个编辑动作的判据、拖动语义、收起与可读性、鱼骨类别、导入退化、改动账本字段 |
