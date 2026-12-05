@@ -1,12 +1,15 @@
-"""借用公共配置的人：模型与档位钉死到部署方；付费路径逐字节不变。
+"""借用公共配置的人：模型钉死到部署方，档位跟用户自己走；付费路径逐字节不变。
 
 2026-12-03 起"免费模型发现/替换"整条路废除（`docs/FREE-MODELS.md` 顶部的废弃
 说明）。废除之后只留两个口径，各钉一批用例：
 
-1. **借用者钉死**：`api_key_source == "public"` 的人，model / deep_model /
-   effort 全部取部署方那份（实例行 → 环境变量），自己那行存的一律忽略——
-   公共 key 只认识部署方配的模型名，照用户自己填的模型名发出去就是一次 404
-   `Model not found`，而 404 不在候选回退集合里，整单失败（线上实测过）。
+1. **借用者的模型钉死**：`api_key_source == "public"` 的人，model / deep_model
+   取部署方那份（实例行 → 环境变量），自己那行存的一律忽略——公共 key 只认识
+   部署方配的模型名，照用户自己填的模型名发出去就是一次 404 `Model not found`，
+   而 404 不在候选回退集合里，整单失败（线上实测过）。
+
+   **档位是例外**：它是"这次想不想让它多想"的用户偏好，与谁付钱无关，所以跟
+   用户自己存的值走。早先把它也钉死，后果是「深度思考」按钮在免费档下恒亮。
 2. **付费路径逐字节不变**：自己有 key 的人（`api_key_source == "saved"`）
    的请求体与废除免费档之前完全一致——没挑档位就不发 `reasoning_effort` 键、
    `max_tokens` 原样发出（免费档那道 4000–16000 的夹取随免费档一起删了），
@@ -16,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
@@ -71,7 +75,8 @@ def guest(monkeypatch):
 def _capture_chat(monkeypatch) -> list[dict]:
     sent: list[dict] = []
 
-    async def fake_once(base: str, request_body: dict, headers: dict) -> dict:
+    async def fake_once(base: str, request_body: dict, headers: dict,
+                        attempts: Any) -> dict:
         sent.append(request_body)
         return {"title": "t", "root": {"id": "r", "label": "t", "children": []}}
 
@@ -83,11 +88,13 @@ def _capture_chat(monkeypatch) -> list[dict]:
 
 
 def test_a_borrower_gets_the_deployers_model_and_effort(llm_env, public_key, guest):
-    """模型与档位跟公共配置走：自己那行存的三个值一律忽略。
+    """模型跟公共配置走；**档位跟用户自己走**。
 
     这个人填了模型名、深度模型名与档位，但没填密钥——他借的是公共 key，
-    而 key 只认识部署方配的模型名。部署方这里只配了环境变量（实例行为空），
-    所以模型与深度模型落到 env 那一档、来源报 `env`。
+    而 key 只认识部署方配的模型名，所以模型与深度模型按部署方那行/env 来。
+
+    档位不同：它是"这次想不想让它多想"的用户偏好，与谁付钱无关。早先这里把它
+    也钉给部署方，后果是面板/对话框那颗「深度思考」在免费档下变成死开关。
     """
     store.save(model="my-own-model", deep_model="my-own-deep",
                reasoning_effort="high")
@@ -98,8 +105,8 @@ def test_a_borrower_gets_the_deployers_model_and_effort(llm_env, public_key, gue
     assert resolved.model_source == store.SOURCE_ENV
     assert resolved.deep_model == ""
     assert resolved.deep_model_source == store.SOURCE_UNSET
-    # 用户给自己（从未生效的）模型挑的档位不能发出去；部署方没挑过就是 None。
-    assert resolved.reasoning_effort is None
+    # 档位是用户自己的表态，原样带出去（方言翻译在请求边界做，不在这里）。
+    assert resolved.reasoning_effort == "high"
 
 
 def test_a_borrower_gets_the_instance_row_values_when_it_has_one(
@@ -195,7 +202,8 @@ def test_an_unavailable_model_on_a_paid_plan_reports_the_upstream_reason(monkeyp
     """只有一个模型名、没有第二个候选：直接报上游原因，不追加配置提示。"""
     store.save(base_url=BASE, api_key=KEY, model=MODEL)
 
-    async def always_429(base: str, request_body: dict, headers: dict) -> dict:
+    async def always_429(base: str, request_body: dict, headers: dict,
+                         attempts: Any) -> dict:
         raise _ModelUnavailable("模型服务返回 HTTP 429")
 
     monkeypatch.setattr(generation_service, "_chat_once", always_429)
@@ -309,8 +317,9 @@ def test_the_preference_ignores_the_users_own_saved_config(llm_env, public_key, 
     assert resolved.base_url == BASE
     assert resolved.model == MODEL
     assert resolved.model_source == store.SOURCE_ENV
-    # 自己挑的档位不生效：档位发给生效的那个模型（部署方的）。
-    assert resolved.reasoning_effort is None
+    # 档位跟用户自己走（与"没密钥的人"同一条规则）：它是用户的偏好，不是
+    # 部署方的配置。这里钉住这一点，免得有人"顺手"把它也钉回去。
+    assert resolved.reasoning_effort == "high"
 
 
 def test_own_key_only_restores_the_users_config_for_this_request(
@@ -377,12 +386,14 @@ def deepseek_env(monkeypatch):
 def test_the_free_tier_follows_the_users_thinking_switch(deepseek_env, public_key, guest):
     """公共档是 DeepSeek 时，思考强度**跟随用户自己那个开关**，不再钉死。
 
-    这是交接单 ④ 的产品口径：`off` = 不要思考 = DeepSeek 的 `none`；其余按面板
-    档位翻译。钉死部署方那一档会让对话框上那颗「深度思考」变成死开关。
+    这是交接单 ④ 的产品口径：面板存什么就原样带出去，**不在 `resolve()` 里
+    翻译**。`off` 落到 DeepSeek 上会先被 400 拒一次、再由请求边界换成 `none`
+    （见 `test_effort_fallback.py`）；把翻译放回这里，面板就会回读到用户没
+    选过的词，而「深度思考」按钮只认 `off` —— 那是本次修的 P0。
     """
     store.save(reasoning_effort="off")
     assert store.resolve().api_key_source == store.SOURCE_PUBLIC
-    assert store.resolve().reasoning_effort == "none"
+    assert store.resolve().reasoning_effort == "off"
 
     store.save(reasoning_effort="low")
     assert store.resolve().reasoning_effort == "low"
@@ -394,24 +405,17 @@ def test_the_free_tier_defaults_to_low_when_the_user_never_chose(deepseek_env, p
     assert resolved.reasoning_effort == "low"
 
 
-@pytest.mark.parametrize("stored, sent", [
-    ("minimal", "low"),
-    ("medium", "high"),
-    ("xhigh", "high"),
-    ("max", "max"),
-    ("none", "none"),
-])
-def test_the_free_tier_translates_the_panel_words_to_deepseek(
-        deepseek_env, public_key, guest, stored, sent):
-    """面板五档（可自定义）落进 DeepSeek 的 none/low/high/max 四档。
+@pytest.mark.parametrize("stored", ["off", "minimal", "medium", "xhigh", "max", "none"])
+def test_the_free_tier_returns_the_panel_word_verbatim(
+        deepseek_env, public_key, guest, stored):
+    """面板存什么就回什么——方言映射是请求边界的事，不是这里的事。
 
-    实测见 `scripts/probe_deepseek_free.py`：`off`/`minimal`/`medium`/`xhigh`
-    原样发过去就是一次 400，而 400 在界面上只能读成"模型服务出错"。
+    早先这里有一张 `_DEEPSEEK_EFFORT_ALIASES`，把 `off` 翻成 `none`。它的代价
+    是面板回读 `none`、前端只认 `off`，于是免费档下那颗按钮恒亮（P0）。
     """
-    # 这些字面值不在默认五档里，得先把它进"用户自己那份档位表"才能存进去。
     store.save(reasoning_effort=stored,
                effort_options=["off", "minimal", "low", "medium", "high", "xhigh", "max", "none"])
-    assert store.resolve().reasoning_effort == sent
+    assert store.resolve().reasoning_effort == stored
 
 
 def test_the_free_tiers_deep_thinking_never_changes_the_model(

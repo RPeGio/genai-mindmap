@@ -435,10 +435,14 @@ async def stream_run(body: AgentRunRequest, request: Request) -> StreamingRespon
     # 环境变量，与面板无关。
     #
     # 2026-12-04 起这里有第二条出路：勾了"先用免费额度"、但今天的次数已经用完了
-    # 的人，如果**存着自己的密钥**，就静默回落到自己的密钥跑完这一次，并在 done
-    # 帧上说明（`DoneEvent.notice`）。直接 429 会把一个"有备选"的人挡在门外，
-    # 而他的备选就在库里。回落的判据放在这里而不是 `resolve()` 里：只有这里同时
-    # 拿得到 IP、额度桶与"这一轮是不是要用公共密钥"三个事实。
+    # 的人，如果**关掉免费档之后还能把模型配起来**（有密钥、且这把密钥还绑当前
+    # 地址），就回落到他启用免费档之前的那套配置跑完这一次，并在 done 帧上说明
+    # （`DoneEvent.notice`）。直接 429 会把一个"有备选"的人挡在门外，而他的备选
+    # 就在库里。回落的判据放在这里而不是 `resolve()` 里：只有这里同时拿得到 IP、
+    # 额度桶与"这一轮是不是要用公共密钥"三个事实。
+    #
+    # **不能静默**：回落一定带 notice。用户的开关写的是"先用免费额度"，我们替他
+    # 换了花钱的那套配置，这件事必须让他看见，否则下个月账单是意外。
     charged = False
     fallback_notice: str | None = None
     ip = identity_module.client_ip(request.scope)
@@ -456,9 +460,13 @@ async def stream_run(body: AgentRunRequest, request: Request) -> StreamingRespon
             # 429 而不是流里的 error 帧：这时候一个字节都还没发，客户端能按状态码
             # 分辨"今天用完了"与"生成失败了"，不必从一条流里去猜。`Retry-After`
             # 指向本地零点——界面上写的就是"明天恢复"。
+            #
+            # 文案分两档，判据是"有没有存着自己的密钥"：存了却接不上（绑定地址
+            # 变了、密钥失效）的人，最需要的一句是"去面板确认一下就能继续"，而不是
+            # 一句"明天再来"——他本来就有那条路，只是我们刚才没走通。
             raise AppError(
                 code="free_quota_exhausted",
-                message="今天的免费生成次数用完了。明天会恢复。",
+                message=settings_store.free_quota_exhausted_message(),
                 status=429,
                 headers={"Retry-After": str(quota.seconds_until_tomorrow())},
             )

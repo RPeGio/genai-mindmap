@@ -1396,6 +1396,8 @@ export interface ModelSettings {
   free_tier_available: boolean;
   /** 今天还剩几次免费生成；`null` = 这次没有免费档（不是"0 次"）。 */
   free_quota_remaining?: number | null;
+  /** 每人每天几次。跟着部署方的 `MINDMAP_FREE_QUOTA_LIMIT`，**别在界面里写死**。 */
+  free_quota_limit?: number | null;
 }
 
 /**

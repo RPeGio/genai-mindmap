@@ -648,6 +648,50 @@ def test_an_exhausted_bucket_falls_back_to_the_users_own_key(monkeypatch):
     assert quota.remaining("10.0.0.1") == 0
 
 
+def test_a_key_bound_to_another_address_is_not_a_fallback(monkeypatch):
+    """存了密钥、但绑定地址已经变了：回退过去只会得到"模型未配置"。
+
+    这时该给的是 429 + 一句"去面板确认"，而不是把用户推进一个必然失败的
+    配置里——那正是这次修的 P1：早期版本只判 `row.api_key` 非空，就把人送进
+    一个 `resolve()` 已经判定不可用的配置。
+    """
+    _enable(monkeypatch)
+    _llm_env(monkeypatch)
+    _save_own()
+    # 只换地址、不重填密钥：`save()` 会把这个旧锚点如实写下来，于是它立刻
+    # 变成"锚点对不上"（见 `_binding_of` 的 docstring）。
+    response = client.put("/api/settings/model",
+                          json={"base_url": "https://other.example/v1"})
+    assert response.status_code == 200, response.text
+    assert _save_prefer_free(True)["prefer_free"] is True
+    for _ in range(quota.DEFAULT_LIMIT):
+        quota.consume("10.0.0.1")
+
+    with patch.object(agent_router, "run", new=lambda body, **kw: _allow()):
+        response = _post("unbound")
+    assert response.status_code == 429, response.text
+    body = response.json()
+    assert body["code"] == "free_quota_exhausted"
+    # 分档文案：他知道自己有密钥，最需要的是"去面板确认"，不是"明天再来"。
+    assert "对不上" in body["message"]
+    assert quota.remaining("10.0.0.1") == 0
+
+
+def test_without_a_key_of_ones_own_the_429_says_fill_in_a_key(monkeypatch):
+    """反之亦然：启用免费档之前就没有可用配置，用完后不该静默退化成别的东西。"""
+    _enable(monkeypatch)
+    _llm_env(monkeypatch)
+    for _ in range(quota.DEFAULT_LIMIT):
+        quota.consume("10.0.0.1")
+
+    with patch.object(agent_router, "run", new=lambda body, **kw: _allow()):
+        response = _post("no-own-key")
+    assert response.status_code == 429, response.text
+    body = response.json()
+    assert "明天" in body["message"]
+    assert "模型设置" in body["message"]
+
+
 def test_a_fallback_run_is_not_charged_even_when_it_fails(monkeypatch):
     """回落那一轮没占公共桶，失败了也没有格子要还——余额不变。"""
 

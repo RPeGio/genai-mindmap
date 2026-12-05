@@ -280,7 +280,13 @@ class Resolved:
     #: 逐字节相同，走服务商默认）。
     #:
     #: 它跟"这次用谁的配置"走：自己配了密钥的人发他自己挑的那档；借公共配置
-    #:（`api_key_source == SOURCE_PUBLIC`）的人发部署方在共享那行挑的那档。
+    #:（`api_key_source == SOURCE_PUBLIC`）的人也发他自己挑的那档（2026-12-04
+    #: 起，见 `_free_effort`），没挑过才退回部署方在共享那行定的默认。
+    #:
+    #: **这里是面板字面值，不是线上值**：`off` 仍是 `off`。翻译成服务商认的
+    #: 方言发生在请求边界（`generation.service.EffortAttempts`），因为"认哪个
+    #: 词"是端点的事实，不是配置的事实——在这里翻译会让面板回读到一个用户没
+    #: 选过的词（`off` 进来、`none` 出去），界面就分不清"我关了"和"我没设"。
     reasoning_effort: str | None = None
 
 
@@ -666,16 +672,66 @@ def free_tier_available() -> bool:
     return bool(_free_tier_base())
 
 
-def can_fall_back_to_own_key() -> bool:
-    """今天免费用完时，这个人有没有"自己的密钥"可以悄悄接上。
+def is_configured(resolved: Resolved) -> bool:
+    """地址/密钥/模型是否齐到"能发请求"。**唯一一份判据**。
 
-    条件是**存了密钥 + 选过用免费额度**：没选过的人本来就在用自己那份，不必
-    回落；选过但没存密钥的人无处可落，仍然按 429 说"明天恢复 / 去填密钥"。
+    生成出口（`generation.service._config_full`）、面板（`settings.router`）与
+    "免费额度用完之后能不能接上自己那份"（`own_config_ready`）都调这一个函数：
+    三处各写一份，迟早出现"面板说配好了、发请求说没配"这种分歧——这一条在
+    本仓库已经为同一个理由对齐过一次。
+    """
+    return (
+        resolved.base_url.startswith(("https://", "http://"))
+        and bool(resolved.api_key)
+        and bool(resolved.model)
+    )
+
+
+def own_config_ready() -> bool:
+    """把免费档关掉之后，用户自己那份配置能不能真的配起来。
+
+    这就是"开启免费档之前的状态"：`own_key_only()` 让 `resolve()` 忽略偏好，
+    回到 `stored` 那行的地址/密钥/模型/档位。判据取 `is_configured()`——它把
+    "密钥绑过别的地址（`SOURCE_UNBOUND`）""只填了密钥没填地址"都算进去了。
+    """
+    with own_key_only():
+        return is_configured(resolve())
+
+
+def can_fall_back_to_own_key() -> bool:
+    """今天免费用完时，这个人能不能**真的**接上自己那份配置。
+
+    判据不是"存了密钥"：密钥绑在保存时那个地址上（`_binding_of`），地址后来
+    被改过这把密钥就发不出去——回落只会把用户送到「模型未配置」，比一条
+    「今天用完了」更难懂，而那时他已经白等过一次生成。所以真正的判据是
+    "关掉免费档之后还能配起来"（`own_config_ready`）。
     """
     from app.auth.identity import current_identity
 
     row = saved(owner_of(current_identity()))
-    return bool(row.prefer_free and row.api_key)
+    if not row.prefer_free:
+        # 没选过"先用免费额度"的人本来就在用自己那份，谈不上回落。
+        return False
+    return own_config_ready()
+
+
+def free_quota_exhausted_message() -> str:
+    """今天免费用完、又没能回落时，该对用户说的那句话。
+
+    分两档而不是一句通用文案，因为**下一步不同**：没存过密钥的人要去填一个；
+    存过但接不上的人要去面板核对地址——把他当成"没配过"会让他去填一份已经
+    有的密钥，然后还是失败。
+    """
+    from app.auth.identity import current_identity
+
+    row = saved(owner_of(current_identity()))
+    head = "今天的免费生成次数用完了，明天会恢复。"
+    if not _norm_text(row.api_key):
+        return head + "想现在继续，去「模型设置」填自己的密钥。"
+    return head + (
+        "你还存着自己的密钥，但它和当前地址对不上（或已经失效）——"
+        "去「模型设置」确认一下就能继续。"
+    )
 
 
 #: 免费用量用完、改用自己密钥时随 done 帧带出去的那句话。
@@ -690,62 +746,38 @@ FREE_QUOTA_FALLBACK_NOTICE = (
 #: 对应 DeepSeek 的 `low`——与 ChatDock 那颗按钮"未设置也算开"是同一句话。
 _FREE_EFFORT_DEFAULT = "low"
 
-#: 面板那五档（外加可自定义）落进 **DeepSeek 官方档位域**的翻译表。
+#: 面板那五档（外加可自定义）里，"关掉思考"这一支的两种方言。
 #:
-#: DeepSeek 只认 `none` / `low` / `high` / `max`（2026-12-04 实测，见
-#: `scripts/probe_deepseek_free.py` 与交接单的「探针结论」）。面板里另外三个
-#: 值的含义与它最近的档一一对应：`off` = 不要思考 = `none`；`minimal` 比 low 浅，
-#: 落到 `low`；`medium` / `xhigh` 落在 `low` 与 `max` 之间，按 DeepSeek 的
-#: 四档取最近的 `high`。不翻译的后果是一次 400——而 400 的文案指向"服务配置"。
-_DEEPSEEK_EFFORT_ALIASES = {
-    "off": "none",
-    "minimal": "low",
-    "medium": "high",
-    "xhigh": "high",
-}
+#: 这里**不再**维护"哪个服务商认哪个词"的翻译表（`_DEEPSEEK_EFFORT_ALIASES`
+#: 已删除）：那张表的判据是"地址或模型名里有没有 deepseek"，而它在用户自配
+#: 地址、代理重写模型名、端点换版本时都会静默失效——失效的表现正是用户关了
+#: 思考、实际还在思考。方言链改在请求边界试（`generation.service.EffortAttempts`），
+#: 判据只取协议事实：400 + 正文点名 `reasoning_effort` = 这个词它不认。
+_OFF_EFFORT_WORDS = frozenset({"off", "none"})
 
 
 def _public_provider_is_deepseek(base_url: str, model: str) -> bool:
     """公共免费档是不是 DeepSeek 官方。
 
     判据只看地址与模型名里的方言标记（与 `generation.service._model_for` 的
-    `deepseek-reasoner` 兜底同一口径）。不是 DeepSeek（老部署的 Command Code /
-    OpenCode）时，下面两个新规则都不生效，行为与改造前逐字节一致。
+    `deepseek-reasoner` 兜底同一口径）。**只用来决定"深度思考切不切模型"**：
+    档位字面值怎么落到线上值不归它管，那一层在请求边界。
     """
     return "deepseek" in f"{base_url} {model}".lower()
 
 
-def effort_for_provider(base_url: str, model: str, effort: str | None) -> str | None:
-    """把面板字面值翻译成服务商认识的值；空串仍是 `None`（= 不发这个键）。
-
-    与 `_free_effort` 共用同一张别名表，但分工不同：免费档在 `resolve()` 里
-    翻译（那里要先决定"跟随用户的开关还是部署方钉死的档"），付费档在请求边界
-    翻译（`generation.service.chat_async` 与 `agent.provider`）。两处都翻译，
-    `off` 才不会漏到 DeepSeek 上变成一次 400。
-    """
-    word = _norm_text(effort)
-    if not word:
-        return None
-    if not _public_provider_is_deepseek(base_url, model):
-        return word
-    return _DEEPSEEK_EFFORT_ALIASES.get(word, word)
-
-
-def _free_effort(base_url: str, model: str, own: str, pinned: str) -> str | None:
+def _free_effort(own: str, pinned: str) -> str:
     """免费档这一次请求真正发出去的思考强度。
 
     **跟随用户自己那个开关**（`model_settings.reasoning_effort`），而不是部署方
-    钉死的那一档：2026-12-04 起公共档是 DeepSeek 免费档，`none` / `low` 是免费
-    额度里用户可选的两档；钉死部署方那一档会让面板/对话框那颗「深度思考」按钮
-    变成死开关（历史 bug 形态见 ChatDock 的注释）。
+    钉死的那一档：钉死会让面板/对话框那颗「深度思考」按钮变成死开关（历史 bug
+    形态见 ChatDock 的注释）。用户没挑过才退回 `pinned`（部署方那行定的默认），
+    两者都空时用 `_FREE_EFFORT_DEFAULT`。
 
-    非 DeepSeek 的公共档保持旧规则（部署方那行挑的档位），因为那些端点的档位域
-    不是我们验过的，跟着用户存值走可能把 `off` 发成一次 400。
+    这里**不做方言翻译**（`off` → `none` 那种）：见 `_OFF_EFFORT_WORDS` 上的
+    注释。返回的是面板字面值，`resolve()` 的调用方看到的就是用户存的那个词。
     """
-    if not _public_provider_is_deepseek(base_url, model):
-        return _norm_text(pinned) or None
-    word = _norm_text(own) or _FREE_EFFORT_DEFAULT
-    return _DEEPSEEK_EFFORT_ALIASES.get(word, word) or None
+    return _norm_text(own) or _norm_text(pinned) or _FREE_EFFORT_DEFAULT
 
 
 def resolve() -> Resolved:
@@ -866,10 +898,10 @@ def resolve() -> Resolved:
     #      不在候选回退集合里（那是"换一个模型重发有没有用"的判据），整单直接
     #      失败。线上实测过这个形状（2026-12-03，`recursive/flint-v1.0:free`
     #      已在供应商端点下架而目录还在）。
-    #   3. **思考强度自 2026-12-04 起不再钉死**：公共档换成 DeepSeek 免费档后，
-    #      `none` / `low` 是用户可以选的（跟随他存的 `reasoning_effort`，见
-    #      `_free_effort`）。钉死会让「深度思考」按钮变成死开关——这正是这次
-    #      交接单要修的产品缺陷。非 DeepSeek 的老公共档仍按部署方那行钉死。
+    #   3. **思考强度自 2026-12-04 起不再钉死**：跟随用户存的那一档（见
+    #      `_free_effort`），包括任何公共档——按服务商名分流已经被删掉了
+    #      （见 `_OFF_EFFORT_WORDS` 上的注释）。钉死会让「深度思考」按钮变成
+    #      死开关——这正是这次交接单要修的产品缺陷。
     #
     # 判据是 `api_key_source == SOURCE_PUBLIC`，不是"没有自己的密钥"：`saved`
     # 的人按他自己的意思走（他的钱、他的模型、他的档位），一个字都不动。
@@ -880,7 +912,7 @@ def resolve() -> Resolved:
         deep_model, deep_model_source = _pick(
             "", instance.deep_model, DEEP_MODEL_ENV, normalize=_norm_text)
         reasoning_effort = _free_effort(
-            base_url, model, stored.reasoning_effort, instance.reasoning_effort)
+            stored.reasoning_effort, instance.reasoning_effort)
         # 免费档的「深度思考」**不改模型**：DeepSeek 免费档只有 `deepseek-flash`
         # 一个，切到 `deepseek-reasoner`（`_model_for` 的方言兜底）等于偷偷换一个
         # 不在免费额度里的模型发请求。档位的深与浅才是用户能表达的那个旋钮。
@@ -1313,6 +1345,7 @@ __all__ = [
     "deep_override",
     "ensure_schema",
     "host_of",
+    "is_configured",
     "llm_mode",
     "mask_api_key",
     "owner_of",

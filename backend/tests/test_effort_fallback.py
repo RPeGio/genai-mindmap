@@ -40,6 +40,7 @@ class _FakeResponse:
     def __init__(self, status_code: int, body: bytes):
         self.status_code = status_code
         self._body = body
+        self.body_read = False
 
     async def __aenter__(self):
         return self
@@ -48,11 +49,16 @@ class _FakeResponse:
         return False
 
     async def aread(self) -> None:
-        return None
+        # 真实的 httpx 流式响应**必须先 aread() 才能读 .text**，否则抛
+        # `ResponseNotRead`。生产代码两个出口都先 await 它；这里记一笔，
+        # 由 raise_for_status 断言"读正文之前确实读过流"，免得哪天有人
+        # 把那一行删掉而测试照样绿。
+        self.body_read = True
 
     def raise_for_status(self) -> None:
         if self.status_code < 400:
             return None
+        assert self.body_read, "读 400 的正文之前必须先 aread()，否则真实响应会抛 ResponseNotRead"
         request = httpx.Request("POST", "https://api.example/chat/completions")
         # 400 的正文就是判据本体（`drop_unsupported_effort` 读 response.text）。
         response = httpx.Response(
@@ -134,44 +140,47 @@ def deepseek_env(monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
-# 1. 方言翻译：只对 DeepSeek 生效，别的 provider 一个字节都不改。
+# 1. 方言是"按协议试出来的"，不是"按服务商名翻译的"。
+#
+#    这里曾经有一张 `_DEEPSEEK_EFFORT_ALIASES` 表，在 `resolve()` 里把 `off` 翻成
+#    `none`。它带来的缺陷很安静：面板回读到 `none`，而「深度思考」按钮只认
+#    `off`，于是免费档下那颗按钮恒亮、点不动。现在 `resolve()` 原样给字面值，
+#    翻译只发生在请求边界，而且只发生在"被 400 拒了之后"。
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.parametrize("word, expected", [
-    ("off", "none"),
-    ("minimal", "low"),
-    ("low", "low"),
-    ("medium", "high"),
-    ("high", "high"),
-    ("xhigh", "high"),
-    ("max", "max"),
-    ("", None),
-    (None, None),
+@pytest.mark.parametrize("word, plan", [
+    ("off", ("off", "none")),
+    ("none", ("none", "off")),
+    ("minimal", ("minimal", "low")),
+    ("medium", ("medium", "high")),
+    ("xhigh", ("xhigh", "high")),
+    ("high", ("high",)),
+    ("max", ("max",)),
+    ("", (None,)),
+    (None, (None,)),
 ])
-def test_deepseek_effort_words_are_translated(word, expected):
-    from app.settings import store
-
-    assert store.effort_for_provider(DEEPSEEK_BASE, DEEPSEEK_MODEL, word) == expected
+def test_the_dialect_chain_does_not_depend_on_the_provider(word, plan):
+    assert generation_service.effort_plan(word) == plan
 
 
-def test_other_providers_keep_the_panel_word_verbatim():
-    from app.settings import store
-
-    assert store.effort_for_provider("https://example.test/v1", "vendor/model", "off") == "off"
-    assert store.effort_for_provider("https://api.deepseek.com", "deepseek-flash", "max") == "max"
+def test_the_first_request_sends_the_panel_word_verbatim():
+    """第一发**不做翻译**：能不能被接受由协议回答，不由我们猜。"""
+    assert generation_service.effort_sent("off") == "off"
+    assert generation_service.effort_sent("none") == "none"
+    assert generation_service.effort_sent("") is None
+    assert generation_service.effort_sent(None) is None
 
 
 # --------------------------------------------------------------------------- #
-# 2. `generation.service.chat_async`：400 点名 reasoning_effort -> 删键重试一次。
+# 2. `generation.service.chat_async`：400 点名 reasoning_effort -> 换方言。
 # --------------------------------------------------------------------------- #
 
 
-def test_chat_async_drops_rejected_effort_and_retries_once(monkeypatch, deepseek_env):
+def test_chat_async_tries_off_then_none_and_succeeds(monkeypatch, deepseek_env):
     from app.settings import store
 
-    # 付费用户（这里是 env 那一档）存的是面板字面值 `off`；翻译发生在请求边界，
-    # 所以 `resolve()` 原样给出 `off`，而发出去的请求体里应该是 `none`。
+    # 付费用户（这里是 env 那一档）存的是面板字面值 `off`，`resolve()` 原样给出。
     store.save(reasoning_effort="off")
     assert store.resolve().reasoning_effort == "off"
 
@@ -181,17 +190,58 @@ def test_chat_async_drops_rejected_effort_and_retries_once(monkeypatch, deepseek
                         lambda **kwargs: client)
     generation_service.reset_effort_fallback()
 
-    result = asyncio.run(_run_and_read_notice(
+    diagram, notice = asyncio.run(_run_and_read_notice(
         lambda: chat_async("系统", "写一棵树")))
-    diagram, notice = result
 
     assert diagram["root"]["id"] == "r"
     assert len(client.requests) == 2
-    # 第一次发的是翻译后的 `none`，不是面板字面值 `off`
-    assert client.requests[0]["reasoning_effort"] == "none"
-    # 重试时这个键整个消失（让服务商走它自己的默认档，而不是我们猜一个）
-    assert "reasoning_effort" not in client.requests[1]
+    # 第一发是面板原词，被拒之后才是 DeepSeek 认的 `none`。
+    assert client.requests[0]["reasoning_effort"] == "off"
+    assert client.requests[1]["reasoning_effort"] == "none"
+    # 换方言不是"降级"：用户要的那件事还是"别思考"，不该打扰他。
+    assert notice == ""
+
+
+def test_chat_async_fails_when_neither_off_nor_none_is_accepted(monkeypatch, deepseek_env):
+    from app.settings import store
+
+    store.save(reasoning_effort="off")
+    client = _FakeClient([_FakeResponse(400, _effort_rejected_body()),
+                          _FakeResponse(400, _effort_rejected_body())])
+    monkeypatch.setattr(generation_service.httpx, "AsyncClient",
+                        lambda **kwargs: client)
+    generation_service.reset_effort_fallback()
+
+    with pytest.raises(GenerationError) as caught:
+        asyncio.run(chat_async("系统", "写一棵树"))
+
+    assert "关闭思考" in str(caught.value)
+    assert len(client.requests) == 2
+    assert client.requests[0]["reasoning_effort"] == "off"
+    assert client.requests[1]["reasoning_effort"] == "none"
+    # **不能**在这里退回"不发这个键"：不发等于让服务商按默认档思考，而用户要的
+    # 恰好是不要思考。降级说明也不该出现——我们没有降级，是失败了。
+    assert generation_service.effort_fallback_notice() == ""
+
+
+def test_other_efforts_fall_back_to_the_default_effort_with_a_notice(monkeypatch, deepseek_env):
+    from app.settings import store
+
+    store.save(reasoning_effort="medium")
+    client = _FakeClient([_FakeResponse(400, _effort_rejected_body()),
+                          _FakeResponse(400, _effort_rejected_body()),
+                          _FakeResponse(200, _diagram_body())])
+    monkeypatch.setattr(generation_service.httpx, "AsyncClient",
+                        lambda **kwargs: client)
+    generation_service.reset_effort_fallback()
+
+    _, notice = asyncio.run(_run_and_read_notice(
+        lambda: chat_async("系统", "写一棵树")))
+
+    assert [request.get("reasoning_effort") for request in client.requests] == [
+        "medium", "high", None]
     assert notice != ""
+
 
 
 def test_chat_async_does_not_retry_a_400_that_is_not_about_effort(monkeypatch, deepseek_env):
@@ -253,7 +303,7 @@ def _run_provider(monkeypatch, client: _FakeClient,
     return budget, notice
 
 
-def test_provider_drops_rejected_effort_and_retries_once(monkeypatch):
+def test_provider_tries_off_then_none(monkeypatch):
     generation_service.reset_effort_fallback()
     client = _FakeClient([_FakeResponse(400, _effort_rejected_body()),
                           _FakeResponse(200, _content_body())])
@@ -261,9 +311,9 @@ def test_provider_drops_rejected_effort_and_retries_once(monkeypatch):
     _, notice = _run_provider(monkeypatch, client, _ready())
 
     assert len(client.requests) == 2
-    assert client.requests[0]["reasoning_effort"] == "none"
-    assert "reasoning_effort" not in client.requests[1]
-    assert notice != ""
+    assert client.requests[0]["reasoning_effort"] == "off"
+    assert client.requests[1]["reasoning_effort"] == "none"
+    assert notice == ""
 
 
 def test_provider_keeps_the_effort_when_it_is_accepted(monkeypatch):
@@ -273,17 +323,18 @@ def test_provider_keeps_the_effort_when_it_is_accepted(monkeypatch):
     _, notice = _run_provider(monkeypatch, client, _ready())
 
     assert len(client.requests) == 1
-    assert client.requests[0]["reasoning_effort"] == "none"
+    assert client.requests[0]["reasoning_effort"] == "off"
     assert notice == ""
 
 
-def test_provider_does_not_retry_twice(monkeypatch):
-    """删键之后还撞 400，说明问题不在档位上：不许无限重试。"""
+def test_provider_fails_when_neither_off_nor_none_is_accepted(monkeypatch):
+    """两个方言都不认「关闭思考」：必须失败，不能悄悄按默认档思考。"""
     generation_service.reset_effort_fallback()
     client = _FakeClient([_FakeResponse(400, _effort_rejected_body()),
                           _FakeResponse(400, _effort_rejected_body())])
 
-    with pytest.raises(GenerationError):
+    with pytest.raises(GenerationError) as caught:
         _run_provider(monkeypatch, client, _ready())
 
+    assert "关闭思考" in str(caught.value)
     assert len(client.requests) == 2

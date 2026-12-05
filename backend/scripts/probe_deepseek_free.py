@@ -45,6 +45,9 @@ FREE_MODEL = "deepseek-flash"
 PRO_MODEL = "deepseek-v4-pro"
 TIMEOUT = 60
 
+# 本次要打码的凭证。`main()` 取到 key 后填进来，`_short()` 打印前逐个替换。
+_SECRETS: list[str] = []
+
 
 def _post(base: str, key: str, body: dict[str, Any]) -> tuple[int, str]:
     """一次非流式 POST → `(状态码, 正文)`。失败也要正文：原因只在那里。"""
@@ -66,7 +69,16 @@ def _post(base: str, key: str, body: dict[str, Any]) -> tuple[int, str]:
 
 
 def _short(text: str, limit: int = 400) -> str:
+    """截一段正文给终端看。
+
+    上游有时把整条请求（含 `Authorization`）回显在错误正文里，所以打印前先
+    把这次用的 key 换掉——docstring 里"不回显 key"必须是**代码保证**，
+    不能只是"通常不会"。`_SECRETS` 在 `main()` 里按本次取到的凭证填。
+    """
     text = (text or "").strip().replace("\n", " ")
+    for secret in _SECRETS:
+        if secret:
+            text = text.replace(secret, "sk-***")
     return text[:limit]
 
 
@@ -160,6 +172,8 @@ def main(argv: list[str]) -> int:
         return 2
 
     report: dict[str, Any] = {"bases": {}, "models": {}, "chat": {}, "stream": {}}
+    # 从这里往后，任何正文在打印前都会把这个 key 打码。
+    _SECRETS.append(key)
 
     for name, base in (("main", MAIN_BASE), ("v1", V1_BASE)):
         status, body = _post(base, key, _chat(FREE_MODEL))

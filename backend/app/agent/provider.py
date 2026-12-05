@@ -51,10 +51,11 @@ from app.generation.service import (
     # 与预览无关的改动会顺手改掉所有直接调 provider 的行为。
     current_thinking_sink,
     context_overflow_error,
-    # 思考强度的翻译与"被 400 拒了就去掉这个键重试一次"的判据只有一份实现，
-    # 在 generation 那边（`chat_async` 同一份）：两处各写一份，就会出现
+    # 思考强度的方言游标与"这个模型不接受关闭思考"的文案只有一份实现，在
+    # generation 那边（`chat_async` 同一份）：两处各写一份，就会出现
     # "工具内部降级成功、工具选择轮仍然整轮失败"。
-    drop_unsupported_effort,
+    EFFORT_OFF_UNSUPPORTED,
+    EffortAttempts,
     effort_sent,
     estimate_input_tokens,
     max_tokens_cap,
@@ -155,7 +156,7 @@ class OpenAICompatibleProvider:
         model = _model_for(base, resolved.model, self.deep_thinking)
         # 档位先翻译成服务商认识的值（DeepSeek 不认 `off` / `minimal` / `xhigh`）；
         # 空档位仍是 None，请求体与不发档位逐字节一致。
-        effort = effort_sent(base, model, resolved.reasoning_effort)
+        effort = effort_sent(resolved.reasoning_effort)
 
         # 输入侧的物理边界。放在发请求之前、且只算一次：它只与消息和工具定义有关，
         # 与用哪个模型无关。
@@ -212,6 +213,7 @@ class OpenAICompatibleProvider:
         }
         if reasoning_effort:
             # 只在有人挑过档位时加这个键；自配端点收不到一个它可能不认识的参数。
+            # **第一发用面板原词**，方言由 `EffortAttempts` 按协议事实试。
             body["reasoning_effort"] = reasoning_effort
         # 没有工具时不要挂空的 tools 数组：部分兼容端点会因此返回 400。
         if tools:
@@ -219,8 +221,9 @@ class OpenAICompatibleProvider:
 
         headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
         sink = current_thinking_sink()
+        attempts = EffortAttempts(reasoning_effort)
         streamed: Completion | None = None
-        for retried in (False, True):
+        while True:
             try:
                 async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, follow_redirects=True) as client:
                     if sink is None:
@@ -229,11 +232,15 @@ class OpenAICompatibleProvider:
                     streamed = await _read_stream(client, base, body, headers, sink)
                 break
             except httpx.HTTPStatusError as exc:
-                # 400 + 正文点名声明的思考强度：删掉这个键重试**一次**。这不是
-                # "换模型"循环的一部分（400 不在 `UNAVAILABLE_STATUSES` 里），
-                # 只是同一个模型去掉一个它不认的参数。
-                if not retried and drop_unsupported_effort(body, exc.response):
-                    logger.warning("模型服务不接受 reasoning_effort，去掉该参数重试一次")
+                # 400 + 正文点名声明的思考强度：由游标决定下一步。这不是"换模型"
+                # 循环的一部分（400 不在 `UNAVAILABLE_STATUSES` 里），只是同一个
+                # 模型换一个它认的方言、或干脆不发这个键。
+                step = attempts.rejected(body, exc.response)
+                if step == "retry":
+                    continue
+                if step == "raise":
+                    raise GenerationError(EFFORT_OFF_UNSUPPORTED) from exc
+                if step == "drop":
                     continue
                 raise GenerationError("模型服务暂时不可用") from exc
             except (httpx.RequestError, httpx.InvalidURL, OSError) as exc:
@@ -344,8 +351,8 @@ async def _read_stream(
                     raise exhausted
             raise _ModelUnavailable(f"模型服务返回 HTTP {response.status_code}")
         if getattr(response, "status_code", 200) >= 400:
-            # 与 `_read_whole` 同一处置：先读错误正文，`drop_unsupported_effort`
-            # 才有东西可判（400 的正文里写着它不认识哪个参数）。
+            # 与 `_read_whole` 同一处置：先读错误正文，档位游标才有东西可判
+            # （400 的正文里写着它不认识哪个参数）。
             await _read_error_body(response)
         response.raise_for_status()
         size = 0

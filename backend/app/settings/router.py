@@ -196,6 +196,10 @@ class ModelSettings(BaseModel):
     #: 这个 IP 今天还剩几次免费生成；`null` = 免费额度不可用（或算不出来）。
     #: 只在 `free_tier_available` 为真时有意义。
     free_quota_remaining: int | None = None
+    #: 每人每天几次。**面板必须读它，不要写死 3**：这个数由部署方的
+    #: `MINDMAP_FREE_QUOTA_LIMIT` 决定（`quota.DEFAULT_LIMIT` 只是缺省值），
+    #: 写死的后果是部署方改成 5 之后界面上出现"剩余 5/每天 3 次"。
+    free_quota_limit: int | None = None
 
 
 @dataclass(frozen=True)
@@ -203,7 +207,7 @@ class _FreeQuota:
     """面板要的那一组免费额度状态。一次请求只算一次（`remaining` 是一次 DB 查询）。
 
     单独一个结构而不是往 `Resolved` 上加字段：`Resolved` 是"生成时用什么配置"，
-    这四个值里只有一个（`prefer_free` 的生效结果）与它有关；把 IP 维度的计数塞进
+    这几个值里只有一个（`prefer_free` 的生效结果）与它有关；把 IP 维度的计数塞进
     生成路径的返回值里，会让每一个调用 `resolve()` 的地方都白白多背一份"谁在问"。
     """
 
@@ -211,6 +215,7 @@ class _FreeQuota:
     api_key_saved: bool
     available: bool
     remaining: int | None
+    limit: int
 
 
 def _free_quota_state(request: Request) -> _FreeQuota:
@@ -230,6 +235,7 @@ def _free_quota_state(request: Request) -> _FreeQuota:
         api_key_saved=bool(row.api_key),
         available=available,
         remaining=remaining,
+        limit=quota.limit(),
     )
 
 
@@ -284,6 +290,7 @@ def _view(
         api_key_saved=free.api_key_saved,
         free_tier_available=free.available,
         free_quota_remaining=free.remaining,
+        free_quota_limit=free.limit,
     )
 
 
@@ -301,9 +308,12 @@ def _effort_options() -> tuple[str, ...]:
 
 
 def _configured(resolved: store.Resolved) -> bool:
-    """与 `generation.service._config()` 同一个判据：地址要 http(s) 开头，三项都非空。"""
-    return (resolved.base_url.startswith(("https://", "http://"))
-            and bool(resolved.api_key) and bool(resolved.model))
+    """判据只有一份，在 `store.is_configured()`。
+
+    这里曾经各写一份（地址要 http(s) 开头、三项都非空）。两份的后果是"面板说
+    配好了、发请求说没配"——`_config_full()` 的 docstring 记过同一次教训。
+    """
+    return store.is_configured(resolved)
 
 
 @router.get("/model", response_model=ModelSettings)

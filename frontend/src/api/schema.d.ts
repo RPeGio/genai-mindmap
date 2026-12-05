@@ -3037,6 +3037,8 @@ export interface components {
             free_tier_available: boolean;
             /** Free Quota Remaining */
             free_quota_remaining?: number | null;
+            /** Free Quota Limit */
+            free_quota_limit?: number | null;
         };
         /** Node */
         "Node-Input": {
@@ -3599,6 +3601,8 @@ export interface components {
             free_tier_available: boolean;
             /** Free Quota Remaining */
             free_quota_remaining?: number | null;
+            /** Free Quota Limit */
+            free_quota_limit?: number | null;
             /** Changed */
             changed: boolean;
             /** Notice */

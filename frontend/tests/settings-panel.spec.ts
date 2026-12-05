@@ -1131,6 +1131,8 @@ describe('先用免费额度的开关', () => {
     free_tier_available: true,
     prefer_free: true,
     free_quota_remaining: 2,
+    // 这个数由后端给（跟着 `MINDMAP_FREE_QUOTA_LIMIT`），面板不许写死 3。
+    free_quota_limit: 3,
     model: 'deepseek-flash',
     model_source: 'instance',
     reasoning_effort: 'low',

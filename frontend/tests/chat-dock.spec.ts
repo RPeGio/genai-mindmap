@@ -1401,9 +1401,10 @@ describe('thinking 全链路：请求体与折叠展示', () => {
   });
 
   it('免费模式（公共密钥）下点「深度思考」：照常写库，档位由用户开关决定', async () => {
-    // 2026-12-04 起公共免费档换成 DeepSeek：思考强度是用户能选的两档
-    // （`off` → 后端翻译成 `none`，其余落到 `low`），所以在免费模式下这颗按钮
-    // **不再是死开关**——它写库、并把 `off` 存进去。
+    // 2026-12-04 起公共免费档换成 DeepSeek，思考强度是用户能选的。
+    // 这里让假的后端回 `none` —— **真实后端就是这么回的**（用户在 DeepSeek 上
+    // 选"关"，线上写法是 `none`）。早先这条假响应写的是 `off`，于是测试绿而
+    // 生产恒亮：那正是这次修的 P0，所以假件必须照着真后端写。
     let settings = modelSettings({ api_key_source: 'public', reasoning_effort: 'low' });
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -1411,7 +1412,7 @@ describe('thinking 全链路：请求体与折叠展示', () => {
       if (isSettingsRequest(url)) {
         const reply = settingsReply(url, init, settings);
         if ((init?.method ?? 'GET').toUpperCase() === 'PUT') {
-          settings = modelSettings({ api_key_source: 'public', reasoning_effort: 'off' });
+          settings = modelSettings({ api_key_source: 'public', reasoning_effort: 'none' });
         }
         return reply;
       }
@@ -1428,7 +1429,7 @@ describe('thinking 全链路：请求体与折叠展示', () => {
     await wrapper.get('[data-test="deep-thinking"]').trigger('click');
     await flushPromises();
 
-    // 一次 PUT 发出去，body 里是 off（面板/后端都认这个字面值）
+    // 一次 PUT 发出去，body 里是 off（面板存的是人话，方言由请求边界去试）
     const puts = fetchMock.mock.calls.filter(
       ([input, init]) => isSettingsRequest(String(input))
         && String(init?.method ?? 'GET').toUpperCase() === 'PUT');
@@ -1437,9 +1438,27 @@ describe('thinking 全链路：请求体与折叠展示', () => {
       clear_api_key: false,
       reasoning_effort: 'off',
     });
-    // 按钮跟着落到"关"，不再弹"免费模式下无法关闭深度思考"那句提示
+    // 后端回 `none` 也必须读成"关"：两个词说的是同一件事。
     expect(wrapper.get('[data-test="deep-thinking"]').attributes('aria-pressed')).toBe('false');
     expect(wrapper.find('[data-test="notice"]').exists()).toBe(false);
+  });
+
+  it('后端把「关」回成 `off` 或 `none` 都显示为关', async () => {
+    for (const word of ['off', 'none']) {
+      const settings = modelSettings({ api_key_source: 'public', reasoning_effort: word });
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (isPrefsRequest(url)) return prefsReply(url);
+        if (isSettingsRequest(url)) return settingsReply(url, undefined, settings);
+        if (url.endsWith('/health')) return { ok: true, status: 200, json: async () => ({ version: 'test' }) } as unknown as Response;
+        return streamReply([{ type: 'done', seq: 2, content: TREE, mode: 'model' }]);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      const wrapper = mountApp();
+      await flushPromises();
+      expect(wrapper.get('[data-test="deep-thinking"]').attributes('aria-pressed')).toBe('false');
+      wrapper.unmount();
+    }
   });
 
 });

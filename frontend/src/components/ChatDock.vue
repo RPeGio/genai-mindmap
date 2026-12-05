@@ -403,14 +403,19 @@ const showStatus = computed(() => store.status !== INITIAL_STATUS);
  *
  * 现在只留一个来源：`settings.reasoning_effort`。
  *
- *   - `off`            → 关
+ *   - `off` / `none`   → 关（两个词说的是同一件事：`off` 是面板字面值，
+ *                        `none` 是 DeepSeek 这类端点的线上写法。后端现在把用户
+ *                        存的值原样回给面板，但**较早的免费档会把 `off` 翻成
+ *                        `none`** 再存/再回，只认 `off` 会让按钮在那种部署上
+ *                        恒亮——一次真实的死开关）
  *   - 其它档位 / 未设置 → 开（**默认开**，与"档位默认 low"是同一句话）
  *
  * 「未设置」也算开：那表示没人在面板里表过态，默认该是它有用的那一档。反过来把
  * 空值读成"关"，等于把"没表态"偷偷当成"关掉了"——用户从没关过，按钮却是灰的。
  */
-const effortWord = computed(() => (settingsStore.settings?.reasoning_effort ?? '').trim());
-const deepThinking = computed(() => effortWord.value !== 'off');
+const OFF_WORDS = new Set(['off', 'none']);
+const effortWord = computed(() => (settingsStore.settings?.reasoning_effort ?? '').trim().toLowerCase());
+const deepThinking = computed(() => !OFF_WORDS.has(effortWord.value));
 
 /**
  * 点一下要写进去的档位。

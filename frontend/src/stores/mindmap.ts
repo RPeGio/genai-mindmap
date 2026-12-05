@@ -2218,7 +2218,14 @@ export const useMindMapStore = defineStore('mindmap', () => {
     return true;
   }
 
-  /** 记下这一帧的告警：同 kind + code + message 只留一条，两个工具报同一件事时不重复刷屏。 */
+  /**
+   * 记下这一帧的告警：同 kind + code + message 只留一条，两个工具报同一件事时不重复刷屏。
+   *
+   * `kind === 'notice'` 的排到队首：那是「这次悄悄降级了」的说明（思考强度、
+   * 免费档回落到自己的密钥），而它只可能出现在 done 帧——若按到达顺序追加，
+   * 前面 20 条诊断会把它顶出 `AGENT_WARNING_LIMIT` 的切片，用户就永远看不到
+   * 自己这次拿到的结果比平时少了一半能力。
+   */
   function recordWarnings(next: AgentWarning[]) {
     if (!next.length) return;
     const seen = new Set(agentWarnings.value.map(item => `${item.kind}|${item.code}|${item.message}`));
@@ -2227,7 +2234,8 @@ export const useMindMapStore = defineStore('mindmap', () => {
       const key = `${item.kind}|${item.code}|${item.message}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      merged.push(item);
+      if (item.kind === 'notice') merged.unshift(item);
+      else merged.push(item);
     }
     agentWarnings.value = merged.slice(0, AGENT_WARNING_LIMIT);
   }

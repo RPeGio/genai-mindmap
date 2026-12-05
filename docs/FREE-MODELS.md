@@ -14,12 +14,29 @@
 >    又慢又受每日次数限制的生成。
 >
 > **替代口径**：借公共配置的人（`api_key_source == "public"`，即
-> `MINDMAP_FREE_TIER_API_KEY` 那把公共密钥）→ 部署方 key + 部署方模型 +
-> 部署方档位，模型/深度模型/档位在 `store.resolve()` 里钉死到部署方配置，
-> 用户自己存的那三个值一律忽略（理由见 `backend/app/settings/store.py` 的
-> 钉死段与 `backend/tests/test_borrowed_config.py`）。**免费额度机制本身
-> 保留不动**：仍是"同一 IP 每天 3 次"（`backend/app/generation/quota.py`，
+> `MINDMAP_FREE_TIER_API_KEY` 那把公共密钥）→ 部署方 key + 部署方地址与模型，
+> 用户自己存的那三个值忽略（理由见 `backend/app/settings/store.py` 的钉死段与
+> `backend/tests/test_borrowed_config.py`）。**思考档位是例外**：2026-12-05 起
+> 跟随用户自己的「深度思考」开关（此前钉死到部署方档位，于是免费档里那颗按钮
+> 点了没反应、也关不掉）。**免费额度机制本身保留不动**：仍是"同一 IP 每天
+> `MINDMAP_FREE_QUOTA_LIMIT` 次"（默认 3，`backend/app/generation/quota.py`，
 > `MINDMAP_FREE_TIER_API_KEY` 照旧是这个机制的开关）。
+>
+> **现行免费档是 DeepSeek 官方（2026-12-05 起）**：
+>
+> - 地址 `https://api.deepseek.com`（**不带 `/v1`**——面板拼端点的规则是
+>   `base + /chat/completions`，两个都探过的读数见
+>   `backend/scripts/probe_deepseek_free.py`）。
+> - 免费档模型 `deepseek-flash`；深思考档若要另配，放在 instance 的深度模型上。
+> - **换服务商时三件一起换**：`MINDMAP_FREE_TIER_API_KEY` + `MINDMAP_LLM_BASE_URL`
+>   + `MINDMAP_LLM_MODEL`。只换密钥会让新 key 发到旧服务商（免费档全体 401，
+>   账单还记在旧账号）。
+> - 思考档位方言：DeepSeek 关思考认 `none`，另一些服务商认 `off`。代码**不按
+>   服务商名猜**，而是"先发用户选的那个词，被 400 点名拒绝就换另一种方言再发一次，
+>   两种都拒才报错"（`backend/app/generation/service.py::EffortAttempts`）——
+>   猜名字那种特判在换模型/换服务商时一定会错，而协议层的事实不会。
+> - 验证脚本：`cd backend && DEEPSEEK_API_KEY=... python scripts/probe_deepseek_free.py`
+>   （只发 `max_tokens=4` 的小请求，打印前会把 key 打码）。
 
 > 起于 m16558：免费额度不能写死模型名。Command Code 的 coding plan 里标 `:free`
 > 的那些模型在活动期间不收费，但**名单不是常驻的**——平台会新上架免费模型，也会把

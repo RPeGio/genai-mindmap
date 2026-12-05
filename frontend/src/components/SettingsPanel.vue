@@ -117,6 +117,9 @@ const keySaved = computed(() => view.value?.api_key_saved === true);
 const freeTierAvailable = computed(() => view.value?.free_tier_available === true);
 /** 今天还剩几次；`null` = 这次没有免费档（不是"0 次"，0 次会说"用完了"）。 */
 const freeQuotaRemaining = computed(() => view.value?.free_quota_remaining ?? null);
+/** 每人每天几次：由后端给（部署方可能把 `MINDMAP_FREE_QUOTA_LIMIT` 改成别的数），
+ *  写死 3 会得到"剩余 5/每天 3 次"。 */
+const freeQuotaLimit = computed(() => view.value?.free_quota_limit ?? null);
 const freeQuotaUsedUp = computed(
   () => freeTierAvailable.value && (freeQuotaRemaining.value ?? 0) <= 0,
 );
@@ -624,7 +627,7 @@ function trapFocus(event: KeyboardEvent): void {
             </button>
           </div>
           <p data-test="settings-free-remaining" class="text-[11px] text-slate-500">
-            剩余免费次数：{{ freeQuotaRemaining ?? 0 }}/每天 3 次<span v-if="freeQuotaUsedUp">；今天已用完，明天恢复</span>
+            剩余免费次数：{{ freeQuotaRemaining ?? 0 }}/每天 {{ freeQuotaLimit ?? 0 }} 次<span v-if="freeQuotaUsedUp">；今天已用完，明天恢复</span>
           </p>
           <p
             v-if="preferFreeVisible"

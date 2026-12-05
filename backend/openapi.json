@@ -6054,6 +6054,17 @@
               }
             ],
             "title": "Free Quota Remaining"
+          },
+          "free_quota_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Free Quota Limit"
           }
         },
         "additionalProperties": false,
@@ -7241,6 +7252,17 @@
               }
             ],
             "title": "Free Quota Remaining"
+          },
+          "free_quota_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Free Quota Limit"
           },
           "changed": {
             "type": "boolean",
