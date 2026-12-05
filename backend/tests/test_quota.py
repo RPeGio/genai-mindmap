@@ -643,8 +643,9 @@ def test_an_exhausted_bucket_falls_back_to_the_users_own_key(monkeypatch):
     assert seen and seen[0].api_key_source == store.SOURCE_SAVED
     assert seen[0].api_key == "sk-mine-0000"
     assert seen[0].base_url == "https://mine.example/v1"
-    # done 帧上带着那句话。
-    assert "改用你自己的密钥" in response.text
+    # done 帧上带着那句话（说的是"你那份配置"，不只是密钥：回退的是
+    # 密钥 + 地址 + 模型三件，用户得知道这次整套换了）。
+    assert "改用你自己那份配置" in response.text
     assert quota.remaining("10.0.0.1") == 0
 
 
