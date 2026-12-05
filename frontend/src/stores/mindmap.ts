@@ -42,6 +42,7 @@ import {
   findParentIn,
   isContainerRoot,
   isFlow,
+  isFishbone,
   isTree,
   iterNodesIn,
   kindOf,
@@ -2789,16 +2790,43 @@ export const useMindMapStore = defineStore('mindmap', () => {
         // 主骨末端的箭头只挂给**布局指定的那一条**骨线（锚点最靠右的那根，它的水平段
         // 就是主骨最右边那一截）。主骨那一小段被六条骨线各画了一遍，六份箭头在
         // DOM 里是六份、在画面上是一份——布局那边只登记一条，这里就照着给。
+        //
+        // **主骨上那句话（`problem`）同理只挂一次**：它在契约里的位置是"主骨上那一句
+        // 「为什么 X 会 Y」"（见 `mindmap/shape.ts::canvasTreeOf` 的注释），所以也该由
+        // 那条唯一的骨线画出来，而不是塞进鱼头当图名。`spineLabel` 的 y 取 −10：主线
+        // 在 y = 0，框下沿在 −24，12px 的字正好落在中间那条缝里。
         const arrow = current.fishbone?.spineArrow;
-        out.push({
-          id,
-          source: parentId,
-          sourceHandle: 'out-left',
-          target: node.id,
-          targetHandle: 'in-right',
-          type: 'fishbone',
-          data: arrow && arrow.link === id ? { points: bone, arrow: arrow.points } : { points: bone },
-        });
+        if (arrow && arrow.link === id) {
+          const spine = current.fishbone!.spine;
+          const problem = content.value && isFishbone(content.value)
+            ? (content.value.problem ?? '').trim()
+            : '';
+          out.push({
+            id,
+            source: parentId,
+            sourceHandle: 'out-left',
+            target: node.id,
+            targetHandle: 'in-right',
+            type: 'fishbone',
+            data: {
+              points: bone,
+              arrow: arrow.points,
+              spineLabel: problem
+                ? { text: problem, x: (spine.from.x + spine.to.x) / 2, y: -10 }
+                : null,
+            },
+          });
+        } else {
+          out.push({
+            id,
+            source: parentId,
+            sourceHandle: 'out-left',
+            target: node.id,
+            targetHandle: 'in-right',
+            type: 'fishbone',
+            data: { points: bone },
+          });
+        }
         continue;
       }
 

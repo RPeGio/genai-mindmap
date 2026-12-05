@@ -468,10 +468,20 @@ export function edgeEndpointLabel(content: DiagramContent, id: string): string {
  */
 export function canvasTreeOf(content: DiagramContent): { root: MindNode; synthetic: boolean } {
   if (isTree(content)) return { root: content.root, synthetic: false };
-  const label = isFishbone(content)
-    // 鱼头里那句才是这张图的论点（"为什么报销要 11 天"），`title` 是文件名。
-    ? (content.problem?.trim() || content.title)
-    : content.title;
+  /**
+   * 鱼头写的是**这张图叫什么**，也就是 `title`。
+   *
+   * 这里曾经是 `problem?.trim() || title`，理由是"鱼头那句才是论点"。**那个理由是错的**，
+   * 而错在把契约里两个位置混成了一个：`problem` 的定义是**主骨上那一句**「为什么 X 会
+   * Y」——后端 `backend/app/agent/tools.py` 有五处原话这么写（3532 / 3642 / 4255 / 4269
+   * 与 8638 的 `_problem_label` docstring）。把它塞进鱼头，等于把"图名"换成"模型改写的
+   * 一句疑问句"：用户输入「英语六级备考方案」，画布顶上却是「为什么六级备考投入不少
+   * 时间，分数却总是上不去」——读起来就是"根节点的意思被换掉了"。
+   *
+   * 现在两件事各归各位：鱼头 = `title`，`problem` 由主骨那根线渲染（`stores/mindmap.ts`
+   * 给它挂 `spineLabel`，`canvas/FishboneEdge.vue` 画出来）。
+   */
+  const label = content.title;
   return {
     root: {
       id: CANVAS_ROOT_ID,

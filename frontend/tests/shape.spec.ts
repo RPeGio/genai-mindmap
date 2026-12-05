@@ -93,6 +93,17 @@ describe('shape：按形状判别与抹平', () => {
     expect(canvasTreeOf(legacy).synthetic).toBe(false);
   });
 
+  it('鱼头写图名（`title`），不写 `problem`', () => {
+    // `problem` 在契约里的位置是"**主骨上那一句**「为什么 X 会 Y」"（后端 tools.py 有
+    // 五处这么写），不是鱼头文字。曾经拿它当鱼头 label，于是用户输入「英语六级备考方案」，
+    // 画布顶上却是「为什么六级备考投入不少时间，分数却总是上不去」——"根节点的意思被
+    // 换掉了"。现在 problem 由主骨那根线渲染（`spineLabel`），鱼头只管图名。
+    const content = fishbone();
+    expect(canvasTreeOf(content).root.label).toBe('报销慢的原因分析');
+    // 没有 problem 时也是图名（不是空、不是退回某个别的字段）
+    expect(canvasTreeOf({ ...content, problem: '' }).root.label).toBe('报销慢的原因分析');
+  });
+
   it('viewOf 给出每个节点的容器归属与层号', () => {
     const view = viewOf(fishbone());
     expect(view.kind).toBe('fishbone');
@@ -111,8 +122,8 @@ describe('shape：按形状判别与抹平', () => {
     const composed = canvasTreeOf(fish);
     expect(composed.synthetic).toBe(true);
     expect(composed.root.id).toBe(CANVAS_ROOT_ID);
-    // 鱼头里那句是这张图的论点，不是文件名。
-    expect(composed.root.label).toBe('为什么报销要 11 天');
+    // 鱼头是图名（`title`）；`problem` 是"主骨上那一句"，由主骨的骨线渲染，不当鱼头。
+    expect(composed.root.label).toBe('报销慢的原因分析');
     expect(composed.root.children.map(child => child.id)).toEqual(['b_ren', 'b_ji']);
     // 合成根只是拼出来的，原内容里没有它。
     expect(findIn(fish, CANVAS_ROOT_ID)).toBeNull();
@@ -165,7 +176,12 @@ describe('画布：另外两种形状能画出来', () => {
     }
     const head = store.nodes.find(item => item.id === CANVAS_ROOT_ID)!;
     expect(head.selectable).toBe(false);
-    expect(head.data?.label).toBe('为什么报销要 11 天');
+    // 鱼头是图名；`problem` 走主骨那条骨线的 `spineLabel`（见 `FishboneEdge.vue`）。
+    expect(head.data?.label).toBe('报销慢的原因分析');
+    // 主骨那句话只挂在**一条**骨线上（与箭头同一条），不会六份重复。
+    const spineLabels = store.edges.filter(edge => edge.data?.spineLabel);
+    expect(spineLabels).toHaveLength(1);
+    expect(spineLabels[0]!.data!.spineLabel.text).toBe('为什么报销要 11 天');
     // 骨根是可选中的真实节点。
     expect(store.nodes.find(item => item.id === 'b_ren')!.selectable).toBe(true);
   });

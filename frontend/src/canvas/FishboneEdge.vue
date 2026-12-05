@@ -33,6 +33,14 @@ const props = defineProps<EdgeProps<{
    * 那一小段被六条骨线各画了一遍，六份箭头在 DOM 里是六份，在画面上是一份。
    */
   arrow?: Point[];
+  /**
+   * **主骨上那一句话**（契约里的 `problem`）：「为什么 X 会 Y」。
+   *
+   * 由 `stores/mindmap.ts` 只挂给主骨那一条骨线（与箭头同一条），`x` 是主骨的中点、
+   * `y = -10`（主线在 0、框下沿在 −24，12px 的字落在这条缝里）。它**不当鱼头用**：
+   * 鱼头是图名（`title`），两件事混在一起就是"根节点的意思被换掉了"。
+   */
+  spineLabel?: { text: string; x: number; y: number } | null;
 }>>();
 
 const path = computed(() => {
@@ -79,4 +87,22 @@ const arrowPoints = computed(() => (
     :points="arrowPoints"
     fill="#cbd5e1"
   />
+  <!--
+    主骨上那句话。白描边（`paint-order: stroke`）是必须的：主骨中点的上方可能压着
+    某根斜骨，没有 halo 时字与 1.5px 的骨线糊在一起；有了 halo，字是"盖在结构上的一张
+    纸条"，每根骨线照样连得起来。字号与节点正文同档（12px），颜色比骨线深一档。
+  -->
+  <text
+    v-if="props.data?.spineLabel"
+    class="fishbone-spine-label"
+    :x="props.data.spineLabel.x"
+    :y="props.data.spineLabel.y"
+    text-anchor="middle"
+    fill="#64748b"
+    font-size="12"
+    stroke="#ffffff"
+    stroke-width="3"
+    paint-order="stroke"
+    style="stroke-linejoin: round"
+  >{{ props.data.spineLabel.text }}</text>
 </template>
