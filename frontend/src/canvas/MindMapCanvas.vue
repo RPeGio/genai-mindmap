@@ -206,8 +206,14 @@ function insertIntentFor(pointer: { x: number; y: number }): InsertIntent | null
 
 function onShellDoubleClick(event: MouseEvent): void {
   const target = event.target as HTMLElement | null;
+  // **只认画布本身（pane 背景）上的双击**。顶部工具条、视野行、缩放条、意图弹层、
+  // 底部坞都是本组件的兄弟浮层，不在 pane 里——用户双击它们是"连点了两下"，不是
+  // "在这块空白放一个节点"。2026-12-05 线上实测：双击视野行 / 工具条空白处都会
+  // 插出一个节点；双击节点时，第二次点击落在刚弹出的意图浮层上（DIV，不是控件）
+  // 同样会插节点——看起来就是"双击节点异常新建了一个节点"。
+  if (!target?.closest('.vue-flow__pane')) return;
   // 节点上的双击归节点自己（改名）。
-  if (target?.closest('.vue-flow__node')) return;
+  if (target.closest('.vue-flow__node')) return;
   // 悬浮控件（视图档位、折叠开关）上的双击是用户连点了两下按钮。
   if (isControl(target)) return;
   // 空白处双击是**加一个节点**。它同样会让那次待开的意图框作废：双击的第二下
