@@ -760,5 +760,55 @@ class ChatAsyncStreamingTest(unittest.TestCase):
         self.assertEqual(len(requests), 2)
 
 
+class WholeTreePreviewTest(unittest.TestCase):
+    """单次结构调用（`_GenerateGrowStream`）的整树预览：**前言不能把整轮预览吃掉**。
+
+    2026-12-05 线上实测：默认生成路径的 SSE 里 `node_grow` 帧数为 0，画布在
+    写结构/写说明全程是空的，收尾才整棵树一次性出现。根因是模型在 JSON 前写了
+    一句开场（"好的，下面是……"），而 `parse_partial` 只认从首字符就是 JSON 的
+    文本——带前言时它永远返回 None。
+    """
+
+    def test_a_leading_preamble_does_not_kill_the_preview(self):
+        from types import SimpleNamespace
+
+        from app.agent.tools import _GenerateGrowStream
+
+        frames: list[dict] = []
+
+        async def emit(payload: dict) -> None:
+            frames.append(dict(payload))
+
+        ctx = SimpleNamespace(emit=emit)
+        feed = _GenerateGrowStream(ctx).feed
+        text = ('好的，下面是符合你要求的思维导图 JSON：\n```json\n'
+                '{"root":{"id":"r","label":"根","children":['
+                '{"id":"a","label":"子一"},{"id":"b","label":"子二"}]}}\n```')
+        for start in range(0, len(text), 9):
+            asyncio.run(feed(text[start:start + 9]))
+
+        self.assertEqual([frame["label"] for frame in frames], ["根", "子一", "子二"])
+        self.assertIsNone(frames[0]["path"])   # 根：path 是 null
+        self.assertEqual(frames[1]["path"], [])  # 挂在根上的分支：空列表
+
+    def test_a_clean_stream_still_works(self):
+        """没有前言时逐字不变（回归护栏）。"""
+        from types import SimpleNamespace
+
+        from app.agent.tools import _GenerateGrowStream
+
+        frames: list[dict] = []
+
+        async def emit(payload: dict) -> None:
+            frames.append(dict(payload))
+
+        ctx = SimpleNamespace(emit=emit)
+        feed = _GenerateGrowStream(ctx).feed
+        text = '{"root":{"id":"r","label":"根","children":[{"id":"a","label":"子一"}]}}'
+        for start in range(0, len(text), 7):
+            asyncio.run(feed(text[start:start + 7]))
+        self.assertEqual([frame["label"] for frame in frames], ["根", "子一"])
+
+
 if __name__ == "__main__":
     unittest.main()

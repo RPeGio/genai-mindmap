@@ -22,6 +22,11 @@ def _strip_fence(text: str) -> str:
     """模型偶尔仍会包 ```json 围栏，剥掉再解析。"""
     stripped = text.strip()
     if not stripped.startswith("```"):
+        # **闭合围栏可能只出现在末尾**：增量流的前半段没有围栏标记（或前缀已经
+        # 被调用方剥掉），最后一段却带着 ``` 收尾。不剥它，`_close_brackets` 补
+        # 出来的文本永远不是合法 JSON——实测表现是"整轮预览的最后几个节点丢失"。
+        if stripped.endswith("```"):
+            return stripped[:-3].rstrip()
         return text
     body = stripped[3:]
     newline = body.find("\n")

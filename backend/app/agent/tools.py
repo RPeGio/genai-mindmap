@@ -2980,10 +2980,22 @@ class _GenerateGrowStream:
 
     async def feed(self, delta: str) -> None:
         self.buffer += delta
-        obj = parse_partial(self.buffer)
+        # **剥掉 JSON 之前的前言**：模型常用"好的，下面是根据材料生成的导图："这类
+        # 一句话开场，而 `parse_partial` 只认从第一个字符就是 JSON（或围栏）的文本
+        # ——带前言时它永远返回 None，整轮预览一个节点都不长。2026-12-05 线上实测：
+        # 默认路径（单次结构调用）的 SSE 里 `node_grow` 帧数为 **0**，画布在
+        # 写结构/写说明全程是空的，收尾才整棵树一次性出现。最终树由
+        # `parse_model_json` 解析，它本来就容忍前言；预览这一步要对齐同一个宽容度。
+        start = self.buffer.find("{")
+        if start < 0:
+            return
+        body = self.buffer[start:]
+        obj = parse_partial(body)
         if obj is None:
             return
-        for parent_id, node in collect_new_nodes(obj, self.seen, self.buffer):
+        # 传给提取器的原文也要用剥过前言的那一段：`_id_belongs_to_node` 在原文里
+        # 定位 label 与 id 的邻接关系，前缀里夹着别的花括号会把定位带偏。
+        for parent_id, node in collect_new_nodes(obj, self.seen, body):
             await self._report(parent_id, node)
 
     async def _report(self, parent_id: str | None, node: dict) -> None:
