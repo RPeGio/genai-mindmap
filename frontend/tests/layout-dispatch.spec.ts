@@ -245,7 +245,7 @@ describe('store：画布按 content.diagram_type 选布局', () => {
   });
 });
 
-describe('附加边不参与分层（树的语义保持不变）', () => {
+describe('附加边与阶段链（树的语义保持不变，流程图由阶段链定序）', () => {
   it('给树加一条边，节点坐标一个都不动', () => {
     const store = useMindMapStore();
     const content: MindMapContent = { title: '树', root: tree() };
@@ -257,17 +257,21 @@ describe('附加边不参与分层（树的语义保持不变）', () => {
     expect(after).toEqual(before);
   });
 
-  it('流程图相反：加一条前向分支会重排（这是分层的意义）', () => {
+  it('流程图：追加一条前向分支不再重排（阶段先后已由阶段链给定），但顺序仍然成立', () => {
     const store = useMindMapStore();
-    // 只留驳回边：此时三个阶段都在同一层（都挂在 root 下）。
+    // 只留驳回边。**期望改过一次**：这条用例原来断言"追加 b→c 之后整张图重排"，
+    // 前提是"此时三个阶段都在同一层，所以要靠这条边把 c 压下去"。那个前提本身就是
+    // 缺陷（生成侧不画相邻阶段的边，于是三个阶段一直横着铺开、看不出先后）。现在
+    // 阶段链已经把它们排成 a→b→c 三层，这条边不再改变任何坐标——顺序不是"边给的"，
+    // 而是布局层新承担的责任。
     const content = flowContent();
     store.preview({ ...content, edges: [content.edges![0]!] }, 'right');
     const before = store.nodes.map(item => item.position.y);
 
-    // b → c（是）要求 c 至少比 b 低一层 → c 会落下去。
     expect(store.connectNodes('b', 'c', '是', 'branch')).toBe(true);
     const after = store.nodes.map(item => item.position.y);
-    expect(after).not.toEqual(before);
+    expect(after).toEqual(before);
+    // 但"b 在 c 之上"必须成立——它是这张图读得出走向的全部依据
     expect(store.nodes.find(item => item.id === 'c')!.position.y)
       .toBeGreaterThan(store.nodes.find(item => item.id === 'b')!.position.y);
   });

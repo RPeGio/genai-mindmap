@@ -9,9 +9,16 @@ import { NODE_SIZE, type LayoutResult, type Point } from './tidy';
  * 与 `tidy.ts` 的根本差别在"边是什么"：
  *
  *  - 树布局里，边 = 父链，位置由"父居中于子"决定，与边无关；
- *  - 流程图里，边 = **依赖**。一条 `形式审查 → 付款` 的附加边也参与分层，因为
+ *  - 流程图里，边 = **依赖**。一条 `形式审查 → 付款` 的附加边参与分层，因为
  *    "付款"必须排在"形式审查"之后。只用树布局时，这类跨支关系在画面上没有任何
  *    位置体现——线是画了，但它从一行漂到另一行，读者读不出先后。
+ *
+ * **一句后加的实情（2026-12-05）**：真实数据的相邻阶段之间**没有边**（生成侧要求
+ * 不画，见 `layoutFlow` 里"阶段链"那段），所以"阶段按顺序排列"这件事一度没有任何
+ * 代码承担，四个阶段会一起躺在第 1 层。现在它由**布局内部造的阶段链**承担，代价是
+ * 前向的阶段间边基本不再改变层号（链已按"跨过整棵子树"取好 `minlen`），它们保留的
+ * 作用是同层排序与**回退判定**。这不是把边的作用删掉了，而是"顺序"与"跳转"各由
+ * 一条更合适的机制表达。
  *
  * ## 为什么只取 dagre 的节点坐标，不用它的边路由
  *
@@ -32,6 +39,13 @@ const RANKSEP = 72;
 const TREE_EDGE_WEIGHT = 4;
 /** 附加边的权重：低一档，让树在排序里更有话语权。 */
 const ATTACH_EDGE_WEIGHT = 1;
+/**
+ * 阶段链的权重：**高于父子边**，让"阶段按前序向下"压过"父居中于子"的排序倾向。
+ *
+ * 链边是布局内部造的（见 `layoutFlow`），渲染层看不到它，所以这个数只影响层号与
+ * 同层排序，不影响任何一条画出来的线。
+ */
+const STAGE_CHAIN_WEIGHT = 8;
 
 /** 一个节点的外接框（宽高，px）。中心点由布局给，外框由这里给。 */
 export interface NodeSize {
@@ -146,6 +160,18 @@ function flatten(root: MindNode): Array<{ node: MindNode; parentId: string | nul
 }
 
 /**
+ * 一棵子树占几层：**含它自己那一层**（叶子 = 1）。
+ *
+ * 只服务阶段链的 `minlen`（见 `layoutFlow` 里那段注释）。不递归到兄弟，所以它衡量的
+ * 是"这个阶段连同它的步骤一共要占掉几层"，与 `layers` 的口径（0 起）差 1。
+ */
+function subtreeHeight(node: MindNode): number {
+  let deepest = 0;
+  for (const child of node.children) deepest = Math.max(deepest, subtreeHeight(child));
+  return 1 + deepest;
+}
+
+/**
  * 计算流程图。
  *
  * ## 阶段顺序从哪来
@@ -229,11 +255,67 @@ export function layoutFlow(
       `tree:${parentId}->${node.id}`,
     );
   }
+
+  /*
+   * ---- 阶段链：把"阶段按前序依次向下"这条语义交给 dagre ----
+   *
+   * 为什么需要它：生成侧（`FLOW_PLAN_PROMPT`）明确要求"相邻阶段的先后已经由
+   * branches 的顺序表达，**不要重复画**"（`flow` 只留给跳过若干阶段的快进）。
+   * 于是真实数据里**相邻阶段之间一条边都没有**，dagre 手里只有 `root → 各阶段`
+   * 这一组父子边，各阶段彼此无约束，`minlen: 1` 允许它们全部躺在第 1 层——实测
+   * 四个阶段 + 零条边时层号正是 `[1, 1, 1, 1]`，整张图横着铺开（宽 1876），
+   * 读者只能按 x 坐标猜先后。"按执行顺序排列"这句话此前**只写在提示词里**，
+   * 布局层一行实现都没有，这一条链就是它。
+   *
+   * 为什么 `minlen` 取**该阶段的子树层数**而不是 1：`minlen: 1` 只保证下一个阶段的
+   * **根**比这个阶段的根低一层，而下一个阶段会与本阶段的**步骤**撞在同一层（实测
+   * 有边那张图：形式审查的步骤与主管审批的根同在 L2）。取子树层数才能表达"这个
+   * 阶段的步骤全排完，才轮到下一个阶段"。同一条理由也用在**阶段间附加边**上（见
+   * 下面那个循环），否则 `1 分叉成 2/3/4` 的三支会与「1」的步骤同层。
+   *
+   * 为什么只做 `root.children` 这一层：流程图里 `layoutFlow` 收到的根是
+   * `canvasTreeOf()` 合成的虚拟根（`mindmap/shape.ts`），它的直接子节点**就是**
+   * 阶段。阶段内部的兄弟是"同一步的并列操作"，横排才对，串链会把它们改成串行。
+   *
+   * **有入边的阶段不串**：`1 分叉成 2/3/4` 时这三支是**并列**的，串链会把它们压成
+   * `L5/L7/L9` 的串行（实测那张分叉-汇合图因此变成 12 层、高 1488），读者会读成
+   * "2 之后是 3"——比同层更误导。并列由"它们都接在同一个源阶段之后"表达，链只负责
+   * 那些**没有任何阶段间入边**的阶段：除了链，dagre 手上再没有别的信息能告诉它
+   * 这个阶段该排在哪。判据就是 `hasStageIncoming`，见下。
+   *
+   * 为什么链边不进 `backEdges`、也不进 `usable`：`backEdges` 是渲染层拿来把线绕到
+   * 左侧画虚线的判据，而链边**根本不会被画出来**（渲染层只读 content 里的边）。
+   * 把它混进 `usable` 会让一条不存在的边出现在虚线集合里，指向一个画不出来的 id。
+   * 所以这里单独一次 `setEdge`，边名用 `chain:` 前缀与 `tree:` / `edge:` 分开，
+   * multigraph 下三者互不覆盖。
+   */
+  /** 阶段 id → 它自己连同步骤占几层。非阶段节点不在表里。 */
+  const stageSpan = new Map(root.children.map(child => [child.id, subtreeHeight(child)]));
+  /** 有"阶段间入边"的阶段：它们的位置已经由那条边决定，链不再重复约束。 */
+  const hasStageIncoming = new Set(
+    usable
+      .filter(edge => !backwards.has(edge.id) && stageSpan.has(edge.target))
+      .map(edge => edge.target),
+  );
+
+  for (let index = 0; index + 1 < root.children.length; index += 1) {
+    const from = root.children[index]!;
+    const to = root.children[index + 1]!;
+    if (hasStageIncoming.has(to.id)) continue;
+    graph.setEdge(
+      from.id, to.id,
+      { minlen: stageSpan.get(from.id) ?? 1, weight: STAGE_CHAIN_WEIGHT },
+      `chain:${from.id}->${to.id}`,
+    );
+  }
+
   for (const edge of usable) {
     if (backwards.has(edge.id)) continue;
     graph.setEdge(
       edge.source, edge.target,
-      { minlen: 1, weight: ATTACH_EDGE_WEIGHT },
+      // 从阶段出发的边同样要"跨过这个阶段的全部步骤"：分支与汇合都接在阶段这一级，
+      // 与相邻阶段的链同一条理由（`minlen: 1` 会让目标落进源阶段的步骤那一层）。
+      { minlen: stageSpan.get(edge.source) ?? 1, weight: ATTACH_EDGE_WEIGHT },
       `edge:${edge.id}`,
     );
   }

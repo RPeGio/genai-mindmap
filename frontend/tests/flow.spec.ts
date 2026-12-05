@@ -36,13 +36,18 @@ function layersOf(result: ReturnType<typeof layoutFlow>) {
 }
 
 describe('阶段分层', () => {
-  it('根在第 0 层，阶段在它下面；层号从 0 起且连续', () => {
+  it('根在第 0 层，阶段依次在它下面；层号从 0 起且连续', () => {
     const { root, edges } = flowTree();
     const result = layoutFlow(root, edges);
     const layers = layersOf(result);
     expect(layers.root).toBe(0);
     expect(layers.a).toBe(1);
-    expect(layers.b).toBe(1);
+    // **期望改过一次**：这里原来断言 b 也在第 1 层（与 a 并排）。那条期望钉的正是
+    // "所有阶段同层"这个缺陷——生成侧明确要求相邻阶段之间不画边（`FLOW_PLAN_PROMPT`：
+    // 「相邻阶段的先后已经由 branches 的顺序表达，不要重复画」），而布局层当时没有
+    // 任何东西表达"按顺序"，于是三个阶段横着铺开，读者只能按 x 猜先后。现在阶段链
+    // 接手了这条语义，b 落在 a 之下。改的是**语义**，不是为了让用例变绿。
+    expect(layers.b).toBe(2);
 
     const used = [...result.layers.values()].sort((x, y) => x - y);
     expect(used[0]).toBe(0);
@@ -54,6 +59,8 @@ describe('阶段分层', () => {
     const result = layoutFlow(root, edges);
     const layers = layersOf(result);
     // b → c（是）要求 c 至少比 b 低一层；树布局里 c 会和 a、b 挤在同一列。
+    // 加了阶段链之后这条断言仍然成立，但不再是它一个人在说事：`minlen` 取的是
+    // **源阶段的子树层数**，所以 c 不只要比 b 低，还要比 b 的步骤低。
     expect(layers.c).toBe((layers.b ?? 0) + 1);
     expect(result.positions.get('c')!.y).toBeGreaterThan(result.positions.get('b')!.y);
   });
@@ -196,6 +203,102 @@ describe('坐标与包围盒', () => {
     expect(result.bounds.width).toBe(NODE_SIZE.width);
     expect(result.bounds.height).toBe(NODE_SIZE.height);
     expect(result.direction).toBe('down');
+  });
+});
+
+/**
+ * 阶段链：真数据的形态是"相邻阶段之间一条边都没有"。
+ *
+ * 为什么这组用例不写死坐标而是断言**关系**：用户报的是「实际上还是树状图的排列
+ * 方式，分辨不清流程的走向」——他要的是"看得出先后"，不是某个具体像素。所以判据
+ * 一律写成「阶段 i+1 比阶段 i 的所有后代都低」这种顺序关系，dagre 换排序策略或
+ * `RANKSEP` 改值时它们仍然守得住。
+ */
+describe('阶段顺序（阶段链）', () => {
+  const withSteps = (id: string, label: string, steps: string[], role?: MindNode['role']): MindNode => ({
+    id,
+    label,
+    role,
+    children: steps.map((text, index) => ({ id: `${id}_${index}`, label: text, children: [] })),
+  });
+
+  /** 五个阶段，每个 1–3 个步骤，零条 edges —— 生成侧最常见的产物。 */
+  function fiveStages(): MindNode {
+    return {
+      id: 'root',
+      label: '报销流程',
+      children: [
+        withSteps('s0', '提交申请', ['填写报销单', '上传发票'], 'start'),
+        withSteps('s1', '形式审查', ['核对金额', '查制度']),
+        withSteps('s2', '主管审批', ['主管签字', '确认预算']),
+        withSteps('s3', '财务复核', ['核对科目']),
+        withSteps('s4', '打款归档', ['生成凭证']),
+      ],
+    };
+  }
+
+  it('零条 edges 时阶段层号严格递增，且下一个阶段在该阶段全部步骤之下', () => {
+    const tree = fiveStages();
+    const result = layoutFlow(tree, []);
+    const layerAt = (id: string) => result.layers.get(id)!;
+    const branches = tree.children;
+
+    for (let i = 1; i < branches.length; i += 1) {
+      const prev = branches[i - 1]!;
+      const next = branches[i]!;
+      // ① 阶段之间是严格递增的先后（不是并排）
+      expect(layerAt(next.id), `阶段 ${next.label} 相对 ${prev.label}`).toBeGreaterThan(layerAt(prev.id));
+      // ② 而且排在**上一个阶段的每一个步骤**之下——`minlen: 1` 只保证①，②才是
+      //    "这个阶段做完了才轮到下一个阶段"（否则下一个阶段会与上一步的步骤同层）
+      const deepestStep = Math.max(...prev.children.map(step => layerAt(step.id)));
+      expect(layerAt(next.id), `阶段 ${next.label} 与 ${prev.label} 的步骤`).toBeGreaterThan(deepestStep);
+      // ③ y 方向同样成立（坐标是中心，画布 y 向下）
+      expect(result.positions.get(next.id)!.y).toBeGreaterThan(result.positions.get(prev.id)!.y);
+    }
+
+    // 首尾之差 = 所有阶段连同步骤占掉的层数，说明它真的一路往下排
+    expect(layerAt('s4')).toBeGreaterThanOrEqual(7);
+  });
+
+  it('分叉出来的几个阶段并列同层，不被阶段链串成串行', () => {
+    // 真数据的第二种形态：s1 判定后分出三支，三支汇合到 s5。
+    const tree: MindNode = {
+      id: 'root',
+      label: '报销流程',
+      children: [
+        withSteps('s0', '提交申请', ['填写报销单'], 'start'),
+        withSteps('s1', '形式审查', ['核对金额']),
+        withSteps('s2', '主管审批', ['主管签字']),
+        withSteps('s3', '财务复核', ['核对科目']),
+        withSteps('s4', '法务会签', ['合同比对']),
+        withSteps('s5', '打款归档', ['生成凭证']),
+      ],
+    };
+    const result = layoutFlow(tree, [
+      { id: 'f1', source: 's1', target: 's2', label: '是', kind: 'branch' },
+      { id: 'f2', source: 's1', target: 's3', label: '否', kind: 'branch' },
+      { id: 'f3', source: 's1', target: 's4', label: '否', kind: 'branch' },
+      { id: 'j1', source: 's2', target: 's5', kind: 'flow' },
+      { id: 'j2', source: 's3', target: 's5', kind: 'flow' },
+      { id: 'j3', source: 's4', target: 's5', kind: 'flow' },
+    ]);
+    const at = (id: string) => result.layers.get(id)!;
+
+    // 三支并列：同层 → 读成"三选一"，而不是"依次经过"
+    expect(at('s2')).toBe(at('s3'));
+    expect(at('s2')).toBe(at('s4'));
+    // 都排在 s1 的步骤之下（否则会与 s1 的步骤同层，看起来像步骤的兄弟）
+    const s1Steps = Math.max(...tree.children[1]!.children.map(step => at(step.id)));
+    expect(at('s2')).toBeGreaterThan(s1Steps);
+    // 汇合点在三个分支的步骤之下
+    const branchSteps = ['s2', 's3', 's4'].map(id => at(`${id}_0`));
+    expect(at('s5')).toBeGreaterThan(Math.max(...branchSteps));
+  });
+
+  it('阶段链不进 backEdges：它不会被画成绕左侧的虚线', () => {
+    const result = layoutFlow(fiveStages(), []);
+    expect(result.backEdges.size).toBe(0);
+    for (const id of result.backEdges) expect(id.startsWith('chain:')).toBe(false);
   });
 });
 
