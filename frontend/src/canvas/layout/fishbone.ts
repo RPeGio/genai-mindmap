@@ -50,9 +50,9 @@ import { NODE_SIZE, type LayoutResult, type Point } from './tidy';
  * 留 12 给邻骨那条 1.5px 的线。
  *
  * 也正因为那 68 的余量**只有一份**，中骨最多一层：再嵌一层要
- * `56 * 2 + 16 + 180 = 308 > 264`，一定压到邻骨上。第四层及更深回到 `layoutDeeper`
- * 的"往左排一列"——与改动前同一个兜底，同一个理由：宁可画得朴素，也不能让内容从
- * 画布上消失。
+ * `56 * 2 + 16 + 180 = 308 > 264`，一定压到邻骨上。第五层及更深**并进同一条乐道**
+ * （排在骨的最外侧，见 `collectDeep` 与下面那节"深层为什么并进这条乐道"）——宁可
+ * 画得朴素，也不能让内容从画布上消失，更不能让它压在邻骨的框上。
  *
  * ## 主骨末端的箭头
  *
@@ -68,6 +68,8 @@ import { NODE_SIZE, type LayoutResult, type Point } from './tidy';
  *
  * ## 为什么这套几何不会出现重叠（写下来是为了以后改参数时知道边界在哪）
  *
+ * 前提只有一条：**所有框都排在这根骨的同一条斜乐道上**，乐道之间靠同侧骨距分开。
+ *
  * 设同一侧相邻两根骨的锚点相距 `D = 2 * SLOT_PITCH = 264`。一根骨的内容带里，所有
  * 框的中心至少相差 `H + 8`（同一条乐道里相邻两项、中骨的标签与外层原因、最外一项
  * 与大类框，三处的最小值都是 56 或更大）——大于框高，**纵向**上永不重叠。
@@ -78,6 +80,12 @@ import { NODE_SIZE, type LayoutResult, type Point } from './tidy';
  * **之外**再加 `CAT_GAP + H`，纵向差 68 → 也不重叠。
  *
  * 同一根骨上 `|rA - rB| ≥ 间距 ≥ H + 8 > 48` → 纵向永远分开。
+ *
+ * 跨骨不用再核第二遍：两列横向距离随 rise 差**同步缩小**（`骨线` 差 264，而两条乐道
+ * 每升高 1 就往左 1/tan60），横向归零恰好发生在 rise 差 457、也就是纵向差 457 的位
+ * 置——横向与纵向不可能同时满足相交条件。这就是"所有框都在乐道上"值钱的唯一原因：
+ * 改动前第五层那一列不在乐道上（固定 x），于是这条自洽性对它不成立，它在随机 500 组
+ * 形态里撞了 491 组。
  *
  * 坐标语义：节点坐标是**中心点**（与 `layoutTidy` 一致），`links` 里的折线是
  * 画布坐标的折线（父节点 → 子节点这条连线该走哪几个点）。连线几何放在这里而不是
@@ -178,9 +186,11 @@ const MID_CLEAR = H;
 /**
  * 中骨上相邻两个小原因的竖直间距：框高 48 + 8，即**永远走紧凑档**。
  *
- * 为什么不像大骨那样分舒适/紧凑两档：嵌套本来就是例外形态（生成侧只给两层），
- * 一棵三层树已经在纵向吃掉"一整根骨"的高度；再按 16 的舒适间距铺，一棵三层鱼骨
- * 会比两层的同规模高 40%，缩放后 14px 的字掉到 10px 以下。
+ * 为什么不像大骨那样分舒适/紧凑两档：嵌套本来就是例外形态（提示词只要求"每个类别
+ * 2–4 条原因"，但模型实测会给到四层——类别 / 原因 / 子原因 / 子原因的子原因），
+ * 一棵三级树已经在纵向吃掉"一整根骨"的高度；再按 16 的舒适间距铺，一棵三级鱼骨
+ * 会比两级的同规模高 40%，缩放后 14px 的字掉到 10px 以下。第五层及更深的框也用
+ * 这个间距（见 `boneBand` 尾段），理由相同。
  *
  * 48 + 8 仍是"不重叠"的充分条件（间距 > 框高），与 `TIGHT_PITCH_Y` 同一个数、同一
  * 个理由。
@@ -232,8 +242,10 @@ export interface FishboneGeometry {
    *    第一段是横向的连接短线，第二段是与大骨同斜率的骨身，第三段是挂标签的短线；
    *  - 骨 → 原因（2 点）：一段水平的短线，起点**在骨上**。
    *
-   * 没有登记的父子连线（第四层及更深的子孙）仍按默认连线画——中骨最多一层，再深
-   * 就没有乐道可分了（见文件头）。
+   * 第五层及更深的框用的是第三种形态，只是前缀不是类别而是**它自己的父节点**：它们
+   * 与骨级原因排在同一条乐道上（见 `boneBand` 尾段），所以那条短线的起点仍在骨线上，
+   * 与大骨上的原因一模一样。**每一个节点都有一条登记在册的连线**——改动前深层是直接
+   * 按默认连线画的，因为它的位置根本不在任何乐道上。
    */
   links: Map<string, Point[]>;
   /** 主骨两端。渲染上由各根骨的水平段覆盖，这里给出来是为了单测能直接断言。 */
@@ -312,7 +324,16 @@ function boneX(anchorX: number, rise: number): number {
  * 上一项——画出坐标时不必再做累加，单测也能直接对着数看。
  */
 type BoneItem =
-  | { kind: 'cause'; node: MindNode; rise: number }
+  | {
+    kind: 'cause';
+    node: MindNode;
+    rise: number;
+    /**
+     * 这条连线登记在谁名下。缺省是所属的那个**大类**（本轮骨级原因）；
+     * 第五层及更深的节点会把父节点的 id 填进来（见 `boneBand` 尾段）。
+     */
+    parentId?: string;
+  }
   | {
     kind: 'mid';
     node: MindNode;
@@ -335,6 +356,9 @@ interface BoneBand {
  * 只有叶子时它必须与改动前逐像素相同（`bandLead` + `H + gap` 的累加正好给出
  * `SPINE_CLEAR + (i + 0.5) * pitch`）；混进中骨时，中骨整块独占一段，下一项从它
  * 最外那一格再让出一个 `gap`——所以同一条骨上任意两个框的中心至少差 `H + 8`。
+ *
+ * 第五层及更深的框排在**最后**（浅层全铺完之后），共用同一个 `cursor`，因此那条
+ * "至少差 H + 8"的规矩对它们同样成立——不重叠是构造出来的，不是碰出来的。
  */
 function boneBand(children: readonly MindNode[]): BoneBand {
   const pitch = pitchOf(children.length);
@@ -342,6 +366,14 @@ function boneBand(children: readonly MindNode[]): BoneBand {
   let cursor = bandLead(pitch);
   const items: BoneItem[] = [];
   let outerCenter = 0;
+
+  // 第五层及更深：**先收集，最后并进同一条乐道**（理由见文件头"为什么这套几何不会
+  // 出现重叠"那节的末段）。收集必须在铺项之前做完——深层项的 rise 要接在浅层最后一项
+  // 之后，而浅层那几段的 cursor 只有走完循环才知道。
+  const deep: Array<{ node: MindNode; parentId: string }> = [];
+  for (const child of children) {
+    for (const sub of child.children) collectDeep(sub, deep);
+  }
 
   for (const child of children) {
     if (child.children.length === 0) {
@@ -366,15 +398,47 @@ function boneBand(children: readonly MindNode[]): BoneBand {
     cursor = tipRise + H / 2 + gap;
   }
 
+  // 深层并进来：与浅层同一个 cursor、同一套"间距 > 框高"的规矩，所以它在构造上
+  // 不可能与这根骨上任何别的框重叠。间距用**紧凑档**（`MID_PITCH`）：深层是异常
+  // 形态，再按 16 的舒适缝铺会把整根骨拉长三成。
+  for (const entry of deep) {
+    const rise = cursor + H / 2;
+    items.push({ kind: 'cause', node: entry.node, rise, parentId: entry.parentId });
+    outerCenter = rise;
+    cursor += MID_PITCH;
+  }
+
   return { items, outerCenter };
+}
+
+/**
+ * 收集一棵子树里的全部后代（不含传入的那个节点本身），深度优先、**父在子前**。
+ *
+ * 取代了改动前那个"在祖先左侧另排一列"的 `layoutDeeper`：那一列宽 204，而同侧相邻
+ * 两根骨的锚点只隔 264、大骨乐道已经占掉 196，于是它必然压进**内侧邻骨**的内容乐道。
+ * 实测（`tests/fishbone-overlap.spec.ts`，确定性随机 500 组形态）：允许出现第五层时
+ * 491 组重叠，最多四层时 0 组；线上真实生成的一张鱼骨图（6 类 × 2 原因 × 2 子原因，
+ * 61 个框）也是 0 组——所以这条只在模型吐出第五层时触发，正是用户说的"有时候生成
+ * 会互相覆盖"。
+ *
+ * 现在深层与浅层共用一套 cursor 与"间距 > 框高"的规矩（铺设见 `boneBand` 尾段），
+ * 重叠在构造上不可能发生；代价是深层框排在骨的最外侧（图变高，不变宽），换来的是
+ * **不用加宽同侧骨距**——四层以内的坐标因此一个像素都没动。
+ */
+function collectDeep(node: MindNode, out: Array<{ node: MindNode; parentId: string }>): void {
+  for (const child of node.children) {
+    out.push({ node: child, parentId: node.id });
+    collectDeep(child, out);
+  }
 }
 
 /**
  * 计算整张鱼骨图。
  *
  * 一级分支（根的直接子节点）落在六根骨上；每个一级分支的子节点沿自己的骨排开，
- * 自己还带子节点的那些斜出一根中骨、再往下挂一层；第四层及更深仍按"往左一列"
- * 兜底（生成侧只给两层，这是异常数据的出口）。
+ * 自己还带子节点的那些斜出一根中骨、再往下挂一层；第五层及更深并进**同一条乐道**、
+ * 排在这根骨的最外侧（见 `boneBand` 尾段与 `collectDeep`）。生成侧实测会给到四层
+ * （类别 / 原因 / 子原因 / 子原因的子原因），所以这条不再是"理论上到不了"的兜底。
  */
 export function layoutFishbone(root: MindNode): FishboneLayout {
   const positions = new Map<string, Point>();
@@ -475,10 +539,7 @@ export function layoutFishbone(root: MindNode): FishboneLayout {
         // 原因框在短线的左端：框的右沿在挂点左边一个短线长。
         const boxRight = hook.x - STUB;
         positions.set(item.node.id, { x: boxRight - W / 2, y: hook.y });
-        links.set(`${category.id}->${item.node.id}`, [hook, { x: boxRight, y: hook.y }]);
-
-        // 第四层及更深：往左排一列（中骨已经用掉了同侧骨距里唯一一份余量）。
-        layoutDeeper(item.node, positions, boxRight - W / 2, hook.y);
+        links.set(`${item.parentId ?? category.id}->${item.node.id}`, [hook, { x: boxRight, y: hook.y }]);
         continue;
       }
 
@@ -506,7 +567,6 @@ export function layoutFishbone(root: MindNode): FishboneLayout {
           { x: hookX, y: side * child.rise },
           { x: boxRight, y: side * child.rise },
         ]);
-        layoutDeeper(child.node, positions, boxRight - W / 2, side * child.rise);
       }
     }
   }
@@ -542,22 +602,8 @@ function arrowHead(from: Point): Point[] {
 }
 
 /**
- * 三层及更深的后代：在祖先左侧排一列。
- *
- * 与鱼骨语义无关，纯粹是"不能把节点丢了"。间距沿用树布局的兄弟间隙，纵向居中于
- * 父节点；同一父节点的子节点等距铺开。这种树在生成侧不会出现（鱼骨提示词只要求
- * 两级），所以不做重叠规避——真需要的话那说明数据形态已经变了，应该换布局。
+ * 包围盒：只看节点框（主骨、骨、短线与箭头一定落在某个节点框的左边，不会越界）。
  */
-function layoutDeeper(node: MindNode, positions: Map<string, Point>, parentX: number, parentY: number): void {
-  node.children.forEach((child, index) => {
-    const offset = (index - (node.children.length - 1) / 2) * CAUSE_PITCH_Y;
-    const point = { x: parentX - W - 24, y: parentY + offset };
-    positions.set(child.id, point);
-    layoutDeeper(child, positions, point.x, point.y);
-  });
-}
-
-/** 包围盒：只看节点框（主骨、骨、短线与箭头一定落在某个节点框的左边，不会越界）。 */
 function boundsOf(positions: Map<string, Point>): LayoutResult['bounds'] {
   let minX = Infinity;
   let minY = Infinity;

@@ -530,7 +530,7 @@ describe('中骨：骨上的骨', () => {
     }
   });
 
-  it('第四层及更深仍然不丢节点', () => {
+  it('第五层及更深仍落在这根骨的大骨乐道上，且与同骨别的框至少隔一个框高', () => {
     const root: MindNode = {
       id: 'r', label: '结果',
       children: [{
@@ -539,16 +539,71 @@ describe('中骨：骨上的骨', () => {
           id: 'm', label: '中骨',
           children: [{
             id: 's', label: '小原因',
-            children: [{ id: 'deep', label: '再下层的', children: [] }],
+            children: [
+              { id: 'deep1', label: '更深一', children: [] },
+              {
+                id: 'deep2',
+                label: '更深二',
+                children: [{ id: 'deep3', label: '再深一层', children: [] }],
+              },
+            ],
           }],
         }],
       }],
     };
     const result = layoutFishbone(root);
+
+    // ① 一个都不丢：改动前这条也成立，但那条断言钉不住"排到哪儿去了"。
     expect(result.positions.size).toBe(count(root));
-    // 兜底仍然是"往左排一列"：在父节点左侧一个框宽 + 24
-    expect(result.positions.get('deep')!.x)
-      .toBeCloseTo(result.positions.get('s')!.x - NODE_SIZE.width - 24, 9);
+
+    // ② 大骨那条线的两端（主骨上的锚点 → 骨尖）：由它插值出任意 rise 的骨线横坐标。
+    const [, anchor, tip] = result.fishbone.links.get('r->人')!;
+    const lineAt = (rise: number) => anchor!.x + (tip!.x - anchor!.x) * (rise / Math.abs(tip!.y));
+
+    // ③ 深层在**大骨乐道**上：框的右沿恒在骨线左边一个短线长（与骨级原因同一条规矩）。
+    //    这条是"深层并进乐道"的全部内容——改动前它在父节点左侧另起一列（固定 x），
+    //    所以既不在任何乐道上，也压得进内侧邻骨。
+    for (const id of ['deep1', 'deep2', 'deep3']) {
+      const point = result.positions.get(id)!;
+      expect(rect(result, id).x2, `${id} 的右沿`).toBeCloseTo(lineAt(Math.abs(point.y)) - 16, 9);
+    }
+
+    // ④ 这根骨上任意两个框的纵向间距 ≥ 框高 + 8 —— 不重叠的充分条件，不靠随机形态撞。
+    const rises = ['m', 's', 'deep1', 'deep2', 'deep3']
+      .map(id => Math.abs(result.positions.get(id)!.y))
+      .sort((a, b) => a - b);
+    for (let i = 1; i < rises.length; i += 1) {
+      expect(rises[i]! - rises[i - 1]!, `第 ${i} 格与上一格`).toBeGreaterThanOrEqual(NODE_SIZE.height + 8 - 1e-9);
+    }
+
+    // ⑤ 方向：深层排在这根骨已有的最外一项之后（不是父节点的旁边）
+    expect(Math.abs(result.positions.get('deep1')!.y)).toBeGreaterThan(Math.abs(result.positions.get('s')!.y));
+    expect(Math.abs(result.positions.get('deep3')!.y)).toBeGreaterThan(Math.abs(result.positions.get('deep2')!.y));
+  });
+
+  it('六根骨都挂第五层也不重叠（跨骨由同侧骨距与乐道自洽性保证）', () => {
+    const root: MindNode = {
+      id: 'r', label: '结果',
+      children: ['人', '机', '料', '法', '环', '测'].map(name => ({
+        id: name,
+        label: name,
+        children: [{
+          id: `${name}中骨`,
+          label: `${name}中骨`,
+          children: [{
+            id: `${name}小`,
+            label: `${name}小`,
+            children: [
+              { id: `${name}深1`, label: `${name}深1`, children: [] },
+              { id: `${name}深2`, label: `${name}深2`, children: [] },
+            ],
+          }],
+        }],
+      })),
+    };
+    const result = layoutFishbone(root);
+    expect(result.positions.size).toBe(count(root));
+    assertNoOverlap(root, result);
   });
 });
 
