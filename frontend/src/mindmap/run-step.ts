@@ -14,6 +14,15 @@ import { agentToolName } from './tool-labels';
 /** 两种色调：等模型（淡）与在工具里（强调）。 */
 export type RunStepTone = 'thinking' | 'tool';
 
+/**
+ * 等模型那一步的步骤名。**深度思考关闭时它必须换说法**：档位 off 的模型把话
+ * 写在正文里，后端把这段正文也当"思考帧"推上来（`provider._read_stream`——
+ * 那是"它在动"的唯一证据），于是一行明明是正文的字挂着"思考中"，用户会以为
+ * 模型在偷偷思考。调用方把开关状态传进来，这两个词二选一。
+ */
+export const THINKING_LABEL = '思考中';
+export const MODEL_OUTPUT_LABEL = '模型输出';
+
 export interface RunStepState {
   /** 步骤名："思考中" / "联网搜索" / "生成导图"…… */
   label: string;
@@ -100,13 +109,18 @@ export function toolArgLine(args: Record<string, unknown> | undefined): string {
 }
 
 /** 一帧事件之后步骤行的状态。不相关的事件原样返回。 */
-export function applyRunStep(state: RunStepState, event: AgentEvent): RunStepState {
+export function applyRunStep(
+  state: RunStepState,
+  event: AgentEvent,
+  opts: { effortOff?: boolean } = {},
+): RunStepState {
+  const waitingLabel = opts.effortOff ? MODEL_OUTPUT_LABEL : THINKING_LABEL;
   switch (event.type) {
     case 'thinking':
       // 工具里的思考帧不换步骤名：模型是在定框架时想的，步骤名留着比换成"思考中"有用。
       return state.insideTool
         ? { ...state, streaming: true, settled: false }
-        : { ...state, label: '思考中', detail: '', streaming: true, tone: 'thinking', settled: false };
+        : { ...state, label: waitingLabel, detail: '', streaming: true, tone: 'thinking', settled: false };
     case 'tool_start':
       return {
         label: agentToolName(event.name),
@@ -121,9 +135,9 @@ export function applyRunStep(state: RunStepState, event: AgentEvent): RunStepSta
       if (event.model_facing) {
         return state.insideTool
           ? state
-          : { ...state, label: '思考中', detail: '', streaming: false, tone: 'thinking' };
+          : { ...state, label: waitingLabel, detail: '', streaming: false, tone: 'thinking' };
       }
-      const label = STAGE_LABELS[event.stage] ?? (state.insideTool ? state.label : '思考中');
+      const label = STAGE_LABELS[event.stage] ?? (state.insideTool ? state.label : waitingLabel);
       return {
         ...state,
         label,
@@ -140,9 +154,10 @@ export function applyRunStep(state: RunStepState, event: AgentEvent): RunStepSta
       return { ...state, grown, detail: `已写出 ${grown} 个`, streaming: false };
     }
     case 'tool_end':
-      // 工具一结束，循环就回去问模型下一步，这一行跟着回到"思考中"。
+      // 工具一结束，循环就回去问模型下一步，这一行跟着回到等待档（档位 off 时
+      // 那一步的"话"是正文，见模块头的说明）。
       return {
-        label: '思考中', detail: '', streaming: false, tone: 'thinking',
+        label: waitingLabel, detail: '', streaming: false, tone: 'thinking',
         insideTool: false, grown: 0, settled: false,
       };
     default:

@@ -70,6 +70,7 @@ import {
 } from '../storage/local-maps';
 import { useAuthStore } from './auth';
 import { useSourcesStore } from './sources';
+import { useSettingsStore } from './settings';
 import { childSide, layoutTidy, NODE_SIZE, type ChildSide, type Direction } from '../canvas/layout/tidy';
 import { diagramTypeOf, layoutDiagram, type DiagramLayout } from '../canvas/layout';
 import type { NodeSize } from '../canvas/layout/flow';
@@ -990,6 +991,11 @@ export const useMindMapStore = defineStore('mindmap', () => {
   // 只为了在收到 `sources` 帧时把来源 id 换成持久 id（见 runGeneration）。
   // 依赖方向是单向的：sources 不认识 mindmap，反过来才会。
   const sourcesStore = useSourcesStore();
+  // 档位 off 的那轮里，"思考帧"其实是正文（provider 在没有 reasoning 时把
+  // delta.content 也推上来），步骤行不能再说"思考中"——每次事件现读而不是
+  // 开跑时快照：同一轮内用户改不了档（按钮在生成中是禁用的），读一次便宜且
+  // 不撒谎。依赖方向单向：settings 不认识 mindmap。
+  const settingsStore = useSettingsStore();
   /**
    * 身份。**只读 `kind`**，用来决定「保存」落到本机还是服务端。
    *
@@ -5696,14 +5702,14 @@ export const useMindMapStore = defineStore('mindmap', () => {
         // 面板被几百条碎片刷满，而每条都不值得单独看一眼。
         if (event.type === 'thinking') {
           thinkingTail.value = (thinkingTail.value + event.text).slice(-THINKING_KEEP);
-          runStep.value = applyRunStep(runStep.value, event);
+          runStep.value = applyRunStep(runStep.value, event, { effortOff: (settingsStore.settings?.reasoning_effort ?? '') === 'off' });
           // 它与真进度帧一样算"有新内容"，所以 `waitedMs` 也归零——下面那行统一
           // 做了，这里提前 return 会让"已等 N 秒"在模型边想边写的几分钟里一直涨。
           waitedMs.value = 0;
           return;
         }
         agentEvents.value = [...agentEvents.value, event];
-        runStep.value = applyRunStep(runStep.value, event);
+        runStep.value = applyRunStep(runStep.value, event, { effortOff: (settingsStore.settings?.reasoning_effort ?? '') === 'off' });
         // 真进度帧到了，静默就结束了：等待计时必须跟着归零，否则「已等 25 秒」
         // 会一直挂在状态行上，看起来像卡住了——而那会儿节点已经在长。
         waitedMs.value = 0;
