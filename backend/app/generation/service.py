@@ -1295,6 +1295,37 @@ async def _chat_streamed(
     on_delta: Callable[[str], Awaitable[None]] | None,
     attempts: EffortAttempts,
 ) -> dict[str, Any] | None:
+    """试一次 `stream: true` 请求；**方言重试之后仍然流式**。
+
+    4xx 里"不认所选思考强度"那一类交给 `EffortAttempts`：换一个端点认的词（或
+    去掉该键）之后重发**流式**请求。从前这里一被拒就返回 None、由 `_chat_once`
+    收口（一次性请求），于是默认档 `off`（DeepSeek 回 422 `unknown variant`）
+    的整轮生成没有任何 `node_grow` 与思考尾巴——线上表现就是"生成期间什么都
+    不出现，收尾整幅图突然出现"（2026-12-05 实测：`off` 的 SSE 里 `node_grow`
+    为 0，`none` 为 118）。流式与一次性只在"能不能流"上分叉，不能因为"换了个
+    词"就降级成一次性。
+
+    返回 None 表示这次流式尝试不算数，调用方退回一次性请求。
+    """
+    for _ in range(len(attempts.plan) + 1):
+        try:
+            return await _stream_attempt(base, request_body, headers, on_delta)
+        except httpx.HTTPStatusError as exc:
+            step = attempts.rejected(request_body, exc.response)
+            if step in ("retry", "drop"):
+                continue       # 换方言/去掉键之后重发，照样流式
+            if step == "raise":
+                raise GenerationError(EFFORT_OFF_UNSUPPORTED) from exc
+            return None        # 与档位无关的 4xx：退回一次性请求（旧行为）
+    return None
+
+
+async def _stream_attempt(
+    base: str,
+    request_body: dict[str, Any],
+    headers: dict[str, str],
+    on_delta: Callable[[str], Awaitable[None]] | None,
+) -> dict[str, Any] | None:
     """试一次 `stream: true` 请求：成功返回与一次性路径同形的解析结果。
 
     返回 None 表示**这次流式尝试不算数**，调用方应当退回一次性请求。只有三种
@@ -1392,12 +1423,10 @@ async def _chat_streamed(
                         callback = None
     except GenerationError:
         raise
-    except httpx.HTTPStatusError as exc:
-        # 400/422 + 正文点名声明的思考强度：让游标决定下一步（可能换一个方言），
-        # 然后返回 None 让上层走一次性路径——换完方言的那一发由 `_chat_once`
-        # 统一收口，两个出口共用同一个判据（AGENTS.md 第一条）。
-        attempts.rejected(request_body, exc.response)
-        return None
+    except httpx.HTTPStatusError:
+        # 4xx/5xx 交给 `_chat_streamed`（方言游标 / 一次性回退）决定下一步——
+        # 这里不能吞，否则"换一个词重发"永远走不到。
+        raise
     except Exception:  # noqa: BLE001 — 含 httpx 各类错误，一律退回一次性请求
         return None
     # 截断判定与一次性路径同源（`_parse_choice` 是唯一实现）。
